@@ -35,17 +35,6 @@ const EVENTS_SETTLE = "5 minutes";
 
 /** How long one tick may go on starting label writes. The next tick sends the rest. */
 const WRITES_MS = 30_000;
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-
-/**
- * The label writes GitHub refused and hasn't taken since, by item and label, kept in the worker's memory: the value each
- * was to write, how many times in a row it was refused, and when it may be tried again.
- */
-export type LabelRefusals = Map<string, { on: boolean; count: number; retryAt: number }>;
-
-/** The wait after the `count`th refusal in a row: none after the first, so the next tick retries, then 1 minute, doubling up to an hour. */
-const retryWait = (count: number) => (count < 2 ? 0 : Math.min(MINUTE_MS * 2 ** (count - 2), HOUR_MS));
 
 /** GitHub matches label names without regard to case, so this does too. */
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -149,12 +138,12 @@ async function setControl(
 /**
  * Writes each label that doesn't match its item's hold or Start now, once the tick has applied the overrides. A finished
  * item, Done, Abandoned or Split, gets no on-hold label. A write GitHub refuses is logged and holds nothing else up: the
- * label stays unmatched, so the next tick tries again, and with `refusals` each further refusal waits longer (retryWait).
- * On a deleted issue the adapter's write does nothing, so the label is recorded as matching and isn't tried again. No
- * write starts once WRITES_MS have passed, so a GitHub that doesn't answer can't keep the tick from claiming items.
+ * label stays unmatched, so every tick tries it again until GitHub takes it. On a deleted issue the adapter's write does
+ * nothing, so the label is recorded as matching and isn't tried again. No write starts once WRITES_MS have passed, so a
+ * GitHub that doesn't answer can't keep the tick from claiming items.
  */
 export async function writeLabels(d: {
-  pool: pg.Pool; backlogFor: (sourceId: string) => BacklogAdapter; stop?: () => boolean; refusals?: LabelRefusals;
+  pool: pg.Pool; backlogFor: (sourceId: string) => BacklogAdapter; stop?: () => boolean;
   /** The time in milliseconds, Date.now when left out. */
   now?: () => number;
 }): Promise<void> {
@@ -165,13 +154,7 @@ export async function writeLabels(d: {
       `select * from (select i.id, i.source_id, i.external_id, i.repo, i.state, i.${l.column} as known, ${ON[l.control]} as "on" from item i) x
        where x."on" <> x.known and not (x."on" and x.state in ('Done', 'Abandoned', 'Split')) order by x.external_id`,
     )).rows;
-    // A label that needs no write any more, or now needs the other one, starts over.
-    const wanted = new Map(due.map((row) => [`${row.id} ${l.label}`, row.on]));
-    for (const [key, r] of d.refusals ?? []) if (key.endsWith(` ${l.label}`) && wanted.get(key) !== r.on) d.refusals!.delete(key);
     for (const row of due) {
-      const key = `${row.id} ${l.label}`;
-      const refused = d.refusals?.get(key);
-      if (refused && now() < refused.retryAt) continue;
       // GitHub's rate limit may have stopped the writes part way, or they've run too long: the next tick sends the rest.
       if (d.stop?.() || now() - began >= WRITES_MS) return;
       try {
@@ -179,12 +162,8 @@ export async function writeLabels(d: {
         if (row.on) await adapter.addLabel(row.external_id, l.label, row.repo);
         else await adapter.removeLabel(row.external_id, l.label, row.repo);
         await d.pool.query(`update item set ${l.column} = $2, ${l.column}_written_at = clock_timestamp() where id = $1`, [row.id, row.on]);
-        d.refusals?.delete(key);
       } catch (e) {
-        const count = (refused?.count ?? 0) + 1;
-        const wait = d.refusals ? retryWait(count) : 0;
-        d.refusals?.set(key, { on: row.on, count, retryAt: now() + wait });
-        console.error(`scheduler: ${row.on ? "adding" : "removing"} the ${l.label} label of item ${row.external_id} failed, retrying ${wait ? `in ${wait / MINUTE_MS} min` : "next tick"}:`, e);
+        console.error(`scheduler: ${row.on ? "adding" : "removing"} the ${l.label} label of item ${row.external_id} failed, retrying next tick:`, e);
       }
     }
   }

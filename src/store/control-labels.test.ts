@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog } from "../adapters/fake.ts";
 import { githubBacklog } from "../adapters/github/backlog.ts";
-import { labelClock, takeInLabels, writeLabels, type LabelRefusals } from "./control-labels.ts";
+import { labelClock, takeInLabels, writeLabels } from "./control-labels.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 describe("the on-hold and start-now labels", dbTest, () => {
@@ -91,28 +91,20 @@ describe("the on-hold and start-now labels", dbTest, () => {
     assert.deepEqual(await row(), { held: false, on_hold_label: false, start_now_label: false });
   });
 
-  test("a write GitHub keeps refusing is retried on the next tick, then after longer and longer waits up to an hour", async () => {
+  test("a write GitHub keeps refusing is tried again on every tick, and goes on at the first tick after GitHub accepts it", async () => {
     await db.pool.query("update item set held = true where id = $1", [id]);
     const { addLabel } = backlog.adapter;
-    let ms = 0;
-    const sent: number[] = [];
-    backlog.adapter.addLabel = async () => { sent.push(ms / 60_000); throw Object.assign(new Error("refused"), { status: 403 }); };
-    const refusals: LabelRefusals = new Map();
-    const tick = () => writeLabels({ pool: db.pool, backlogFor: () => backlog.adapter, refusals, now: () => ms });
-    for (; ms < 200 * 60_000; ms += 15_000) await tick();
-    assert.deepEqual(sent, [0, 0.25, 1.25, 3.25, 7.25, 15.25, 31.25, 63.25, 123.25, 183.25]);
-    // A hold that ends and is set again starts over.
-    await db.pool.query("update item set held = false where id = $1", [id]);
-    await tick();
-    assert.equal(refusals.size, 0);
-    await db.pool.query("update item set held = true where id = $1", [id]);
-    await tick();
-    assert.equal(sent.length, 11);
-    // A write GitHub takes forgets the refusals.
+    let sent = 0;
+    backlog.adapter.addLabel = async () => { sent++; throw Object.assign(new Error("refused"), { status: 502 }); };
+    for (let ticks = 1; ticks <= 5; ticks++) {
+      await write();
+      assert.equal(sent, ticks);
+    }
+    assert.deepEqual(await row(), { held: true, on_hold_label: false, start_now_label: false });
     backlog.adapter.addLabel = addLabel;
-    await tick();
+    await write();
     assert.equal((await row()).on_hold_label, true);
-    assert.equal(refusals.size, 0);
+    assert.ok((await read())[0].labels.includes("on-hold"));
   });
 
   test("a tick starts no more writes once they've run for 30 seconds, and the next tick sends the rest", async () => {

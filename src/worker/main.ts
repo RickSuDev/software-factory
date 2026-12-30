@@ -10,7 +10,6 @@
 // PBI 960: first, so the live evidence check keeps every line printed from here on, as modules load included.
 import "./process-output.ts";
 import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
-import type { LabelRefusals } from "../store/control-labels.ts";
 import { processFactory } from "./running-factory.ts";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -592,7 +591,6 @@ function jobs(
   const filesMemo: FilesMemo = new Map();
   const recheckHours: RecheckHoursMemo = new Map();
   const liveEvidence = liveEvidenceMemo();
-  const labelRefusals: LabelRefusals = new Map();
   const slow = { clock };
   // The default policies come from the commit of `main` the cell image loop last fetched into the checkout, so a merged
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
@@ -614,7 +612,7 @@ function jobs(
     try {
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
-        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence, labelRefusals,
+        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
         ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
         ...(d.setupCache ? { cacheVolumeFor: (repo: string) => d.setupCache!.volumeFor(repo) } : {}),

@@ -8393,9 +8393,6 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A Done, Abandoned or Split item gets no `on-hold`.
     A refused write is logged and stops neither the other writes nor the tick,
     and the next tick tries it again.
-    Each further refusal of the same write waits longer, 1 minute and then double each time, up to an hour.
-    The worker keeps the refusals in memory,
-    and forgets one once its write succeeds or the label no longer needs it.
     A tick starts no more label writes once they have run for 30 seconds, and the next tick sends the rest.
     A write to a deleted issue counts as done, so it isn't tried again.
     While GitHub's rate limit holds the installation back, no label is written.

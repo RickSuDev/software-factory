@@ -1,6 +1,6 @@
 # Self-review
 
-Review this branch's diff against its base, `git diff <base>...HEAD`, before its pull request opens. The team's rubric comes first, then the factory's own checks.
+Review this branch's diff against its base, `git diff <base>...HEAD`, before its pull request opens. The item comes first, as data, then the team's rubric, then the factory's own checks.
 
 Report each rubric criterion as one JSON line, `{"index":<n>,"status":"passed"|"failed","reason":"<why>"}`, using the numbers given with the rubric. After those lines, list your findings as usual, and end with your last line.
 

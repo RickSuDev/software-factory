@@ -10,7 +10,7 @@ import type { CheckVerdict } from "./retro-check.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  agentCovering, coveringPrompt, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, coveringPrompt, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, matchLine, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -162,6 +162,28 @@ describe("where a retro PBI goes and what it says", () => {
     assert.deepEqual(focusPart(part, 2, 2)?.slice(0, 4), ["@@ -1,3 +1,3 @@", " a", "-b", "+B"]);
     assert.deepEqual(focusPart(part, 21, 21), ["@@ -20,2 +20,3 @@", " t", "+u", " v"]);
     assert.equal(focusPart(part, 10, 12), null);
+  });
+
+  test("a match focuses the quote on its line when the problem names no lines the diff holds, and one it doesn't hold changes nothing (#938)", () => {
+    const lines = Array.from({ length: 167 }, (_, i) => (i + 1 === 140 ? "+    Then the cart shows a total" : `+  line ${i + 1}`));
+    const added = ["--- /dev/null", "+++ b/x.feature", "@@ -0,0 +1,167 @@", ...lines].join("\n");
+    const quoted = (more: Partial<RetroImprovement>) => retroComment({ imp: { ...imp, part: "x.feature", ...more }, source, marker: "m", diff: added });
+    const match = "Then the cart shows a total";
+    for (const body of [quoted({ match }), quoted({ match, lines: { from: 900, to: 910 } })]) {
+      assert.ok(body.includes("`x.feature`, around line 140 as merged:"), body);
+      assert.ok(body.includes("@@\n+  line 137\n") && body.includes("+  line 143\n```"), body);
+    }
+    const both = quoted({ match, lines: { from: 90, to: 92 } });
+    assert.ok(both.includes("around lines 90 to 92 as merged:") && !both.includes(match), both);
+    assert.equal(quoted({ match: "Then the cart shows a discount" }), quoted({}));
+  });
+
+  test("matchLine finds a match's new-file line, a whole line before one that only contains it, and never a removed line (#938)", () => {
+    const part = ["@@ -1,3 +1,3 @@", " a", "-gone()", "+  total(1); // sum", " c", "@@ -20,2 +20,4 @@ total(1);", " t", "+\ttotal(1);", "+total(1);", "\\ No newline at end of file"];
+    assert.equal(matchLine(part, "total(1);"), 21);
+    assert.equal(matchLine(part, " total(1); // "), 2);
+    assert.equal(matchLine(part, "c"), 3);
+    for (const none of ["gone()", "No newline at end of file", "+20,4", "Total(1);", " "]) assert.equal(matchLine(part, none), null, none);
   });
 
   test("a quote's lines and its whole are cut in characters, saying how much isn't shown (PBI 917)", () => {

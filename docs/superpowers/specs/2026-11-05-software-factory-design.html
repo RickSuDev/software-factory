@@ -2248,7 +2248,13 @@ stateDiagram-v2
 
     When the Retro gave lines the diff holds, the quote keeps only those new-file lines, counted from each hunk's header,
 
-    with three lines of context around them, and otherwise it quotes the file's hunks from the top,
+    with three lines of context around them.
+
+    When it gave none the diff holds but gave a match, the text of one line of that file copied as merged,
+
+    the quote keeps the line that holds that text, with the same context, and names its line number (#938).
+
+    Otherwise it quotes the file's hunks from the top,
 
     so a reader can see the problem on <code>main</code> (PBI 917).
 

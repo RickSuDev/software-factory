@@ -40,7 +40,8 @@
 //
 // PBI 917: a retro PBI or comment about the item's feature files or code quotes the part of the item's merged diff the
 // problem names, so a reader can see it on `main`. The diff is read once per Retro, through `mergedDiff`, and a process
-// problem quotes none of it.
+// problem quotes none of it. #938: a problem that names no lines the diff holds may give a match, the text of one line
+// of that file, and the quote is then focused on the line that holds it.
 import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
@@ -275,6 +276,31 @@ export function focusPart(part: string[], from: number, to: number): string[] | 
 }
 
 /**
+ * #938: the new-file line number of the first line of a file's diff part (from diffPart) that is `match`, without regard
+ * to the space around either, or else of the first that contains it. A removed line isn't in the merged file, so it
+ * never matches. Null when no line holds the text.
+ */
+export function matchLine(part: string[], match: string): number | null {
+  const text = match.trim();
+  if (!text) return null;
+  let containing: number | null = null;
+  let n = 0;
+  for (const line of part) {
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (h) {
+      n = Number(h[1]);
+      continue;
+    }
+    if (line.startsWith("-") || line.startsWith("\\")) continue;
+    const merged = line.slice(1);
+    if (merged.trim() === text) return n;
+    if (containing === null && merged.includes(text)) containing = n;
+    n++;
+  }
+  return containing;
+}
+
+/**
  * PBI 917: the lines of a retro PBI or comment that quote the part of the item's merged diff a code problem is about,
  * so a reader can see the problem on `main`. None for a process problem, one that names no part, or an item whose
  * merged diff wasn't read (`diff` undefined) or that merged nothing (null).
@@ -283,11 +309,18 @@ function mergedQuote(imp: RetroImprovement, diff: string | null | undefined): st
   if (imp.about !== "code" || !imp.part || !diff) return [];
   const whole = diffPart(diff, imp.part);
   if (!whole) return ["", `The merged diff doesn't change \`${imp.part}\`.`];
-  // The lines the Retro named, when it named any the diff holds, and the file's hunks from the top when not.
-  const focused = imp.lines ? focusPart(whole, imp.lines.from, imp.lines.to) : null;
+  // The lines the Retro named, when it named any the diff holds, else (#938) the line that holds its match, and the
+  // file's hunks from the top when it gave neither.
+  let lines = imp.lines;
+  let focused = lines ? focusPart(whole, lines.from, lines.to) : null;
+  const matched = !focused && imp.match ? matchLine(whole, imp.match) : null;
+  if (matched !== null) {
+    lines = { from: matched, to: matched };
+    focused = focusPart(whole, matched, matched);
+  }
   const part = focused ?? whole;
-  const where = focused && imp.lines
-    ? `, around ${imp.lines.from === imp.lines.to ? `line ${imp.lines.from}` : `lines ${imp.lines.from} to ${imp.lines.to}`} as merged`
+  const where = focused && lines
+    ? `, around ${lines.from === lines.to ? `line ${lines.from}` : `lines ${lines.from} to ${lines.to}`} as merged`
     : "";
   const shown: string[] = [];
   let total = 0;

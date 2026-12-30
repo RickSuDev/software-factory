@@ -11562,15 +11562,20 @@ A later stage can change what an earlier one made, so the Retro is asked only fo
   It asks it to still list a process problem, such as a stage that cost a retry, even when a later record shows the item's code fixed.
   A code problem gives a `part`, the path it is about as the merged diff names it, and `parseRetro` keeps a non-blank one on a code problem only.
   It may also give `lines`, the new-file line or range of that part, such as `"138-146"` or `140`, which `lineRange` reads as `{ from, to }` and `parseRetro` keeps beside a part only.
+  When it can't give `lines`, it gives a `match`, the text of one line of that file, copied as merged, and `parseRetro` keeps a non-blank one beside a part only (#938).
 - `RetroFilingDeps.mergedDiff` gives the item's merged diff, read once per Retro and only when a code problem names a part.
   `main` builds it from `mergedPullOf`, the PR of the item's latest run with a `merge_sha`, in the run's repo or else the item's, and `githubPullDiff`, which reads the PR in GitHub's diff format and gives null for a 404, 406 or 422.
   A diff that can't be read for another reason fails that improvement, so it is tried again.
 - `diffPart` finds that file's hunks, and when the improvement has `lines`, `focusPart` keeps only the hunk lines whose new-file numbers, counted from each `@@` header, fall in that range with `QUOTE_CONTEXT` (3) lines around it; a range outside the diff quotes from the top.
+  When the improvement has no `lines` the diff holds, `matchLine` finds its `match` in the file's hunks, and `focusPart` focuses the quote on that one line the same way (#938).
+  It takes the first line that is the match, without regard to the space around it, or else the first that contains it, and never a removed line.
+  A match those hunks don't hold quotes from the top.
+  The worker prints the start line in `src/worker/start-lines/938.ts` as its live evidence.
   Then `retroPbiBody` and `retroComment` quote them under the occurrence in a fenced `diff` block, longer than any run of backticks inside it.
   A quote is cut at `QUOTE_MAX_LINES` (60) lines and `QUOTE_MAX_CHARS` (8,000) characters, and each line in it at `QUOTE_MAX_LINE_CHARS` (300) characters.
   A note under it says how many lines were cut short and how many more aren't shown.
   A part the diff doesn't change is named as such, and a process problem, or an item with no merged PR, quotes nothing.
-- Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature`.
+- Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature` and `features/pbi-938-retro-quote-focuses-on-matched-text.feature`.
 
 **The Retro reads how its item closed (#879).**
 An item the owner closed by hand looked to its Retro like one the factory stalled on, so the records now end with how it closed.

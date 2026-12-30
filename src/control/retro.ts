@@ -31,7 +31,8 @@
 // stage that cost a retry, though the code was fixed. Each feature change request is one of the records, listed in time
 // among the stage attempts. A code problem names its `part`, the path of the feature file or code file it is about, so
 // its retro PBI can quote that part of the merged diff (src/control/retro-filing.ts), and may name the new-file `lines`
-// of it, such as "138-146", so the quote shows those lines and not the file's first ones. Each feature change request's
+// of it, such as "138-146", so the quote shows those lines and not the file's first ones. #938: when it can't give
+// lines, it may give a `match`, the text of one line of that file, copied as merged, to focus the quote by. Each feature change request's
 // record says what the owner decided on it, approved or turned down and when, or that it still waits, since only an
 // approved one changed the feature files that merged.
 //
@@ -762,6 +763,7 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     `Each also says what it is about: "process" when the problem lies in how the software factory works (its stages, prompts, policies or checks), or "code" when it lies in the item's own repo and code.`,
     `A code problem also gives its "part": the path of the feature file or code file it is about, as the item's merged diff names it.`,
     `It also gives its "lines" when it can: the line or lines of that file, as merged, the problem is about, such as "138-146" or "140".`,
+    `When it can't give its lines, it gives its "match" instead: the text of one line of that file the problem is on, copied exactly as merged. Pick a line whose text stands only once in the file, and never guess one.`,
     "",
     "A later stage can change what an earlier one made, as when a feature change rewrites a scenario Specify wrote, or an address round changes code a review flagged.",
     "For the item's feature files and code, list only problems the run's merged result still has.",
@@ -775,7 +777,7 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     "",
     "Reply with one JSON object and nothing else, in this shape:",
     `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "code", "part": "src/...", "lines": "12-18"}]}`,
-    `The kind is "mistake" or "inefficiency", and the about is "process" or "code". A process problem has no part and no lines. Both keys are required, and a section with nothing in it holds an empty list.`,
+    `The kind is "mistake" or "inefficiency", and the about is "process" or "code". A process problem has no part, no lines and no match. Both keys are required, and a section with nothing in it holds an empty list.`,
     ISSUE_REFERENCE_RULE,
   ].join("\n");
 }
@@ -826,15 +828,18 @@ export function parseRetro(text: string, records: RetroRecord[]): Retro | null {
   const canBeImproved: RetroImprovement[] = [];
   for (const e of better) {
     if (typeof e !== "object" || e === null) return null;
-    const { text: t, kind, stage, record, about: rawAbout, part, lines } = e as Record<string, unknown>;
+    const { text: t, kind, stage, record, about: rawAbout, part, lines, match } = e as Record<string, unknown>;
     if (!nonEmpty(t) || (kind !== "mistake" && kind !== "inefficiency") || !nonEmpty(stage) || !nonEmpty(record)) return null;
     const about = typeof rawAbout === "string" ? rawAbout.trim() : rawAbout;
     if (about !== "process" && about !== "code") return null;
     if (!known.has(record.trim())) return null;
     // PBI 917: the part a code problem is about. A missing or blank one, or a process problem's, is left off.
-    // Its lines, kept only beside a part, and left off when they don't read as a line or a range.
+    // Its lines, kept only beside a part, and left off when they don't read as a line or a range. #938: its match is
+    // kept only beside a part too, and left off when it's blank.
     const range = lineRange(lines);
-    const at = about === "code" && nonEmpty(part) ? { part: part.trim(), ...(range ? { lines: range } : {}) } : {};
+    const at = about === "code" && nonEmpty(part)
+      ? { part: part.trim(), ...(range ? { lines: range } : {}), ...(nonEmpty(match) ? { match: match.trim() } : {}) }
+      : {};
     canBeImproved.push({ text: t.trim(), kind, stage: stage.trim(), record: record.trim(), about, ...at });
   }
   return { wentWell, canBeImproved };

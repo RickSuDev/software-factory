@@ -106,6 +106,19 @@ describe("the Retro asks only for problems the merged result still has (PBI 917)
     for (const none of [undefined, "", "lots", 0, "3-x"]) assert.equal(parseRetro(withLines(none), given)?.canBeImproved[0].lines, undefined, String(none));
     assert.equal(parseRetro(withLines("1-2", ""), given)?.canBeImproved[0].lines, undefined);
   });
+
+  test("asks a code problem without lines for a match, and parseRetro keeps it beside a part only (#938)", () => {
+    const p = retroPrompt("Checkout", []);
+    assert.ok(p.includes('"match"') && p.includes("A process problem has no part, no lines and no match."), p);
+    const kept = (match: unknown, part: unknown = "src/cart.ts", about = "code") => parseRetro(JSON.stringify({
+      "What went well": [], "What can be improved": [{ text: "t", kind: "mistake", stage: "Green", record: "r", about, part, match }],
+    }), given)?.canBeImproved[0];
+    assert.equal(kept("  const total = 1;\n")?.match, "const total = 1;");
+    for (const none of [undefined, null, "", " ", 7]) assert.ok(!("match" in kept(none)!), String(none));
+    assert.ok(!("match" in kept("const total = 1;", "")!));
+    const process = kept("const total = 1;", "src/cart.ts", "process")!;
+    assert.ok(!("match" in process) && !("part" in process));
+  });
 });
 
 describe("parentFinal", () => {

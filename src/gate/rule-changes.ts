@@ -123,9 +123,6 @@ function entryPlaces(entry: string): EntryPlace[] {
   return out;
 }
 
-/** #857: the live evidence that a path no rule change can name is dropped, which is rare; the worker prints it as it starts. */
-export const JUDGED_RULES_LINE = "readiness: an item's rules section isn't held to a path the judge names that no rule change can name, such as sop/default.yml (#857)";
-
 /** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, each policy file in it, and the text of one naming a rule only in words (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];

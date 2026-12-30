@@ -5605,7 +5605,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A policy file's name counts in any letter case and keeps the judge's spelling, so `Policy/dor.md` still needs cover.
     A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
     and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
-    The worker prints `JUDGED_RULES_LINE` as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
     After the judge,
     an entry with no Before,
     no After or a Before off `main` adds a failed `rule change` verdict naming its section.

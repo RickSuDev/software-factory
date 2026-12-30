@@ -67,9 +67,9 @@ export const SHARED_CELL_FILES = ["sop/default.yml", "src/cell/sop-move.ts"];
 const INERT = ["docs/", "features/", "reports/", ".github/"];
 /**
  * The factory's own policy files, the optional overrides of its defaults included. The control plane, the worker and
- * the cells read them by commit through the repo host, never from the checkout the worker runs from, so a merge that
- * changes one needs no restart (PBI 884). .factory/config.yml is not one: the worker reads it from its checkout as it
- * starts.
+ * the cells read them from a commit, through the repo host or from git, never from the working tree the worker runs
+ * from, so a merge that changes one needs no restart (PBI 884). .factory/config.yml is not one: the worker reads it
+ * from its checkout as it starts.
  */
 export const POLICY_FILES = [".factory/dod.md", ".factory/dor.md", ".factory/scenarios.md", ".factory/pr-review.md", ".factory/risk.md"];
 

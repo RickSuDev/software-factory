@@ -7726,8 +7726,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   anything under `.github/` and top-level dotfiles such as `.gitignore` (PBI 445).
   It also passes the `.factory/` policy files,
   `dod.md`, `dor.md`, `scenarios.md`, `pr-review.md` and `risk.md`,
-  which the control plane and the worker read from `main` through the repo host,
-  never from their checkout (PBI 884).
+  which the control plane and the worker read from a commit,
+  through the repo host or from the `main` they last fetched,
+  and never from their checkout's working tree (PBI 884).
   Any other file under `.factory/`, such as `.factory/config.yml`,
   which the worker reads from its checkout as it starts,
   still needs a restart.

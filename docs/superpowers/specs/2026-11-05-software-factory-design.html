@@ -9756,9 +9756,19 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Abandoned or Split.
 
+      A label that changes with no event on the issue,
+
+      as when it's deleted from the repo's label list,
+
+      is put back too, once the issue has been quiet for five minutes.
+
       A label write GitHub refuses is tried again on the next tick, unless the issue was deleted,
 
       and the control applies meanwhile.
+
+      Each further refusal of the same write waits longer, from one minute up to an hour,
+
+      and a tick starts no more label writes once they have run for 30 seconds.
 
       Floor's "Production Line" shares the claim order,
 

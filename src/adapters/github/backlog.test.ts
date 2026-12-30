@@ -114,9 +114,10 @@ describe("githubBacklog", () => {
 
   test("the label changes are read from every page of the issue's events (#1548)", async () => {
     const first = Array.from({ length: 100 }, () => ({ event: "mentioned" }));
-    const last = [{ event: "labeled", label: { name: "on-hold" }, actor: { login: "octo" } }, { event: "closed" }, { event: "unlabeled", label: { name: "on-hold" }, actor: null }];
+    const [on, off] = ["2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z"];
+    const last = [{ event: "labeled", label: { name: "on-hold" }, actor: { login: "octo" }, created_at: on }, { event: "closed" }, { event: "unlabeled", label: { name: "on-hold" }, actor: null, created_at: off }];
     const { adapter, calls } = labelClient((_, p) => (p.page === 1 ? first : last));
-    assert.deepEqual(await adapter.labelChanges("9", "o/r"), [{ label: "on-hold", change: "added", login: "octo" }, { label: "on-hold", change: "removed", login: null }]);
+    assert.deepEqual(await adapter.labelChanges("9", "o/r"), [{ label: "on-hold", change: "added", login: "octo", at: on }, { label: "on-hold", change: "removed", login: null, at: off }]);
     assert.equal(calls.length, 2);
   });
 

@@ -27,6 +27,26 @@ const ON: Record<Control, string> = {
 /** The items Start now fits, as the web app offers it (`selectable` in src/api/reads.ts). */
 const STARTABLE = `(i.state in ('Eligible', 'NotReady', 'Queued') or ${ANSWERED})`;
 
+/**
+ * How long after an issue's last change GitHub's board read and its issue events may still disagree about a label. Past
+ * that, the label changed with no event, as when it was deleted from the repo's label list, so nobody can be named.
+ */
+const EVENTS_SETTLE = "5 minutes";
+
+/** How long one tick may go on starting label writes. The next tick sends the rest. */
+const WRITES_MS = 30_000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/**
+ * The label writes GitHub refused and hasn't taken since, by item and label, kept in the worker's memory: the value each
+ * was to write, how many times in a row it was refused, and when it may be tried again.
+ */
+export type LabelRefusals = Map<string, { on: boolean; count: number; retryAt: number }>;
+
+/** The wait after the `count`th refusal in a row: none after the first, so the next tick retries, then 1 minute, doubling up to an hour. */
+const retryWait = (count: number) => (count < 2 ? 0 : Math.min(MINUTE_MS * 2 ** (count - 2), HOUR_MS));
+
 /** GitHub matches label names without regard to case, so this does too. */
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -39,8 +59,9 @@ export async function labelClock(pool: pg.Pool): Promise<string> {
  * Takes in the labels a board read found on each of `board`'s items the factory holds. `began` is labelClock's time from
  * before that read: a label the factory wrote since is left alone, since the read may be older than the write. An item
  * whose labels are as the factory last knew them costs no request, and neither does one whose label already matches its
- * control. One that differs from both has its label changes read once, to tell who made the last one. An item missing from
- * the read keeps its hold and its Start now.
+ * control. One that differs from both has its label changes read once, to tell who made the last one. When they don't show
+ * the change EVENTS_SETTLE after the issue last changed, nobody made it, so the next tick puts the label back. An item missing
+ * from the read keeps its hold and its Start now.
  */
 export async function takeInLabels(
   d: { pool: pg.Pool; adapter: BacklogAdapter; sourceId: string; began: string }, board: Iterable<FactoryItem>,
@@ -82,9 +103,16 @@ async function takeIn(
   const asked = before.on !== seen;
   if (asked) {
     const last = (await changes()).findLast((c) => same(c.label, l.label));
-    // The label has changed again since the board read, or GitHub doesn't show its change yet. The next poll looks again.
-    if (last?.change !== (seen ? "added" : "removed")) return;
-    by = last.login === null ? null : (await d.pool.query<{ id: string; login: string }>(
+    const shown = last?.change === (seen ? "added" : "removed");
+    if (!shown) {
+      // The label has changed again since the board read, or GitHub doesn't show its change yet, and the next poll looks
+      // again. Once the issue has been quiet for a while, the change has no event and never will.
+      const { settled } = (await d.pool.query<{ settled: boolean }>(
+        `select greatest($1::timestamptz, $2::timestamptz) < $3::timestamptz - interval '${EVENTS_SETTLE}' as settled`, [last?.at ?? null, fi.updatedAt, d.began],
+      )).rows[0];
+      if (!settled) return;
+    }
+    by = !shown || !last || last.login === null ? null : (await d.pool.query<{ id: string; login: string }>(
       `select id, github_login as login from "user" where lower(github_login) = $1 and role in ('operator', 'owner')`, [loginKey(last.login)],
     )).rows[0] ?? null;
   }
@@ -95,7 +123,7 @@ async function takeIn(
     if (now.written || now.known === seen || (now.on !== seen && !asked)) return;
     if (now.on !== seen && by) await setControl(c, itemId, l, seen, by.id, now.startable);
     await c.query(`update item set ${l.column} = $2 where id = $1`, [itemId, seen]);
-    if (now.on !== seen) console.log(`poller: ${by ? by.login : "someone who isn't an operator or an owner"} ${seen ? "added" : "removed"} the ${l.label} label of item ${fi.externalId}`);
+    if (now.on !== seen) console.log(`poller: ${by ? by.login : "someone the factory can't name as an operator or an owner"} ${seen ? "added" : "removed"} the ${l.label} label of item ${fi.externalId}`);
   });
 }
 
@@ -103,15 +131,16 @@ async function takeIn(
 async function setControl(
   c: pg.PoolClient, itemId: string, l: (typeof LABELS)[number], on: boolean, by: string, startable: boolean,
 ): Promise<void> {
+  const reason = `${l.label} label ${on ? "added" : "removed"} on GitHub`;
   const set = (kind: "hold" | "unhold" | "start_now") => setOverride(c, {
-    scope: "item", targetId: itemId, kind, reason: `${l.label} label ${on ? "added" : "removed"} on GitHub`, createdBy: by, expiresAt: null,
+    scope: "item", targetId: itemId, kind, reason, createdBy: by, expiresAt: null,
   });
   if (l.control === "hold") {
     // The unhold stays for the next tick to use up, as one from the web app does: a tick under way may yet apply the hold.
     await set(on ? "hold" : "unhold");
     await c.query("update item set held = $2 where id = $1", [itemId, on]);
   } else if (!on) {
-    await clearItemOverrides(c, itemId, ["start_now"], by);
+    await clearItemOverrides(c, itemId, ["start_now"], by, reason);
   } else if (startable) {
     await set("start_now");
   }
@@ -120,25 +149,42 @@ async function setControl(
 /**
  * Writes each label that doesn't match its item's hold or Start now, once the tick has applied the overrides. A finished
  * item, Done, Abandoned or Split, gets no on-hold label. A write GitHub refuses is logged and holds nothing else up: the
- * label stays unmatched, so the next tick tries again. On a deleted issue the adapter's write does nothing, so the label
- * is recorded as matching and isn't tried again.
+ * label stays unmatched, so the next tick tries again, and with `refusals` each further refusal waits longer (retryWait).
+ * On a deleted issue the adapter's write does nothing, so the label is recorded as matching and isn't tried again. No
+ * write starts once WRITES_MS have passed, so a GitHub that doesn't answer can't keep the tick from claiming items.
  */
-export async function writeLabels(d: { pool: pg.Pool; backlogFor: (sourceId: string) => BacklogAdapter; stop?: () => boolean }): Promise<void> {
+export async function writeLabels(d: {
+  pool: pg.Pool; backlogFor: (sourceId: string) => BacklogAdapter; stop?: () => boolean; refusals?: LabelRefusals;
+  /** The time in milliseconds, Date.now when left out. */
+  now?: () => number;
+}): Promise<void> {
+  const now = d.now ?? Date.now;
+  const began = now();
   for (const l of LABELS) {
     const due = (await d.pool.query<{ id: string; source_id: string; external_id: string; repo: string | null; on: boolean }>(
       `select * from (select i.id, i.source_id, i.external_id, i.repo, i.state, i.${l.column} as known, ${ON[l.control]} as "on" from item i) x
        where x."on" <> x.known and not (x."on" and x.state in ('Done', 'Abandoned', 'Split')) order by x.external_id`,
     )).rows;
+    // A label that needs no write any more, or now needs the other one, starts over.
+    const wanted = new Map(due.map((row) => [`${row.id} ${l.label}`, row.on]));
+    for (const [key, r] of d.refusals ?? []) if (key.endsWith(` ${l.label}`) && wanted.get(key) !== r.on) d.refusals!.delete(key);
     for (const row of due) {
-      // GitHub's rate limit may have stopped the writes part way: the next tick sends the rest.
-      if (d.stop?.()) return;
+      const key = `${row.id} ${l.label}`;
+      const refused = d.refusals?.get(key);
+      if (refused && now() < refused.retryAt) continue;
+      // GitHub's rate limit may have stopped the writes part way, or they've run too long: the next tick sends the rest.
+      if (d.stop?.() || now() - began >= WRITES_MS) return;
       try {
         const adapter = d.backlogFor(row.source_id);
         if (row.on) await adapter.addLabel(row.external_id, l.label, row.repo);
         else await adapter.removeLabel(row.external_id, l.label, row.repo);
         await d.pool.query(`update item set ${l.column} = $2, ${l.column}_written_at = clock_timestamp() where id = $1`, [row.id, row.on]);
+        d.refusals?.delete(key);
       } catch (e) {
-        console.error(`scheduler: ${row.on ? "adding" : "removing"} the ${l.label} label of item ${row.external_id} failed, retrying next tick:`, e);
+        const count = (refused?.count ?? 0) + 1;
+        const wait = d.refusals ? retryWait(count) : 0;
+        d.refusals?.set(key, { on: row.on, count, retryAt: now() + wait });
+        console.error(`scheduler: ${row.on ? "adding" : "removing"} the ${l.label} label of item ${row.external_id} failed, retrying ${wait ? `in ${wait / MINUTE_MS} min` : "next tick"}:`, e);
       }
     }
   }

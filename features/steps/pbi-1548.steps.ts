@@ -67,7 +67,7 @@ const LABEL = `"(on-hold|start-now)"`;
 function changeLabel(world: object, ext: string, label: string, on: boolean, login: string): boolean {
   const m = ctx(world);
   if (!p89(world).fake!.setLabel(ext, label, on)) return false;
-  m.changes.set(ext, [...(m.changes.get(ext) ?? []), { label, change: on ? "added" : "removed", login }]);
+  m.changes.set(ext, [...(m.changes.get(ext) ?? []), { label, change: on ? "added" : "removed", login, at: new Date().toISOString() }]);
   return true;
 }
 

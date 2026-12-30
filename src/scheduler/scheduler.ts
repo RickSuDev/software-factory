@@ -18,7 +18,7 @@ import { ciWaits, overdueHeadWait, waitingOnCi } from "../store/ci-wait.ts";
 import { prGone } from "../store/pr-gone.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
-import { writeLabels } from "../store/control-labels.ts";
+import { writeLabels, type LabelRefusals } from "../store/control-labels.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
@@ -63,6 +63,8 @@ export type TickDeps = {
   recheckHours?: RecheckHoursMemo;
   /** PBI 960: what the live evidence check read from GitHub, kept across ticks. Absent, each pass reads afresh. */
   liveEvidence?: LiveEvidenceMemo;
+  /** #1548: the label writes GitHub refused, so one it keeps refusing waits longer each time. Unset, every tick tries it. */
+  labelRefusals?: LabelRefusals;
   /**
    * The transaction each claim runs in, its pick, lease and pins (PBI 582). The worker runs it on its lock connection,
    * so a claim holds an item's row lock only while the worker's lock session lives, and can't commit once that session
@@ -197,7 +199,9 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   // #1548: each issue's on-hold and start-now labels are made to match its item's hold and Start now. While GitHub's rate
   // limit holds the installation back, no label is written, and the first tick after it writes them.
   w.step("writing the on-hold and start-now labels");
-  await isolated("writing the on-hold and start-now labels", () => writeLabels({ pool: d.pool, backlogFor: d.backlogFor, stop: () => held(d) }));
+  await isolated("writing the on-hold and start-now labels", () => writeLabels({
+    pool: d.pool, backlogFor: d.backlogFor, stop: () => held(d), ...(d.labelRefusals ? { refusals: d.labelRefusals } : {}),
+  }));
   // #826: while the installation's background reads are held back, the tick reads no CI on merged or Failed items.
   w.step("polling merged CI");
   if (!held(d)) await pollMergedCi(d);

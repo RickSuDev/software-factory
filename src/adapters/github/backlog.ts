@@ -476,10 +476,10 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       // GitHub lists an issue's events oldest first, so its latest change is on the last page.
       for (let page = 1; ; page++) {
         const events = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/events", { ...at, per_page: 100, page })).data as
-          { event?: string; label?: { name?: string }; actor?: { login?: string } | null }[];
+          { event?: string; label?: { name?: string }; actor?: { login?: string } | null; created_at: string }[];
         for (const e of events) {
           if ((e.event !== "labeled" && e.event !== "unlabeled") || !e.label?.name) continue;
-          out.push({ label: e.label.name, change: e.event === "labeled" ? "added" : "removed", login: e.actor?.login ?? null });
+          out.push({ label: e.label.name, change: e.event === "labeled" ? "added" : "removed", login: e.actor?.login ?? null, at: e.created_at });
         }
         if (events.length < 100) return out;
       }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog } from "../adapters/fake.ts";
 import { githubBacklog } from "../adapters/github/backlog.ts";
-import { labelClock, takeInLabels, writeLabels } from "./control-labels.ts";
+import { labelClock, takeInLabels, writeLabels, type LabelRefusals } from "./control-labels.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 describe("the on-hold and start-now labels", dbTest, () => {
@@ -33,16 +33,18 @@ describe("the on-hold and start-now labels", dbTest, () => {
   const write = (stop?: () => boolean) => writeLabels({ pool: db.pool, backlogFor: () => backlog.adapter, ...(stop ? { stop } : {}) });
   const row = async () => (await db.pool.query("select held, on_hold_label, start_now_label from item where id = $1", [id])).rows[0];
   const overrides = async () => (await db.pool.query(
-    `select o.kind, o.reason, u.github_login as by, c.github_login as cleared_by from override o join "user" u on u.id = o.created_by
+    `select o.kind, o.reason, u.github_login as by, c.github_login as cleared_by, o.cleared_cause from override o join "user" u on u.id = o.created_by
      left join "user" c on c.id = o.cleared_by where target_id = $1 order by o.created_at`, [id])).rows;
 
   test("an operator's label counts whatever the case of the label or the login, and records who set and cleared it", async () => {
     backlog.setLabel("7", "Start-Now", true, "octo");
     await takeIn();
-    assert.deepEqual(await overrides(), [{ kind: "start_now", reason: "start-now label added on GitHub", by: "Octo", cleared_by: null }]);
+    assert.deepEqual(await overrides(), [{ kind: "start_now", reason: "start-now label added on GitHub", by: "Octo", cleared_by: null, cleared_cause: null }]);
     backlog.setLabel("7", "Start-Now", false, "OCTO");
     await takeIn();
-    assert.equal((await overrides())[0].cleared_by, "Octo");
+    assert.deepEqual(await overrides(), [{
+      kind: "start_now", reason: "start-now label added on GitHub", by: "Octo", cleared_by: "Octo", cleared_cause: "start-now label removed on GitHub",
+    }]);
   });
 
   test("a read older than the label's last change waits for the next poll", async () => {
@@ -52,6 +54,80 @@ describe("the on-hold and start-now labels", dbTest, () => {
     await takeIn(old);
     assert.deepEqual(await row(), { held: false, on_hold_label: false, start_now_label: false });
     assert.deepEqual(await overrides(), []);
+  });
+
+  // labelClock's time `minutes` from now, as a poll that begins then takes it.
+  const later = async (minutes: number) =>
+    (await db.pool.query("select (clock_timestamp() + $1 * interval '1 minute')::text as at", [minutes])).rows[0].at as string;
+
+  test("a label that went with no event, as when it's deleted from the repo, is put back once the events have settled", async () => {
+    await db.pool.query("update item set held = true where id = $1", [id]);
+    await write();
+    const { labelChanges } = backlog.adapter;
+    const written = await labelChanges("7");
+    let asked = 0;
+    backlog.adapter.labelChanges = async () => { asked++; return written; };
+    backlog.setLabel("7", "on-hold", false);
+    await takeIn(undefined, await later(4));
+    assert.equal((await row()).on_hold_label, true, "the events may still catch up");
+    for (let i = 0; i < 5; i++) {
+      await takeIn(undefined, await later(6 + i));
+      await write();
+    }
+    assert.ok((await read())[0].labels.includes("on-hold"));
+    assert.deepEqual(await row(), { held: true, on_hold_label: true, start_now_label: false });
+    assert.deepEqual(await overrides(), []);
+    assert.equal(asked, 2);
+  });
+
+  test("a label that came with no event, as when another label is renamed to it, is taken off once the events have settled", async () => {
+    backlog.setLabel("7", "on-hold", true);
+    backlog.adapter.labelChanges = async () => [];
+    await takeIn(undefined, await later(4));
+    assert.equal((await row()).on_hold_label, false);
+    await takeIn(undefined, await later(6));
+    await write();
+    assert.ok(!(await read())[0].labels.includes("on-hold"));
+    assert.deepEqual(await row(), { held: false, on_hold_label: false, start_now_label: false });
+  });
+
+  test("a write GitHub keeps refusing is retried on the next tick, then after longer and longer waits up to an hour", async () => {
+    await db.pool.query("update item set held = true where id = $1", [id]);
+    const { addLabel } = backlog.adapter;
+    let ms = 0;
+    const sent: number[] = [];
+    backlog.adapter.addLabel = async () => { sent.push(ms / 60_000); throw Object.assign(new Error("refused"), { status: 403 }); };
+    const refusals: LabelRefusals = new Map();
+    const tick = () => writeLabels({ pool: db.pool, backlogFor: () => backlog.adapter, refusals, now: () => ms });
+    for (; ms < 200 * 60_000; ms += 15_000) await tick();
+    assert.deepEqual(sent, [0, 0.25, 1.25, 3.25, 7.25, 15.25, 31.25, 63.25, 123.25, 183.25]);
+    // A hold that ends and is set again starts over.
+    await db.pool.query("update item set held = false where id = $1", [id]);
+    await tick();
+    assert.equal(refusals.size, 0);
+    await db.pool.query("update item set held = true where id = $1", [id]);
+    await tick();
+    assert.equal(sent.length, 11);
+    // A write GitHub takes forgets the refusals.
+    backlog.adapter.addLabel = addLabel;
+    await tick();
+    assert.equal((await row()).on_hold_label, true);
+    assert.equal(refusals.size, 0);
+  });
+
+  test("a tick starts no more writes once they've run for 30 seconds, and the next tick sends the rest", async () => {
+    await backlog.seed({ externalId: "8" });
+    await db.pool.query("insert into item (source_id, external_id, title, state, held) values ($1, '8', 't', 'Queued', true)", [source]);
+    await db.pool.query("update item set held = true where id = $1", [id]);
+    let ms = 0;
+    const sent: string[] = [];
+    const { addLabel } = backlog.adapter;
+    backlog.adapter.addLabel = async (ext, label, repo) => { sent.push(ext); ms += 30_000; await addLabel(ext, label, repo); };
+    const tick = () => writeLabels({ pool: db.pool, backlogFor: () => backlog.adapter, now: () => ms });
+    await tick();
+    assert.deepEqual(sent, ["7"]);
+    await tick();
+    assert.deepEqual(sent, ["7", "8"]);
   });
 
   test("a label the factory wrote and took off since the poll began isn't taken in", async () => {

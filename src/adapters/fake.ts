@@ -44,7 +44,7 @@ export function fakeBacklog(): ContractTarget & {
     touch(id, (i) => {
       i.labels = on ? [...i.labels, label] : i.labels.filter((l) => l !== label);
     });
-    labelChanges.set(id, [...(labelChanges.get(id) ?? []), { label, change: on ? "added" : "removed", login }]);
+    labelChanges.set(id, [...(labelChanges.get(id) ?? []), { label, change: on ? "added" : "removed", login, at: new Date().toISOString() }]);
     return true;
   };
   let lastAutoId = 0;

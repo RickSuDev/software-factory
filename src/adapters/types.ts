@@ -43,8 +43,8 @@ export type FactoryWebhookEvent =
   | { kind: "review"; prNumber: number; repo: string; state: "changes_requested" | "approved" | "commented"; submittedAt: string; author: string; body: string }
   | { kind: "ignored" };
 
-/** #1548: one change of one label on an issue, as GitHub's issue events give it, and who made it, or null for a deleted account. */
-export type LabelChange = { label: string; change: "added" | "removed"; login: string | null };
+/** #1548: one change of one label on an issue, as GitHub's issue events give it, who made it, or null for a deleted account, and when, an ISO time. */
+export type LabelChange = { label: string; change: "added" | "removed"; login: string | null; at: string };
 
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };

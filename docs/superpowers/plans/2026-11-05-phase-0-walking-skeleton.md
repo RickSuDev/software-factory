@@ -4260,7 +4260,7 @@ export interface BacklogAdapter {
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
-  labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null }[]>; // the issue's label changes and who made each, oldest first (#1548)
+  labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
@@ -4761,7 +4761,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Anyone else's change sets nothing.
     Either way the row records the label as it was read, so the next tick writes back one that doesn't match its control.
     A label whose last change isn't the one the read shows waits for the next poll,
-    and so does one the factory wrote after the poll began;
+    and so does one the factory wrote after the poll began.
+    Once both that change and the issue's `updatedAt` are over five minutes older than the poll,
+    the label changed with no event, as when it's deleted from the repo's label list,
+    so it counts as a change by nobody the factory can name;
   - reads `prState` for every InReview item,
     before any withdrawal,
     so a PR merged just before its item closed still counts as a merge;
@@ -8079,7 +8082,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so the restarted factory runs and starts cells again up to current WIP (PBI 140,
     PBI 300).
   - `activeOverrides(c, now: Date): Promise<Override[]>`,
-    and `clearItemOverrides(c, itemId, kinds?, by?)`.
+    and `clearItemOverrides(c, itemId, kinds?, by?, cause?)`.
     `hold` stays active until `unhold`,
     `requeue` or the item's end.
     An operator taking the `on-hold` label off sets that `unhold` (#1548).
@@ -8089,7 +8092,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
     so no tick has to apply them (PBI 265).
-    An operator taking the `start-now` label off clears `start_now` too, with `cleared_by` naming them (#1548).
+    An operator taking the `start-now` label off clears `start_now` too, with `cleared_by` naming them
+    and `cleared_cause` saying "start-now label removed on GitHub" (#1548).
   - `unlockScenarios(c, { itemId, userId, reason, at })` in `src/control/unlock.ts` applies an `unlock_scenarios` override as the API takes it,
     in one transaction (PBI 358).
     It needs the item's open run to have a `features_lock_sha`,
@@ -8389,6 +8393,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A Done, Abandoned or Split item gets no `on-hold`.
     A refused write is logged and stops neither the other writes nor the tick,
     and the next tick tries it again.
+    Each further refusal of the same write waits longer, 1 minute and then double each time, up to an hour.
+    The worker keeps the refusals in memory,
+    and forgets one once its write succeeds or the label no longer needs it.
+    A tick starts no more label writes once they have run for 30 seconds, and the next tick sends the rest.
     A write to a deleted issue counts as done, so it isn't tried again.
     While GitHub's rate limit holds the installation back, no label is written.
     A tick the kill switch stops writes none either.

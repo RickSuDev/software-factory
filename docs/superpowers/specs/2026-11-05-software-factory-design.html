@@ -1617,6 +1617,8 @@ stateDiagram-v2
 
     moves the item to Accepted or withdraws it.
 
+    A merge while the item waits in Sign-off, with the PR an unlock kept open, moves it to Accepted too and closes its open question (#1340).
+
     A move to Accepted from Needs input closes the open question,
 
     so the dashboard stops asking for an answer,

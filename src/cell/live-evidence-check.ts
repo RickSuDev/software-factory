@@ -23,6 +23,7 @@ export type LiveEvidenceFindable = {
   /**
    * #1322: set when the problem is a log line that only a change to the branch can put right: the branch holds no start
    * line of the item's own that counts (#1487), or, in a repo with no start lines folder, no code file prints the line.
+   * Code the section's prose names, such as `main()`, doesn't set it: a new body on the same commit can leave it out.
    */
   branchOnly?: true;
 };
@@ -104,8 +105,11 @@ async function checkStartLine(dir: string, rule: StartLineRule, line: string): P
   const why = tooShort(line) ? shortProblem(line)
     : !ends ? `${looked} the line must end with \`${rule.ending}\`, the item's issue number.`
       : `${looked} the file \`${rule.file}\` must hold the line's text itself, and ${text === null ? "the branch has no such file" : "it doesn't"}.`;
+  // Text this short without the item's ending is code the section's prose names, which a new body can put right.
+  const prose = tooShort(line) && !ends;
+  const fix = prose ? "Put the log line on a line of its own, in backticks. When the change touches no file the factory runs, such as docs or tests alone, say so and name nothing in backticks." : "";
   const has = own.length ? `The file holds ${own.map((l) => `\`${l.source}\``).join(" and ")}: name that line, with any value filled in.` : "";
-  return { printedBy: [], problem: [why, startLineNote(rule), has].filter(Boolean).join(" "), ...(own.length ? {} : { branchOnly: true as const }) };
+  return { printedBy: [], problem: [why, fix, startLineNote(rule), has].filter(Boolean).join(" "), ...(own.length || prose ? {} : { branchOnly: true as const }) };
 }
 
 /**

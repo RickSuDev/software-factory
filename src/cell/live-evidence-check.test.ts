@@ -156,13 +156,21 @@ describe("the item's own start line (#1487)", () => {
     assert.equal(r.branchOnly, undefined);
   });
 
-  test("text under three words is branchOnly only when the branch has no start line of the item's own that counts", async () => {
-    assert.equal((await check({}, "main()")).branchOnly, true);
-    const r = await check({ [FILE]: `export const line = "${LINE}";` }, "main()");
+  test("code under three words in the section's prose is never branchOnly, and the finding says how to write the body again", async () => {
+    const own = { [FILE]: `export const line = "${LINE}";` };
+    for (const [files, named] of [[{}, "main()"], [{}, "docs/x.md"], [own, "main()"]] as const) {
+      const r = await check(files, named);
+      assert.match(r.problem ?? "", /at least three words/);
+      assert.match(r.problem ?? "", /Put the log line on a line of its own/);
+      assert.match(r.problem ?? "", /name nothing in backticks/);
+      assert.equal(r.branchOnly, undefined, named);
+    }
+  });
+
+  test("a start line of the item's own with under three words is branchOnly, as no body can name it", async () => {
+    const r = await check({ [FILE]: 'export const line = "orders (#77)";' }, "orders (#77)");
     assert.match(r.problem ?? "", /at least three words/);
-    assert.equal(r.branchOnly, undefined);
-    // Too few words of its own, so no body can name it.
-    assert.equal((await check({ [FILE]: 'export const line = "orders (#77)";' }, "orders (#77)")).branchOnly, true);
+    assert.equal(r.branchOnly, true);
   });
 
   test("branchGives takes the item's own start line alone, or any printed line without the folder", async () => {

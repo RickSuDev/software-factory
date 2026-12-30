@@ -8352,6 +8352,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Such a body is rare, so the worker's `main` prints `BODY_REWRITE_LINE` from `src/cell/engine.ts` once as it starts, as #1075's live evidence.
     #1322: at Open PR, with every line about the branch passing, `onlyBranchCanMeet` tells whether no body on the commit can meet the failed "Live evidence" line.
     That holds when `checkLiveEvidenceFindable` marks the named log line `branchOnly`, or when the judge's last answer about the line holds `"needs":"branch"`, which its prompt asks for (`needsNote` in `src/cell/live-evidence-back.ts`).
+    Code under three words that the section's prose names, such as `main()`, isn't marked `branchOnly`, so Open PR writes the body again.
     The first time in a run, the attempt fails with `evidenceBack` on its `/stage` report, `{ criterion, sha, section, lookedFor?, answer? }`, and the item goes back to Green, whether or not Open PR has a retry left.
     Each Green attempt until one passes has `evidenceBackNote` in its brief, and Green gets a try for it even when it has spent its own.
     That brief names the item's own start line file and ending (#1487).

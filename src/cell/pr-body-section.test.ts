@@ -38,7 +38,7 @@ describe("checkDefinitionOfDone with a PR body line", () => {
   const dod: Policy = { name: "dod", source: "repo", sha: "s", text: `- [ ] ${LINE}\n`, criteria: [{ index: 1, text: LINE, run: null }] };
   const check = async (prBody?: string) => {
     let judged = 0;
-    const r = await checkDefinitionOfDone({
+    const r = await checkDefinitionOfDone({ item: "77",
       dir: ".", head: "h", dod, ciChecks: null, store: async () => {},
       ...(prBody !== undefined ? { prBody } : {}),
       judge: async (cs) => { judged += cs.length; return cs.map((c) => ({ index: c.index, criterion: c.text, status: "passed" as const, reason: "ok" })); },

@@ -8227,7 +8227,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The worker's `main` prints `LIVE_EVIDENCE_REREAD_LINE` once as it starts, as #1034's live evidence.
     Each line the worker's `main` prints as it starts, as a rare event's live evidence, has its own file in `src/worker/start-lines/` (#1083).
     Such a file is a `.ts` file, other than a `*.test.ts` file, named after its issue (such as `1053.ts`), that exports `line`: the line's text, or a function giving it, or a promise of it, when it needs a value from the config or the environment.
-    The lines named above each come from one that imports its constant.
+    The lines named above each come from one that imports its constant, from before #1487, which has a new file hold the text itself.
     `printStartLines` in `src/worker/start-lines.ts` reads the folder in file name order and prints each line, before `main` reads its settings, and `main` names no line itself.
     A file that exports no `line`, whose `line` throws, or that gives empty text, non-text or more than one line is logged by name with the reason, and the rest are printed.
     `src/worker/start-lines.test.ts` reads the folder beside it and fails when two files give the same text, naming both, or when a file gives no line, so a new line is a new file with no edit to `main` or to a test.
@@ -8239,10 +8239,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Open PR's Definition of Done check passes `checkDefinitionOfDone` the summary as `prBody`: a line requiring a quoted section of the PR body fails when the summary lacks it.
     #1139: for the "Live evidence" line, `checkDefinitionOfDone` first runs `checkLiveEvidenceFindable` from `src/cell/live-evidence-check.ts` on the checkout.
     It reads the section with `parseLiveEvidence`, now in `src/core/live-evidence-reading.ts` with `describeCheck`, so the cell loads no store code.
-    A log line under three words, a log line no tracked code file prints (outside `features/` and `*.test.*` files) as written or through `templateEmits`, or a route or answer holding a `<placeholder>` fails the line with the check's `problem`, and no judge is asked.
+    A log line under three words, a log line the branch doesn't give, or a route or answer holding a `<placeholder>` fails the line with the check's `problem`, and no judge is asked.
+    #1487: `startLineRule` gives the item's file, `src/worker/start-lines/<issue number>.ts`, and the ending, `(#<issue number>)`, when the branch has that folder.
+    The branch then gives a log line only when it ends with that ending and that file holds it as a string, or as a template string through `templateEmits`.
+    Text in a comment there, or taken from another module, doesn't count.
+    The `problem` names the file and the ending, and the item's own start line when the file holds one.
+    In a repo without the folder, the branch gives a log line that a tracked code file prints (outside `features/` and `*.test.*` files), as written or through `templateEmits`.
+    When the Definition of Done has the "Live evidence" line and the repo has the folder, Green's and Open PR's briefs hold `startLineNote`: the file, the ending and what doesn't count.
+    The PR addresser's new summary goes through the same check, at address and at PR review.
+    The worker prints the line in `src/worker/start-lines/1487.ts` as it starts, as #1487's live evidence.
     `templateEmits` lets each `${...}` value take any text, finding where a value ends by counting braces, and lets the line start or end inside the template's fixed text; the fixed text the line takes must hold at least `LOG_LINE_MIN_WORDS` words.
     It matches with plain string search, not a generated pattern.
-    A log line also passes when a file holds it once its string's escapes, such as `\"`, are undone.
+    A log line also counts as held when a file holds it once its string's escapes, such as `\"`, are undone.
     Otherwise the line goes to the judge, whose prompt adds `liveEvidenceNote`: the check in `describeCheck`'s words, as Floor shows it.
     The worker prints `LIVE_EVIDENCE_FINDABLE_LINE` from `src/worker/start-lines/1139.ts` as it starts, as #1139's live evidence.
     #1075: `aboutBody` names such a line.
@@ -8256,13 +8264,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `/context` reads `heldBodyFindings` from the newest failed or passed `open-pr` or `pr-review` attempt.
     Such a body is rare, so the worker's `main` prints `BODY_REWRITE_LINE` from `src/cell/engine.ts` once as it starts, as #1075's live evidence.
     #1322: at Open PR, with every line about the branch passing, `onlyBranchCanMeet` tells whether no body on the commit can meet the failed "Live evidence" line.
-    That holds when `checkLiveEvidenceFindable` marks the named log line `unprinted`, or when the judge's last answer about the line holds `"needs":"branch"`, which its prompt asks for (`needsNote` in `src/cell/live-evidence-back.ts`).
+    That holds when `checkLiveEvidenceFindable` marks the named log line `branchOnly`, or when the judge's last answer about the line holds `"needs":"branch"`, which its prompt asks for (`needsNote` in `src/cell/live-evidence-back.ts`).
     The first time in a run, the attempt fails with `evidenceBack` on its `/stage` report, `{ criterion, sha, section, lookedFor?, answer? }`, and the item goes back to Green, whether or not Open PR has a retry left.
     Each Green attempt until one passes has `evidenceBackNote` in its brief, and Green gets a try for it even when it has spent its own.
-    That brief says the factory reads only the worker's own output, so a line another process prints doesn't count.
+    That brief names the item's own start line file and ending (#1487).
+    In a repo without the start lines folder, it says the factory reads only the worker's own output, so a line another process prints doesn't count.
     Green's reply names the line the branch prints after `LIVE EVIDENCE LINE:`, which its report carries as `evidenceLine`.
-    Open PR's briefs after that hold `sinceEvidenceBackNote`: the commits since the one that failed, and the named line once a code file on the branch is found to print it.
-    Until an Open PR body has been checked since Green passed, the note also says a finding about the live evidence at the earlier commit may no longer hold, and tells the agent to name Green's line if the worker prints it.
+    Open PR's briefs after that hold `sinceEvidenceBackNote`: the commits since the one that failed, and the named line once `branchGives` finds it's the item's own start line, or, in a repo without the folder, that a code file on the branch prints it.
+    Until an Open PR body has been checked since Green passed, the note also says a finding about the live evidence at the earlier commit may no longer hold, and tells the agent to name Green's line.
     After that it keeps the facts alone and lets the newer finding stand; the attempt that was checked sets `evidenceJudged` on its `/stage` report.
     `stage_run.evidence_back`, `stage_run.evidence_line` and `stage_run.evidence_judged` (migration 040) store the three, and `/context` hands them on for the rest of the run, with `pending` true until a Green attempt passes and `judged` true once a body has been checked after that.
     The worker prints the line in `src/worker/start-lines/1322.ts` as it starts, as #1322's live evidence.

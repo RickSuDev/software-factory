@@ -224,7 +224,7 @@ Then("the factory's live evidence check finds the log line {string} on the branc
   const c = cell(this);
   const b = mine(this).bodies.at(-1);
   assert.ok(b, `Open PR's agent wrote no PR body${failedHow(c)}`);
-  const r = await checkLiveEvidenceFindable({ dir: c.dir, body: b });
+  const r = await checkLiveEvidenceFindable({ dir: c.dir, item: String(c.context?.externalId), body: b });
   assert.deepEqual(r.evidence, { kind: "log", line }, `the check reads ${JSON.stringify(r.evidence)} from the section`);
   assert.ok(r.printedBy.length > 0, `the check finds no file on the branch that prints "${line}"`);
   assert.equal(r.problem, null, `the check found a problem: ${r.problem}`);

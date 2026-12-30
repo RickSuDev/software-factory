@@ -24,7 +24,7 @@ import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
 import { evidenceBackNote, evidenceFinding, evidenceLineIn, needsNote, needsOf, sinceEvidenceBackNote, type CarriedEvidenceBack, type EvidenceBack } from "./live-evidence-back.ts";
-import { checkLiveEvidenceFindable, printing } from "./live-evidence-check.ts";
+import { branchGives, checkLiveEvidenceFindable, startLineNote, startLineRule } from "./live-evidence-check.ts";
 import { describeCheck, liveEvidenceSection, parseLiveEvidence } from "../core/live-evidence-reading.ts";
 import { criterionChangeQuestion } from "./criterion-change.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
@@ -1459,6 +1459,8 @@ export function suitePassedAt(head: string, gateRuns: GateRun[], dod: Policy, ch
  */
 export async function checkDefinitionOfDone(d: {
   dir: string; head: string; dod: Policy;
+  /** #1487: the item's issue number, which a log line named as its Live evidence ends with. */
+  item: string;
   /**
    * PBI 960: the PR body's summary as the cell will open the PR with it, or undefined while the cell holds none. A line
    * that requires a section of the PR body fails when the body lacks it. While there's no body it passes, saying Open
@@ -1506,7 +1508,7 @@ export async function checkDefinitionOfDone(d: {
     if (held === true && !isLiveEvidence(section)) continue;
     if (held === true) {
       // #1139: the section is read as the factory will read it after merge, and fails when it can't find what it reads.
-      const { problem } = await checkLiveEvidenceFindable({ dir, body: d.prBody! });
+      const { problem } = await checkLiveEvidenceFindable({ dir, item: d.item, body: d.prBody! });
       if (problem === null) continue;
       rest.splice(rest.indexOf(c), 1);
       verdicts.push({ index: c.index, criterion: c.text, status: "failed", reason: `The PR body's "${section}" section names evidence the factory can't find. ${problem}` });
@@ -2577,8 +2579,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ? async (sha: string) => { const checks = await api.ciChecks!(sha); if (checks) dodChecks = { sha, checks }; return checks; } : null;
     const prBody = stageId === "green" ? undefined : prSummary ?? opened?.summary ?? undefined;
     const { verdicts: own, missing, checkedSha } = await checkDefinitionOfDone({
-      dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes, ...(prBody !== undefined ? { prBody } : {}),
+      dir, item: ctx.externalId, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes, ...(prBody !== undefined ? { prBody } : {}),
       judge: async (judged, earlier) => {
+        const rule = stageId === "open-pr" ? await itemStartLine() : null;
         const r = await ask(stageId, brief(
           "# Definition of Done",
           "Judge whether this branch meets each line of the team's Definition of Done, which follows whole.",
@@ -2596,7 +2599,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             fenced(earlier.map((a) => JSON.stringify({ index: judged[0]!.index, status: a.status, reason: a.reason })).join("\n") || "(no answer)", "json"),
           ].join("\n\n") : "",
           // #1322: at Open PR, the judge says whether a new body on this commit could meet the "Live evidence" line.
-          stageId === "open-pr" ? judged.filter((c) => isLiveEvidence(prBodySection(c.text) ?? "")).map((c) => needsNote(c.index)).join("\n") : "",
+          stageId === "open-pr" ? judged.filter((c) => isLiveEvidence(prBodySection(c.text) ?? "")).map((c) => needsNote(c.index, rule)).join("\n") : "",
           'Answer one JSON line per criterion, {"index":<n>,"status":"passed"|"failed"|"person","reason":"<why>"}. Use "person" for a line only a person can check, or one that can only hold after merge, such as a deploy. Write nothing else, and change no file.',
         ));
         const said = jsonLines(r.text);
@@ -2643,6 +2646,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     return lines.length ? ["The team's Definition of Done requires these sections in the PR body. Add each to the summary as a section with that heading, saying what its line asks:", ...lines].join("\n") : "";
   };
+  // #1487: where the item's own start line goes, or null when the repo has no start lines folder or its Definition of
+  // Done asks for no live evidence. Read afresh, since the branch can gain the folder as it goes.
+  const itemStartLine = async () =>
+    policies.dod.criteria.some((c) => aboutBody(c) && isLiveEvidence(prBodySection(c.text)!)) ? startLineRule(dir, ctx.externalId) : null;
+  // #1487: for Green's and Open PR's briefs, the log line that counts as the item's Live evidence.
+  const startLineBrief = async () => {
+    const rule = await itemStartLine();
+    return rule ? `## The item's Live evidence\n\n${startLineNote(rule)} An API route and what its answer holds needs no start line.` : "";
+  };
   // PBI 960: Open PR checks again a line about the PR body, which an earlier check had no body for.
   const bodyLines = () => policies.dod.criteria.some(aboutBody);
   // #1075: the failed lines of the last check, split into those about the branch and those about the PR body.
@@ -2653,16 +2665,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       body: dodFindings(dodVerdicts.filter((v) => body.has(v.index))),
     };
   };
-  // #1322: why no body written on this commit can meet the failed "Live evidence" line of the last check: no code file
-  // prints the log line `body` names, or the judge says only a change to the branch can meet it. Null otherwise.
+  // #1322: why no body written on this commit can meet the failed "Live evidence" line of the last check: `body`
+  // names a log line, and the branch gives none that can count (#1487), or the judge says only a change to the branch
+  // can meet it. Null otherwise.
   const onlyBranchCanMeet = async (body: string): Promise<EvidenceBack | null> => {
     const lines = new Set(policies.dod.criteria.filter((c) => aboutBody(c) && isLiveEvidence(prBodySection(c.text)!)).map((c) => c.index));
     const section = liveEvidenceSection(body);
     const failed = dodVerdicts.find((v) => v.status === "failed" && lines.has(v.index));
     if (!failed || section === null) return null;
     const back = { criterion: failed.criterion, sha: dodSha!, section };
-    const { evidence, problem, unprinted } = await checkLiveEvidenceFindable({ dir, body });
-    if (unprinted && evidence?.kind === "log") return { ...back, lookedFor: evidence.line };
+    const { evidence, problem, branchOnly } = await checkLiveEvidenceFindable({ dir, item: ctx.externalId, body });
+    if (branchOnly && evidence?.kind === "log") return { ...back, lookedFor: evidence.line };
     const said = judgeSaid.get(failed.index);
     return problem === null && said?.needs === "branch" ? { ...back, answer: said.answer } : null;
   };
@@ -2673,7 +2686,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const commits = (await run("git", ["log", "--first-parent", "--no-merges", "--reverse", "--format=%h %s", `${evidenceBack.sha}..HEAD`], { cwd: dir })
       .then((r) => r.stdout.split("\n").filter(Boolean), () => null));
     return sinceEvidenceBackNote(evidenceBack, commits, evidenceLine === null ? null
-      : { line: evidenceLine, printed: (await printing(dir, evidenceLine)).length > 0 });
+      : { line: evidenceLine, printed: await branchGives(dir, ctx.externalId, evidenceLine) }, await itemStartLine());
   };
   // #1074: before address or PR review pushes the PR addresser's commit, the Definition of Done lines that name no CI
   // check run at it. A failed line holds the push and goes back to the addresser, through `again`, as a finding in the
@@ -3363,8 +3376,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (!waited) {
         const tree = await treeSnapshot();
         // #1322: every attempt until one passes is told of the send-back, since a retry's findings are its last attempt's.
-        const sentBack = evidenceBack?.pending ? evidenceBackNote(evidenceBack) : "";
-        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed), sentBack));
+        const sentBack = evidenceBack?.pending ? evidenceBackNote(evidenceBack, await itemStartLine()) : "";
+        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, await startLineBrief(), ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed), sentBack));
         const named = sentBack ? evidenceLineIn(said.text) : null;
         if (named !== null) {
           evidenceLine = named;
@@ -3972,7 +3985,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (await holdIfCiPending(waited, tried - 1, last)) waited = null;
       if (current) current.retryCarry = undefined;
       toldPending = null;
-      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), await sinceEvidenceBack(), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
+      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), await startLineBrief(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), await sinceEvidenceBack(), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
       await keepLock("open-pr", `open-pr(${tag}): summary`, sessionReport(reply));
       // #701: a session the CI status tool told CI is pending ends the claim through CI pending, whatever it replied,
       // so the attempt isn't failed and charges nothing.
@@ -4503,7 +4516,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const failed = newSummaryFindings(summary, required);
     const evidence = required.find((r) => isLiveEvidence(r.section));
     if (evidence && hasSection(summary, evidence.section)) {
-      const { problem } = await checkLiveEvidenceFindable({ dir, body: summary });
+      const { problem } = await checkLiveEvidenceFindable({ dir, item: ctx.externalId, body: summary });
       if (problem !== null) failed.push(`The new summary's "${evidence.section}" section names evidence the factory can't find. ${problem}`);
     }
     const n = opened?.number ?? ctx.prNumber;

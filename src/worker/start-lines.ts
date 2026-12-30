@@ -1,7 +1,9 @@
 // #1083: the lines the worker prints as it starts, each the live evidence for a rare event, one file per line in
 // src/worker/start-lines/. Each `.ts` file there, other than a `*.test.ts` file, exports `line`: the line's text, or a
 // function that gives it (or a promise of it) when the line needs a value from the config or the environment. A file
-// is named after the issue whose line it gives, such as `1053.ts`. Adding a line means adding a file, so two items that
+// is named after the issue whose line it gives, such as `1053.ts`. #1487: Open PR takes a log line as Live evidence only
+// when the item's own file holds the text itself, as one string or template string, and it ends with the issue's
+// number, such as `(#1053)`. Text imported from another module doesn't count. Adding a line means adding a file, so two items that
 // each add one don't edit the same lines of src/worker/main.ts. A file that gives no line is logged by name with the
 // reason, and the rest are printed.
 import { readdirSync } from "node:fs";

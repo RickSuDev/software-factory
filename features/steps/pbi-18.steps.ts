@@ -207,6 +207,17 @@ export function setUp(world: object, nextStage: string, signedOff: boolean): Ctx
   return c;
 }
 
+/**
+ * Names the run's item, for a scenario about what the engine makes of the item's number (#1487). The cell's context
+ * holds the number, and the reports of the item's scenarios carry its tag, as they would for that item. The branch and
+ * the feature file keep the harness's names. Call it before the cell runs.
+ */
+export function nameItem(c: Ctx, item: number): void {
+  c.context = { ...c.context, externalId: String(item) };
+  for (const s of c.scenarios) s.tags = s.tags.map((t) => (t.startsWith("@pbi-") ? `@pbi-${item}` : t));
+  if (c.lockSha !== null) writeFileSync(join(c.fixtures, "parse.ndjson"), report(c.scenarios, () => "red"));
+}
+
 After(function () {
   const c = (this as { pbi18?: Ctx }).pbi18;
   if (!c) return;

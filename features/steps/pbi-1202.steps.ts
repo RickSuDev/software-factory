@@ -37,8 +37,8 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import { NEW_SUMMARY_KEY, SUMMARY_THREADS_KEY } from "../../src/cell/pr-body.ts";
-import { setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
-import { ctx as pr128, ordinal } from "./pbi-128.steps.ts";
+import { nameItem, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { ctx as pr128, ordinal, raise } from "./pbi-128.steps.ts";
 
 const ITEM = 482;
 const PR = 57;
@@ -96,6 +96,9 @@ function cell(world: object): CellCtx {
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const originHead = (c: CellCtx) => git(c.root, "--git-dir", c.origin, "rev-parse", `refs/heads/${BRANCH}`);
 
+/** The number of the run's item: the harness's, unless the scenario names another (#1487). */
+const itemOf = (c: CellCtx) => String(c.context?.externalId ?? ITEM);
+
 /** A summary in the shape the Background's: the problem with `says` after it, and the "Live evidence" section unless left out. */
 const summaryThatSays = (says: string, evidence = true) =>
   `## Problem\n\n${PROBLEM} ${says}${evidence ? `\n\n## ${SECTION}\n\n${EVIDENCE}` : ""}`;
@@ -104,7 +107,7 @@ const summaryThatSays = (says: string, evidence = true) =>
 const personSummary = (says: string) => `## Problem\n\n${PROBLEM.replace(/\.$/, "")}, ${says}.\n\n## ${SECTION}\n\n${EVIDENCE}`;
 
 /** The description the factory writes from `summary`, laid out as the engine's prBody lays one out. */
-function factoryDescription(m: Mine, run: CellCtx, summary: string, tier = m.tier ?? "Medium", refs = `Refs #${ITEM}`): string {
+function factoryDescription(m: Mine, run: CellCtx, summary: string, tier = m.tier ?? "Medium", refs = `Refs #${itemOf(run)}`): string {
   const rows = m.scenarios.map((s) => `| ${s} | failed | passed |`);
   return [
     summary.trim(),
@@ -150,7 +153,7 @@ function addresser(world: object, a: { prompt: string; model: string }) {
   return { ok: true, text, costUsd: 0.5, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n", sessionId: `addresser-${k + 1}` };
 }
 
-function install(world: object) {
+export function install(world: object) {
   const m = mine(world);
   if (m.installed) return;
   m.installed = true;
@@ -171,7 +174,7 @@ function install(world: object) {
   for (const [label, sha] of m.labels) if (sha === was) m.labels.set(label, run.startHead);
 
   // The description on GitHub: the factory's, or a person's edit of it.
-  let refs = `Refs #${ITEM}`;
+  let refs = `Refs #${itemOf(run)}`;
   if (m.personRefs) {
     assert.equal(m.personRefs.from, refs, `the factory's line is "${refs}", not "${m.personRefs.from}"`);
     refs = m.personRefs.to;
@@ -310,10 +313,10 @@ export const pbi1202 = {
 // ---- the run ----
 
 Given("a run for item {int} whose PR {int} is open at commit {string}", function (item: number, pr: number, label: string) {
-  assert.equal(item, ITEM, `the harness's item is ${ITEM}`);
   assert.equal(pr, PR, `the fake repo host holds PR ${PR}`);
   const run = setUp(this, "address", true);
   run.prNumber = PR;
+  if (item !== ITEM) nameItem(run, item);
   (this as { pbi1202?: Mine }).pbi1202 = {
     labels: new Map([[label, run.startHead]]), dodLine: null, tier: null, scenarios: [], summary: null, resumesAt: null, thread: null,
     firstSummary: null, laterSummary: null, reply: null, personSummary: null, personTier: null, personRefs: null,
@@ -349,15 +352,37 @@ Given(/^the run resumes at (address|pr-review)$/, function (stage: "address" | "
 Given(/^"([^"]+)"'s unresolved thread "([^"]+)" on PR (\d+) sent the item back to address$/, function (person: string, body: string, pr: string) {
   assert.equal(person, PERSON);
   assert.equal(Number(pr), PR);
-  const m = mine(this);
-  m.thread = body;
-  const c = pr128(this);
+  personAsks(this, body);
+});
+
+/** Puts octo's unresolved thread `body` on the PR, and in the cell's trusted comments. */
+function personAsks(world: object, body: string): void {
+  mine(world).thread = body;
+  const c = pr128(world);
   const key = `${REPO}#${PR}`;
   const list = c.host.reviewComments.get(key) ?? [];
   list.push({ threadId: THREAD, path: "src/orders.ts", line: 12, author: PERSON, body, submittedAt: new Date(Date.now() - 3_600_000).toISOString() });
   c.host.reviewComments.set(key, list);
   c.personThreads.push({ threadId: THREAD, body });
-});
+}
+
+/**
+ * #1487: a review comment that asks for a change to the PR's description, at the stage the run resumes at. At address
+ * it's octo's thread. At PR review it's a finding of the PR reviewer's first review, and the next review settles it.
+ */
+export function asksForSummary(world: object, stage: "address" | "pr-review", body: string): void {
+  mine(world).resumesAt = stage;
+  cell(world).nextStage = stage;
+  if (stage === "address") personAsks(world, body);
+  else raise(pr128(world), 1, { path: "src/orders.ts", line: 1, body });
+}
+
+/** #1487: the PR addresser writes `text` as its new summary on every call, and commits nothing. */
+export function writesSummary(world: object, text: string): void {
+  const m = mine(world);
+  m.firstSummary = text;
+  m.laterSummary = text;
+}
 
 // ---- the PR addresser ----
 
@@ -583,7 +608,7 @@ Then("the factory resolved that thread after posting the reply", function () {
   assert.ok(resolved > replied, "the factory resolved the thread before posting its reply");
 });
 
-function brief(world: object, which: string): string {
+export function brief(world: object, which: string): string {
   settled(world);
   const runs = mine(world).addresser;
   const first = runs[0];

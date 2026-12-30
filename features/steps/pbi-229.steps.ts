@@ -185,7 +185,7 @@ async function checkAt(c: Ctx, head: string) {
     return c.pr!.includes(sha) ? c.ci.get(sha) ?? null : null;
   };
   try {
-    c.result = await checkDefinitionOfDone({
+    c.result = await checkDefinitionOfDone({ item: "77",
       dir, head, dod, ciChecks,
       judge: async (judged) => { throw new Error(`no line but line 1 should go to the judge, but these did: ${judged.map((j) => j.index).join(", ")}`); },
       store: async (checkedSha, verdicts) => { c.stored.push({ checkedSha, verdicts }); },

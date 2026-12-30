@@ -9736,6 +9736,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       it's claimed on the tick after CI finishes (PBI 712).
 
+      The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
+
+      An operator can set Hold or Start now by its label on GitHub:
+
+      adding the label sets the control at the next board poll,
+
+      and removing it ends the control.
+
+      A control that changes in the factory changes its label by the end of the scheduler's next tick.
+
+      A label changed by someone who is neither an operator nor an owner changes nothing,
+
+      and the factory puts it back as it was.
+
+      It also takes <code>start-now</code> off an item Start now doesn't fit,
+
+      and it puts no <code>on-hold</code> on an item that is Done,
+
+      Abandoned or Split.
+
+      A label write GitHub refuses is tried again on the next tick,
+
+      and the control applies meanwhile.
+
       Floor's "Production Line" shares the claim order,
 
       so it shows each change at once (PBI 265).</td></tr>

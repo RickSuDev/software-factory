@@ -3933,6 +3933,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.board_missed_at` and `item.off_board_from`,
     added by `033_item_board_miss.sql`,
     hold an item's first board miss and the state a second miss moved it to NeedsInput from (PBI 583).
+    `item.on_hold_label` and `item.start_now_label`,
+    added by `043_item_control_labels.sql`,
+    hold whether the item's issue carries each label as the factory last knew it,
+    and `on_hold_label_written_at` and `start_now_label_written_at` when the factory last wrote each (#1548).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -4255,6 +4259,8 @@ export interface BacklogAdapter {
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
+  addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
+  labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null }[]>; // the issue's label changes and who made each, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
@@ -4420,6 +4426,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       or a 410 or 404 in a repo with Issues turned off,
       since GitHub answers 410 for every issue in such a repo.
       With no repo given or known from the last read, it throws rather than read the board again.
+      `labelChanges` pages through `GET /repos/{owner}/{repo}/issues/{issue_number}/events`,
+      keeping the `labeled` and `unlabeled` ones (#1548).
+      `removeLabel` counts a 404 as done only when GitHub says the label doesn't exist,
+      since it answers 404 for an issue the App can't see too.
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
@@ -4693,7 +4703,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   which it also passes to `gate` as `ctx.readinessSha`.
   The optional `deps.logic: ReadinessLogic` names that logic and defaults to `readinessLogic()` from `src/agent/run.ts` (PBI 149).
   Also `POLL_INTERVAL_MS = 300_000`.
-- Each `pollOnce` does seven things,
+- Each `pollOnce` does eight things,
   in this order:
   - moves each Abandoned parent split before PBI 225 to Split through `split_filed` (PBI 228):
     one withdrawn from Eligible or NotReady,
@@ -4739,6 +4749,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     as does a read within 10% of the last read's count.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
+  - takes in the `on-hold` and `start-now` labels of each item the read holds,
+    through `takeInLabels` in `src/store/control-labels.ts` (#1548).
+    A label that is as the item row last knew it costs no request.
+    One that differs from the row but matches the item's hold or Start now is only recorded.
+    One that differs from both has the issue's `labelChanges` read once.
+    When an operator or an owner made the label's last change,
+    `on-hold` sets a `hold` or `unhold` override and `item.held`,
+    and `start-now` sets a `start_now` override on an item it fits or clears the active one.
+    Anyone else's change sets nothing.
+    Either way the row records the label as it was read, so the next tick writes back one that doesn't match its control.
+    A label whose last change isn't the one the read shows waits for the next poll,
+    and so does one the factory wrote after the poll began;
   - reads `prState` for every InReview item,
     before any withdrawal,
     so a PR merged just before its item closed still counts as a merge;
@@ -8047,15 +8069,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so the restarted factory runs and starts cells again up to current WIP (PBI 140,
     PBI 300).
   - `activeOverrides(c, now: Date): Promise<Override[]>`,
-    and `clearItemOverrides(c, itemId, kinds?)`.
+    and `clearItemOverrides(c, itemId, kinds?, by?)`.
     `hold` stays active until `unhold`,
     `requeue` or the item's end.
+    An operator taking the `on-hold` label off sets that `unhold` (#1548).
     `stop_run`,
     `requeue` and `unhold` are used up when a tick applies them.
     `start_now`,
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
     so no tick has to apply them (PBI 265).
+    An operator taking the `start-now` label off clears `start_now` too, with `cleared_by` naming them (#1548).
   - `unlockScenarios(c, { itemId, userId, reason, at })` in `src/control/unlock.ts` applies an `unlock_scenarios` override as the API takes it,
     in one transaction (PBI 358).
     It needs the item's open run to have a `features_lock_sha`,
@@ -8347,6 +8371,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so it's safe to restart the factory or stop Docker."
   - **Hold.**
     A `hold` item override keeps that item out of `claimNext`.
+  - **Labels for Hold and Start now (#1548).**
+    Once a tick has applied the item overrides,
+    `writeLabels` in `src/store/control-labels.ts` adds or removes `on-hold` and `start-now` on each issue whose label,
+    as the item row knows it,
+    doesn't match the item's hold or its active `start_now`.
+    A Done, Abandoned or Split item gets no `on-hold`.
+    A refused write is logged and stops neither the other writes nor the tick,
+    and the next tick tries it again.
+    While GitHub's rate limit holds the installation back, no label is written.
+    A tick the kill switch stops writes none either.
+    The worker prints the line in `src/worker/start-lines/1548.ts` once as it starts, as its live evidence.
   - **Cell env.**
     The env passed to `start` holds exactly the six variables in Run contract 5,
     so a cell learns its base,

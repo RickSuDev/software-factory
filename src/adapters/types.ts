@@ -78,13 +78,13 @@ export interface BacklogAdapter {
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>;
   /**
    * #1548: puts `label` on the item's issue. One already there changes nothing. Given the issue's `repo`, it goes straight
-   * to the issue, as `comment` does. Optional only until the GitHub adapter has it: no real adapter implements it yet.
+   * to the issue, as `comment` does.
    */
-  addLabel?(externalId: string, label: string, repo?: string | null): Promise<void>;
+  addLabel(externalId: string, label: string, repo?: string | null): Promise<void>;
   /** #1548: takes `label` off the item's issue. One that isn't there changes nothing. `repo` is as in `addLabel`. */
-  removeLabel?(externalId: string, label: string, repo?: string | null): Promise<void>;
+  removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>;
   /** #1548: every label change on the item's issue, oldest first, the factory's own included. `repo` is as in `addLabel`. */
-  labelChanges?(externalId: string, repo?: string | null): Promise<LabelChange[]>;
+  labelChanges(externalId: string, repo?: string | null): Promise<LabelChange[]>;
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;

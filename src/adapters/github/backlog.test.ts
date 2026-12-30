@@ -65,6 +65,36 @@ describe("githubBacklog", () => {
     await assert.rejects(adapter.comment("131", "off the board", "off-board:1"), /no issue #131/);
   });
 
+  // #1548: the label calls, each given the issue's repo, so none of them reads the board.
+  function labelClient(answer: (route: string, params: Record<string, any>) => unknown) {
+    const calls: [string, Record<string, any>][] = [];
+    const client = { async request(route: string, params: Record<string, any> = {}) { calls.push([route, params]); return { data: answer(route, params) }; },
+      async graphql() { throw new Error("the board was read"); } };
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client } as never, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap });
+    return { adapter, calls };
+  }
+
+  test("a label goes on the issue in the repo given (#1548)", async () => {
+    const { adapter, calls } = labelClient(() => ({}));
+    await adapter.addLabel("9", "on-hold", "o/r");
+    assert.deepEqual(calls, [["POST /repos/{owner}/{repo}/issues/{issue_number}/labels", { owner: "o", repo: "r", issue_number: 9, labels: ["on-hold"] }]]);
+  });
+
+  test("taking off a label that isn't there is done, and any other refusal throws (#1548)", async () => {
+    const refusing = (message: string, status: number) => labelClient(() => { throw Object.assign(new Error(message), { status }); }).adapter;
+    await refusing("Label does not exist - https://docs.github.com/rest", 404).removeLabel("9", "on-hold", "o/r");
+    await assert.rejects(refusing("Not Found", 404).removeLabel("9", "on-hold", "o/r"), /Not Found/);
+    await assert.rejects(refusing("Bad gateway", 502).removeLabel("9", "on-hold", "o/r"), /Bad gateway/);
+  });
+
+  test("the label changes are read from every page of the issue's events (#1548)", async () => {
+    const first = Array.from({ length: 100 }, () => ({ event: "mentioned" }));
+    const last = [{ event: "labeled", label: { name: "on-hold" }, actor: { login: "octo" } }, { event: "closed" }, { event: "unlabeled", label: { name: "on-hold" }, actor: null }];
+    const { adapter, calls } = labelClient((_, p) => (p.page === 1 ? first : last));
+    assert.deepEqual(await adapter.labelChanges("9", "o/r"), [{ label: "on-hold", change: "added", login: "octo" }, { label: "on-hold", change: "removed", login: null }]);
+    assert.equal(calls.length, 2);
+  });
+
   test("a failed project lookup isn't cached, so the next call tries again", async () => {
     const { adapter } = orgBoard([], true);
     await assert.rejects(adapter.getItem("7"), /rate limited/);

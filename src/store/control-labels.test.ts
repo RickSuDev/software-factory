@@ -1,0 +1,95 @@
+// #1548: what features/pbi-1548-on-hold-and-start-now-labels.feature leaves out of taking labels in and writing them.
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { fakeBacklog } from "../adapters/fake.ts";
+import { labelClock, takeInLabels, writeLabels } from "./control-labels.ts";
+import { dbTest, startTestDb } from "./test-db.ts";
+
+describe("the on-hold and start-now labels", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  let backlog: ReturnType<typeof fakeBacklog>;
+  let source: string;
+  let id: string;
+
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+  beforeEach(async () => {
+    await db.pool.query(`truncate item, override, "user", backlog_source cascade`);
+    source = (await db.pool.query("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    await db.pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://x.test', 'octo', 'Octo', 'operator')`);
+    backlog = fakeBacklog();
+    await backlog.seed({ externalId: "7" });
+    id = (await db.pool.query("insert into item (source_id, external_id, title, state) values ($1, '7', 't', 'Queued') returning id", [source])).rows[0].id;
+  });
+
+  const read = async () => [(await backlog.adapter.getItem("7"))!];
+  const takeIn = async (board?: Awaited<ReturnType<typeof read>>, began?: string) =>
+    takeInLabels({ pool: db.pool, adapter: backlog.adapter, sourceId: source, began: began ?? await labelClock(db.pool) }, board ?? await read());
+  const write = (stop?: () => boolean) => writeLabels({ pool: db.pool, backlogFor: () => backlog.adapter, ...(stop ? { stop } : {}) });
+  const row = async () => (await db.pool.query("select held, on_hold_label, start_now_label from item where id = $1", [id])).rows[0];
+  const overrides = async () => (await db.pool.query(
+    `select o.kind, o.reason, u.github_login as by, c.github_login as cleared_by from override o join "user" u on u.id = o.created_by
+     left join "user" c on c.id = o.cleared_by where target_id = $1 order by o.created_at`, [id])).rows;
+
+  test("an operator's label counts whatever the case of the label or the login, and records who set and cleared it", async () => {
+    backlog.setLabel("7", "Start-Now", true, "octo");
+    await takeIn();
+    assert.deepEqual(await overrides(), [{ kind: "start_now", reason: "Octo added the start-now label on GitHub", by: "Octo", cleared_by: null }]);
+    backlog.setLabel("7", "Start-Now", false, "OCTO");
+    await takeIn();
+    assert.equal((await overrides())[0].cleared_by, "Octo");
+  });
+
+  test("a read older than the label's last change waits for the next poll", async () => {
+    backlog.setLabel("7", "on-hold", true, "octo");
+    const old = await read();
+    backlog.setLabel("7", "on-hold", false, "sam");
+    await takeIn(old);
+    assert.deepEqual(await row(), { held: false, on_hold_label: false, start_now_label: false });
+    assert.deepEqual(await overrides(), []);
+  });
+
+  test("a label the factory wrote and took off since the poll began isn't taken in", async () => {
+    const began = await labelClock(db.pool);
+    await db.pool.query("update item set held = true where id = $1", [id]);
+    await write();
+    const on = await read();
+    await db.pool.query("update item set held = false where id = $1", [id]);
+    await write();
+    await takeIn(on, began);
+    assert.deepEqual(await row(), { held: false, on_hold_label: false, start_now_label: false });
+    assert.ok(!(await read())[0].labels.includes("on-hold"));
+  });
+
+  test("a label that already matches the control is recorded with no event request", async () => {
+    await db.pool.query("update item set held = true where id = $1", [id]);
+    backlog.setLabel("7", "on-hold", true, "octo");
+    backlog.adapter.labelChanges = async () => assert.fail("the label changes were read");
+    await takeIn();
+    assert.equal((await row()).on_hold_label, true);
+    assert.deepEqual(await overrides(), []);
+  });
+
+  test("a failed read of the changes leaves the label for the next poll", async () => {
+    const { labelChanges } = backlog.adapter;
+    backlog.setLabel("7", "on-hold", true, "octo");
+    backlog.adapter.labelChanges = async () => { throw new Error("502"); };
+    await takeIn();
+    assert.equal((await row()).held, false);
+    backlog.adapter.labelChanges = labelChanges;
+    await takeIn();
+    assert.deepEqual(await row(), { held: true, on_hold_label: true, start_now_label: false });
+  });
+
+  test("no label is written while the writes are stopped", async () => {
+    await db.pool.query("update item set held = true where id = $1", [id]);
+    await write(() => true);
+    assert.ok(!(await read())[0].labels.includes("on-hold"));
+    await write();
+    assert.ok((await read())[0].labels.includes("on-hold"));
+  });
+});

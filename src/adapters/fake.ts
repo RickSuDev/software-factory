@@ -1,5 +1,5 @@
 import { CLAIM_MARKER, OPT_IN_LABEL, type ContractTarget } from "./contract.ts";
-import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CommitStatus, type CloseReason, type DiffRange, type LineComment, type RepoHost, type ReviewComment } from "./types.ts";
+import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CommitStatus, type CloseReason, type DiffRange, type LineComment, type LabelChange, type RepoHost, type ReviewComment } from "./types.ts";
 
 /**
  * An in-memory backlog for tests. Its cursor is a change counter, so listEligible returns only items changed since the
@@ -13,8 +13,8 @@ export function fakeBacklog(): ContractTarget & {
   filed: string[];
   closeAs(externalId: string, reason: CloseReason): Promise<void>;
   reopen(externalId: string): Promise<void>;
-  /** #1548: puts a label on the issue, or takes it off, at once. Answers whether that changed anything. */
-  setLabel(externalId: string, label: string, on: boolean): boolean;
+  /** #1548: `login`, or the factory's App, puts a label on the issue or takes it off, at once. Answers whether that changed anything. */
+  setLabel(externalId: string, label: string, on: boolean, login?: string): boolean;
 } {
   const items = new Map<string, FactoryItem & { seq: number }>();
   const filed: string[] = [];
@@ -22,6 +22,7 @@ export function fakeBacklog(): ContractTarget & {
   const comments = new Map<string, { body: string; key: string }[]>();
   const dependencies = new Map<string, string[]>();
   const closedAs = new Map<string, CloseReason>();
+  const labelChanges = new Map<string, LabelChange[]>();
   let seq = 0;
 
   const get = (id: string) => {
@@ -38,6 +39,14 @@ export function fakeBacklog(): ContractTarget & {
   };
   // Items go in and out as deep copies, so neither a caller's arrays nor a returned item can reach the stored state.
   const copy = ({ seq: _, ...item }: FactoryItem & { seq: number }): FactoryItem => structuredClone(item);
+  const setLabel = (id: string, label: string, on: boolean, login = "factory[bot]"): boolean => {
+    if (get(id).labels.includes(label) === on) return false;
+    touch(id, (i) => {
+      i.labels = on ? [...i.labels, label] : i.labels.filter((l) => l !== label);
+    });
+    labelChanges.set(id, [...(labelChanges.get(id) ?? []), { label, change: on ? "added" : "removed", login }]);
+    return true;
+  };
   let lastAutoId = 0;
   const autoId = () => {
     do lastAutoId++;
@@ -78,6 +87,15 @@ export function fakeBacklog(): ContractTarget & {
         touch(id, (i) => {
           i.labels = i.labels.filter((l) => l !== CLAIM_MARKER);
         });
+      },
+      async addLabel(id, label) {
+        setLabel(id, label, true);
+      },
+      async removeLabel(id, label) {
+        setLabel(id, label, false);
+      },
+      async labelChanges(id) {
+        return structuredClone(labelChanges.get(id) ?? []);
       },
       async comment(id, body, key) {
         get(id);
@@ -149,13 +167,7 @@ export function fakeBacklog(): ContractTarget & {
       });
       closedAs.delete(id);
     },
-    setLabel(id, label, on) {
-      if (get(id).labels.includes(label) === on) return false;
-      touch(id, (i) => {
-        i.labels = on ? [...i.labels, label] : i.labels.filter((l) => l !== label);
-      });
-      return true;
-    },
+    setLabel,
   };
 }
 

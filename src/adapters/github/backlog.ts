@@ -5,7 +5,7 @@ import { CLOSE_COMMENT_MS, type IssueClose } from "../../core/issue-close.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
-import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding } from "../types.ts";
+import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding, LabelChange } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
 
 export type FieldMap = {
@@ -427,6 +427,37 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
         await (await app()).request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", { ...(await issueIn(externalId, repo)), name: CLAIM_MARKER });
       } catch (e) {
         if ((e as { status?: number }).status !== 404) throw e;
+      }
+    },
+
+    async addLabel(externalId, label, repo) {
+      await (await app()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/labels", { ...(await issueIn(externalId, repo)), labels: [label] });
+    },
+
+    async removeLabel(externalId, label, repo) {
+      try {
+        await (await app()).request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", { ...(await issueIn(externalId, repo)), name: label });
+      } catch (e) {
+        // GitHub also answers 404 for an issue the App can't see, where the label may still be on. Only its answer that
+        // the issue doesn't carry the label counts as off, or the next poll would take the label for a person's.
+        const { status, message } = e as { status?: number; message?: string };
+        if (status !== 404 || !/label does not exist/i.test(message ?? "")) throw e;
+      }
+    },
+
+    async labelChanges(externalId, repo) {
+      const gh = await app();
+      const at = await issueIn(externalId, repo);
+      const out: LabelChange[] = [];
+      // GitHub lists an issue's events oldest first, so its latest change is on the last page.
+      for (let page = 1; ; page++) {
+        const events = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/events", { ...at, per_page: 100, page })).data as
+          { event?: string; label?: { name?: string }; actor?: { login?: string } | null }[];
+        for (const e of events) {
+          if ((e.event !== "labeled" && e.event !== "unlabeled") || !e.label?.name) continue;
+          out.push({ label: e.label.name, change: e.event === "labeled" ? "added" : "removed", login: e.actor?.login ?? null });
+        }
+        if (events.length < 100) return out;
       }
     },
 

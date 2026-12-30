@@ -43,8 +43,8 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO = "octo/repo";
 const KINDS: Record<string, string> = { Hold: "hold", "Start now": "start_now", "Move up": "move_up", "Move down": "move_down" };
-/** The adapter calls that read the board, or only comment on it. Anything else could change the board. */
-const READS = new Set(["listEligible", "getItem", "openDependencies", "parseWebhook", "comment", "capabilities"]);
+/** The adapter calls that read the board, or only comment on or label an issue (#1548). Anything else could change the board. */
+const READS = new Set(["addLabel", "removeLabel", "labelChanges", "listEligible", "getItem", "openDependencies", "parseWebhook", "comment", "capabilities"]);
 
 type Ctx = {
   /** Each item's id, external id and board rank, by the feature's name for it. */

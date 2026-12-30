@@ -696,6 +696,9 @@ A task that touches one of them follows this section and does not restate it.
    One that ends on the pending-CI question carries all its findings with the tries spent,
    so the next claim gives a spent try's findings to Open PR's session once CI passes, and never to Green.
    Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead.
+   When that note sits in front of a spent try's findings, `/context` names it in `retry`'s `unreadFindings`,
+   and a claim that ends before its session keeps it there in `retryCarry`,
+   so Green gets the note without the findings about the reply.
    The attempt's own failures about its reply don't go to Green,
    and findings about the PR body wait for Open PR's next brief.
    The worker prints `OPEN_PR_FAILED_CI_LINE` once as it starts, from `src/worker/start-lines/1483.ts`, as its live evidence.
@@ -3762,6 +3765,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on its newest `merge` attempt when a merge of the base asked, even when Green sent the held request (PBI 840).
     Approving a later request takes such a merge's note out of the carry of each of the run's attempts,
     and leaves the other findings and the spent tries (PBI 840).
+    With a try spent at open-pr, an optional `unreadFindings` lists those of `findings` no session has read (#1483),
+    kept to the same limits, and approving a later request takes the note out of it too.
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
     `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),

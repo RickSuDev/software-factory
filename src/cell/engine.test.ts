@@ -7977,6 +7977,64 @@ describe("open-pr on a head whose CI failed, before its session (#1483)", () => 
     assert.ok(!greenStarted(h).briefedFindings.includes(finding));
   });
 
+  // The owner's note on a merge's turned-down request sits in front of a spent try's findings, and no session has read it.
+  const NOTE = "The owner turned the request down: keep the old wording.";
+  const REPLY = `the reply didn't start with "## Problem"`;
+  const noteBesideSpentTry = { stageAttempts: { "open-pr": 1 }, retry: { stageId: "open-pr", tried: 1, findings: [NOTE, REPLY], unreadFindings: [NOTE] } };
+  const givesGreenTheNoteAlone = (h: ReturnType<typeof harness>) => {
+    const briefed: string[] = greenStarted(h).briefedFindings;
+    assert.ok(briefed.includes(NOTE), "Green wasn't told the note");
+    assert.ok(!briefed.includes(REPLY), "Green was told a finding about the summary");
+    assert.ok(briefed.some((f) => f.includes("https://ci/1")));
+  };
+
+  for (const known of [false, true]) {
+    test(`an unread note beside a spent try's findings goes to Green without them, on a head CI ${known ? "already failed on" : "fails on now"}`, async () => {
+      const { h, head } = atFailedHead(noteBesideSpentTry);
+      if (known) h.deps.ctx.failedCiHeads = [{ sha: head, checks: FAILED }];
+      await h.run();
+      givesGreenTheNoteAlone(h);
+      if (!known) assert.deepEqual(ended(h).retryCarry, { tried: 0, findings: [NOTE] });
+    });
+  }
+
+  for (const [ends, status] of [["running CI", "stopped"], ["the pending-CI question", "waiting"], ["the base question", "waiting"]] as const) {
+    test(`a claim that ends on ${ends} keeps an unread note beside a spent try's findings unread, for Green`, async () => {
+      const { h, head } = atFailedHead(noteBesideSpentTry);
+      const { checks, ciChecks } = h.deps.api;
+      if (ends === "the base question") h.deps.api.ciChecks = async () => FAILED;
+      else {
+        h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+        h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "pending", url: "https://ci/1" }];
+        if (ends === "the pending-CI question") h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date(Date.now() - 3 * 60 * 60_000).toISOString(), sessionAgain: true };
+      }
+      assert.equal(await h.run(), status);
+      const { retryCarry } = ended(h);
+      assert.deepEqual(retryCarry, ends === "the base question" ? { tried: 0, findings: [NOTE] } : { tried: 1, findings: [NOTE, REPLY], unreadFindings: [NOTE] });
+      Object.assign(h.deps.api, { checks, ciChecks });
+      h.deps.ctx = { ...h.deps.ctx, stageAttempts: { "open-pr": 2 }, ciWait: undefined, retry: { stageId: "open-pr", ...retryCarry } };
+      await h.run();
+      givesGreenTheNoteAlone(h);
+    });
+  }
+
+  test("a note a session was briefed with is no longer unread when that session ends on running CI", async () => {
+    const { h, head } = atFailedHead(noteBesideSpentTry);
+    let told = false;
+    h.deps.api.checks = async () => ({ status: told ? "pending" : "success", failedChecks: [] });
+    const agent = h.deps.agent;
+    h.deps.agent = async (a) => {
+      const r = await agent(a);
+      if (a.ciStatus) {
+        told = true;
+        await a.ciStatus(head);
+      }
+      return r;
+    };
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(ended(h).retryCarry, { tried: 1, findings: [NOTE, REPLY] });
+  });
+
   test("a re-run refused for GitHub's rate limit stops the attempt with no session and hands its spent try on", async () => {
     const reset = new Date("2026-12-25T10:00:00Z");
     const { h, sessionsOnHead } = atFailedHead({ stageAttempts: { "open-pr": 1 }, retry: { stageId: "open-pr", tried: 1, findings: ["again"] } });

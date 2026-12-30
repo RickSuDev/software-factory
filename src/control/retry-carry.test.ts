@@ -21,3 +21,13 @@ test("a carry whose findings aren't all strings is refused", () => {
   assert.throws(() => retryCarryOf({ tried: 0 }), REFUSED);
   assert.throws(() => retryCarryOf(null), REFUSED);
 });
+
+test("a carry's unread findings are read back, cut as its findings are, and refused when they aren't all strings (#1483)", () => {
+  const long = "x".repeat(4001);
+  assert.deepEqual(retryCarryOf({ tried: 1, findings: [long, "b"], unreadFindings: [long] }),
+    { tried: 1, findings: [long.slice(1), "b"], unreadFindings: [long.slice(1)] });
+  assert.deepEqual(retryCarryOf({ tried: 1, findings: ["b"], unreadFindings: [] }), { tried: 1, findings: ["b"] });
+  for (const unreadFindings of ["b", [1], null]) {
+    assert.throws(() => retryCarryOf({ tried: 1, findings: [], unreadFindings }), { message: "retryCarry.unreadFindings must be a list of strings when given" });
+  }
+});

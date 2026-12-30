@@ -2066,6 +2066,24 @@ describe("cell API", dbTest, () => {
       assert.deepEqual(await retryOf(cell), { stageId: "green", tried: 1, findings: [turnedDownFinding(note, true), "totals include VAT fails"] });
     });
 
+    test("the note in front of a spent open-pr try's findings is named unread, and stays so until a claim's carry drops it or a later request is approved (#1483)", async () => {
+      const cell = await claimed("open-pr");
+      const finding = "The summary names no log line.";
+      const post = async (body: object) => assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", ...body })).status, 200);
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at) values ($1, 'open-pr', 1, 'failed', $2, now() - interval '1 minute')",
+        [cell.runId, JSON.stringify({ tried: 1, findings: [finding] })]);
+      await decided(cell, "changes");
+      const unread = turnedDownFinding(note, true);
+      const retryCarry = { tried: 1, findings: [unread, finding], unreadFindings: [unread] };
+      assert.deepEqual(await retryOf(cell), { stageId: "open-pr", ...retryCarry });
+      // An attempt that ends before its session hands the mark on.
+      await post({ attempt: 2, status: "started" });
+      await post({ attempt: 2, status: "failed", retryCarry });
+      assert.deepEqual(await retryOf(cell), { stageId: "open-pr", ...retryCarry });
+      await decided(cell, "approve", 2);
+      assert.deepEqual(await retryOf(cell), { stageId: "open-pr", tried: 1, findings: [finding] });
+    });
+
     for (const next of ["address", "pr-review"]) {
       test(`the note goes to ${next} beside the findings a pass back to green left`, async () => {
         const cell = await claimed(next);

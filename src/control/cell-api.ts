@@ -127,13 +127,19 @@ export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: 
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550) or on
  * another wait before its PR review (PBI 840): the tries its
  * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
- * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784). */
-export function retryCarryOf(v: unknown): { tried: number; findings: string[] } {
-  const r = v as { tried?: unknown; findings?: unknown } | null;
+ * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784).
+ * `unreadFindings`, kept to the same limits, names the findings no agent has read though a try is spent (#1483). */
+export function retryCarryOf(v: unknown): { tried: number; findings: string[]; unreadFindings?: string[] } {
+  const r = v as { tried?: unknown; findings?: unknown; unreadFindings?: unknown } | null;
   if (!r || !Number.isInteger(r.tried) || (r.tried as number) < 0 || !Array.isArray(r.findings) || !r.findings.every((f) => typeof f === "string")) {
     throw new BadRequest("retryCarry must be { tried, findings }");
   }
-  return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join("")) };
+  const unread = r.unreadFindings;
+  if (unread !== undefined && (!Array.isArray(unread) || !unread.every((f) => typeof f === "string"))) {
+    throw new BadRequest("retryCarry.unreadFindings must be a list of strings when given");
+  }
+  const cut = (findings: string[]) => findings.slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join(""));
+  return { tried: r.tried as number, findings: cut(r.findings as string[]), ...(unread?.length ? { unreadFindings: cut(unread) } : {}) };
 }
 
 /** PBI 840: reads the `unreadNote` of an Open PR attempt's `started` report, kept to `retryCarry`'s limits. Null on any other. */
@@ -1044,7 +1050,7 @@ const routes: Record<string, Route> = {
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
     // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[]; unreadFindings?: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain', 'results', e.payload->'results') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
@@ -1113,7 +1119,7 @@ const routes: Record<string, Route> = {
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first
     // attempt with that attempt's findings, as a retry within one claim would.
-    let retry: { stageId: string | null; tried: number; findings: string[]; unread?: true } | null =
+    let retry: { stageId: string | null; tried: number; findings: string[]; unread?: true; unreadFindings?: string[] } | null =
       (l?.status === "failed" || l?.status === "stopped") && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
     // A pass back to green from open-pr, pr-review or address runs while the run is still at that stage, so its carry
     // is green's, or pr-review's own: the run's last attempt, at any stage but a claim's base merge, when that was green's and it failed
@@ -1178,6 +1184,9 @@ const routes: Record<string, Route> = {
       )).rows[0]?.retry_carry;
       if (noted && retry && retry.stageId !== run.next_stage && (run.next_stage === "address" || run.next_stage === "pr-review")) mergeNote = noted.findings;
       else if (noted) retry = retry ? { ...retry, findings: [...noted.findings, ...retry.findings] } : { stageId: run.next_stage, ...noted };
+      // #1483: with a try spent, open-pr's findings are ones its session has read, so the note is named as unread, for
+      // Green to get it when CI has failed on the head and no session runs.
+      if (noted && retry?.stageId === "open-pr" && retry.tried > 0) retry.unreadFindings = [...noted.findings, ...(retry.unreadFindings ?? [])];
       // Green's findings beside a CI wait are ones its agent has read, so the note is marked as unread for it to run on.
       if (noted && retry?.stageId === "green" && ciWait?.stageId === "green") retry.unread = true;
       // PBI 840: when the run's last attempt is Open PR's, the note that waited for the PR review after it is still unread,

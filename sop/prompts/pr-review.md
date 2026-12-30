@@ -20,6 +20,6 @@ The severity is one of: High, Medium or Low.
 
 The kind is one of: Standards, Spec, Security, Privacy, Data integrity, Reliability, Correctness, Compatibility, Performance or Test coverage.
 
-Put the finding's whole text inside its one JSON line, with `\n` for each line break.
+Put the finding's whole text inside its one JSON line, with `\n` for each line break, `\"` for each double quote and `\\` for each backslash. The factory can't read a line that isn't valid JSON.
 
 Your last line is exactly `APPROVED` when you have no new finding and settle every thread. It's otherwise `OPEN: <n>`, with n your new findings and the threads you still hold, together.

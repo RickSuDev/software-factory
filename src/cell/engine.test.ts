@@ -6402,6 +6402,29 @@ describe("readReview", () => {
     assert.ok("unreadable" in readReview('{"finding":"Misses the VAT.","path":"a.ts","line":0}\nOPEN: 1', []));
   });
 
+  test("a finding whose line isn't valid JSON is unreadable, even beside one that reads, and says what to escape (#413)", () => {
+    const kept = '{"finding":"Misses the VAT.","path":"a.ts","line":3}';
+    for (const lost of [
+      String.raw`{"finding":"**Repro.** grep -nP \d+ b.ts","path":"b.ts","line":4}`,
+      '{"finding":"It logs "secret" in full.","path":"b.ts","line":4}',
+      '{"path":"b.ts","line":4,"finding":"It logs "secret" in full."}',
+      '{"finding":"Two lines,\nunescaped.","path":"b.ts","line":4}',
+      '{\n  "finding": "Spread out.",\n  "path": "b.ts",\n  "line": 4\n}',
+    ]) {
+      const r = readReview(`${kept}\n${lost}\nOPEN: 2`, []);
+      assert.ok("unreadable" in r, lost);
+      assert.match(r.unreadable, /isn't valid JSON/);
+      assert.ok(r.unreadable.includes(String.raw`\n for each line break, \" for each double quote and \\ for each backslash`), r.unreadable);
+    }
+  });
+
+  test("a finding whose text escapes its quotes and backslashes reads as written (#413)", () => {
+    const body = '**Repro.** `grep -nP "\\d+" b.ts`\n\n```\n{"finding": 1}\n```';
+    const r = readReview(`One "finding" below.\n${JSON.stringify({ finding: body, path: "b.ts", line: 4 })}\nOPEN: 1`, []);
+    assert.ok(!("unreadable" in r));
+    assert.deepEqual(r.findings, [{ path: "b.ts", line: 4, body }]);
+  });
+
   test("OPEN with nothing open behind it is unreadable, and OPEN: 0 with nothing open reads as clean", () => {
     assert.ok("unreadable" in readReview('{"thread":"T1","settled":true,"reason":"ok"}\nOPEN: 1', [open("T1")]));
     const clean = readReview('{"thread":"T1","settled":true,"reason":"ok"}\nOPEN: 0', [open("T1")]);
@@ -6744,6 +6767,45 @@ describe("the PR review stage", () => {
     assert.deepEqual(t.map((x) => x.event), ["blocked"]);
     assert.match(t[0].question.body, /after the addresser replied 2 times/);
     assert.match(t[0].question.body, /app\.txt:1.*Rename it\./);
+  });
+
+  test("the blocked question keeps a held finding's paragraphs, and its reason's, under the finding's bullet (#413)", async () => {
+    const h = harness({ nextStage: "open-pr", script: async (a) => {
+      if (a.agent === "factory-pr-addresser") {
+        appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1], JSON.stringify({ threadId: threadIn(a.prompt), body: "No." }) + "\n");
+        return;
+      }
+      if (a.agent !== "factory-pr-reviewer") return;
+      const t = threadIn(a.prompt);
+      return { text: `${JSON.stringify(t ? { thread: t, settled: false, reason: "Exports still skip it.\n\nSee the total." }
+        : { finding: "**High · Correctness · No VAT**\n\nThe total leaves it out.", path: "app.txt", line: 1 })}\nOPEN: 1` };
+    } });
+    assert.equal(await h.run(), "waiting");
+    const q = h.transitions()[0].question.body;
+    assert.ok(q.includes([
+      "after the addresser replied 2 times:",
+      "- `app.txt:1`:", "",
+      "  **High · Correctness · No VAT**", "",
+      "  The total leaves it out.", "",
+      "  The PR reviewer still holds it: Exports still skip it.", "",
+      "  See the total.",
+    ].join("\n")), q);
+  });
+
+  test("a reply to a summary finding of several paragraphs quotes every paragraph (#413)", async () => {
+    const answers = [() => `${JSON.stringify({ finding: "**Low · Standards · Unused**\n\nNothing reads it.", path: "app.txt", line: 99 })}\nOPEN: 1`,
+      (p: string) => `{"thread":"${threadIn(p)}","settled":true,"reason":"ok"}\nAPPROVED`];
+    const h = harness({ nextStage: "open-pr", script: async (a, stage) => {
+      if (a.agent === "factory-pr-addresser") {
+        appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1], JSON.stringify({ threadId: threadIn(a.prompt), body: "The export reads it." }) + "\n");
+        return;
+      }
+      return reviewer(answers)(a, stage);
+    } });
+    h.deps.repoHost.diffLines = async () => [{ path: "app.txt", from: 1, to: 10 }];
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/commentOnPr").map((c) => c.body.body),
+      ["> `app.txt:99`:\n> \n> **Low · Standards · Unused**\n> \n> Nothing reads it.\n\nThe export reads it."]);
   });
 
   test("after address, the PR review runs on the head address pushed, and only then does the item return to InReview", async () => {

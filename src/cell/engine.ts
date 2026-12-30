@@ -911,14 +911,19 @@ export function reviewBody(p: { round: number; head: string; findings: number; h
 
 /**
  * The PR reviewer's answer: its new findings, a verdict for each open thread it judged, and its last line. An answer
- * whose last line is neither APPROVED nor OPEN, a finding with no file and line, or an OPEN with nothing open behind
- * it can't be acted on, so it comes back unreadable.
+ * whose last line is neither APPROVED nor OPEN, a finding with no file and line, a finding line that isn't valid JSON
+ * (#413), or an OPEN with nothing open behind it can't be acted on, so it comes back unreadable.
  */
 export function readReview(text: string, threads: ReviewThread[]):
   { findings: LineComment[]; verdicts: Map<string, { settled: boolean; reason: string }> } | { unreadable: string } {
   const findings: LineComment[] = [];
   const verdicts = new Map<string, { settled: boolean; reason: string }>();
   const ids = new Set(threads.map((t) => t.threadId));
+  // jsonLines skips a line that doesn't parse, as prose, which would lose the finding without a trace.
+  const broken = text.split(/\r?\n/).find((l) => /^\s*(?:\{.*)?"finding"\s*:/.test(l) && !jsonLines(l).length);
+  if (broken !== undefined) {
+    return { unreadable: `a finding's line isn't valid JSON. Put the whole finding on one line, with \\n for each line break, \\" for each double quote and \\\\ for each backslash in its text: ${broken.trim().slice(0, 200)}` };
+  }
   for (const x of jsonLines(text)) {
     if ("finding" in x) {
       if (typeof x.finding !== "string" || !x.finding.trim() || typeof x.path !== "string" || !x.path || !Number.isInteger(x.line) || (x.line as number) < 1) {

@@ -2191,7 +2191,8 @@ stateDiagram-v2
 
     A search answers with each matching line's path, line number and text, or says it matched nothing.
 
-    What one reply's lookups find is held to 100,000 characters, and each line to 2,000,
+    One reply gets 10 lookups at most, and the answer says how many past that weren't looked up.
+    What one reply's lookups find is held to 20,000 characters, and each line to 2,000,
 
     with a note counting the lines left out, so the check can ask for something narrower.
 
@@ -2201,7 +2202,7 @@ stateDiagram-v2
 
     Each answer is kept, so a claim is checked once, however often the Retro's filing is tried again, and a dropped claim stays dropped.
 
-    A Retro that finds something no issue covers comes only now and then, so the worker prints one line as it starts saying it checks each claim before it's filed, which is the change's live evidence.
+    The worker prints one line as it starts saying it checks each claim before it's filed, which is the change's live evidence.
 
     Another agent call on the coding model writes a retro PBI's title,
 

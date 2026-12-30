@@ -10,9 +10,10 @@
 //   {"path": "...", "from": N, "to": N} for a range of a file's lines. The next request gives each line found on a line
 //   of its own as "<path>:<line number>: <line>", or says `The search for "..." matched nothing`.
 //
-// A check gets lookups LOOKUP_ROUNDS times. One that asks for more counts as can't tell. Every lookup of one check reads
-// the same commit, the newest on the default branch as its first lookup is answered. A call that fails, or a reply in
-// neither shape, throws, so the claim is neither filed nor dropped, and the filing tries it again.
+// A check gets lookups LOOKUP_ROUNDS times, up to LOOKUPS_PER_ROUND of them each time. One that still asks after the
+// last time counts as can't tell. Every lookup of one check reads the same commit, the newest on the default branch as
+// its first lookup is answered. A call that fails, or a reply in neither shape, throws, so the claim is neither filed nor
+// dropped, and the filing tries it again.
 import { tmpdir } from "node:os";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { removeCredentials } from "../core/credentials.ts";
@@ -21,10 +22,7 @@ import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import type { Effort } from "../store/effort.ts";
 import { recordLine, type RetroImprovement, type RetroRecord } from "./retro.ts";
 
-/**
- * The worker's startup line (src/worker/start-lines/1346.ts), the live evidence that claims are checked: a Retro that
- * finds something no issue covers comes only now and then.
- */
+/** The worker's startup line (src/worker/start-lines/1346.ts), the live evidence that claims are checked. */
 export const RETRO_CLAIMS_CHECKED_LINE =
   "worker: each claim of a Retro no issue covers is checked against its records and the default branch before it's filed (#1346)";
 
@@ -57,13 +55,15 @@ export interface CheckCode {
 
 /** How many times a check's lookups are answered. */
 export const LOOKUP_ROUNDS = 3;
+/** The most lookups of one reply that are answered. The answer counts the rest. */
+export const LOOKUPS_PER_ROUND = 10;
 /** How long one check call may run before it is stopped and counts as failed. */
 export const CHECK_TIMEOUT_MS = 10 * 60_000;
 /**
  * The most characters one reply's lookups are answered with, between them, so a search for a common word can't fill
  * the check's context window. What is left out is counted, so the check can ask for something narrower.
  */
-export const LOOKUP_MAX_CHARS = 100_000;
+export const LOOKUP_MAX_CHARS = 20_000;
 /** The most characters of one line found, so a minified file's line can't take the whole answer. */
 export const LOOKUP_LINE_CHARS = 2_000;
 /** The most characters of a check's evidence that are kept. */
@@ -125,8 +125,9 @@ export function parseCheckReply(text: string): CheckReply | null {
 }
 
 /**
- * What each of `lookups` found in `files`, as the next request gives it: every line found as "<path>:<line number>:
- * <line>", cut only to stay within LOOKUP_LINE_CHARS and LOOKUP_MAX_CHARS, with a note counting what was left out.
+ * What each of the first LOOKUPS_PER_ROUND `lookups` found in `files`, as the next request gives it: every line found as
+ * "<path>:<line number>: <line>", cut only to stay within LOOKUP_LINE_CHARS and LOOKUP_MAX_CHARS. Notes count the lines
+ * left out and the lookups past the limit.
  */
 export function answerLookups(lookups: CheckLookup[], files: CodeFile[]): string {
   const linesOf = (t: string) => t.replace(/\r?\n$/, "").split(/\r?\n/);
@@ -145,7 +146,7 @@ export function answerLookups(lookups: CheckLookup[], files: CodeFile[]): string
       ...(left > 0 ? [`${left} more ${left === 1 ? "line isn't" : "lines aren't"} shown, to keep the answer short. Ask for something narrower to see more.`] : []),
     ].join("\n");
   };
-  return lookups.map((l) => {
+  const answers = lookups.slice(0, LOOKUPS_PER_ROUND).map((l) => {
     if ("search" in l) {
       const name = `The search for ${JSON.stringify(l.search)}`;
       const found = files.flatMap((f) => (f.text.includes(l.search)
@@ -159,7 +160,10 @@ export function answerLookups(lookups: CheckLookup[], files: CodeFile[]): string
     const found = lines.slice(l.from - 1, l.to).map((t, i) => `${l.path}:${l.from + i}: ${t}`);
     const size = `${JSON.stringify(l.path)}, which has ${lines.length === 1 ? "1 line" : `${lines.length} lines`}`;
     return found.length ? give(`Lines ${l.from} to ${l.from + found.length - 1} of ${size}`, found) : `There is no line ${l.from} in ${size}.`;
-  }).join("\n\n");
+  });
+  const past = lookups.length - answers.length;
+  if (past > 0) answers.push(`The last ${past === 1 ? "lookup wasn't" : `${past} lookups weren't`} looked up, since one reply gets ${LOOKUPS_PER_ROUND} at most.`);
+  return answers.join("\n\n");
 }
 
 /** One request to the check. `answers` holds what each round of lookups before it found. */
@@ -199,6 +203,7 @@ export function checkPrompt(p: { claim: RetroImprovement; title: string; repo: s
       ? [
         `To see the code first, ask for lookups instead, ${left === 1 ? "one more time" : `${left} more times`} at most, in this shape: {"lookups": [{"search": "..."}, {"path": "src/...", "from": 1, "to": 40}]}.`,
         "A search finds each line that holds the text exactly as written, in every file, so give text that stands on one line. A path with from and to gives that range of the file's lines. Ask for all you need at once.",
+        `One reply gets ${LOOKUPS_PER_ROUND} lookups at most, and ${LOOKUP_MAX_CHARS.toLocaleString("en-US")} characters of lines found between them, so search for something narrow.`,
       ]
       : ["You have had every lookup you can get, so answer now."]),
     ISSUE_REFERENCE_RULE,

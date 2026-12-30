@@ -11423,7 +11423,8 @@ A claim, one entry under "What can be improved", that no issue covers is checked
 - `stageRecords` takes the name of one record to give whole, marked `whole`: none of its text is cut and its digest holds every entry.
   The other digests share what it leaves of `RETRO_DIGESTS_LIMIT`.
   A whole record too long for the model's context window fails the check, so that claim is tried again and its filing given up after `MAX_TRIES`.
-- `answerLookups` gives each line as `<path>:<line number>: <line>`, holding one reply's lookups to `LOOKUP_MAX_CHARS` (100,000) and a line to `LOOKUP_LINE_CHARS` (2,000), and counts what it leaves out.
+- `answerLookups` gives each line as `<path>:<line number>: <line>`, holding one reply's lookups to `LOOKUP_MAX_CHARS` (20,000) and a line to `LOOKUP_LINE_CHARS` (2,000), and counts what it leaves out.
+  It answers a reply's first `LOOKUPS_PER_ROUND` (10) lookups and says how many more weren't looked up.
 - `RetroFilingDeps.code` answers the lookups, from `githubCheckCode` in `src/adapters/github/repo-code.ts`.
   It reads the commit's tarball from GitHub in one request, unpacks it in memory with `tarFiles`, and leaves out binary files.
   One check reads one commit, the default branch's newest when its first lookup is answered, and `codeOnce` reads each commit once per filing of a Retro.

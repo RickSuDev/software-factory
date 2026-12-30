@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import {
-  answerLookups, checkClaim, checkPrompt, codeOnce, EVIDENCE_MAX_CHARS, LOOKUP_LINE_CHARS, LOOKUP_MAX_CHARS, parseCheckReply, type CheckCode,
+  answerLookups, checkClaim, checkPrompt, codeOnce, EVIDENCE_MAX_CHARS, LOOKUP_LINE_CHARS, parseCheckReply, type CheckCode,
 } from "./retro-check.ts";
 import type { RetroImprovement, RetroRecord } from "./retro.ts";
 
@@ -52,18 +52,26 @@ describe("what lookups find", () => {
   test("what one reply's lookups find stays within the limit, and says how much is left out", () => {
     const big = [{ path: "min.js", text: `x${"y".repeat(LOOKUP_LINE_CHARS * 2)}\n`.repeat(200) }];
     const got = answerLookups([{ search: "x" }, { search: "xy" }], big);
-    assert.ok(got.length < LOOKUP_MAX_CHARS + 1000, String(got.length));
+    assert.ok(got.length < 20_000 + 1000, String(got.length));
     const shown = got.split("\n").filter((l) => l.startsWith("min.js:")).length;
     const left = [...got.matchAll(/^(\d+) more lines aren't shown/gm)].map((m) => Number(m[1]));
     assert.equal(left.length, 2);
     assert.equal(shown + left[0] + left[1], 400);
+  });
+
+  test("one reply's first ten lookups are answered, and the rest are counted", () => {
+    const ask = (n: number) => answerLookups(Array.from({ length: n }, (_, i) => ({ search: `none${i}` })), files);
+    assert.equal(ask(10).match(/^The search for/gm)?.length, 10);
+    assert.doesNotMatch(ask(10), /looked up/);
+    assert.equal(ask(11), `${ask(10)}\n\nThe last lookup wasn't looked up, since one reply gets 10 at most.`);
+    assert.match(ask(12), /The last 2 lookups weren't looked up, since one reply gets 10 at most\.$/);
   });
 });
 
 describe("the check's request", () => {
   test("holds the claim, the cited record apart from the others, the repo and what each lookup found", () => {
     const p = checkPrompt({ claim, title: "Checkout", repo: "acme/shop", records, answers: ["FIRST", "SECOND"] });
-    for (const s of [claim.text, "src/a.ts, lines 3 to 9", "acme/shop", "What lookup 1 found there:\nFIRST", "What lookup 2 found there:\nSECOND", "one more time at most", ISSUE_REFERENCE_RULE]) {
+    for (const s of [claim.text, "src/a.ts, lines 3 to 9", "acme/shop", "What lookup 1 found there:\nFIRST", "What lookup 2 found there:\nSECOND", "one more time at most", "10 lookups at most, and 20,000 characters", ISSUE_REFERENCE_RULE]) {
       assert.ok(p.includes(s), s);
     }
     assert.ok(p.indexOf("in full:") < p.indexOf("all of it") && p.indexOf("all of it") < p.indexOf("cut short:"));

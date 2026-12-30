@@ -5595,6 +5595,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     such as `sop/default.yml`,
     since no entry can name it,
     so the section is held only to spec sections and policy files.
+    The worker prints `JUDGED_RULES_LINE` as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
     After the judge,
     an entry with no Before,
     no After or a Before off `main` adds a failed `rule change` verdict naming its section.

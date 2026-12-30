@@ -69,6 +69,9 @@ function entryPlaces(entry: string): EntryPlace[] {
   return out;
 }
 
+/** #857: the live evidence that a name no rule change can name is dropped, which is rare; the worker prints it as it starts. */
+export const JUDGED_RULES_LINE = "readiness: of the rules the judge names, an item's rules section is held only to spec sections and policy files (#857)";
+
 /** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, and each policy file's path in it (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];

@@ -3034,12 +3034,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // A CI failure on `sha`, the head a stage pushed: each failed check with its URL and failing tests. When the base
   // commit's CI fails every test the item's checks fail, the base is at fault (PBI 215), and the stage asks about the
   // base instead. A standing break's bug item reads no CI on the base (PBI 564): the failure is its own to fix.
-  const ciFailed = async (sha: string): Promise<CiFailure> => {
+  // #1483: `judge` runs on the failure before the base is asked about, so what it stores holds either way.
+  const ciFailed = async (sha: string, judge?: (f: CiFailure) => Promise<unknown>): Promise<CiFailure> => {
     const f: CiFailure = ciFailureOf(sha, api.ciChecks ? await orNull(api.ciChecks(sha)) : null);
     // PBI 420: the re-run's notes go with the failure, so a later claim that asks about this commit still names them.
     const said = rerunSaid.get(sha);
     if (said?.length) f.rerunNotes = [...said];
     failedHeads.set(sha, f);
+    await judge?.(f);
     if (api.ciChecks && !ctx.fixesBreak && f.checks.some((c) => c.failingTests.length)) {
       const baseSha = await run("git", ["rev-parse", `origin/${ctx.base}^{commit}`], { cwd: dir }).then((r) => r.stdout.trim(), () => "");
       const shared = baseSha ? sharedCiLines(f, await orNull(api.ciChecks(baseSha, "base"))) : null;
@@ -3840,7 +3842,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // are the attempt's CI failure: `failed` is returned, for the pass back to Green, unless the base fails the same tests.
   // Returns `none` when no CI ran on the commit at all, as in a repo whose CI runs only on `pull_request`, before the PR
   // is open. The wait an earlier claim ended on is over then: CI that starts once the PR opens is waited on from then.
-  const actOnCi = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]): Promise<"none" | "read" | { failed: CiFailure }> => {
+  // `lines` holds the findings of the Definition of Done lines the failure fails, stored before the base is asked about.
+  const actOnCi = async (attempt: number, waited: { sha: string; since: string } | null, spent: number, findings: string[]): Promise<"none" | "read" | { failed: CiFailure; lines: string[] }> => {
     if (d.holdClaimOnPendingCi) return "read";
     let head = await git.head();
     if (head !== pushedTip) {
@@ -3860,7 +3863,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const known = failedHeads.get(head);
     if (known) {
       await stopIfMovedOn();
-      return { failed: known };
+      return { failed: known, lines: await failedCiLines(attempt, known) };
     }
     const since = waited?.sha === head ? new Date(waited.since) : d.now();
     const pastCap = d.now().getTime() - since.getTime() >= ciCapMs;
@@ -3904,7 +3907,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     if (ci.status !== "failure") return ci.status === "none" ? "none" : "read";
     keptNote(head);
-    return { failed: await ciFailed(head) };
+    let lines: string[] = [];
+    const failed = await ciFailed(head, async (f) => { lines = await failedCiLines(attempt, f); });
+    return { failed, lines };
   };
   // #1483: CI that failed before the session fails each Definition of Done line whose `ci:` check failed, as the check
   // after the session has it (PBI 807). Only those lines are judged, on what CI reported, so no agent or command runs.
@@ -3934,6 +3939,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return { sha, status: "pending" };
   };
 
+  // #1483: the findings a claim carried for Open PR that no session has read. With a try spent, a session has read them
+  // and they're about its own reply. The PR body's findings wait for Open PR's next brief.
+  const unreadOf = (from: { spent: number; findings: string[] }, body: string[]) => from.spent ? [] : from.findings.filter((f) => !body.includes(f));
+
   // Returns findings that send the item back to green, or null once the PR is open and CI passed. The item stays
   // InProgress: the PR review moves it to InReview once it passes (PBI 128), or open-pr does when there's no review.
   const openPr = async (): Promise<string[] | null> => {
@@ -3956,7 +3965,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 315: a head CI already failed on, in an earlier claim of the run, goes back to Green before open-pr starts,
     // so CI isn't read on it again and no attempt is charged for the failure the run already knows about.
     const known = failedHeads.get(await git.head());
-    if (known) return backToGreen(known);
+    // #1483: findings the claim carries for Open PR that no session has read, as the owner's note on a merge's turned-down
+    // request, go to Green with it, since Green runs first and drops Open PR's carry.
+    if (known) return [...(carry?.stageId === "open-pr" ? unreadOf(carriedOver("open-pr"), heldBodyFindings) : []), ...backToGreen(known)];
     // PBI 393: green's carry means the run's last attempt was a pass back to green that ended at its attempt boundary.
     // That pass may have come from stale Definition of Done verdicts or a moved head, which leave no head CI failed on,
     // so the claim goes back to green on the carry itself, and green spends its tries and findings.
@@ -4019,17 +4030,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // PBI 840: an attempt that ends on that read hands its findings on, since no session has read them. The stops that
       // hand on spent tries too put them in place of the 0 here.
       if (current && last.length) current.retryCarry = { tried: 0, findings: last };
-      const before = await actOnCi(waited, tried - 1, last);
+      const before = await actOnCi(attempt, waited, tried - 1, last);
       if (before === "none") waited = null;
       if (current) current.retryCarry = undefined;
       // #1483: CI failed on the head, so the item goes back to Green with no session. Findings the claim carried for a
       // session that hasn't run, as the owner's note on a merge's turned-down request, go to Green too, since Green runs
-      // next and Open PR's carry is spent. The body's findings wait for Open PR's next brief.
+      // next and Open PR's carry is spent. The failed report keeps them too, so a claim that ends before Green starts
+      // hands them to the next one. The body's findings wait for Open PR's next brief.
       if (typeof before === "object") {
         heldBodyFindings = bodyNow;
-        const unreadBySession = tried === 1 ? from.findings.filter((f) => !bodyNow.includes(f)) : [];
-        const lines = await failedCiLines(attempt, before.failed);
-        return failOn([...unreadBySession, ...lines, ...backToGreen(before.failed)]);
+        const unreadBySession = tried === 1 ? unreadOf(from, bodyNow) : [];
+        if (current && unreadBySession.length) current.retryCarry = { tried: 0, findings: unreadBySession };
+        return failOn([...unreadBySession, ...before.lines, ...backToGreen(before.failed)]);
       }
       toldPending = null;
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), await sinceEvidenceBack(), CI_STATUS_NOTE), undefined, undefined, { ciStatus });

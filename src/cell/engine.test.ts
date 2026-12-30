@@ -7943,6 +7943,33 @@ describe("open-pr on a head whose CI failed, before its session (#1483)", () => 
     assert.ok(greenStarted(h).briefedFindings.includes(note));
   });
 
+  test("a claim that ends before Green starts hands the unread findings on, and the next one gives them to Green", async () => {
+    const note = "The owner turned the request down: keep the old wording.";
+    const body = "The body names no log line.";
+    const { h } = atFailedHead({ retry: { stageId: "open-pr", tried: 0, findings: [note, body] }, heldBodyFindings: [body] });
+    const lease = h.deps.api.lease;
+    h.deps.api.lease = async () => ({ ...(await lease()), restarting: true });
+    assert.equal(await h.run(), "restarting");
+    assert.equal(greenStarted(h), undefined);
+    assert.equal(ended(h).status, "failed");
+    assert.deepEqual(ended(h).retryCarry, { tried: 0, findings: [note] });
+    h.deps.api.lease = lease;
+    h.deps.ctx = { ...h.deps.ctx, stageAttempts: { "open-pr": 1 }, failedCiHeads: [ended(h).ciFailure], retry: { stageId: "open-pr", ...ended(h).retryCarry } };
+    await h.run();
+    const briefed: string[] = greenStarted(h).briefedFindings;
+    assert.ok(briefed.includes(note));
+    assert.ok(briefed.some((f) => f.includes("https://ci/1")));
+    assert.ok(!briefed.includes(body));
+  });
+
+  test("a head CI already failed on doesn't give Green the findings a spent try left about the summary", async () => {
+    const finding = `the reply didn't start with "## Problem"`;
+    const { h, head } = atFailedHead({ stageAttempts: { "open-pr": 1 }, retry: { stageId: "open-pr", tried: 1, findings: [finding] } });
+    h.deps.ctx.failedCiHeads = [{ sha: head, checks: FAILED }];
+    await h.run();
+    assert.ok(!greenStarted(h).briefedFindings.includes(finding));
+  });
+
   test("a failed attempt's findings about the summary don't go to Green", async () => {
     const finding = `the reply didn't start with "## Problem"`;
     const { h } = atFailedHead({ stageAttempts: { "open-pr": 1 }, retry: { stageId: "open-pr", tried: 1, findings: [finding] } });
@@ -7977,6 +8004,17 @@ describe("open-pr on a head whose CI failed, before its session (#1483)", () => 
     assert.equal(first.checkedSha, head);
     assert.deepEqual(first.verdicts.map((v: any) => [v.index, v.status]), [[1, "failed"]]);
     assert.match(ended(h).message, /Definition of Done line 1 failed/);
+  });
+
+  test("a Definition of Done line whose ci: check failed is stored as failed before the base question is asked", async () => {
+    const { h, head, sessionsOnHead } = atFailedHead();
+    h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: echo ran >> ran.log` `ci: ci`\n- [ ] The code is tidy.\n");
+    h.deps.api.ciChecks = async () => FAILED;
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(sessionsOnHead, []);
+    assert.equal(h.transitions().at(-1)!.question?.baseFailure?.tests?.[0], "totals");
+    const stored = h.calls.filter((c) => c.route === "/policy-results").map((c) => c.body);
+    assert.deepEqual(stored.map((b) => [b.checkedSha, b.verdicts.map((v: any) => [v.index, v.status])]), [[head, [[1, "failed"]]]]);
   });
 
   test("the worker's startup line says so", async () => {

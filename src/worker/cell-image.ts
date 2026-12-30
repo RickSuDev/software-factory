@@ -61,9 +61,9 @@ export const CELL_SIDE = ["sop/", "policy/", "cell/", "src/cell/"];
  */
 export const SHARED_CELL_FILES = ["sop/default.yml", "src/cell/sop-move.ts"];
 /**
- * Files neither the control plane nor the worker runs, nor a cell: docs, the factory's own scenarios and tests, the CI
- * workflows and other files under .github/, which only GitHub runs, and files under the top-level .claude/, such as the
- * watch-floor skill, which people's own Claude sessions use (#949).
+ * Files neither the control plane nor the worker runs: docs, the factory's own scenarios and tests, the CI workflows
+ * and other files under .github/, which only GitHub runs, and files under the top-level .claude/, such as the
+ * watch-floor skill. People's own Claude sessions load those, and a cell's agent loads them from its own clone (#949).
  */
 const INERT = ["docs/", "features/", "reports/", ".github/", ".claude/"];
 /**

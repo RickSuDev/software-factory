@@ -11,8 +11,12 @@ import type { LineComment, OpenedThread } from "../adapters/types.ts";
 /** How bad a finding is, the worst first. */
 export type Severity = "High" | "Medium" | "Low";
 
-/** Each severity's icon, as the Markdown the PR review's prompt gives the reviewer to copy. They differ in shape and colour. */
-export const SEVERITY_ICONS: Record<Severity, string> = { High: "🛑", Medium: "🔶", Low: "🔹" };
+/** Each severity's icon, an image as the Markdown the PR review's prompt gives the reviewer to copy. */
+export const SEVERITY_ICONS: Record<Severity, string> = {
+  High: "![High severity](https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg)",
+  Medium: "![Medium severity](https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg)",
+  Low: "![Low severity](https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg)",
+};
 const ICONS = Object.values(SEVERITY_ICONS);
 
 /** A finding in the body: `url` is its comment's page, and `outside` says GitHub can't place it, so the body holds its whole text. */
@@ -24,27 +28,29 @@ export type HeldFinding = LineComment & { url?: string; inSummary?: boolean };
 const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /**
- * The first line of a review's body: "Changes requested" or "Approved", the reviewed commit as a link, the round and the
- * counts of new findings and earlier threads still open.
+ * The first line of a review's body: "⌛ Changes requested on" or "✅ Approved", the reviewed commit as a link, the
+ * round and the counts of new findings and earlier threads still open.
  */
 export function reviewFirstLine(p: { repo: string; head: string; round: number; findings: number; held: number }): string {
-  const verdict = p.findings || p.held ? "Changes requested" : "Approved";
-  return `**${verdict}** at [${p.head.slice(0, 7)}](https://github.com/${p.repo}/commit/${p.head}), round ${p.round}: `
+  const verdict = p.findings || p.held ? "⌛ Changes requested on" : "✅ Approved";
+  return `${verdict} [${p.head.slice(0, 7)}](https://github.com/${p.repo}/commit/${p.head}), round ${p.round}: `
     + `${counted(p.findings, "new finding")}, ${counted(p.held, "earlier thread")} still open.`;
 }
 
 /** The round a review's first line names, as reviewFirstLine writes it or as the factory wrote it before #1533, or null. */
 export function roundIn(body: string): number | null {
-  const m = /^(?:The factory's PR review, round (\d+), |\*\*(?:Changes requested|Approved)\*\* at \[[^\]\n]*\]\([^)\n]*\), round (\d+): )/.exec(body);
+  const m = /^(?:The factory's PR review, round (\d+), |(?:⌛ Changes requested on|✅ Approved) \[[^\]\n]*\]\([^)\n]*\), round (\d+): )/.exec(body);
   return m ? Number(m[1] ?? m[2]) : null;
 }
 
 /** A finding's text in the layout, read apart, or null when its first line isn't in it. */
 function readLayout(body: string): { icon: string; kind: string; title: string; rest: string } | null {
   const [first = ""] = body.split(/\r?\n/, 1);
-  const m = /^### +(\S+) +([A-Za-z][A-Za-z -]*?) +· +(\S.*)$/.exec(first.trimEnd());
-  if (!m || !ICONS.includes(m[1]!)) return null;
-  return { icon: m[1]!, kind: m[2]!, title: m[3]!, rest: body.slice(first.length).replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd() };
+  const heading = /^### +(.*)$/.exec(first.trimEnd())?.[1] ?? "";
+  const icon = ICONS.find((i) => heading.startsWith(i));
+  const m = icon && /^ +([A-Za-z][A-Za-z -]*?) +· +(\S.*)$/.exec(heading.slice(icon.length));
+  if (!m) return null;
+  return { icon, kind: m[1]!, title: m[2]!, rest: body.slice(first.length).replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd() };
 }
 
 /**

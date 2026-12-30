@@ -6452,11 +6452,15 @@ describe("readReview", () => {
       "Approving, pending a green full-suite run on CI, which I couldn't get.",
       "APPROVED assuming the full suite passes; I had no result for it.",
       "My approval is conditional on the full suite passing in CI.",
+      "The approval is provisional until the full suite passes",
     ]) {
-      const r = readReview(`${line}\nAPPROVED`, []);
-      assert.ok("unreadable" in r, line);
-      assert.match(r.unreadable, /provisional/);
-      assert.match(r.unreadable, /full-suite result/);
+      // #1533: an approval's notes go in its `checked` lines too, so the same words there count the same.
+      for (const said of [line, JSON.stringify({ checked: line })]) {
+        const r = readReview(`${said}\nAPPROVED`, []);
+        assert.ok("unreadable" in r, said);
+        assert.match(r.unreadable, /provisional/);
+        assert.match(r.unreadable, /full-suite result/);
+      }
     }
   });
 
@@ -6468,7 +6472,7 @@ describe("readReview", () => {
       "I didn't call this provisional; the full suite passed at c0ffee1.",
       "The full suite passed in the CI check ci at c0ffee1, and the pending-CI path in engine.ts has its scenarios.",
       "I ran single scenarios until each finding was checked; the full suite passed in Green's gate at c0ffee1.",
-    ]) assert.ok(!("unreadable" in readReview(`${line}\nAPPROVED`, [])), line);
+    ]) for (const said of [line, JSON.stringify({ checked: line })]) assert.ok(!("unreadable" in readReview(`${said}\nAPPROVED`, [])), said);
     const r = readReview('{"thread":"T1","settled":true,"reason":"The provisional full suite flag is gone."}\nAPPROVED', [open("T1")]);
     assert.ok(!("unreadable" in r));
   });

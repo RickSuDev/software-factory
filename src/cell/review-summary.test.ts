@@ -12,17 +12,22 @@ const at = (body: string, line = 4, path = "a.ts") => ({ path, line, body });
 const base = { repo: "o/r", round: 2, head: HEAD, findings: [], held: [], checked: [], why: "diff" as const };
 const bulletsOf = (body: string) => body.split("\n").slice(1).filter((l) => l.startsWith("- "));
 
-test("each severity has an icon of its own, which the PR review's prompt gives beside the severity (#1533)", () => {
+test("the severity icons are #1533's three images, which the PR review's prompt gives beside each severity", () => {
+  // Written out, so another icon in the constant and the prompt alike turns this red.
+  assert.deepEqual(SEVERITY_ICONS, {
+    High: "![High severity](https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg)",
+    Medium: "![Medium severity](https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg)",
+    Low: "![Low severity](https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg)",
+  });
   const prompt = readFileSync(join(import.meta.dirname, "../../sop/prompts/pr-review.md"), "utf8");
-  assert.equal(new Set(Object.values(SEVERITY_ICONS)).size, 3);
   for (const [severity, icon] of Object.entries(SEVERITY_ICONS)) assert.ok(prompt.includes(`- ${severity}: \`${icon}\``), severity);
 });
 
 describe("the review's first line (#1533)", () => {
   test("says Changes requested while anything is open, and Approved otherwise", () => {
-    assert.equal(reviewFirstLine({ repo: "o/r", head: HEAD, round: 1, findings: 1, held: 0 }), `**Changes requested** at ${COMMIT}, round 1: 1 new finding, 0 earlier threads still open.`);
-    assert.equal(reviewFirstLine({ repo: "o/r", head: HEAD, round: 2, findings: 0, held: 1 }), `**Changes requested** at ${COMMIT}, round 2: 0 new findings, 1 earlier thread still open.`);
-    assert.equal(reviewFirstLine({ repo: "o/r", head: HEAD, round: 3, findings: 0, held: 0 }), `**Approved** at ${COMMIT}, round 3: 0 new findings, 0 earlier threads still open.`);
+    assert.equal(reviewFirstLine({ repo: "o/r", head: HEAD, round: 1, findings: 1, held: 0 }), `⌛ Changes requested on ${COMMIT}, round 1: 1 new finding, 0 earlier threads still open.`);
+    assert.equal(reviewFirstLine({ repo: "o/r", head: HEAD, round: 2, findings: 0, held: 1 }), `⌛ Changes requested on ${COMMIT}, round 2: 0 new findings, 1 earlier thread still open.`);
+    assert.equal(reviewFirstLine({ repo: "o/r", head: HEAD, round: 3, findings: 0, held: 0 }), `✅ Approved ${COMMIT}, round 3: 0 new findings, 0 earlier threads still open.`);
   });
 
   test("its round is read back, as the old first line's is, and no other text gives one", () => {
@@ -70,14 +75,14 @@ describe("the review's bullets (#1533)", () => {
   });
 
   test("a heading with no icon, an unknown one or no kind isn't in the layout", () => {
-    for (const first of ["### No VAT", "### 🎉 Spec · No VAT", `### ${High} No VAT`, `## ${High} Spec · No VAT`, "**High · Spec · No VAT**"]) {
+    for (const first of ["### No VAT", "### 🎉 Spec · No VAT", "### ![High severity](https://example.com/high.svg) Spec · No VAT", `### ${High} No VAT`, `## ${High} Spec · No VAT`, "**High · Spec · No VAT**"]) {
       assert.deepEqual(bulletsOf(reviewBody({ ...base, findings: [{ ...at(first), url: URL1 }] })), [`- [\`a.ts:4\`](${URL1})`], first);
     }
   });
 
   test("an approval lists what was checked, one line each, and a review with something open doesn't", () => {
     const approved = reviewBody({ ...base, checked: ["The VAT, in `a.ts:4`", "Two\nlines"] });
-    assert.ok(approved.startsWith("**Approved**"));
+    assert.ok(approved.startsWith("✅ Approved ["));
     assert.deepEqual(bulletsOf(approved), ["- The VAT, in `a.ts:4`", "- Two lines"]);
     assert.ok(!reviewBody({ ...base, checked: ["The VAT"], findings: [at("Plain.")] }).includes("The VAT"));
     assert.ok(!reviewBody(base).includes("\n"));

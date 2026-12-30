@@ -189,10 +189,10 @@ export function prompt(world: object): string {
 
 /** What names each part of a finding, then what the prompt says the part holds. */
 const PARTS: Record<string, { named: RegExp; holds: RegExp[] }> = {
-  "a bold first line with the severity, the kind and a short title": { named: /\bbold\b/i, holds: [/\bline\b/i, /\bseverity\b/i, /\bkind\b/i, /\btitle\b/i] },
+  "an H3 heading with the severity's icon, the kind and a short title": { named: /\bH3 heading\b/i, holds: [/\bseverity's icon\b/i, /\bkind\b/i, /\btitle\b/i] },
   "what goes wrong, with its evidence as a file and line": { named: /\bgoes wrong\b/i, holds: [/\bevidence\b/i, /\bfile and (?:a )?line\b|\b(?:file|path):line\b/i] },
-  '"Repro.", with the command or test the reviewer ran and its output': { named: /\bRepro\./, holds: [/\bcommand\b/i, /\btest\b/i, /\bran\b/i, /\boutput\b/i] },
-  '"Suggestion.", with the change the reviewer suggests': { named: /\bSuggestion\./, holds: [/\bchange\b/i, /\bsuggest\b/i] },
+  'the heading "### Repro", with the command or test the reviewer ran and its output': { named: /### Repro\b(?!\.)/, holds: [/\bcommand\b/i, /\btest\b/i, /\bran\b/i, /\boutput\b/i] },
+  'the heading "### Suggestion", with the change the reviewer suggests': { named: /### Suggestion\b(?!\.)/, holds: [/\bchange\b/i, /\bsuggest\b/i] },
 };
 
 Then("the prompt asks for each finding's text to hold these parts, in this order:", function (table: DataTable) {
@@ -217,9 +217,9 @@ Then("the prompt asks for each finding's text to hold these parts, in this order
   });
 });
 
-Then('the prompt says to leave out "Repro." or "Suggestion." when the reviewer has none', function () {
-  const needs = [/\b(?:leave out|leave .* out|omit)\b/i, /\bRepro\b/, /\bSuggestion\b/, /\bnone\b|\bhave no\b/i];
-  assert.ok(blocks(prompt(this)).some((b) => needs.every((p) => p.test(b))), "the prompt doesn't say to leave out Repro. or Suggestion. when the reviewer has none");
+Then('the prompt says to leave out "### Repro" or "### Suggestion" when the reviewer has none', function () {
+  const needs = [/\b(?:leave out|leave .* out|omit)\b/i, /### Repro\b(?!\.)/, /### Suggestion\b(?!\.)/, /\bnone\b|\bhave no\b/i];
+  assert.ok(blocks(prompt(this)).some((b) => needs.every((p) => p.test(b))), "the prompt doesn't say to leave out ### Repro or ### Suggestion when the reviewer has none");
 });
 
 Then(/^the prompt asks for the whole text inside the finding's one JSON line, with "\\n" for each line break$/, function () {

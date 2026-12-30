@@ -6894,7 +6894,7 @@ Feature: Export invoices to CSV
 
     so Run detail shows the reviewer needed a second ask (PBI 190).
 
-    An <code>APPROVED</code> the reviewer calls provisional, for want of a full-suite result, or makes wait on one, such as "pending a green full-suite run" or "assuming the full suite passes", isn't read as one, though one that says it is not provisional is, and so is one whose waiting word, such as "the pending-CI path", sits on a line that doesn't name the approval:
+    An <code>APPROVED</code> the reviewer calls provisional, in its prose or in a line on what it checked (#1533), for want of a full-suite result, or makes wait on one, such as "pending a green full-suite run" or "assuming the full suite passes", isn't read as one, though one that says it is not provisional is, and so is one whose waiting word, such as "the pending-CI path", sits on a line that doesn't name the approval:
 
     it gets the same one restate, and one still provisional sends the item to NeedsInput.
 
@@ -6932,6 +6932,14 @@ Feature: Export invoices to CSV
     Posting a review returns the thread each line comment opened,
 
     so the stage tracks its own threads by id and never mistakes a person's thread for one of them.
+
+    It also returns the review's id and the page of each of those comments,
+
+    and the repo host can replace the body of a review it posted, by that id, so the stage can add the links to its list.
+
+    That edit changes the body alone,
+
+    so it can't change the review's event or its line comments (#1533).
 
     The cell's own GitHub token posts and resolves them,
 

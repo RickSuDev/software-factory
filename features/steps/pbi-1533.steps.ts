@@ -300,8 +300,9 @@ function assertLinked(world: object, b: Bullet, title: string): Link {
 /** The first line's text, without the marks that make it bold or a heading. */
 const opening = (body: string) => shown(body.split("\n")[0]!.replace(/^#+\s+/, ""));
 
+/** Asserts the body opens with the verdict, after its ⌛ or ✅ mark and nothing else. */
 function assertOpens(body: string, verdict: string) {
-  assert.ok(opening(body).startsWith(verdict), `the review's body doesn't open with "${verdict}":\n${body}`);
+  assert.ok(opening(body).replace(/^[⌛✅] /u, "").startsWith(verdict), `the review's body doesn't open with "${verdict}":\n${body}`);
 }
 
 function assertSays(line: string, words: string) {

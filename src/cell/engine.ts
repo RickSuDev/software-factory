@@ -917,7 +917,7 @@ export function readReview(text: string, threads: ReviewThread[]):
   const last = lastLine(text);
   const open = /^OPEN:\s*(\d+)$/.exec(last);
   if (last !== "APPROVED" && !open) return { unreadable: `its last line is neither APPROVED nor OPEN: <n>: ${last.slice(0, 200)}` };
-  const provisional = last === "APPROVED" ? provisionalLine(text) : null;
+  const provisional = last === "APPROVED" ? provisionalLine(text, checked) : null;
   if (provisional !== null) {
     return { unreadable: `it ends with APPROVED but calls the approval provisional for want of a full-suite result, or makes it wait on one: "${provisional.slice(0, 200)}". An approval doesn't wait on anything: end with APPROVED, and call it nothing else, when your review leaves nothing open, or with OPEN: <n> when it does` };
   }
@@ -932,15 +932,16 @@ const WAITS_ON = String.raw`provisional(?:ly)?|pending|assuming|assumes?|until|c
 const NEGATED_WAIT = new RegExp(String.raw`\b(?:\w+n't|not|never|no\s+longer|nothing)\s+(?:\w+\s+){0,2}(?:${WAITS_ON})\b`, "gi");
 
 /**
- * PBI 827: the line of a PR reviewer's prose, outside its JSON lines, that calls its approval provisional for want of a
- * full-suite result, or makes it wait on one, such as "pending a green full-suite run" or "assuming the full suite
- * passes", or null. Such an APPROVED isn't read as one. The line names the approval, so a waiting word used in passing,
+ * PBI 827: the line of a PR reviewer's prose, or the text of one of its `checked` lines (#1533), that calls its
+ * approval provisional for want of a full-suite result, or makes it wait on one, such as "pending a green full-suite
+ * run" or "assuming the full suite passes", or null. Such an APPROVED isn't read as one. The line names the approval, so a waiting word used in passing,
  * such as "the pending-CI path", doesn't count, and nor does a line that says the approval is not provisional.
  */
-function provisionalLine(text: string): string | null {
+function provisionalLine(text: string, checked: string[]): string | null {
   const waits = new RegExp(String.raw`\b(?:${WAITS_ON})\b`, "i");
-  return text.split(/\r?\n/).map((l) => l.trim()).find((l) => {
-    if (l.startsWith("{") || !/\bsuite\b/i.test(l) || !/\bapprov/i.test(l)) return false;
+  const prose = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => !l.startsWith("{"));
+  return [...prose, ...checked].find((l) => {
+    if (!/\bsuite\b/i.test(l) || !/\bapprov/i.test(l)) return false;
     return waits.test(l.replace(NEGATED_WAIT, " "));
   }) ?? null;
 }
@@ -996,7 +997,7 @@ export function restateBrief(reason: string): string {
   return [
     "The factory couldn't read your answer, for this reason:",
     `> ${reason.replace(/\n/g, "\n> ")}`,
-    "Don't review the PR again. Restate the answer you just gave, in the format your brief asks for: one JSON line per new finding, with its text, a path and a line, one JSON line per open thread you judged, one JSON line per thing you checked when you approve, and a last line of APPROVED or \"OPEN: <n>\", and nothing after it.",
+    "Don't review the PR again. Restate the answer you just gave, in the format your brief asks for: one JSON line per new finding, with its text, a path and a line, one JSON line per open thread you judged, one JSON line per thing you checked or couldn't check when you approve, and a last line of APPROVED or \"OPEN: <n>\", and nothing after it.",
   ].join("\n\n");
 }
 

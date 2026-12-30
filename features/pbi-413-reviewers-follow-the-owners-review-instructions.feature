@@ -92,16 +92,16 @@ Feature: The factory's reviewers follow the owner's way of reviewing, against a 
     Scenario: The prompt asks for a finding's parts in order
       When a cell loads the PR review's prompt
       Then the prompt asks for each finding's text to hold these parts, in this order:
-        | part                                                               |
-        | a bold first line with the severity, the kind and a short title    |
-        | what goes wrong, with its evidence as a file and line              |
-        | "Repro.", with the command or test the reviewer ran and its output |
-        | "Suggestion.", with the change the reviewer suggests               |
+        | part                                                                              |
+        | an H3 heading with the severity's icon, the kind and a short title                |
+        | what goes wrong, with its evidence as a file and line                             |
+        | the heading "### Repro", with the command or test the reviewer ran and its output |
+        | the heading "### Suggestion", with the change the reviewer suggests               |
 
     @ac-6
     Scenario: The prompt says which parts a finding may leave out
       When a cell loads the PR review's prompt
-      Then the prompt says to leave out "Repro." or "Suggestion." when the reviewer has none
+      Then the prompt says to leave out "### Repro" or "### Suggestion" when the reviewer has none
 
     @ac-6
     Scenario: The prompt keeps a finding of several paragraphs on one JSON line

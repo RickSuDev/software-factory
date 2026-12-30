@@ -39,7 +39,7 @@ describe("the on-hold and start-now labels", dbTest, () => {
   test("an operator's label counts whatever the case of the label or the login, and records who set and cleared it", async () => {
     backlog.setLabel("7", "Start-Now", true, "octo");
     await takeIn();
-    assert.deepEqual(await overrides(), [{ kind: "start_now", reason: "Octo added the start-now label on GitHub", by: "Octo", cleared_by: null }]);
+    assert.deepEqual(await overrides(), [{ kind: "start_now", reason: "start-now label added on GitHub", by: "Octo", cleared_by: null }]);
     backlog.setLabel("7", "Start-Now", false, "OCTO");
     await takeIn();
     assert.equal((await overrides())[0].cleared_by, "Octo");

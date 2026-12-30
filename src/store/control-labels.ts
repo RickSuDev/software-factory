@@ -93,25 +93,25 @@ async function takeIn(
     await c.query("select 1 from item where id = $1 for update", [itemId]);
     const now = await standing(c, itemId, l, d.began);
     if (now.written || now.known === seen || (now.on !== seen && !asked)) return;
-    if (now.on !== seen && by) await setControl(c, itemId, l, seen, by, now.startable);
+    if (now.on !== seen && by) await setControl(c, itemId, l, seen, by.id, now.startable);
     await c.query(`update item set ${l.column} = $2 where id = $1`, [itemId, seen]);
     if (now.on !== seen) console.log(`poller: ${by ? by.login : "someone who isn't an operator or an owner"} ${seen ? "added" : "removed"} the ${l.label} label of item ${fi.externalId}`);
   });
 }
 
-/** Sets or ends the control as the operator `by` asked with its label. `held` changes at once, so this poll keeps to it. */
+/** Sets or ends the control as the operator whose user id is `by` asked with its label. `held` changes at once, so this poll keeps to it. */
 async function setControl(
-  c: pg.PoolClient, itemId: string, l: (typeof LABELS)[number], on: boolean, by: { id: string; login: string }, startable: boolean,
+  c: pg.PoolClient, itemId: string, l: (typeof LABELS)[number], on: boolean, by: string, startable: boolean,
 ): Promise<void> {
   const set = (kind: "hold" | "unhold" | "start_now") => setOverride(c, {
-    scope: "item", targetId: itemId, kind, reason: `${by.login} ${on ? "added" : "removed"} the ${l.label} label on GitHub`, createdBy: by.id, expiresAt: null,
+    scope: "item", targetId: itemId, kind, reason: `${l.label} label ${on ? "added" : "removed"} on GitHub`, createdBy: by, expiresAt: null,
   });
   if (l.control === "hold") {
     // The unhold stays for the next tick to use up, as one from the web app does: a tick under way may yet apply the hold.
     await set(on ? "hold" : "unhold");
     await c.query("update item set held = $2 where id = $1", [itemId, on]);
   } else if (!on) {
-    await clearItemOverrides(c, itemId, ["start_now"], by.id);
+    await clearItemOverrides(c, itemId, ["start_now"], by);
   } else if (startable) {
     await set("start_now");
   }

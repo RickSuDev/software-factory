@@ -31,6 +31,17 @@ describe("which changes need no restart", () => {
       assert.equal(needsNoRestart(p), false, p);
     }
   });
+  // PBI 884.
+  test("each .factory/ policy file needs none", () => {
+    for (const p of [".factory/dod.md", ".factory/dor.md", ".factory/scenarios.md", ".factory/pr-review.md", ".factory/risk.md"]) {
+      assert.equal(needsNoRestart(p), true, p);
+    }
+  });
+  test(".factory/config.yml, any other .factory/ file, and a policy file's name elsewhere still need one", () => {
+    for (const p of [".factory/config.yml", ".factory/other.md", "src/.factory/dod.md", "src/.factory/dor.md", ".factory/dod.md.bak"]) {
+      assert.equal(needsNoRestart(p), false, p);
+    }
+  });
 });
 
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };

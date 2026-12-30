@@ -671,7 +671,7 @@ A task that touches one of them follows this section and does not restate it.
    `/context` sets the same mark when that note comes beside a green `resume`, where there's no CI to read first,
    and there it only picks the brief's heading, as `retry` above says (#850).
    Open-pr with `retry` findings reads CI on the branch head first, as before every session (#701, below),
-   and its agent runs on them once that CI has finished.
+   and its agent runs on them once that CI has finished, or Green does when that CI failed (#1483, below).
    An open-pr claim that ends on running CI or the pending-CI question, at that read or after a session told `pending`,
    hands them to the next claim as `retryCarry`, with `tried: 0` when no try is spent,
    and so does a pr-review claim that ends that way before the review (PBI 840).
@@ -711,17 +711,44 @@ A task that touches one of them follows this section and does not restate it.
    Otherwise the cell logs the failed read and starts the session anyway.
    When that read answers `cancelled` and the branch on GitHub has moved on to another commit,
    the attempt ends through `ci_superseded` with no session, charging no retry (#423).
-   `cancelled` with the branch still on the commit starts the session, as `success`, `failure` and `none` do.
+   `cancelled` with the branch still on the commit starts the session, as `success` and `none` do.
+   Since #1483 a `failure` there with no check still running starts no session, on any attempt.
+   When the branch on GitHub has moved on from the commit CI failed on, as when a person pushed after the clone,
+   no check is re-run and the attempt ends through `ci_superseded`, charging no retry,
+   so the next claim starts from the person's commit.
+   Otherwise the failure is acted on.
+   `actOnCi` puts it through `settleCi`, which `readCi` uses for the read after the session too:
+   the failed checks are re-run once through `rerunOnce`,
+   and a re-run still going ends the claim with `ciPending`, its `rerun` and `sessionAgain: true`.
+   A re-run an earlier claim asked for is noted as it ended, with no second one.
+   A re-run that has passed by the next read starts the session.
+   Checks that failed again, that were re-run before, or that GitHub refused to re-run end the attempt `failed` with `ciFailure`,
+   and the item goes back to Green with the failed checks as findings,
+   or to Needs input with the base question when the base commit fails the same tests.
+   Each Definition of Done line whose `ci:` check failed is stored as failed first, with no judge and no command run.
+   Findings the claim carried for a session that hasn't run go to Green with the failure.
+   The failed report carries them as `retryCarry` too,
+   so a claim that ends before Green starts hands them to the next one, which gives them to Green.
+   An attempt that ends on the base question carries only those findings too, and none that a spent try left about its reply.
+   One that ends on the pending-CI question carries all its findings with the tries spent,
+   so the next claim gives a spent try's findings to Open PR's session once CI passes, and never to Green.
+   Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead.
+   Once one has passed, `/context` drops a carry with no try spent.
+   When that note sits in front of a spent try's findings, `/context` names it in `retry`'s `unreadFindings`,
+   and a claim that ends before its session keeps it there in `retryCarry`,
+   so Green gets the note without the findings about the reply.
+   The attempt's own failures about its reply don't go to Green,
+   and findings about the PR body wait for Open PR's next brief.
+   The worker prints the line in `src/worker/start-lines/1483.ts` once as it starts, as its live evidence.
    When the cell's head isn't the branch head it knows is on GitHub, as after its base merge,
    it restores any changed locked feature file and pushes that head before the read,
    so CI there answers `pending` and the claim ends with no session.
    Once the wait on that head has passed `ci_pending_minutes`,
    CI still running there asks the pending-CI question with no session,
-   and CI that has finished starts the session.
+   and CI that has finished without failing starts the session.
    A re-run an earlier claim asked for on that head (#974) counts as `pending` until every re-run check shows its new run finished.
-   The cell skips the read, and starts the session,
-   when CI already failed on that head in this run,
-   or with `holdClaimOnPendingCi`.
+   When CI already failed on that head in this run, the cell skips the read and goes back to Green with no session (#1483).
+   With `holdClaimOnPendingCi` it skips the read and starts the session.
    CI is read again after the session, since a check may be re-run while it runs.
    The session gets `ciStatus` in its `AgentArgs`, served as the `ci_status` tool of an in-process MCP server,
    and its brief says to use that tool and never wait on CI.
@@ -2510,7 +2537,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `WITHOUT_HELPER` in the same file lists by name, each with its reason, the step files that start cucumber-js some other way,
   such as #390's, #468's, #486's and #649's, which check `npm run bdd` itself, and #376's, which checks `bdd:repeat`.
   #681's @ac-3 scenarios read every step file, comments taken out, for cucumber-js's bin, `npx cucumber-js`, `npm run bdd`, `npm run bdd:repeat`,
-  cucumber-js's API, `scripts/bdd.ts` and `src/bdd/run.ts`'s `main`, and fail on a file that names one and isn't on that list.
+  cucumber-js's API, `scripts/bdd.ts` and the `main` of `src/bdd/run.ts` or `src/bdd/repeat.ts`, and fail on a file that names one and isn't on that list.
   `findRepeats` in `src/bdd/repeats.ts` reads the When steps of the scenarios CI runs, outlines filled in, for a number of runs and a quoted name of one of the suite's scenarios,
   and #681's @ac-4 scenario fails on any that repeats one more than 3 times.
   So #798's and #829's CI scenarios run their scenario 3 times in a row, not 20.
@@ -2669,6 +2696,14 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Some of those change `process.env` while they run,
   as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
   So every script started ahead takes the environment as it was when the first of them started.
+  #874 does the same inside the script:
+  `main` in `src/bdd/repeat.ts` copies the environment it's called with before it does anything else,
+  and the dry run and every run get that copy.
+  `src/bdd/repeat.test.ts` changes the caller's environment after `main` has begun, and checks the run sees none of it.
+  #874 also keeps a fake `npm` from outliving its scenario.
+  `features/support/path.ts` notes the cucumber worker's `PATH` before any step file's `Before` hook runs,
+  and puts it back after every step file's `After` hook has run, whether the scenario passed or failed.
+  `keepPath` in `src/bdd/worker-path.ts` holds that rule, and `src/bdd/worker-path.test.ts` covers it.
   #726 adds `npm run coverage` (`scripts/coverage.ts`, with its logic in `src/coverage/run.ts`).
   It runs `scripts/bdd.ts` with `--tags "not @local"`, as CI does, and any arguments after `--`, under `NODE_V8_COVERAGE` set to a temp directory of the run's own, which Node passes on to every process under it.
   Once the suite ends it reads the coverage each process wrote of the files under `src/`, and writes `reports/coverage-summary.json` in istanbul's json-summary shape: an entry per source file under `src/`, keyed `src/a.ts`, unit tests left out, and the totals as `total`.
@@ -3803,6 +3838,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
     or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
     or on a pr-review attempt that went back to another stage before its review with findings no agent had read (PBI 840),
+    or on an open-pr attempt that went back to Green, or asked the base question, on failed CI before its session with such findings (#1483),
     or, at open-pr, with tries spent (#701, PBI 840),
     or on a failed green attempt that a usage limit, a failed push or another error ended,
     with the findings its brief held and the tries spent before it,
@@ -3816,6 +3852,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and leaves the other findings and the spent tries (PBI 840).
     It takes the note out of each attempt's `briefed_findings` too,
     since `/context` hands a stopped green attempt's on as `retry` (#850).
+    With a try spent at open-pr, an optional `unreadFindings` lists those of `findings` no session has read (#1483),
+    kept to the same limits, and approving a later request takes the note out of it too.
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
     `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
@@ -5602,13 +5640,24 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the Before must appear in it as whole words.
     The judge's last line carries `"rules":[...]`,
     each rule it finds the item changes.
+    `judgedRules` reads each as every `§N` and every policy file path or bare `.md` name found in its text.
+    One with none of these is kept as its own text,
+    so a rule named only in words, such as `the state machine` or `section 5`, still needs cover,
+    unless it names a path no entry can name, such as `sop/default.yml`, with only punctuation, a line number or filler words around it,
+    which is dropped (PBI 857).
+    Any other word beside the path, as in `src/store/items.ts (item states)`, may name a rule, so that entry is kept.
+    The spec's own path with no `§N` is kept too, since it names a rule change without saying which section.
+    A policy file's name counts in any letter case and keeps the judge's spelling, so `Policy/dor.md` still needs cover.
+    A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
+    and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
     After the judge,
     an entry with no Before,
     no After or a Before off `main` adds a failed `rule change` verdict naming its section.
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
-    `judgedRuleNames` reads every place an entry names, each `§N` and each path, as its own rule,
+    `judgedRuleNames` reads every place an entry names, each `§N` and each policy file, as its own rule,
     and keeps a §6 stage's name from an entry such as `§6 address stage`,
     and a few words naming a rule from one such as `§5 NotReady state`,
     so the reason names the stage or rule (PBI 687).
@@ -5619,7 +5668,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
     the engine sets the rules line to passed with its own reason.
     When every found rule is §7 or §8 and that pass doesn't apply, and no section holds against `main`, each found §7 or §8 is one to cover after all, so the line fails and asks for the section, whatever the judge said of it.
-    `entryPlaces` reads a second number after `§N` only under `§§`, and a word as a path only under `policy/` or `.factory/` or as a bare `.md` name,
+    `entryPlaces` reads a second number after `§N` only under `§§`, and a path only when it's a policy file's, a `.md` file directly under `policy/` or `.factory/`, or a bare `.md` name (PBI 857),
+    `onlyOutsideRules` reads the judge's raw list, so a dropped name such as `sop/default.yml` beside `§7` still keeps the engine from passing the line on §7 alone,
     and `onlyOutsideRules` and `namesOtherRule` both treat the rules `dor.md` names in words (a stage, the state machine and its states, leases, the scenario lock, red proof, approval counting, path floors, a policy file) as another rule.
     `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
     then gives the coding model `dor.md` without that line when the whole body has no section and passed it,
@@ -5659,7 +5709,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The engine passing the rules line (PBI 414) is an engine rule too,
     so PBI 414 raised `READINESS_VERSION` to 5.
     PBI 687's pass for a §7 or §8 item is one too,
-    so `READINESS_VERSION` is 6,
+    so PBI 687 raised `READINESS_VERSION` to 6.
+    Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
+    so `READINESS_VERSION` is 7,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,

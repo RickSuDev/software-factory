@@ -6,8 +6,8 @@ Feature: Open-pr checks for pending CI before every attempt, retries included, a
   With this item, before each open-pr attempt starts its agent session, the cell reads CI on the commit the attempt
   works on. That covers a first attempt, a retry, and a claim that resumes the item after an earlier claim's lease
   expired. When CI there is queued or in progress, no session starts. The cell releases its claim with the reason
-  "CI pending", and the item goes back to Queued at open-pr. When CI there has finished, the session starts as it
-  does today.
+  "CI pending", and the item goes back to Queued at open-pr. When CI there has passed, the session starts as it
+  does today. #1483 says what happens when CI there has failed.
   A session that is already running and asks for CI status gets the answer at once. When CI is pending, the answer
   says so, and the session neither waits nor asks again. When that session ends, the cell releases its claim with
   the reason "CI pending", and the item isn't marked as failed.
@@ -164,7 +164,7 @@ Feature: Open-pr checks for pending CI before every attempt, retries included, a
       And the item doesn't move to Failed
       And no PR was opened for the item
 
-  Rule: When CI on the commit has finished, open-pr's agent session starts as it does today
+  Rule: When CI on the commit has passed, open-pr's agent session starts as it does today
 
     @ac-6 @regression
     Scenario: A first attempt on a commit whose CI passed starts the agent session and opens the PR
@@ -181,15 +181,6 @@ Feature: Open-pr checks for pending CI before every attempt, retries included, a
       And the check "ci" has passed on "c0ffee1"
       When the cell runs
       Then an open-pr agent session started
-
-    @ac-6 @regression
-    Scenario: A first attempt on a commit whose CI failed starts the agent session, and the failure goes back to Green as before
-      Given this claim's open-pr attempt is open-pr's attempt 1
-      And CI on "c0ffee1" has finished with the check "ci" failed
-      And CI on "c0ffee1" hasn't failed in an earlier claim of the run
-      When the cell runs
-      Then an open-pr agent session started
-      And the item's run resumes from "green"
 
   Rule: The suite replays #550's attempt 4, a retry while CI was running, and no agent session starts
 

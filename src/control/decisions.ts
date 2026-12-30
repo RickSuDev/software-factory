@@ -230,16 +230,17 @@ export function turnedDownFinding(note: string, byMerge = false): string {
 async function dropMergeNotes(c: pg.PoolClient, runId: string): Promise<void> {
   const head = turnedDownFinding("", true);
   const kept = (findings: string[]) => findings.filter((f) => !f.startsWith(head));
-  const rows = (await c.query<{ id: string; retry_carry: { tried: number; findings: string[] } | null; unread_note: string[] | null; briefed_findings: string[] | null }>(
+  const rows = (await c.query<{ id: string; retry_carry: { tried: number; findings: string[]; unreadFindings?: string[] } | null; unread_note: string[] | null; briefed_findings: string[] | null }>(
     "select id, retry_carry, unread_note, briefed_findings from stage_run where run_id = $1 and (retry_carry is not null or unread_note is not null or briefed_findings is not null)", [runId])).rows;
   for (const { id, retry_carry: carry, unread_note: unread, briefed_findings: briefed } of rows) {
     const findings = kept(carry?.findings ?? []);
     const held = kept(unread ?? []);
     const told = kept(briefed ?? []);
     if (findings.length === (carry?.findings.length ?? 0) && held.length === (unread?.length ?? 0) && told.length === (briefed?.length ?? 0)) continue;
+    const unreadFindings = kept(carry?.unreadFindings ?? []);
     await c.query("update stage_run set retry_carry = $2::jsonb, unread_note = $3::jsonb, briefed_findings = $4::jsonb where id = $1", [
       id,
-      carry && (findings.length || carry.tried > 0) ? JSON.stringify({ ...carry, findings }) : null,
+      carry && (findings.length || carry.tried > 0) ? JSON.stringify({ ...carry, findings, unreadFindings: unreadFindings.length ? unreadFindings : undefined }) : null,
       held.length ? JSON.stringify(held) : null,
       told.length ? JSON.stringify(told) : null,
     ]);

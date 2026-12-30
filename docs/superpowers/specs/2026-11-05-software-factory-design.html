@@ -3224,17 +3224,25 @@ stateDiagram-v2
 
       Open PR also reads CI on the branch's head before its agent runs, on every attempt: the first, a retry, a resume, and the first attempt of a claim after a lease expired.
 
-      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
+      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes reads CI on the head again before its agent runs.
 
-      CI on the head that has finished starts the agent as before.
+      CI that failed on the head starts no agent session.
+
+      Its failed checks are re-run once, unless they were already re-run on that commit, and a re-run still going ends the claim through ci_pending.
+
+      Checks that fail again, or that GitHub won't re-run, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
+
+      Any other finished CI on the head starts the agent as before.
 
       The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
 
       An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
 
-      Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+      Either stop (#701) comes before Open PR's summary is done, so unless CI on the head failed, the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
 
       So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
+
+      If someone has pushed to the branch since the claim cloned it, CI that failed on the cloned head has no check re-run and sends nothing back to stage 5: the claim ends with no retry spent, and the next claim starts from the pushed commit.
 
       A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again, unless a <code>dod.md</code> line names a <code>ci:</code> check, when Open PR's agent runs again (PBI 807).
 
@@ -3276,7 +3284,7 @@ stateDiagram-v2
 
       as Green's does on that note, though not on findings its agent has read already.
 
-      Open PR still reads CI on the branch's head first, and its agent runs on them once that CI has finished.
+      Open PR still reads CI on the branch's head first, and its agent runs on them once that CI has finished, or Green does when that CI failed (#1483).
 
       An Open PR claim that ends on running CI or a pending-CI question, before its agent runs or because its agent read CI still running, hands them to the next claim.
 
@@ -4976,6 +4984,8 @@ Feature: Export invoices to CSV
 
     A failed run doesn't stop the runs after it.
 
+    Every run starts with the environment bdd:repeat had when it began, so a variable another scenario sets or changes meanwhile, such as a fake npm put first on PATH, never reaches a later run.
+
     The script names each failed run with its output,
 
     says how many of the n passed,
@@ -5089,6 +5099,20 @@ Feature: Export invoices to CSV
     A scenario's own Background and Givens then set what it needs on top (#1248).
 
     Before this, a scenario that left no free WIP slot kept the walking skeleton after it from ever claiming its item.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Each scenario leaves PATH as it found it.</b>
+
+    Some scenarios put a fake <code>npm</code> first on <code>PATH</code> in the cucumber worker's own process, which the worker's next scenarios share.
+
+    A Before hook in <code>features/support</code>, which <code>npm run bdd</code> and the nested runs started through the shared helper load, notes <code>PATH</code> before any step file's hook runs,
+
+    and an After hook there puts it back once every step file's After hook has run,
+
+    whether the scenario passed or failed (#874).
+
+    <code>bdd:repeat</code>'s runs load only step files, so they don't have these hooks.
 
     <span class="tag call">My call</span></li>
 
@@ -7511,6 +7535,11 @@ Feature: Export invoices to CSV
     and a branch other than <code>main</code> is never read.
 
     The judge's last line names each rule it finds the item changes.
+
+    Of the paths it names, the section is held only to policy files and this spec, since a rule change can name no other file (PBI 857),
+    so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
+    A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
+    So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 

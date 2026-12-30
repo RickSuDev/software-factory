@@ -22,6 +22,17 @@ test("a carry whose findings aren't all strings is refused", () => {
   assert.throws(() => retryCarryOf(null), REFUSED);
 });
 
+test("a carry's unread findings are read back, cut as its findings are, and refused when they aren't all strings (#1483)", () => {
+  const long = "x".repeat(BRIEFED_FINDING_CHARS + 1);
+  const cut = "x".repeat(4000);
+  assert.deepEqual(retryCarryOf({ tried: 1, findings: [long, "b"], unreadFindings: [long] }),
+    { tried: 1, findings: [cut, "b"], unreadFindings: [cut] });
+  assert.deepEqual(retryCarryOf({ tried: 1, findings: ["b"], unreadFindings: [] }), { tried: 1, findings: ["b"] });
+  for (const unreadFindings of ["b", [1], null]) {
+    assert.throws(() => retryCarryOf({ tried: 1, findings: [], unreadFindings }), { message: "retryCarry.unreadFindings must be a list of strings when given" });
+  }
+});
+
 test("a carried finding is kept whole up to a briefed finding's limit, and a longer one is cut, not dropped (#850)", () => {
   const whole = "x".repeat(BRIEFED_FINDING_CHARS);
   assert.deepEqual(retryCarryOf({ tried: 0, findings: [whole, `${whole}x`] }).findings, [whole, "x".repeat(4000)]);

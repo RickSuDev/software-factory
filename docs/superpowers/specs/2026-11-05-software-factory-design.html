@@ -3171,7 +3171,9 @@ stateDiagram-v2
 
       CI that failed on the head starts no agent session.
 
-      Its failed checks are re-run once, unless they were already re-run on that commit, and a re-run still going ends the claim through ci_pending.
+      If someone has pushed to the branch since the claim cloned it, the claim ends with no retry spent and no check re-run, and the next claim starts from the pushed commit.
+
+      Otherwise its failed checks are re-run once, unless they were already re-run on that commit, and a re-run still going ends the claim through ci_pending.
 
       Checks that fail again, or that GitHub won't re-run, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
 

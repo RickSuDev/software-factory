@@ -3759,6 +3759,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (w?.answeredAt) waitBriefed = { stageId, at: w.answeredAt };
     return w;
   };
+  // The stop for a person's push the clone doesn't hold: `sha` no longer heads the branch, `tip` does.
+  const pushedSinceClone = (sha: string, tip: string) => new Superseded(sha, tip, `A person pushed ${tip} to \`${ctx.branch}\` after this claim cloned it, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${tip}.`);
   // The CI read a stage that took up a wait goes on from. CI on the waited commit is read first, so a failure there
   // goes back to Green as it would have in the claim that pushed it. A pass holds for that commit alone: when this
   // claim's base merge moved the head on from it, the merged head is pushed, as every other claim's stage pushes it,
@@ -3782,7 +3784,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // The clone may predate the person's push, as when they push while the base merge or setup runs. A push of it
       // would be rejected, so the claim stops, charging nothing, and the next claim clones the person's commit.
       if (head !== tip && (await git.historyFrom(tip)) !== "adds") {
-        throw new Superseded(w.sha, tip, `A person pushed ${tip} to \`${ctx.branch}\` after this claim cloned it, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${tip}.`);
+        throw pushedSinceClone(w.sha, tip);
       }
       const sha = head !== tip ? await push() : head;
       if (current) current.notes = [...(current.notes ?? []), `A person pushed ${tip.slice(0, 7)} to \`${ctx.branch}\` while the factory waited on CI for ${w.sha.slice(0, 7)}, so this claim re-ran no check on ${w.sha.slice(0, 7)} and read CI on ${sha.slice(0, 7)} instead.`];
@@ -3846,8 +3848,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (current && undone.length) current.notes = [...(current.notes ?? []), ...undone];
       head = await push();
     }
+    // A person may have pushed since the clone, perhaps the fix for this very failure. The failure no longer judges the
+    // branch then, and re-running its checks could cancel the run on the person's commit (#947). So the claim stops,
+    // charging nothing, and the next one clones the person's commit. Tries already spent are handed on.
+    const stopIfMovedOn = async () => {
+      const tip = await git.branchHead({ signal: fence.signal });
+      if (!tip || tip === head) return;
+      if (current && spent > 0) current.retryCarry = { tried: spent, findings };
+      throw pushedSinceClone(head, tip);
+    };
     const known = failedHeads.get(head);
-    if (known) return { failed: known };
+    if (known) {
+      await stopIfMovedOn();
+      return { failed: known };
+    }
     const since = waited?.sha === head ? new Date(waited.since) : d.now();
     const pastCap = d.now().getTime() - since.getTime() >= ciCapMs;
     const s = await (pastCap ? readPastCap(head, since, spent, findings) : api.checks(head).catch((e: unknown) => {
@@ -3877,6 +3891,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (now && now !== head) throw new Superseded(head, now);
     }
     if (s.status !== "failure") return s.status === "none" ? "none" : "read";
+    await stopIfMovedOn();
     console.log(`open-pr: CI on ${head} failed, so no agent session starts before its failed checks have passed a re-run`);
     const ci = await settleCi(head, s, true, since).catch((e: unknown) => {
       // The summary isn't done, so the claim after the re-run or the question's answer runs the session.

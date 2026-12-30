@@ -7895,6 +7895,47 @@ describe("open-pr on a head whose CI failed, before its session (#1483)", () => 
     assert.ok(greenStarted(h).briefedFindings.some((f: string) => f.includes('"ci"') && f.includes("https://ci/1")));
   });
 
+  // CI fails on the cloned head, and a person's push lands while the claim reads it.
+  const pushedDuringRead = (ctx: Partial<CellContext> = {}) => {
+    const t = atFailedHead(ctx);
+    const reruns: string[] = [];
+    t.h.deps.api.rerunFailedChecks = async (sha) => { reruns.push(sha); throw new Error("no check should be re-run"); };
+    const other = join(t.h.root, "person");
+    git(t.h.root, "clone", "-q", "-b", BRANCH, t.h.origin, other);
+    git(other, "config", "user.email", "p@example.com");
+    git(other, "config", "user.name", "p");
+    writeFileSync(join(other, "person.txt"), "the fix\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "a person's push");
+    const person = git(other, "rev-parse", "HEAD");
+    const checks = t.h.deps.api.checks;
+    t.h.deps.api.checks = async (...a) => {
+      git(other, "push", "-q", "origin", BRANCH);
+      return checks(...a);
+    };
+    return { ...t, person, reruns };
+  };
+
+  test("a person's push after the claim's clone stops the claim, with no re-run, no session and no pass back to Green", async () => {
+    const { h, person, reruns, sessionsOnHead } = pushedDuringRead();
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(reruns, []);
+    assert.deepEqual(sessionsOnHead, []);
+    assert.equal(greenStarted(h), undefined);
+    assert.equal(ended(h).status, "stopped");
+    assert.equal(ended(h).supersededBy, person);
+    assert.equal(ended(h).ciFailure, undefined);
+    assert.match(ended(h).message, new RegExp(`A person pushed ${person}[\\s\\S]*after this claim cloned it`));
+    assert.equal(git(h.origin, "rev-parse", BRANCH), person, "nothing was pushed");
+  });
+
+  test("a claim stopped by a person's push hands its spent tries on", async () => {
+    const { h, person } = pushedDuringRead({ stageAttempts: { "open-pr": 1 }, retry: { stageId: "open-pr", tried: 1, findings: ["again"] } });
+    assert.equal(await h.run(), "stopped");
+    assert.equal(ended(h).supersededBy, person);
+    assert.deepEqual(ended(h).retryCarry, { tried: 1, findings: ["again"] });
+  });
+
   test("findings the claim carried that no session has read go to Green with the failure", async () => {
     const note = "The owner turned the request down: keep the old wording.";
     const { h } = atFailedHead({ retry: { stageId: "open-pr", tried: 0, findings: [note] } });

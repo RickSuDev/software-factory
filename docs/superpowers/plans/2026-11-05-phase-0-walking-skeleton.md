@@ -676,6 +676,10 @@ A task that touches one of them follows this section and does not restate it.
    the attempt ends through `ci_superseded` with no session, charging no retry (#423).
    `cancelled` with the branch still on the commit starts the session, as `success` and `none` do.
    Since #1483 a `failure` there with no check still running starts no session, on any attempt.
+   When the branch on GitHub has moved on from the commit CI failed on, as when a person pushed after the clone,
+   no check is re-run and the attempt ends through `ci_superseded`, charging no retry,
+   so the next claim starts from the person's commit.
+   Otherwise the failure is acted on.
    `actOnCi` puts it through `settleCi`, which `readCi` uses for the read after the session too:
    the failed checks are re-run once through `rerunOnce`,
    and a re-run still going ends the claim with `ciPending`, its `rerun` and `sessionAgain: true`.

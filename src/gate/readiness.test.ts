@@ -700,7 +700,7 @@ describe("gate on an item's rule changes (PBI 395)", () => {
   });
 
   test("#857: a rule the judge names only in words still fails the rules line of an item whose section misses it", async () => {
-    for (const rule of ["the state machine", "dor.md"]) {
+    for (const rule of ["the state machine", "dor.md", "src/store/items.ts (item states)"]) {
       for (const verdict of [undefined, { index: 2, reason: `The section doesn't cover ${rule}.` }]) {
         const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
         const out = await gate(s.item, s.ctx(reply(["§6", rule, "sop/default.yml"], verdict), { factoryRules }));

@@ -70,6 +70,17 @@ function withoutPaths(text: string): string {
     return folder || /\/[^/]*\.[A-Za-z]\w*(?:\/|$)/.test(w) || BARE_FILE.test(w) || NO_EXTENSION.test(w) ? " " : word;
   });
 }
+
+/** What a path leaves beside it that is still part of naming the file: a line number, a link's `?plain=1`, or a glob's `*.md`. */
+const PATH_REST = /(?::|#L|\blines?\s+)\d+(?:\s*(?:[-–:,]|\band\b|\bto\b)\s*L?\d+)*(?![\w-])|\?plain=1\b|\*\.\w+/gi;
+/** The words that say nothing of a rule when they stand beside a path. Any other word may name one, so keep this list short. */
+const FILLER = new Set(["a", "an", "the", "this", "its", "in", "of", "at", "on", "to", "from", "under", "and", "or", "see", "file", "files", "path", "line", "lines", "change", "changes", "edit", "edits", "default", "sop", "http", "https"]);
+
+/** True when `words`, an entry without its paths, holds only punctuation, line numbers and filler, so it can't name a rule. */
+function onlyFiller(words: string): boolean {
+  return (words.replace(PATH_REST, " ").match(/[\p{L}\p{N}]+/gu) ?? []).every((w) => FILLER.has(w.toLowerCase()));
+}
+
 /**
  * The factory's rules dor.md's rules line names in words: the state machine and its states, leases, the scenario lock,
  * red proof, approval counting, path floors, a stage, and a policy file or its format. Text naming one names a rule.
@@ -85,7 +96,8 @@ type EntryPlace = { key: string; match?: string };
  * names, as "§N", the path of each policy file in it, whatever words the judge puts around it, and each bare Markdown
  * file name, such as "dor.md". An entry with none of these is one place, its trimmed text, so a rule named only in
  * words, such as "the state machine" or "section 5", still needs cover. #857: unless what it names is a path no rule
- * change can name, such as `sop/default.yml` or the spec's own path, with no rule in the words around it. That gives none.
+ * change can name, such as `sop/default.yml` or the spec's own path, with only filler around it. That gives none. Any
+ * other word beside the path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover.
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];
@@ -100,7 +112,7 @@ function entryPlaces(entry: string): EntryPlace[] {
   for (const m of paths.matchAll(BARE_MD_IN_TEXT)) if (!out.some((o) => o.key.endsWith(`/${m[1]}`))) add({ key: m[1] });
   if (out.length === 0) {
     const words = withoutPaths(entry);
-    if (words === entry || namesOtherRule(words)) add({ key: entry.trim().replace(/^`|`$/g, "") });
+    if (words === entry || !onlyFiller(words)) add({ key: entry.trim().replace(/^`|`$/g, "") });
   }
   return out;
 }

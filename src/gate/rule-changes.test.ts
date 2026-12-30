@@ -147,11 +147,17 @@ test("#857: a rule the judge names only in words, or a policy file by its bare n
   assert.deepEqual(judgedRules(["the rules line of dor.md", ".factory/dod.md (dod.md)"]), ["dor.md", ".factory/dod.md"]);
 });
 
-test("#857: a path no rule change can name is dropped with the plain words around it", () => {
-  for (const named of ["sop/default.yml (the default SOP)", "src/gate/readiness.ts:68", "src/policy/policy.ts.", "src/policy/", "docs/*.md", "default.yml", "CLAUDE.md", ".factory/config.yml", SPEC_PATH,
-    "cell/Dockerfile", "Dockerfile", "`cell/Dockerfile` (the cell's image)", ".github/CODEOWNERS", "CODEOWNERS", ".dockerignore", ".gitignore", "aspire-apphost/.gitignore",
-    "https://github.com/RickSuDev/software-factory/blob/main/sop/default.yml"])
+test("#857: a path no rule change can name is dropped with the filler around it", () => {
+  for (const named of ["sop/default.yml (the default SOP)", "src/gate/readiness.ts:68", "src/gate/readiness.ts:68-70", "src/gate/readiness.ts, lines 68 and 70", "the file `sop/default.yml`", "sop/default.yml and src/gate/readiness.ts", "src/policy/policy.ts.", "src/policy/", "docs/*.md", "default.yml", "CLAUDE.md", ".factory/config.yml", SPEC_PATH,
+    "cell/Dockerfile", "Dockerfile", ".github/CODEOWNERS", "CODEOWNERS", ".dockerignore", ".gitignore", "aspire-apphost/.gitignore",
+    "https://github.com/RickSuDev/software-factory/blob/main/sop/default.yml", "https://github.com/RickSuDev/software-factory/blob/main/sop/default.yml?plain=1#L8-L10"])
     assert.deepEqual(judgedRules([named]), [], named);
+});
+
+test("#857: an entry with any other word beside its path still needs cover, since the words may name a rule", () => {
+  for (const named of ["src/store/items.ts (item states)", "Eligible to Queued in src/store/items.ts", "how approvals are counted in src/gate/approvals.ts", "section 5 in src/store/items.ts",
+    "src/store/items.ts: 10-minute renewal", "cell/Dockerfile (the cell's image)"])
+    assert.deepEqual(judgedRules([named, "§6"]), [named, "§6"], named);
 });
 
 test("#857: a policy file the judge names is kept whatever words surround its path", () => {

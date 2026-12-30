@@ -5598,8 +5598,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `judgedRules` reads each as every `§N` and every policy file path or bare `.md` name found in its text.
     One with none of these is kept as its own text,
     so a rule named only in words, such as `the state machine` or `section 5`, still needs cover,
-    unless it names a path no entry can name, such as `sop/default.yml`, with no rule in the words around it,
+    unless it names a path no entry can name, such as `sop/default.yml`, with only punctuation, a line number or filler words around it,
     which is dropped (PBI 857).
+    Any other word beside the path, as in `src/store/items.ts (item states)`, may name a rule, so that entry is kept.
     A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
     and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
     The worker prints `JUDGED_RULES_LINE` as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.

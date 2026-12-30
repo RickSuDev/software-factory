@@ -254,7 +254,7 @@ Given("the cell stops for a restart before Open PR runs again", function () {
 
 // ---- running it ----
 
-function install(world: object): void {
+export function install(world: object): void {
   const c = cell(world);
   const m = mine(world);
   if (m.installed) return;
@@ -437,7 +437,7 @@ Then("that attempt writes the body again on the same commit as the failed one", 
 // ---- Green's brief ----
 
 /** The brief of the first Green attempt since the item was sent back, without the Definition of Done every Green gets. */
-function greenBrief(world: object): string {
+export function greenBrief(world: object): string {
   const c = cell(world);
   const green = firstSentBack(world);
   restarted(world);
@@ -527,15 +527,21 @@ Then("the PR's Live evidence names the log line {string}", function (line: strin
 
 // ---- Open PR's next brief ----
 
-Then("Open PR's first brief after Green names the line {string} as one the branch already prints", function (line: string) {
-  const green = firstSentBack(this);
-  restarted(this);
-  const c = cell(this);
+/** The first brief Open PR's agent got after the item was sent back to Green. */
+export function openPrBriefAfterGreen(world: object): string {
+  const green = firstSentBack(world);
+  restarted(world);
+  const c = cell(world);
   const nth = attemptsOf(c).findIndex((a) => a.at === green.at) + 1;
-  const b = mine(this).briefs.find((x) => x.stage === "open-pr" && x.started > nth);
+  const b = mine(world).briefs.find((x) => x.stage === "open-pr" && x.started > nth);
   assert.ok(b, `Open PR's agent wasn't briefed after Green; ${shown(c)}`);
-  assert.ok(b.prompt.split("\n").some((l) => l.includes(line) && /\balready\b/i.test(l) && /\bprint(?:s|ed)?\b/i.test(l)),
-    `Open PR's brief doesn't name "${line}" as one the branch already prints:\n${b.prompt}`);
+  return b.prompt;
+}
+
+Then("Open PR's first brief after Green names the line {string} as one the branch already prints", function (line: string) {
+  const prompt = openPrBriefAfterGreen(this);
+  assert.ok(prompt.split("\n").some((l) => l.includes(line) && /\balready\b/i.test(l) && /\bprint(?:s|ed)?\b/i.test(l)),
+    `Open PR's brief doesn't name "${line}" as one the branch already prints:\n${prompt}`);
 });
 
 // ---- the worker's start lines ----

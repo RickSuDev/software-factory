@@ -37,10 +37,55 @@ export function placeKey(p: RulePlace): string {
  */
 const SECTIONS = /§§\s*(\d+(?:\.\d+)*(?:\s*(?:,|\/|&|and|or)\s*\d+(?:\.\d+)*)*)|§\s*(\d+(?:\.\d+)*)/gi;
 /**
- * A word that reads as a policy file's path: one under "policy/" or ".factory/", or a bare Markdown file name such as
- * "dor.md". Any other word with a "/" or a dot, such as "leases/claims", "e.g" or the spec's own path, isn't a place.
+ * The branch or commit in a GitHub link, up to the path. `main`, `HEAD` and a commit are one part, so a folder after one
+ * is the path's own. Any other branch's name may hold a "/", so where it ends can't be told, and any folder may be in it.
  */
-const PATH_WORD = /^(?:(?:policy|\.factory)\/[\w./-]+|[\w-]+\.md)$/i;
+const REF = String.raw`(?:(?:refs\/heads\/)?(?:main|HEAD|[0-9a-f]{40})\/|(?!(?:refs\/heads\/)?(?:main|HEAD|[0-9a-f]{40})\/)(?:[^\s\/]+\/)+?)`;
+/** What may stand before a policy file's path and still name the file at the repo's root: a GitHub link, or a path through the repo's name. */
+const ROOT = String.raw`(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:blob|blame|edit|raw|tree)\/${REF}|(?:https?:\/\/)?raw\.githubusercontent\.com\/[\w.-]+\/[\w.-]+\/${REF}|(?:[\w.-]*\/)*software-factory\/`;
+/**
+ * Each policy file of the factory named in free text, with or without a leading `./` or `/`, a GitHub link or the repo's
+ * name in front. It must stand as a whole path, so `docs/policy/x.md` and `policy/x.md.bak` name none. The repo has one
+ * `.factory/`, at its root, so a path that ends in a file directly under `.factory/` names that file whatever is in front.
+ * Any letter case counts, and the name keeps the judge's spelling, so `Policy/dor.md` needs cover rather than being dropped.
+ */
+const POLICY_IN_TEXT = new RegExp(String.raw`(?:(?<![\w./-])(?:${ROOT}|\.?\/)?(?=policy\/)|(?<![\w.-])(?=\.factory\/))((?:policy|\.factory)\/[A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)`, "gi");
+/** The "/" that joins a file or a "§N" to a rule named after it, as in `.factory/dor.md/.factory/dod.md`, `dor.md/dod.md` or `§6/policy/dor.md`. */
+const JOINING_SLASH = /(?<=\.(?:md|[cm]?[jt]sx?|ya?ml|json|html?)|§\s*\d+(?:\.\d+)*)\/(?=§|\.?\/?(?:policy|\.factory)\/|[\w-]+\.md(?![\w/-]|\.\w))/gi;
+/**
+ * A bare Markdown file name, such as "dor.md", which may be short for a policy file's path. The names of a repo's own
+ * root files, such as CLAUDE.md, are left out, since they never are.
+ */
+const BARE_MD_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?!(?:CLAUDE|AGENTS|README)\.md)([A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/gi;
+/** The extensions that make a word with no "/" a file's name, so "e.g" isn't one. */
+const BARE_FILE = /^[\w-]+(?:\.[\w-]+)*\.(?:md|[cm]?[jt]sx?|ya?ml|json|toml|html?|css|sql|sh|feature)$/i;
+
+/** A file with no extension, by its well-known name or its leading ".", such as `cell/Dockerfile` or `.gitignore`, but not `.factory` or a bare `.md`. */
+const NO_EXTENSION = /(?:^|\/)(?:Dockerfile|Containerfile|Makefile|CODEOWNERS|LICENSE|\.(?!(?:factory|md)$)[A-Za-z][\w-]*)$/;
+
+/** The spec's file name, by which an entry names the spec whatever is in front of it, such as a GitHub link. */
+const SPEC_FILE = SPEC_PATH.split("/").at(-1)!;
+
+/** `text` without its file and folder paths, but for the spec's own and the folders `policy/` and `.factory/` themselves. */
+function withoutPaths(text: string): string {
+  return text.replace(/[\w./-]+/g, (word) => {
+    const w = word.replace(/[.-]+$/, "");
+    if (w.toLowerCase().endsWith(SPEC_FILE) || /^(?:\.?\/)?(?:policy\/|\.factory\/?)$/i.test(w)) return word;
+    const folder = w.endsWith("/");
+    return folder || /\/[^/]*\.[A-Za-z]\w*(?:\/|$)/.test(w) || BARE_FILE.test(w) || NO_EXTENSION.test(w) ? " " : word;
+  });
+}
+
+/** What a path leaves beside it that is still part of naming the file: a line number, a link's `?plain=1`, or a glob's `*.md`. */
+const PATH_REST = /(?::|#L|\blines?\s+)\d+(?:\s*(?:[-–:,]|\band\b|\bto\b)\s*L?\d+)*(?![\w-])|\?plain=1\b|\*\.\w+/gi;
+/** The words that say nothing of a rule when they stand beside a path. Any other word may name one, so keep this list short. */
+const FILLER = new Set(["a", "an", "the", "this", "its", "in", "of", "at", "on", "to", "from", "under", "and", "or", "see", "file", "files", "path", "line", "lines", "change", "changes", "edit", "edits", "default", "sop", "http", "https"]);
+
+/** True when `words`, an entry without its paths, holds only punctuation, line numbers and filler, so it can't name a rule. */
+function onlyFiller(words: string): boolean {
+  return (words.replace(PATH_REST, " ").match(/[\p{L}\p{N}]+/gu) ?? []).every((w) => FILLER.has(w.toLowerCase()));
+}
+
 /**
  * The factory's rules dor.md's rules line names in words: the state machine and its states, leases, the scenario lock,
  * red proof, approval counting, path floors, a stage, and a policy file or its format. Text naming one names a rule.
@@ -53,7 +98,12 @@ type EntryPlace = { key: string; match?: string };
 
 /**
  * PBI 687: every place one entry of the judge's `rules` list names, each its own rule: each spec section any "§" in it
- * names, as "§N", and each word in it that reads as a path. An entry naming neither is one place, its trimmed text.
+ * names, as "§N", the path of each policy file in it, whatever words the judge puts around it, and each bare Markdown
+ * file name, such as "dor.md". An entry with none of these is one place, its trimmed text, so a rule named only in
+ * words, such as "the state machine" or "section 5", still needs cover. #857: unless what it names is a path no rule
+ * change can name, such as `sop/default.yml`, with only filler around it. That gives none. Any other word beside the
+ * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
+ * own path with no "§N": it names a rule change without saying which section.
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];
@@ -63,15 +113,17 @@ function entryPlaces(entry: string): EntryPlace[] {
   for (const m of entry.matchAll(SECTIONS)) {
     for (const n of (m[1] ?? m[2]).split(/\s*(?:,|\/|&|and|or)\s*/i)) if (n) add({ key: `§${parseInt(n, 10)}`, match: m[0] });
   }
-  for (const w of entry.split(/\s+/)) {
-    const word = w.replace(/^[`'"(\[]+|[`'"),;:\].]+$/g, "");
-    if (!word.includes("§") && PATH_WORD.test(word)) add({ key: word });
+  const paths = entry.replace(JOINING_SLASH, " ");
+  for (const m of paths.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
+  for (const m of paths.matchAll(BARE_MD_IN_TEXT)) if (!out.some((o) => o.key.endsWith(`/${m[1]}`))) add({ key: m[1] });
+  if (out.length === 0) {
+    const words = withoutPaths(entry);
+    if (words === entry || !onlyFiller(words)) add({ key: entry.trim().replace(/^`|`$/g, "") });
   }
-  if (out.length === 0) add({ key: entry.trim().replace(/^`|`$/g, "") });
   return out;
 }
 
-/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, and each path in it (PBI 687). */
+/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, each policy file in it, and the text of one naming a rule only in words (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];

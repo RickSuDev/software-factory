@@ -699,6 +699,21 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     assert.equal(approved.ready, true);
   });
 
+  test("#857: a rule the judge names only in words, the spec by its path or a policy file in another case still fails the rules line of an item whose section misses it", async () => {
+    for (const rule of ["the state machine", "dor.md", "src/store/items.ts (item states)", SPEC_PATH, "Policy/dor.md"]) {
+      for (const verdict of [undefined, { index: 2, reason: `The section doesn't cover ${rule}.` }]) {
+        const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+        const out = await gate(s.item, s.ctx(reply(["§6", rule, "sop/default.yml"], verdict), { factoryRules }));
+        const line = out.results.find((r) => r.index === 2)!;
+        assert.equal(line.status, "failed", rule);
+        assert.ok(line.reason.includes(`The item changes ${rule}, so`), line.reason);
+        assert.ok(!out.results.some((r) => r.criterion === APPROVAL_CRITERION));
+      }
+      const s = await setup(DOR, { body: "Lead.\n" });
+      assert.equal((await gate(s.item, s.ctx(reply([rule]), { factoryRules }))).ready, false, rule);
+    }
+  });
+
   test("PBI 414: an unreadable judge reply leaves the rules line failed as unreadable, even with a valid section", async () => {
     const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
     const out = await gate(s.item, s.ctx("garbage", { factoryRules }));

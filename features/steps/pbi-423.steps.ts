@@ -491,7 +491,7 @@ When("the Definition of Done is verified on {string}", long, async function (lab
   const dir = mkdtempSync(join(tmpdir(), "pbi423-"));
   const head = `${label}0000000000000000000000000000000`;
   try {
-    m.dodResult = await checkDefinitionOfDone({
+    m.dodResult = await checkDefinitionOfDone({ item: "77",
       dir, head, dod,
       ciChecks: async () => (hasCancelled(list) ? (await realReading(list)).ciChecks
         : list.map((x) => ({ name: x.name, conclusion: x.conclusion, url: x.url, failingTests: [...(x.failingTests ?? [])] }))),

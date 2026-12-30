@@ -17,7 +17,7 @@ import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
 import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
 import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
-import type { RepoHost } from "../adapters/types.ts";
+import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
@@ -54,6 +54,8 @@ export type ApiDeps = {
   repoHost?: RepoHost;
   /** #1137: where a check suite's delivery files the flaky tests of a re-run the worker asked for that passed. Unset, the poller files them. */
   flakyTracker?: FlakyTracker;
+  /** #879: the board of a backlog source, where a closed PR's delivery reads who closed the item's issue. Unset, it isn't read. */
+  backlogFor?: (sourceId: string) => BacklogAdapter;
   /** Reads a stored transcript or report by its blob path, or null when it's missing. */
   readBlob: (path: string) => Promise<string | null>;
   /** The settings the floor reads, such as CLAUDE_TOKEN_CREATED_AT. */
@@ -200,7 +202,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     bodyLimit({ maxSize, onError: () => { throw new Refused(413, `the ${what} is over ${maxSize / (1024 * 1024)} MiB`); } });
   app.post("/webhooks/github", capped(MAX_WEBHOOK, "payload"), async (c) => {
     const rawBody = Buffer.from(await c.req.arrayBuffer());
-    const { status } = await webhookIntake({ pool: d.pool, secret: d.webhookSecret, repoHost: d.repoHost, ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}) }, { headers: c.req.header(), rawBody });
+    const { status } = await webhookIntake({ pool: d.pool, secret: d.webhookSecret, repoHost: d.repoHost, ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}), ...(d.backlogFor ? { backlogFor: d.backlogFor } : {}) }, { headers: c.req.header(), rawBody });
     return c.body(null, status);
   });
 
@@ -517,7 +519,8 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     // #1137: flaky-test issues for the worker's own CI re-runs are filed through the same paced installation.
     const flakyTracker = installationId === null ? undefined
       : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
-    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, ...(flakyTracker ? { flakyTracker } : {}), rewrites, readBlob: blobReader(blob), env: { ...env }, sop }, port);
+    const backlogFor = (id: string) => sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
+    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, ...(flakyTracker ? { flakyTracker } : {}), backlogFor, rewrites, readBlob: blobReader(blob), env: { ...env }, sop }, port);
     console.log(`The orchestrator API answers on port ${port}.`);
     return {
       async stop() {

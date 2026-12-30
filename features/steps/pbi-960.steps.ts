@@ -538,7 +538,8 @@ Then("it has a line requiring the PR body's {string} section", function (section
 Then("that line asks the section to name a log line or an API answer that proves the change in the running factory", function () {
   const l = dodRead(this).line;
   assert.ok(l, "no live evidence line was found");
-  assert.match(l, /log line/i, `the line doesn't ask for a log line: ${l}`);
+  // #1487: the log line it asks for is the item's own start line, which the worker prints.
+  assert.match(l, /\blog line\b|\bstart line\b.*\bthe worker prints\b/i, `the line doesn't ask for a log line: ${l}`);
   assert.match(l, /API (?:route|answer)|route/i, `the line doesn't ask for an API answer: ${l}`);
   assert.match(l, /prov(?:es|e|ing)/i, `the line doesn't ask that it prove the change: ${l}`);
   assert.match(l, /running factory/i, `the line doesn't name the running factory: ${l}`);

@@ -530,12 +530,12 @@ A task that touches one of them follows this section and does not restate it.
      left out when it's empty,
      so Green's and the PR addresser's briefs carry the After texts of its `## Changes the factory's rules` section and self-review checks the branch for them (#638);
    - `resume`,
-     which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
+     which is `{ stageId, attempt, stop? }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
      The cell then carries on from the work in progress that attempt pushed.
      An attempt the factory closed as `stopped` because its cell's lease ran out,
      whose message is `LEASE_RAN_OUT` (PBI 239),
-     gets no `resume`:
+     gets no `resume` at any stage but green:
      no stop cut it short and it may have pushed nothing,
      or a half-finished commit,
      so the next cell starts that stage fresh,
@@ -545,7 +545,9 @@ A task that touches one of them follows this section and does not restate it.
      gets no `resume` either (PBI 574),
      nor does one closed when its item was taken off the board,
      whose message is `ITEM_TAKEN_OFF_BOARD` (PBI 583).
-     The exception is a claim a restart ended,
+     A green attempt whose lease ran out does get one,
+     with the `stop` cause `lease-lost` (#850).
+     The other exception is a claim a restart ended,
      through `endClaimForWrapUp` or,
      before PBI 300,
      the scheduler's stop at the end of the wrap-up:
@@ -561,6 +563,25 @@ A task that touches one of them follows this section and does not restate it.
      gets no `resume` either:
      it worked against the scenarios the unlock threw away,
      so the next claim at that stage starts it afresh.
+     Since #850, `resume` also carries `stop`, what stopped the attempt, as `{ cause, reason? }`.
+     `resumeStopOf` reads it from the overrides that stood when the attempt ended, and from the attempt's own events and message:
+     `rate-limit` when a `rate_limited` event ended the attempt's claim,
+     then, for an attempt whose message says its lease ran out, whatever override stood,
+     `restart` when a restart's `lease_expired` ended its claim and `lease-lost` otherwise,
+     then `operator` for an item's `stop_run`, then `kill` for the kill switch, then `pause`,
+     each of those two with the operator's reason,
+     then `main-red` at `open-pr`, `address` or `pr-review`, when its claim's `lease_expired` records a red main,
+     since each of those cuts a stage short,
+     then `restart` or `drain`, the latter with its reason, since those only end a claim at a stage boundary.
+     A `lease_expired` whose `reason` is `restart` carries `mainRed: true` when main was red too.
+     With none of them, `stop` is absent, and the brief says the factory recorded no cause.
+     The resume brief, `resumeNote`, says the factory stopped the earlier attempt and names that cause,
+     such as `a drain of the factory, for "upgrading Docker"`,
+     and tells the agent to carry on without waiting for a go-ahead.
+     It has no wording that presents the stop as a request from its reader.
+     For `lease-lost`, it doesn't say the earlier work is on the branch:
+     it says the attempt may have pushed all of its work, part of it or none,
+     and tells the agent to read the commits since the base and carry on from any of that work it finds.
    - `retry`,
      which is `{ stageId, tried, findings }` when the last attempt at `nextStage` is `failed` with a `retry_carry`,
      or, since PBI 550, `stopped` with a `ci_wait` and a `retry_carry`,
@@ -580,6 +601,20 @@ A task that touches one of them follows this section and does not restate it.
      green's goes to the pass back to green,
      and pr-review's to pr-review,
      which runs while the run is still at open-pr or address (PBI 365).
+     Since #850, at green, `retry` is also `{ stageId: "green", tried: 0, findings }`
+     when the last green attempt was stopped with `briefed_findings` and reported no passed gate run,
+     so the findings it may not have acted on, such as a failed merge check's, reach the next attempt that runs the agent.
+     A claim with a `ciWait`, or one after an unlock, gets none.
+     A green attempt that a usage limit, a failed push or another error ended reports them itself, as `retryCarry`,
+     with the tries spent before it, unless its gate passed at the pushed tip.
+     One that ended by asking the owner reports none.
+     A stopped report leaves out a gate run that passed on a commit the branch never got.
+     Next to a `resume` at green, the brief carries them under "What the earlier attempt still had to fix",
+     which says the stopped attempt was given them.
+     The exception is a claim that also carries the note on a merge's turned-down request (PBI 840),
+     which the stopped attempt was never given.
+     `/context` puts the note in front of any other findings in `retry` and marks it `unread: true`,
+     and the brief then carries them all under "Your last attempt failed".
 6. **CI status.**
    Only the control plane reads checks,
    with the App's own `RepoHost`.
@@ -633,6 +668,8 @@ A task that touches one of them follows this section and does not restate it.
    Green's `retry` beside a `ciWait` holds findings its agent has read already,
    so Green does the same only when `/context` marks them `unread: true`,
    as it does when they hold that note.
+   `/context` sets the same mark when that note comes beside a green `resume`, where there's no CI to read first,
+   and there it only picks the brief's heading, as `retry` above says (#850).
    Open-pr with `retry` findings reads CI on the branch head first, as before every session (#701, below),
    and its agent runs on them once that CI has finished.
    An open-pr claim that ends on running CI or the pending-CI question, at that read or after a session told `pending`,
@@ -1419,9 +1456,10 @@ A task that touches one of them follows this section and does not restate it.
       The attempt's message says Green's gate ran in CI, with the same checks, for Floor.
     - **Where the full suite passed, after a hand-back (PBI 680).**
       Green's passed `/stage` report carries its `GateRun` as `gateRun`.
-      The cell API checks its shape (`gateRunOf`), keeps it only on a passed report,
+      The cell API checks its shape (`gateRunOf`), keeps it only when no scenario failed in it,
       and stores it in `stage_run.gate_run` (migration 030).
-      `/context` hands back every stored one as `gateRuns`, oldest first.
+      Since #850, a stopped or failed green report carries the gate run its attempt passed too, and the cell API keeps it.
+      `/context` hands back every stored one as `gateRuns`, oldest first, each with the `attempt` whose report carried it.
       A self-review stage with no gate run in its own claim builds its note once, as the stage starts.
       `suitePassedAt` takes the last of `ctx.gateRuns` at `HEAD`.
       With none, it takes the first `dod.md` `ci:` line whose check passed on `HEAD`,
@@ -1437,6 +1475,34 @@ A task that touches one of them follows this section and does not restate it.
       A claim whose own gate passed keeps `gateNote` unchanged.
       The earlier gate run isn't the `gate` of `checkDefinitionOfDone`,
       so that claim's checks still run every line.
+    - **A resumed Green that passes on an earlier gate pass (#850).**
+      A claim that starts at green, in a run with an earlier green attempt,
+      looks at `HEAD` before its first attempt runs Green's agent, whether or not it has a `resume`.
+      It first compares the locked feature files at `HEAD` with the lock commit.
+      When a commit from outside the cell changed one, `restoreOutsideEdit` puts it back in a commit of its own,
+      a note on the attempt says so, and Green runs its agent, since a gate that passed there ran other scenarios.
+      Otherwise, `earlierGateAt` takes the last of `ctx.gateRuns` at `HEAD` with no failed scenario.
+      With none, it reads CI at `HEAD` when `dod.md` names a `ci:` check and `HEAD` is the branch's head on GitHub.
+      A `HEAD` the claim's base merge made is only in the clone, so it has no CI to read.
+      Like `ciGate`, it needs `/checks` to answer `success` for the whole commit,
+      and then takes each named check that passed there from `/ci-checks`.
+      Unlike `ciGate`, it doesn't wait for a pending CI or act on a failed one:
+      while any check failed, still runs or was cancelled, no check stands in, and Green runs its agent.
+      A gate run or a check at any other commit stands in for nothing, so Green runs its agent as before.
+      With one, that gate run is the `gate` of the Definition of Done check at `HEAD`.
+      Only `checkDod`'s judge may make an agent call there, for a line with no `run:` command and no CI check that decides it,
+      and its tokens are recorded on the attempt.
+      When every line passes, the attempt passes without running Green's own agent,
+      its `gate` lines name where the gate passed,
+      and its message, from `earlierGateMessage`, names the commit, the gate run's attempt or the CI check with its URL,
+      and says Green's agent didn't run.
+      When a line fails, the same attempt runs Green's agent,
+      and its brief names the failed lines under `## The Definition of Done failed at <commit>`.
+      A claim that takes up a CI wait, fixes a CI failure, carries findings or briefs an owner's answer runs Green as before,
+      and so does one whose `HEAD` is in `failedCiHeads`.
+      So does one with a pending `evidenceBack`, Open PR's send-back for its live evidence (#1322),
+      since the gate can't judge that evidence:
+      its agent runs with `evidenceBackNote` in the brief even when a gate run passed at `HEAD`.
     - **Base failures (PBI 215).**
       A `run:` line that fails is run again,
       before the failure counts against the item,
@@ -3725,7 +3791,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     added by `db/migrations/041_stage_run_unread_note.sql` (PBI 840),
     the findings that wait for the PR review after an Open PR attempt, a list of strings, null when none wait.
     `POST /stage` takes it as `unreadNote` on open-pr's `started` report and drops it on any other,
-    keeping at most 50 findings of 4,000 characters each,
+    keeping at most 50 findings, each whole up to 40,000 characters and a longer one cut to 4,000,
+    with each NUL or unpaired surrogate replaced by U+FFFD (#850),
     and gives 400 for one that isn't a list of strings.
     `/context` hands it on as `mergeNote` while the run's last attempt, a merge aside, is that one.
     Approving a feature change request takes a merge's turned-down note out of it, since the lock has moved.
@@ -3737,17 +3804,24 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
     or on a pr-review attempt that went back to another stage before its review with findings no agent had read (PBI 840),
     or, at open-pr, with tries spent (#701, PBI 840),
-    and null on every other.
+    or on a failed green attempt that a usage limit, a failed push or another error ended,
+    with the findings its brief held and the tries spent before it,
+    unless it had none or its gate passed at the pushed tip (#850),
+    or on an attempt the stall check failed with tries left (#1292),
+    and null on every other, apart from the note below.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
     as `{ tried: 0, findings }` with the note in one finding (PBI 365),
     or on its newest `merge` attempt when a merge of the base asked, even when Green sent the held request (PBI 840).
     Approving a later request takes such a merge's note out of the carry of each of the run's attempts,
     and leaves the other findings and the spent tries (PBI 840).
+    It takes the note out of each attempt's `briefed_findings` too,
+    since `/context` hands a stopped green attempt's on as `retry` (#850).
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
     `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
     and drops it on any other report,
-    keeping at most 50 findings of 4,000 characters each,
+    keeping at most 50 findings, each whole up to 40,000 characters and a longer one cut to 4,000,
+    with each NUL or unpaired surrogate replaced by U+FFFD (#850),
     and gives 400 for one of another shape,
     or whose `tried` is negative or not a whole number.
     `tried: 0` is taken:
@@ -8723,8 +8797,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
   redMainChecks?: { name: string; url: string; tests: string[] }[];   // a red main's bug item's failed checks, which every brief's item data holds (#996)
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
-  resume?: { stageId: string; attempt: number } | null;
-  retry?: { stageId: string; tried: number; findings: string[] } | null;
+  resume?: { stageId: string; attempt: number; stop?: ResumeStop } | null;   // stop is #850's: { cause, reason? }, what stopped the attempt
+  retry?: { stageId: string; tried: number; findings: string[]; unread?: true } | null;   // unread: green's findings hold a note no agent has read, beside a ciWait or a resume (PBI 840, #850)
   mergeNote?: string[];   // the note on a merge's turned-down request, beside another stage's findings in retry, or one an Open PR attempt held for PR review (PBI 840)
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit

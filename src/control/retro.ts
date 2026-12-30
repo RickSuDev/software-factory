@@ -163,6 +163,8 @@ export type RetroImprovement = {
   part?: string;
   /** PBI 917: for a code problem with a part, the new-file lines of that part it is about, so its quote can show them. */
   lines?: { from: number; to: number };
+  /** #938: for a code problem with a part, the text of one line of that part, copied as merged, to find its lines by. */
+  match?: string;
 };
 
 /** A recorded Retro: its two sections. */

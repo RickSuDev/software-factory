@@ -19,7 +19,8 @@ import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
 import { stallFindings } from "../scheduler/stall.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { reviewBody, reviewFirstLine } from "./review-summary.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
@@ -6425,6 +6426,14 @@ describe("readReview", () => {
     assert.deepEqual(r.findings, [{ path: "b.ts", line: 4, body }]);
   });
 
+  test("an approval's checked lines are read in order, and one that names nothing reads as well (#1533)", () => {
+    const read = readReview('{"checked":"The VAT, in a.ts:4"}\n{"checked":" "}\n{"checked":3}\n{"checked":"A total of zero"}\nAPPROVED', []);
+    assert.ok(!("unreadable" in read));
+    assert.deepEqual(read.checked, ["The VAT, in a.ts:4", "A total of zero"]);
+    const bare = readReview("APPROVED", []);
+    assert.ok(!("unreadable" in bare) && !bare.checked.length);
+  });
+
   test("OPEN with nothing open behind it is unreadable, and OPEN: 0 with nothing open reads as clean", () => {
     assert.ok("unreadable" in readReview('{"thread":"T1","settled":true,"reason":"ok"}\nOPEN: 1', [open("T1")]));
     const clean = readReview('{"thread":"T1","settled":true,"reason":"ok"}\nOPEN: 0', [open("T1")]);
@@ -6443,11 +6452,15 @@ describe("readReview", () => {
       "Approving, pending a green full-suite run on CI, which I couldn't get.",
       "APPROVED assuming the full suite passes; I had no result for it.",
       "My approval is conditional on the full suite passing in CI.",
+      "The approval is provisional until the full suite passes",
     ]) {
-      const r = readReview(`${line}\nAPPROVED`, []);
-      assert.ok("unreadable" in r, line);
-      assert.match(r.unreadable, /provisional/);
-      assert.match(r.unreadable, /full-suite result/);
+      // #1533: an approval's notes go in its `checked` lines too, so the same words there count the same.
+      for (const said of [line, JSON.stringify({ checked: line })]) {
+        const r = readReview(`${said}\nAPPROVED`, []);
+        assert.ok("unreadable" in r, said);
+        assert.match(r.unreadable, /provisional/);
+        assert.match(r.unreadable, /full-suite result/);
+      }
     }
   });
 
@@ -6459,7 +6472,7 @@ describe("readReview", () => {
       "I didn't call this provisional; the full suite passed at c0ffee1.",
       "The full suite passed in the CI check ci at c0ffee1, and the pending-CI path in engine.ts has its scenarios.",
       "I ran single scenarios until each finding was checked; the full suite passed in Green's gate at c0ffee1.",
-    ]) assert.ok(!("unreadable" in readReview(`${line}\nAPPROVED`, [])), line);
+    ]) for (const said of [line, JSON.stringify({ checked: line })]) assert.ok(!("unreadable" in readReview(`${said}\nAPPROVED`, [])), said);
     const r = readReview('{"thread":"T1","settled":true,"reason":"The provisional full suite flag is gone."}\nAPPROVED', [open("T1")]);
     assert.ok(!("unreadable" in r));
   });
@@ -6561,13 +6574,13 @@ describe("lastFactoryRound (PBI 318)", () => {
 
   test("is the highest round the trusted bot's reviews name, and a person's review counts for nothing", () => {
     assert.equal(lastFactoryRound([
-      r("factory[bot]", reviewBody({ round: 1, head: "a", findings: 1, held: 0, inSummary: [], why: "diff" })),
-      r("factory[bot]", reviewBody({ round: 3, head: "b", findings: 0, held: 0, inSummary: [], why: "diff" })),
+      r("factory[bot]", reviewFirstLine({ repo: "o/r", round: 1, head: "a", findings: 1, held: 0 })),
+      r("factory[bot]", reviewFirstLine({ repo: "o/r", round: 3, head: "b", findings: 0, held: 0 })),
       r("owner", "The factory's PR review, round 9, at c: looks fine."),
       r("factory[bot]", "Some other comment, round 7."),
     ], "factory[bot]"), 3);
     assert.equal(lastFactoryRound([], "factory[bot]"), 0);
-    assert.equal(lastFactoryRound([r("factory[bot]", reviewBody({ round: 2, head: "a", findings: 0, held: 0, inSummary: [], why: "diff" }))], null), 0);
+    assert.equal(lastFactoryRound([r("factory[bot]", reviewFirstLine({ repo: "o/r", round: 2, head: "a", findings: 0, held: 0 }))], null), 0);
   });
 });
 
@@ -6584,23 +6597,23 @@ describe("placeFindings and reviewBody", () => {
     assert.deepEqual(placeFindings([f("b.md", 3)], null), { placed: [f("b.md", 3)], outside: [] });
   });
 
-  test("the body states the counts alone, or with one bullet per finding in the summary", () => {
-    const counts = "The factory's PR review, round 2, at abc: 1 new finding, 0 earlier threads still open.";
-    assert.equal(reviewBody({ round: 2, head: "abc", findings: 1, held: 0, inSummary: [], why: "diff" }), counts);
-    const body = reviewBody({ round: 2, head: "abc", findings: 1, held: 0, inSummary: [f("b.md", 3)], why: "diff" });
-    assert.ok(body.startsWith(counts));
+  const outside = (...findings: { path: string; line: number; body: string }[]) =>
+    reviewBody({ repo: "o/r", round: 1, head: "abc", findings: findings.map((x) => ({ ...x, outside: true })), held: [], checked: [], why: "diff" });
+
+  test("a finding outside the diff that isn't in the layout is one bullet with its place and text", () => {
+    const body = outside(f("b.md", 3));
     assert.match(body, /outside the PR's diff/);
     assert.match(body, /^- `b\.md:3`: b\.md:3 finding$/m);
   });
 
   test("a finding of several paragraphs is whole under its own bullet, its code block and blank lines included (#413)", () => {
     const text = "**High · Correctness · No VAT**\n\n**Repro.** `x`\n\n```\nexpected:\n  12.00\n\ngot:\n```\n\n**Suggestion.** Add it.";
-    const body = reviewBody({ round: 1, head: "abc", findings: 2, held: 0, inSummary: [{ path: "a.ts", line: 90, body: text }, f("b.md", 3)], why: "diff" });
+    const body = outside({ path: "a.ts", line: 90, body: text }, f("b.md", 3));
     assert.ok(body.endsWith("- `a.ts:90`:\n\n  **High · Correctness · No VAT**\n\n  **Repro.** `x`\n\n  ```\n  expected:\n    12.00\n\n  got:\n  ```\n\n  **Suggestion.** Add it.\n- `b.md:3`: b.md:3 finding"), body);
   });
 
   test("a finding with Windows line ends keeps its blank lines blank (#413)", () => {
-    const body = reviewBody({ round: 1, head: "abc", findings: 1, held: 0, inSummary: [{ path: "a.ts", line: 9, body: "One.\r\n\r\nTwo." }], why: "diff" });
+    const body = outside({ path: "a.ts", line: 9, body: "One.\r\n\r\nTwo." });
     assert.ok(body.endsWith("- `a.ts:9`:\n\n  One.\r\n\r\n  Two."), JSON.stringify(body));
   });
 });
@@ -6633,6 +6646,29 @@ describe("the PR review stage", () => {
     assert.deepEqual(order, ["pr-review:started", "pr-review:passed", "/transition"]);
     assert.equal(h.transitions()[0].event, "pr_opened");
     assert.equal(h.transitions()[0].tier, "Low");
+  });
+
+  // #1533: the edit that adds the links is the review's last touch, so its refusal costs the links alone. A stop, a lost
+  // lease or a rate limit isn't GitHub refusing it, and ends the attempt as it does anywhere else.
+  test("a review edit GitHub refuses leaves the stage going, and one the rate limit held up stops the attempt (#1533)", async () => {
+    const runWith = async (error: Error) => {
+      const answers = [() => '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1',
+        (p: string) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`];
+      const h = harness({ nextStage: "open-pr", script: async (a, stage) => {
+        if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "fixed\n"); return; }
+        return reviewer(answers)(a, stage);
+      } });
+      const post = h.deps.repoHost.postReview!;
+      const edits: string[] = [];
+      h.deps.repoHost.postReview = async (p) => ({ reviewId: "7", threads: (await post(p)).threads.map((t) => ({ ...t, url: "https://github.com/x/y/pull/1#discussion_r1" })) });
+      h.deps.repoHost.editReview = async (p) => { edits.push(p.body); throw error; };
+      return { outcome: await h.run(), edits };
+    };
+    const refused = await runWith(Object.assign(new Error("no"), { status: 422 }));
+    assert.equal(refused.outcome, "done");
+    assert.equal(refused.edits.length, 1, "a review with no line comment is never edited");
+    assert.match(refused.edits[0]!, /^- \[`app\.txt:1`\]\(https:\/\/github\.com\/x\/y\/pull\/1#discussion_r1\)$/m);
+    assert.notEqual((await runWith(new RateLimitedCall("the edit", 5, new Date()))).outcome, "done");
   });
 
   // #1132: the push takes the marker out of the addresser's commit, so CI is read on the rewritten commit GitHub got.
@@ -6691,11 +6727,11 @@ describe("the PR review stage", () => {
   test("a claim resumed after an earlier claim's round 1 posts round 2, and the PR body states 2 rounds (PBI 318)", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { trustedBot: "factory[bot]" }, script: reviewer([]) });
     h.deps.repoHost.prReviews = async () => [{ id: "r1", author: "factory[bot]", state: "commented" as const,
-      body: reviewBody({ round: 1, head: "a", findings: 1, held: 0, inSummary: [], why: "diff" }) }];
+      body: reviewFirstLine({ repo: "o/r", round: 1, head: "a", findings: 1, held: 0 }) }];
     assert.equal(await h.run(), "done");
     const posts = h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body);
     assert.equal(posts.length, 1);
-    assert.match(posts[0].body, /round 2,/);
+    assert.match(posts[0].body, /round 2:/);
     assert.match(h.prs.at(-1)!.body, /PR review took 2 rounds\./);
   });
 

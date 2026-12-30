@@ -22,8 +22,8 @@ import { ctx as pr128, done, posted, raise, reviewerCall, that } from "./pbi-128
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 
 type Item = { title: string; criteria: string[] };
-type Block = { kind: "text" | "code"; text: string };
-type Bullet = { lines: string[]; blocks: Block[] };
+export type Block = { kind: "text" | "code"; text: string };
+export type Bullet = { lines: string[]; blocks: Block[] };
 type Mine = { item: Item | null; comment: string | null; summary: { bullets: Bullet[]; outside: string } | null; named: Bullet[]; intro: string | null };
 
 const SELF_REVIEWER = "factory-self-reviewer";
@@ -88,7 +88,7 @@ function itemBlock(prompt: string, who: string) {
   };
 }
 
-function assertHoldsItem(world: object, prompt: string, who: string) {
+export function assertHoldsItem(world: object, prompt: string, who: string) {
   const it = itemOf(world);
   const b = itemBlock(prompt, who);
   assert.equal(b.data.title, it.title, `the title in ${who}`);
@@ -224,7 +224,7 @@ function fenceAfter(open: string | null, line: string): string | null {
 }
 
 /** The paragraphs and code blocks of some Markdown lines. */
-function blocksOf(lines: string[]): Block[] {
+export function blocksOf(lines: string[]): Block[] {
   const out: Block[] = [];
   let para: string[] = [];
   const flush = () => {
@@ -251,7 +251,7 @@ function blocksOf(lines: string[]): Block[] {
 }
 
 /** The body's top-level bullets, and every line outside them. */
-function readSummary(body: string): { bullets: Bullet[]; outside: string } {
+export function readSummary(body: string): { bullets: Bullet[]; outside: string } {
   const items: string[][] = [];
   const outside: string[] = [];
   let item: { lines: string[]; width: number } | null = null;

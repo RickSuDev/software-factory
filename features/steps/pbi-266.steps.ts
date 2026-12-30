@@ -35,7 +35,7 @@ type Ctx = {
 
 const ORD = "(first|second|third|fourth|fifth)";
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi266?: Ctx };
   if (!w.pbi266) w.pbi266 = install(world);
   return w.pbi266;

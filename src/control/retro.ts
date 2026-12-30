@@ -78,9 +78,9 @@ export type RetroRecord = {
  * `withdrawn`, `timed_out` or `dod_verified`, `from` the state it left and `to` the state it reached, Done or Abandoned,
  * and `at` when. `by` says who closed it: a person, for a withdrawal, since only someone closing the item's issue or PR
  * or taking its label off withdraws it, or for a person's override, whose event is `override`, or the factory, for any
- * other move. A withdrawal whose issue a bot closed is no person's: `by` is the factory when the bot is the repo's trusted
+ * other move. A withdrawal whose issue or PR a bot closed is no person's: `by` is the factory when the bot is the repo's trusted
  * bot, as when a PR the factory merged closed the issue, and `bot` for any other, such as a stale-issue workflow.
- * `login` is who closed the issue, and `comment` the comment they closed it with, where the withdrawal recorded them
+ * `login` is who closed the issue, or the PR when only that was closed, and `comment` the comment they closed it with, where the withdrawal recorded them
  * (src/core/issue-close.ts).
  */
 export type ClosedHow = { event: string; from: string; to: string; at: Date; by: "person" | "bot" | "factory"; login?: string; comment?: string };

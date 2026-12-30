@@ -28,6 +28,12 @@ describe("withdrawalDetail", () => {
     assert.deepEqual(withdrawalDetail({ closedBy: "maria", closedAt }), { closedBy: "maria" });
   });
 
+  test("makes the comment text Postgres takes, and removes its credentials", () => {
+    const comment = (body: string) => withdrawalDetail({ closedBy: "maria", closedAt, comments: [{ login: "maria", body, postedAt: closedAt }] }).closeComment;
+    assert.equal(comment("Not\0 needed \uD83D"), "Not\uFFFD needed \uFFFD");
+    assert.equal(comment(`Leaked ghp_${"a1B2".repeat(9)} here`), "Leaked [removed] here");
+  });
+
   test("gives nothing for an open issue, a deleted one or no read", () => {
     assert.deepEqual(withdrawalDetail({ comments: [{ login: "maria", body: "Hi", postedAt: closedAt }] }), {});
     assert.deepEqual(withdrawalDetail(null), {});

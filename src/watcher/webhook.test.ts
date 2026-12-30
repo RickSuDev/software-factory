@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { closeRecord } from "../control/retro.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { handleWebhook, verifySignature } from "./webhook.ts";
 
@@ -137,15 +138,15 @@ describe("handleWebhook", dbTest, () => {
       assert.equal(await state(item), "Abandoned");
     });
 
-    test("a closed PR whose issue a person closed first records who closed it and their comment, and a failed read still withdraws (#879)", async () => {
+    test("a closed PR whose issue a person closed first records who closed it and their comment, and otherwise who closed the PR (#879)", async () => {
       const closedAt = "2026-12-20T10:15:00Z";
       const adapter = fakeBacklog().adapter;
-      const close = async (readIssue: typeof adapter.readIssue) => {
+      const close = async (readIssue: typeof adapter.readIssue, by = "maria", closeReadMs?: number) => {
         const { item, pr } = await inReview(null);
         const source = (await db.pool.query("select source_id from item where id = $1", [item])).rows[0].source_id;
-        const event = { kind: "pr_closed" as const, prNumber: pr, repo: "o/r", by: "maria" };
+        const event = { kind: "pr_closed" as const, prNumber: pr, repo: "o/r", by };
         await handleWebhook({
-          pool: db.pool, secret, parse: () => event,
+          pool: db.pool, secret, parse: () => event, closeReadMs,
           backlogFor: (id) => {
             assert.equal(id, source);
             return { ...adapter, readIssue };
@@ -153,17 +154,22 @@ describe("handleWebhook", dbTest, () => {
         }, { headers: headers(`d-879-${pr}`, sign("sha256", body)), rawBody: body });
         assert.equal(await state(item), "Abandoned");
         const p = (await db.pool.query("select payload from event where item_id = $1 and payload->>'event' = 'withdrawn'", [item])).rows[0].payload;
-        return [p.closedBy, p.closeComment];
+        const r = await closeRecord(db.pool, item);
+        return [p.closedBy, p.closeComment, r?.close?.by];
       };
       assert.deepEqual(await close(async (_ext, repo, opts) => {
         assert.deepEqual([repo, opts], ["o/r", { closeComments: true }]);
         return { closed: true, labels: [], closedBy: "maria", closedAt, comments: [{ login: "maria", body: "Not needed any more.", postedAt: closedAt }] };
-      }), ["maria", "Not needed any more."]);
-      assert.deepEqual(await close(async () => ({ closed: false, labels: ["factory"] })), [undefined, undefined]);
+      }, "devon"), ["maria", "Not needed any more.", "person"]);
+      const open = async () => ({ closed: false, labels: ["factory"] });
+      assert.deepEqual(await close(open), ["maria", undefined, "person"]);
+      assert.deepEqual(await close(open, "stale-prs[bot]"), ["stale-prs[bot]", undefined, "bot"]);
       const error = console.error;
       console.error = () => {};
       try {
-        assert.deepEqual(await close(async () => { throw new Error("502"); }), [undefined, undefined]);
+        assert.deepEqual(await close(async () => { throw new Error("502"); }), ["maria", undefined, "person"]);
+        // A read that never answers is given up at its limit.
+        assert.deepEqual(await close(() => new Promise(() => {}), "maria", 20), ["maria", undefined, "person"]);
       } finally {
         console.error = error;
       }

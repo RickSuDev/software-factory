@@ -11,7 +11,7 @@ import { IllegalTransition, transitionItem } from "../store/items.ts";
 import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
 import { tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
-import { readCloseDetail } from "./close-detail.ts";
+import { readCloseDetail, WEBHOOK_CLOSE_READ_MS } from "./close-detail.ts";
 import { dropMergeCheckBranch } from "./merge-check.ts";
 import { logAttemptedMerge } from "./merge.ts";
 
@@ -37,9 +37,11 @@ export type WebhookDeps = {
   flakyTracker?: FlakyTracker;
   /**
    * #879: the board of a backlog source, by its id, where a `pr_closed` delivery reads who closed the item's issue, and
-   * with what comment, before it withdraws the item. Unset, the withdrawal records neither.
+   * with what comment, before it withdraws the item. Unset, the withdrawal records only who closed the PR.
    */
   backlogFor?: (sourceId: string) => BacklogAdapter;
+  /** #879: how long that read may take before the item is withdrawn without it. WEBHOOK_CLOSE_READ_MS unless a test sets it. */
+  closeReadMs?: number;
 };
 
 /**
@@ -88,7 +90,7 @@ export async function handleWebhook(deps: WebhookDeps, req: { headers: Record<st
   }
   // A failed move is logged, not thrown: the delivery is already recorded, so GitHub's redelivery would be dropped,
   // and the poller's next pass catches the same merge, close or review from the PR's state.
-  await applyPrEvent(deps.pool, event, deps.repoHost, deps.backlogFor).catch((e) => console.error(`applying ${event.kind} failed, the poller retries it:`, e));
+  await applyPrEvent(deps.pool, event, deps).catch((e) => console.error(`applying ${event.kind} failed, the poller retries it:`, e));
   if (event.kind === "checks_completed" && deps.repoHost) {
     await applyChecksCompleted(deps.pool, deps.repoHost, event, deps.flakyTracker).catch((e) => console.error("applying checks_completed failed, the poller retries it:", e));
   }
@@ -102,11 +104,11 @@ const github = { actor: "system", actorId: "github" } as const;
  * InProgress during address, NeedsInput (PBI 194), FeatureChangeRequest (PBI 364), Queued waiting to be claimed at any
  * stage (#596, #1340), or SignOff with the PR an unlock kept (#1340) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
  * Failed. A close without a merge withdraws the item, recording how its issue closed if it's
- * closed by then (#879). A changes-requested review with a summary from an allowlisted
+ * closed by then, and otherwise who closed the PR (#879). A changes-requested review with a summary from an allowlisted
  * login, newer than `run.reviews_seen_at`, sends an InReview item back to address (Run contract 10). An item another path moved
  * first is left alone.
  */
-async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent, host?: RepoHost, backlogFor?: WebhookDeps["backlogFor"]): Promise<void> {
+async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent, { repoHost: host, backlogFor, closeReadMs = WEBHOOK_CLOSE_READ_MS }: WebhookDeps): Promise<void> {
   if (e.kind !== "pr_merged" && e.kind !== "pr_closed" && !(e.kind === "review" && e.state === "changes_requested")) return;
   const row = (await pool.query<{ item_id: string; source_id: string; external_id: string; item_repo: string | null; state: string; run_id: string; reviews_seen_at: Date | null; trusted_bot: string | null }>(
     `select i.id as item_id, i.source_id, i.external_id, i.repo as item_repo, i.state, r.id as run_id, r.reviews_seen_at, repo.trusted_bot from run r join item i on i.id = r.item_id join repo on repo.id = r.repo_id
@@ -130,7 +132,11 @@ async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent, host?: RepoHo
       // trusted_bot may be stored without "[bot]" (issue #79), and GitHub always sends an App's login with it.
       if (row.trusted_bot && loginKey(e.by) === botKey(row.trusted_bot)) return;
       // A person who closed the issue and then its PR is recorded here, since this delivery beats the next poll (#879).
-      const detail = backlogFor ? await readCloseDetail(backlogFor(row.source_id), row.external_id, row.item_repo ?? e.repo) : {};
+      // With the issue open, or its read failed or too slow, whoever closed the PR, a person or a bot, closed the item.
+      const detail = {
+        ...(e.by ? { closedBy: e.by } : {}),
+        ...(backlogFor ? await readCloseDetail(backlogFor(row.source_id), row.external_id, row.item_repo ?? e.repo, closeReadMs) : {}),
+      };
       await withTx(pool, (c) => transitionItem(c, row.item_id, "withdrawn", github, detail));
       await dropMergeCheckBranch(host, e.repo, e.prNumber, "closed");
     } else {

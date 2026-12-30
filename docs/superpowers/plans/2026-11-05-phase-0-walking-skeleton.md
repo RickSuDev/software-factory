@@ -11553,12 +11553,15 @@ An item the owner closed by hand looked to its Retro like one the factory stalle
 - `closeRecord` in `src/control/retro.ts` gives the last of the records `stageRecords` builds, `Close record` under the stage "Close".
   It reads the item's latest move to the Done or Abandoned it is in, and gives none for an item that isn't closed.
   Its `close` holds the event, the states it left and reached, the time, and `by`: `person` for `withdrawn` or a person's override, `factory` for any other event, such as `timed_out` or `dod_verified`.
-  A withdrawal whose issue a bot closed is `factory` when the bot is the repo's trusted bot, and `bot` for any other.
+  A withdrawal whose issue or PR a bot closed is `factory` when the bot is the repo's trusted bot, and `bot` for any other.
   Its detail says the same in words, so the Retro's prompt shows it.
 - `withdrawalDetail` in `src/core/issue-close.ts` picks what the poller, or the `pr_closed` webhook, records on the `withdrawn` event from `readIssue`: the login of the person who closed the issue, and that person's newest comment posted in the minute up to the close.
   An older comment isn't the one they closed it with.
+  The comment is made text Postgres takes, and its credentials are removed, before it's recorded.
   Both read it through `readCloseDetail` in `src/watcher/close-detail.ts`, and a failed read is logged and never holds the withdrawal up.
-  Taking the label off or closing only the PR records neither, and the close record still says a person closed the item.
+  The webhook gives the read `WEBHOOK_CLOSE_READ_MS` (5 seconds), since GitHub wants its answer within 10, and a slower one counts as failed.
+  When the issue is open or its read fails, the webhook records the login that closed the PR, as `closedBy`, with no comment.
+  Taking the label off records neither, nor does a poll that finds only the PR closed, and the close record still says a person closed the item.
 - The worker prints the line in `src/worker/start-lines/879.ts` as it starts.
 - Tests: `src/core/issue-close.test.ts`, `src/control/retro.test.ts`, `src/watcher/poller.test.ts`, `src/watcher/webhook.test.ts`, `src/adapters/github/backlog.test.ts` and `features/pbi-879-retro-reads-how-its-item-closed.feature`.
 

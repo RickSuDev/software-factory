@@ -181,7 +181,7 @@ When("a cell loads the PR review's prompt", function () {
   mine(this).prompt = readFileSync(join(repo, String(stage.prompt ?? "sop/prompts/pr-review.md")), "utf8");
 });
 
-function prompt(world: object): string {
+export function prompt(world: object): string {
   const { prompt } = mine(world);
   assert.ok(prompt, "no prompt was loaded");
   return prompt;

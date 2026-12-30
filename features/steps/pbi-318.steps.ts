@@ -123,7 +123,7 @@ function earlierReview(world: object, claim: string, round: number, comments: { 
 }
 
 /** A thread an earlier claim's review opened on the PR, under the trusted bot. */
-function earlierThread(world: object, claim: string, body: string, line: number, path: string, resolved: boolean) {
+export function earlierThread(world: object, claim: string, body: string, line: number, path: string, resolved: boolean) {
   const c = pr128(world);
   const o = own(world);
   // The claim's review opened the thread: its first thread posts the claim's review, after every earlier round.
@@ -438,7 +438,7 @@ function nextClaim(world: object): { c: PrCtx; run: CellCtx; o: Ctx } {
 }
 
 /** The reviews the factory posted on the PR in this claim's cell. */
-function postedHere(world: object) {
+export function postedHere(world: object) {
   const c = pr128(world);
   const o = own(world);
   return c.host.postedReviews.filter((r) => r.repo === REPO && r.prNumber === PR).slice(o.postedBefore);

@@ -126,22 +126,30 @@ export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: 
 }
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550) or on
  * another wait before its PR review (PBI 840): the tries its
- * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
- * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784). */
+ * stage spent, and the attempt's findings, at most 50, for the next claim's brief. A first try
+ * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784).
+ * #850: the findings can be the ones the attempt was briefed with, so each is cleaned and kept whole up to
+ * BRIEFED_FINDING_CHARS, as briefedFindingsOf has it. A longer one is cut to 4,000 characters rather than left out: a
+ * carry with no finding could let the next claim's Green pass on an earlier gate run that doesn't cover it. */
 export function retryCarryOf(v: unknown): { tried: number; findings: string[] } {
   const r = v as { tried?: unknown; findings?: unknown } | null;
   if (!r || !Number.isInteger(r.tried) || (r.tried as number) < 0 || !Array.isArray(r.findings) || !r.findings.every((f) => typeof f === "string")) {
     throw new BadRequest("retryCarry must be { tried, findings }");
   }
-  return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join("")) };
+  return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map(carriedFinding) };
+}
+
+/** One carried finding as retryCarryOf stores it. Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD. */
+function carriedFinding(f: string): string {
+  const chars = Array.from(withoutNul(f.toWellFormed()));
+  return chars.length <= BRIEFED_FINDING_CHARS ? chars.join("") : chars.slice(0, 4000).join("");
 }
 
 /** PBI 840: reads the `unreadNote` of an Open PR attempt's `started` report, kept to `retryCarry`'s limits. Null on any other. */
 export function unreadNoteOf(status: string, stageId: string, v: unknown): string[] | null {
   if (v === undefined || status !== "started" || stageId !== "open-pr") return null;
   if (!Array.isArray(v) || !v.every((f) => typeof f === "string")) throw new BadRequest("unreadNote must be a list of strings");
-  // Postgres refuses NUL and unpaired surrogates in jsonb, as briefedFindingsOf has it.
-  return v.length ? retryCarryOf({ tried: 0, findings: v.map((f) => withoutNul(f.toWellFormed())) }).findings : null;
+  return v.length ? retryCarryOf({ tried: 0, findings: v }).findings : null;
 }
 
 /**

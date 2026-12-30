@@ -1490,7 +1490,9 @@ A task that touches one of them follows this section and does not restate it.
       while any check failed, still runs or was cancelled, no check stands in, and Green runs its agent.
       A gate run or a check at any other commit stands in for nothing, so Green runs its agent as before.
       With one, that gate run is the `gate` of the Definition of Done check at `HEAD`.
-      When every line passes, the attempt passes with no agent call and no tokens,
+      Only `checkDod`'s judge may make an agent call there, for a line with no `run:` command and no CI check that decides it,
+      and its tokens are recorded on the attempt.
+      When every line passes, the attempt passes without running Green's own agent,
       its `gate` lines name where the gate passed,
       and its message, from `earlierGateMessage`, names the commit, the gate run's attempt or the CI check with its URL,
       and says Green's agent didn't run.
@@ -3784,7 +3786,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     added by `db/migrations/041_stage_run_unread_note.sql` (PBI 840),
     the findings that wait for the PR review after an Open PR attempt, a list of strings, null when none wait.
     `POST /stage` takes it as `unreadNote` on open-pr's `started` report and drops it on any other,
-    keeping at most 50 findings of 4,000 characters each,
+    keeping at most 50 findings, each whole up to 40,000 characters and a longer one cut to 4,000,
+    with each NUL or unpaired surrogate replaced by U+FFFD (#850),
     and gives 400 for one that isn't a list of strings.
     `/context` hands it on as `mergeNote` while the run's last attempt, a merge aside, is that one.
     Approving a feature change request takes a merge's turned-down note out of it, since the lock has moved.
@@ -3812,7 +3815,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on a `stopped` one that has `ciPending` (PBI 550),
     `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
     and drops it on any other report,
-    keeping at most 50 findings of 4,000 characters each,
+    keeping at most 50 findings, each whole up to 40,000 characters and a longer one cut to 4,000,
+    with each NUL or unpaired surrogate replaced by U+FFFD (#850),
     and gives 400 for one of another shape,
     or whose `tried` is negative or not a whole number.
     `tried: 0` is taken:

@@ -6583,7 +6583,9 @@ Feature: Export invoices to CSV
 
     With either, Green checks the Definition of Done at the head, with that gate run standing in for the lines it covers.
 
-    When every line passes, Green passes with no agent call and no tokens,
+    Only the Definition of Done's judge may spend tokens there, on a line that no command or CI check decides.
+
+    When every line passes, Green passes without running its own agent,
 
     and its message on Run detail names the commit and the gate run or CI check it relied on.
 

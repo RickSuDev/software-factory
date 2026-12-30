@@ -3414,7 +3414,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // #850: in a later Green claim, the gate pass at the branch's head an earlier attempt reported, or the Definition of
   // Done's CI check that passed there with the rest of CI, stands in for Green's agent and gate. The Definition of Done is checked at that
-  // head: when it passes, so does the attempt, with no agent call. Otherwise Green's agent runs, briefed with the lines
+  // head: when it passes, so does the attempt, without Green's own agent. Only the check's judge may make a call, for a
+  // line no command or CI check decides. Otherwise Green's agent runs, briefed with the lines
   // that failed. Null when nothing stands in at the head, and Green runs as it did before.
   type EarlierPass = { gate: GateRun; passed: true } | { gate: GateRun; passed: false; findings: string[] };
   const passOnEarlierGate = async (attempt: number): Promise<EarlierPass | null> => {

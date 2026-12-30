@@ -2028,6 +2028,20 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(await retry(), { stageId: "green", tried: 0, findings });
   });
 
+  test("a failed Green attempt's carry keeps a long CI log finding whole and stores one holding a NUL (#850)", async () => {
+    const cell = await claimed("green");
+    const log = Array.from({ length: 400 }, (_, i) => `line ${i} ${"x".repeat(40)}`).join("\n") + "\nError: the real failure";
+    const ci = ciLogs("CI failed on c0ffee1, Green's commit", [{ name: "ci", url: "https://ci.example/1", log: log.slice(-FAILED_LOG_CHARS) }])!;
+    assert.ok(ci.length > 4000);
+    const report = (status: string, extra: Record<string, unknown>) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt: 1, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const findings = [ci, "a\u0000b", "half \uDE16 an emoji"];
+    assert.equal((await report("started", { briefedFindings: findings })).status, 200);
+    assert.equal((await report("failed", { message: "usage limit", retryCarry: { tried: 1, findings } })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.retry,
+      { stageId: "green", tried: 1, findings: [ci, "a\uFFFDb", "half \uFFFD an emoji"] });
+  });
+
   describe("a base merge's feature change request the Product Owner decided (PBI 840)", () => {
     const files = [{ path: "features/a.feature", reason: "The merge of main changed it", before: "old\n", after: "new\n", merge: true }];
     const note = "Keep the old step.";
@@ -2937,7 +2951,7 @@ describe("briefedFindingsOf (#1292)", () => {
   test("keeps a CI failure's log finding whole, so its log's last lines and closing fence reach the retry", () => {
     const log = Array.from({ length: 400 }, (_, i) => `line ${i} ${"x".repeat(40)}`).join("\n") + "\nError: the real failure";
     const finding = ciLogs("CI failed on c0ffee1, Green's commit", [{ name: "ci", url: "https://ci.example/1", log: log.slice(-FAILED_LOG_CHARS) }])!;
-    assert.ok(finding.length > 4000, "the finding is longer than a carry's 4,000 characters");
+    assert.ok(finding.length > 4000, "the finding is longer than 4,000 characters");
     const [kept] = briefedFindingsOf("started", [finding])!;
     assert.equal(kept, finding);
     assert.ok(kept.includes("Error: the real failure"));

@@ -42,6 +42,20 @@ test("withShellPipefail: -o pipefail goes after a call's long options, which bas
   assert.equal(status("bash", pipefailed(`bash --login -lc "(exit 4) | cat"`)), 4);
 });
 
+test("withShellPipefail: a call quoted as $'...' or after -- gets -o pipefail too, and still runs (#841)", () => {
+  assert.equal(withShellPipefail(`bash -c $'npm test | grep x'`), `bash -o pipefail -c $'npm test | grep x'`);
+  assert.equal(withShellPipefail(`bash -c -- "npm test | grep x"`), `bash -o pipefail -c -- "npm test | grep x"`);
+  assert.equal(status("bash", pipefailed(`bash -c $'(exit 3) | cat'`)), 3);
+  assert.equal(status("bash", pipefailed(`bash -c -- "(exit 4) | cat"`)), 4);
+  assert.equal(status("bash", pipefailed(`bash -c $'echo \\'a b\\' | grep -q "a b" && (exit 6) | cat'`)), 6);
+});
+
+test("withShellPipefail: a $'...' body that holds an escape stays as it is, so text an escaped quote opens isn't read as a command (#841)", () => {
+  assert.equal(withShellPipefail(String.raw`bash -c $'npm test -- -t \'runs bash -c "x"\''`), String.raw`bash -o pipefail -c $'npm test -- -t \'runs bash -c "x"\''`);
+  assert.equal(withShellPipefail(String.raw`bash -c $'npm test -- -t \x27runs bash -c "x"\x27'`), String.raw`bash -o pipefail -c $'npm test -- -t \x27runs bash -c "x"\x27'`);
+  assert.equal(withShellPipefail(`bash -c $'bash -c "npm test | tail"'`), `bash -o pipefail -c $'bash -o pipefail -c "npm test | tail"'`);
+});
+
 test("pipefailed: a passing pipeline still ends with 0", () => {
   assert.equal(status("bash", pipefailed("echo '1 passing' | grep passing")), 0);
 });

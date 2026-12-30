@@ -248,7 +248,8 @@ function Files({ files }: { files: { path: string; text: string }[] }) {
 
 /**
  * PBI 453: the item's Retro. Pending until it has run; once it has, what went well and what can be improved, each
- * improvement with its kind, stage and record and a link to the PBI the Retro filed for it or commented on.
+ * improvement with its kind, stage and record and a link to the PBI the Retro filed for it or commented on, or (#1346)
+ * the verdict and evidence of the check that dropped it.
  */
 function RetroSection({ r }: { r: RetroData }) {
   const h3 = "mt-3 font-semibold";
@@ -272,6 +273,8 @@ function RetroSection({ r }: { r: RetroData }) {
                   {imp.text} <span className="text-muted-foreground">{imp.kind}, at {imp.stage}, in {imp.record}</span>.{" "}
                   {imp.pbi
                     ? <>{imp.pbi.action === "filed" ? "Filed as" : "Commented on"} <A href={imp.pbi.url}>{imp.pbi.repo}#{imp.pbi.number}</A></>
+                    : imp.dropped
+                    ? <>Not filed: a check found it {imp.dropped.verdict === "can't tell" ? "not shown to hold" : imp.dropped.verdict}. {imp.dropped.evidence}</>
                     : r.filing === "due" ? "Not filed yet." : "Not filed."}
                 </li>
               ))}
@@ -361,6 +364,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
         </p>
       )}
       {d.fixingCi && <FixingCi f={d.fixingCi} />}
+      {d.handedBack && <p id="handed-back">Claim handed back at <Time at={d.handedBack.at} zone={zone} />: {d.handedBack.message}</p>}
       <dl className="mt-3">
         <Term name="SOP version">{r?.sop_version ?? "not pinned yet"}</Term>
         <Term name="Config">{r?.config_sha ?? "not pinned yet"}</Term>

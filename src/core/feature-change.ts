@@ -7,8 +7,14 @@
 // the version the agent proposed (`after`), and the agent's reason.
 import { fenced } from "./fence.ts";
 
-/** One locked feature file a feature change request asks to change. */
-export type FeatureChangeFile = { path: string; reason: string; before: string; after: string };
+/** One locked feature file a feature change request asks to change. `merge` marks one a merge of the base changed (#840). */
+export type FeatureChangeFile = { path: string; reason: string; before: string; after: string; merge?: true };
+
+/**
+ * #840: the request of a merge of the base, as its attempt records it before the merge is pushed. `head` is the commit
+ * the push puts on the branch, so a later claim can tell whether the branch holds the merge.
+ */
+export type MergeRequest = { head: string; files: FeatureChangeFile[] };
 
 /** PBI 366: the id of Run detail's Feature change request section, which Floor and the state line link to. */
 export const FEATURE_CHANGE_ANCHOR = "feature-change-request";
@@ -29,6 +35,17 @@ export function featureChangeAsks(report: string): Map<string, string> {
     asks.set(m[1]!, m[2]!);
   }
   return asks;
+}
+
+/** #843: the worker's startup line, the live evidence that a request in any result of a session is read. */
+export const SESSION_REPORT_LINE = "feature change requests: a FEATURE CHANGE line in any result of a stage's session asks for the change (#843)";
+
+/**
+ * #843: every result of a stage's session, its earlier results' text then its last, as one report, so a
+ * `FEATURE CHANGE` line in any of them asks for the change and a path named again keeps the later result's reason.
+ */
+export function sessionReport(r: { text: string; earlierResults?: string[] }): string {
+  return [...(r.earlierResults ?? []), r.text].join("\n");
 }
 
 /** One line of a line diff: kept on both sides, taken out (`before`) or put in (`after`). */
@@ -77,7 +94,7 @@ function lines(text: string): string[] {
 
 /**
  * The comment that posts a feature change request on the item's PBI, the way sign-off posts the scenarios: for each
- * file, its path, the stage's reason, and a diff from the lock commit to the proposed version, a line taken out
+ * file, its path, the reason, and a diff from the lock commit to the proposed version, a line taken out
  * starting with `-` and one put in with `+`.
  */
 export function featureChangeComment(files: FeatureChangeFile[]): string {
@@ -88,8 +105,17 @@ export function featureChangeComment(files: FeatureChangeFile[]): string {
     return `\`${f.path}\`\n\nReason: ${f.reason}\n\n${fenced(diff || "(no line changes)", "diff")}`;
   });
   const which = files.length === 1 ? "a locked feature file" : "locked feature files";
+  if (files.some((f) => f.merge)) {
+    return [
+      `Feature change request. The merge of the base into the item's branch changed ${which}. The factory kept the files as they were at the lock commit, pushed the rest of the merge, and the item waits on the owner. Each file's change from the lock commit follows, with the reason for it.`,
+      ...parts,
+    ].join("\n\n");
+  }
   return [
     `Feature change request. A stage after sign-off asks to change ${which}. The factory kept the files as they were at the lock commit, pushed the rest of the stage's work, and the item waits on the owner. Each file's change from the lock commit follows, with the stage's reason.`,
     ...parts,
   ].join("\n\n");
 }
+
+/** #840: the line the worker prints as it starts, the live evidence that a merge's change to a locked file asks the owner. */
+export const MERGE_FEATURE_CHANGE_LINE = "worker: a merge of the base that changes a locked feature file asks for the feature change, keeping the signed-off file on the branch (#840)";

@@ -49,7 +49,7 @@ function ctx(world: object): Ctx {
 
 const pool = () => need().pool;
 
-Before({ tags: "@pbi-453 or @pbi-710", ...long }, async function () {
+Before({ tags: "@pbi-453 or @pbi-710 or @pbi-1346", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   // The control plane's own backlog source has a fixed address, so the database is cleared for it, as PBI 89's own
@@ -60,7 +60,7 @@ Before({ tags: "@pbi-453 or @pbi-710", ...long }, async function () {
   await startControlPlane(this);
 });
 
-After({ tags: "@pbi-453 or @pbi-710", ...long }, async function () {
+After({ tags: "@pbi-453 or @pbi-710 or @pbi-1346", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -157,7 +157,7 @@ export function retro(world: object): El {
 export const short = (e: El) => JSON.stringify(text(e).slice(0, 1200));
 
 /** The part of the Retro section under its "What went well" or "What can be improved" heading. */
-function under(world: object, name: string): El {
+export function under(world: object, name: string): El {
   const r = retro(world);
   const s = after(r, name);
   assert.ok(s, `the Retro section has no "${name}" heading: ${short(r)}`);
@@ -170,7 +170,7 @@ function entries(scope: El): El[] {
   return hits.filter((e) => !all(e).some((x) => hits.includes(x)));
 }
 
-function entryFor(scope: El, what: string, where: string): El {
+export function entryFor(scope: El, what: string, where: string): El {
   const hit = entries(scope).find((e) => text(e).includes(what));
   assert.ok(hit, `no entry under "${where}" shows "${what}": ${short(scope)}`);
   return hit;

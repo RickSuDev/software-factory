@@ -32,6 +32,12 @@
 // filing with an error naming its path, and a writer reply that still holds a "To be filled in" placeholder isn't filed.
 // Either leaves the improvement unhandled, and the filing is tried again later.
 //
+// #1346: a claim no issue covers is checked before it is filed (src/control/retro-check.ts), against the Retro's records
+// and the newest commit of the repo it would be filed in. One that holds is filed with the check's evidence. One that is
+// wrong, already done or not shown to hold is dropped: nothing is filed or commented on for it, then or on a later try.
+// Each answer is kept in retro_check, so no claim is checked twice, and the item page shows a dropped one with its
+// verdict and evidence. A check that fails leaves the improvement unhandled, as a filing a repo refuses does.
+//
 // PBI 917: a retro PBI or comment about the item's feature files or code quotes the part of the item's merged diff the
 // problem names, so a reader can see it on `main`. The diff is read once per Retro, through `mergedDiff`, and a process
 // problem quotes none of it.
@@ -49,7 +55,8 @@ import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.
 import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort } from "../store/effort.ts";
 import { repoName } from "../store/runs.ts";
-import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
+import { checkClaim, codeOnce, type CheckAgent, type CheckCode, type Checked, type CheckVerdict } from "./retro-check.ts";
+import { MAX_TRIES, ranAStage, retryDelayMs, stageRecords, type RecordSources, type Retro, type RetroImprovement } from "./retro.ts";
 
 /**
  * #1028: a comment on a closed not-planned issue is rare, so the worker prints this line as main() starts, to show the
@@ -145,6 +152,12 @@ export type RetroFilingDeps = {
    * it has none. A retro PBI or comment about the item's feature files or code quotes the part of it the problem is about.
    */
   mergedDiff?: (itemId: string) => Promise<string | null>;
+  /** #1346: the agent that checks a claim no issue covers before it is filed. */
+  check: CheckAgent;
+  /** #1346: the code a check's lookups are answered from. */
+  code: CheckCode;
+  /** #1346: where the records a check reads find what the database doesn't hold, as the Retro's own do. */
+  sources?: RecordSources;
 };
 
 /**
@@ -405,10 +418,11 @@ export function holdsPlaceholder(w: WrittenPbi): boolean {
 
 /**
  * The body of a retro PBI: the writer's body, its acceptance criteria, and where the problem came from, with (PBI 917) the
- * part of the item's merged diff a code problem is about.
+ * part of the item's merged diff a code problem is about, and (#1346) the evidence its check gave.
  */
 export function retroPbiBody(p: {
   written: WrittenPbi; imp: RetroImprovement; source: RetroSource; closed: RetroIssue[]; marker: string; diff?: string | null;
+  evidence?: string;
 }): string {
   const earlier = p.closed.map((i) => `- ${issueUrl(i.repo, String(i.number))} (closed): ${i.title}`);
   return [
@@ -423,6 +437,7 @@ export function retroPbiBody(p: {
     `The Retro on ${sourceLink(p.source)} found this:`,
     "",
     occurrence(p.imp),
+    ...(p.evidence ? ["", `A check before filing found that it holds: ${p.evidence}`] : []),
     ...mergedQuote(p.imp, p.diff),
     ...(earlier.length ? ["", "Earlier retro PBIs for this problem, closed since:", "", ...earlier] : []),
     "",
@@ -544,6 +559,9 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
     "select improvement from retro_filing where retro_id = $1", [r.id],
   )).rows.map((x) => x.improvement));
   const source: RetroSource = { title: r.title, repo: r.repo, externalId: r.external_id };
+  const checks = await checksOf(d.pool, r.id);
+  // #1346: a repo's files at one commit are read once, however many of the Retro's claims look things up in them.
+  const once: RetroFilingDeps = { ...d, code: codeOnce(d.code) };
   const failures: string[] = [];
   // #1167: the latest reset GitHub's rate limit named, when it refused an improvement's calls, and how many failures
   // were refusals of that kind. A refusal is a reason to wait, not a failed try.
@@ -556,8 +574,11 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
     imp.about === "code" && imp.part && d.mergedDiff ? (merged ??= d.mergedDiff(r.item_id)) : Promise.resolve(undefined);
   for (const [i, imp] of improvements.entries()) {
     if (handled.has(i)) continue;
+    // #1346: a claim its check dropped stays dropped, with no second check.
+    const checked = checks.get(i);
+    if (checked && checked.verdict !== "holds") continue;
     try {
-      const done = await fileImprovement(d, r.id, i, imp, source, await diffFor(imp));
+      const done = await fileImprovement(once, r, i, imp, source, await diffFor(imp), checked);
       if (!done) continue;
       await d.pool.query(
         `insert into retro_filing (retro_id, improvement, repo, action, issue_number, done_at) values ($1, $2, $3, $4, $5, $6)
@@ -597,6 +618,27 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
   console.log(`The retro PBIs of the Retro on item ${r.item_id} are tried again at ${dueAt.toISOString()}: ${failures.join("; ")}.`);
 }
 
+/** #1346: what each checked claim of the Retro was found to be, by its place in the Retro. */
+async function checksOf(pool: pg.Pool, retroId: string): Promise<Map<number, Checked>> {
+  return new Map((await pool.query<{ improvement: number; verdict: CheckVerdict; evidence: string }>(
+    "select improvement, verdict, evidence from retro_check where retro_id = $1", [retroId],
+  )).rows.map((k) => [k.improvement, { verdict: k.verdict, evidence: k.evidence }]));
+}
+
+/** #1346: checks one claim against the Retro's records and the code of `repo`, and keeps the answer. A failed check throws, and keeps none. */
+async function checkImprovement(d: RetroFilingDeps, r: Due, index: number, imp: RetroImprovement, repo: string): Promise<Checked> {
+  const checked = await checkClaim({
+    agent: d.check, code: d.code, claim: imp, title: r.title, repo,
+    records: await stageRecords(d.pool, r.item_id, d.sources, imp.record),
+    model: codingModelInUse(await currentCodingModel(d.pool), { models: { coding: d.model } }), effort: await currentEffort(d.pool),
+  });
+  await d.pool.query(
+    "insert into retro_check (retro_id, improvement, verdict, evidence, checked_at) values ($1, $2, $3, $4, $5) on conflict do nothing",
+    [r.id, index, checked.verdict, checked.evidence, d.now()],
+  );
+  return checked;
+}
+
 type Done = { repo: string; action: "filed" | "commented"; number: number };
 
 /**
@@ -612,16 +654,21 @@ export async function candidatesIn(tracker: RetroTracker, repo: string): Promise
   return [...byNumber.values()];
 }
 
-/** Files or comments for one improvement. Null when it has nowhere to go: a code problem of an item with no repo. */
+/**
+ * Files or comments for one improvement. Null when nothing is filed for it: a code problem of an item with no repo has
+ * nowhere to go, and (#1346) a claim its check found wrong, already done or not shown to hold is dropped. `checked` is
+ * the answer an earlier try's check gave.
+ */
 async function fileImprovement(
-  d: RetroFilingDeps, retroId: string, index: number, imp: RetroImprovement, source: RetroSource, diff: string | null | undefined,
+  d: RetroFilingDeps, r: Due, index: number, imp: RetroImprovement, source: RetroSource, diff: string | null | undefined,
+  checked: Checked | undefined,
 ): Promise<Done | null> {
   const repo = repoFor(imp.about, d.factoryRepo, source.repo);
   if (!repo) {
     console.warn(`The Retro on ${JSON.stringify(source.title)} found a code problem, but the item has no repo to file it in: ${imp.text}`);
     return null;
   }
-  const marker = filingMarker(retroId, index);
+  const marker = filingMarker(r.id, index);
   const board = await d.boardFor(repo);
   const candidates = await candidatesIn(d.tracker, repo);
   // Filed before but not recorded, as when the worker stopped between the two: the marker says so, and it is not filed twice.
@@ -653,6 +700,9 @@ async function fileImprovement(
     console.log(`The Retro on ${JSON.stringify(source.title)} commented on ${repo}#${newestClosed.number}, closed as not planned, and filed nothing.`);
     return { repo, action: "commented", number: newestClosed.number };
   }
+  // #1346: no issue covers the claim, so it is checked before a retro PBI is written for it.
+  const { verdict, evidence } = checked ?? await checkImprovement(d, r, index, imp, repo);
+  if (verdict !== "holds") return null;
   const closed = covered.filter((i) => !i.open).sort((a, b) => a.number - b.number);
   const dor = await loadPolicy((path) => d.tracker.readFile(repo, path), "dor", d.defaults);
   if (!dor) throw new Error(`no Definition of Ready could be read for ${repo}`);
@@ -669,7 +719,7 @@ async function fileImprovement(
   if (!(await d.tracker.label(repo, RETRO_LABEL))) await d.tracker.createLabel(repo, { ...RETRO_LABEL_DEF });
   const number = await d.tracker.fileIssue(repo, {
     // #1052: the Retro's records hold agents' commands, so a credential is taken out before a repo that may be public holds it.
-    title: removeCredentials(written.title), body: removeCredentials(retroPbiBody({ written, imp, source, closed, marker, diff })), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
+    title: removeCredentials(written.title), body: removeCredentials(retroPbiBody({ written, imp, source, closed, marker, diff, evidence })), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
   });
   if (!board) console.warn(`No backlog board maps ${repo}, so retro PBI ${repo}#${number} is on no board and the factory won't pick it up.`);
   // An add that fails leaves the improvement unhandled: the next try finds the issue by its marker and adds it then.
@@ -686,14 +736,14 @@ export type RetroPbi = { repo: string; number: number; action: "filed" | "commen
  * parent, an item abandoned before it was queued, an item closed before Retros ran, or one that ran no stage (PBI
  * 710). A recorded Retro shows both sections, each improvement with the PBI it was filed as or commented on, or null
  * when it has none; `filing` says whether a later try may still file the ones with none (`due`) or not (`done` or
- * `given up`).
+ * `given up`). #1346: `dropped` is on an improvement its check dropped, with the verdict and its evidence. No try files it.
  */
 export type RetroView =
   | { state: "pending" | "none" }
   | { state: "given up"; tries: number }
   | {
     state: "recorded"; filing: RetroFiling; wentWell: { text: string }[];
-    canBeImproved: (RetroImprovement & { pbi: RetroPbi | null })[];
+    canBeImproved: (RetroImprovement & { pbi: RetroPbi | null; dropped?: Checked })[];
   };
 
 /** PBI 453: where a recorded Retro's filing stands: still due, done (some improvements may have had nowhere to go), or given up. */
@@ -719,11 +769,16 @@ export async function retroView(pool: pg.Pool, itemId: string): Promise<RetroVie
     const links = new Map((await pool.query<{ improvement: number; repo: string; action: RetroPbi["action"]; issue_number: number }>(
       "select improvement, repo, action, issue_number from retro_filing where retro_id = $1", [r.id],
     )).rows.map((f) => [f.improvement, { repo: f.repo, number: f.issue_number, action: f.action, url: issueUrl(f.repo, String(f.issue_number))! }]));
+    const checks = await checksOf(pool, r.id);
+    const droppedAt = (i: number) => {
+      const k = checks.get(i);
+      return k && k.verdict !== "holds" ? { dropped: k } : {};
+    };
     return {
       state: "recorded",
       filing: r.filed_at ? "done" : r.filing_given_up_at ? "given up" : "due",
       wentWell: r.body.wentWell ?? [],
-      canBeImproved: (r.body.canBeImproved ?? []).map((imp, i) => ({ ...imp, pbi: links.get(i) ?? null })),
+      canBeImproved: (r.body.canBeImproved ?? []).map((imp, i) => ({ ...imp, pbi: links.get(i) ?? null, ...droppedAt(i) })),
     };
   }
   return r.given_up_at ? { state: "given up", tries: r.tries } : { state: "pending" };

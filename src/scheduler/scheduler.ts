@@ -129,9 +129,9 @@ async function ciSkip(d: TickDeps): Promise<Set<string>> {
 }
 
 /**
- * Every item the tick can't claim: those waiting on CI (PBI 515), and those whose PR merged or closed while they waited
- * at address or pr-review (#596). #826: while the installation is held, no PR is read, so none is passed over for its
- * PR, as when a PR's read fails.
+ * Every item the tick can't claim: those waiting on CI (PBI 515), and those whose PR merged while they waited, at any
+ * stage (#1340), or closed while they waited at address or pr-review (#596). #826: while the installation is held, no PR
+ * is read, so none is passed over for its PR, as when a PR's read fails.
  */
 async function claimSkip(d: TickDeps): Promise<Set<string>> {
   const skip = await ciSkip(d);
@@ -979,7 +979,7 @@ async function startNext(d: TickDeps, result: TickResult) {
   // claimed once. A break whose bug item isn't filed yet claims nothing. The slot over the limit is the bug item's alone:
   // its cell counts as running, so once main passes, items are claimed only under the limit again.
   // PBI 515 holds here too: a bug item whose stage waits on CI is passed over like any other, and so is one whose PR
-  // merged or closed while it waited at address or pr-review (#596).
+  // merged while it waited (#1340), or closed while it waited at address or pr-review (#596).
   if (await mainIsRed(d.pool)) {
     const skip = await claimSkip(d);
     while ((await startOne(d, { bugOnly: true, skip }, result)) === "started");
@@ -1009,10 +1009,10 @@ async function claimFree(
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
   // finishes or the repo's `ci_pending_minutes` is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
   const skip = await ciSkip(d);
-  // #596: a Queued item at address or pr-review whose PR merged, or closed without a merge, has nothing left to do
-  // there, so no cell starts for it and no attempt is recorded. It keeps no slot and lends none, so a free slot goes to
-  // the next item in claim order. The poller moves it on: to Accepted when the PR merged. A PR whose state can't be
-  // read passes over nothing, and the item is claimed as before.
+  // #1340: an item whose PR merged has nothing left to do at any stage, and #596: one whose PR closed without a merge
+  // has nothing left to do at address or pr-review, so no cell starts for it and no attempt is recorded. It keeps no
+  // slot and lends none, so a free slot goes to the next item in claim order. The poller moves it on: to Accepted when
+  // the PR merged. A PR whose state can't be read passes over nothing, and the item is claimed as before.
   // #826: while the installation is held, no PR is read, as when a PR's read fails.
   const gone = held(d) ? new Set<string>() : await prGone(d.pool, d.repoHost);
   ci.skip = new Set([...skip, ...gone]);

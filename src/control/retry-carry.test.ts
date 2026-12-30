@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { retryCarryOf } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, retryCarryOf } from "./cell-api.ts";
 
 const REFUSED = { message: "retryCarry must be { tried, findings }" };
 
@@ -20,4 +20,13 @@ test("a carry whose findings aren't all strings is refused", () => {
   assert.throws(() => retryCarryOf({ tried: 0, findings: [1] }), REFUSED);
   assert.throws(() => retryCarryOf({ tried: 0 }), REFUSED);
   assert.throws(() => retryCarryOf(null), REFUSED);
+});
+
+test("a carried finding is kept whole up to a briefed finding's limit, and a longer one is cut, not dropped (#850)", () => {
+  const whole = "x".repeat(BRIEFED_FINDING_CHARS);
+  assert.deepEqual(retryCarryOf({ tried: 0, findings: [whole, `${whole}x`] }).findings, [whole, "x".repeat(4000)]);
+});
+
+test("a carried finding's NULs and unpaired surrogates are replaced, since Postgres refuses them (#850)", () => {
+  assert.deepEqual(retryCarryOf({ tried: 0, findings: ["a\u0000b", "half \uDE16 an emoji", "\u{1F916}"] }).findings, ["a\uFFFDb", "half \uFFFD an emoji", "\u{1F916}"]);
 });

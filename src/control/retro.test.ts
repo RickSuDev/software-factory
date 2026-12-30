@@ -438,6 +438,39 @@ describe("the Retro queue", dbTest, () => {
     }
   });
 
+  test("stageRecords gives the one record it's asked for whole, its message and every digest entry uncut (#1346)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const message = `${"m".repeat(5000)}END`;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, message, transcript_ref) values
+       ($1, 'green', 1, 'passed', '2026-12-05T08:00:00Z', $2, 'a'), ($1, 'self-review', 1, 'passed', '2026-12-05T09:00:00Z', $2, 'b')`, [run, message],
+    );
+    const long = JSON.stringify({
+      type: "assistant", message: { content: Array.from({ length: 100 }, () => ({ type: "text", text: "t".repeat(3000) })) },
+    });
+    const sources = { transcript: async () => long };
+    const by = async (whole?: string) => new Map((await stageRecords(db.pool, id, sources, whole)).map((r) => [r.record, r]));
+    const clipped = await by();
+    for (const r of clipped.values()) assert.ok(!r.whole && !r.detail?.includes(message), r.record);
+    const green = await by("green attempt 1 transcript");
+    const cited = green.get("green attempt 1 transcript")!;
+    assert.ok(cited.whole && cited.detail?.includes(message));
+    assert.deepEqual([cited.digest?.length, cited.digest?.[50].text.length], [100, 3000]);
+    const other = green.get("self-review attempt 1 transcript")!;
+    assert.ok(!other.whole && other.digest!.length === 0, "the whole one took all the digests may hold between them");
+    assert.match(other.detail ?? "", /leaves out 100 entries/);
+    const findings = (await by("self-review round 1 findings")).get("self-review round 1 findings")!;
+    assert.deepEqual([findings.whole, findings.detail], [true, message]);
+
+    // A later run puts "Run 1" before the names the Retro read, and the name it cites still finds its record.
+    await db.pool.query(
+      `with r as (insert into run (item_id, run_number, config_sha, sop_version, scenarios_sha) values ($1, 2, 'c', 'default@1', 's') returning id)
+       insert into stage_run (run_id, stage_id, attempt, status, started_at) select id, 'green', 1, 'passed', '2026-12-06T08:00:00Z' from r`, [id],
+    );
+    assert.ok((await by("green attempt 1 transcript")).get("Run 1 green attempt 1 transcript")?.whole);
+  });
+
   test("stageRecords lists the commits the branch gained between two attempts, and names each base merge (#1052)", async () => {
     const id = await item("Done", false);
     const run = (await db.pool.query<{ id: string }>("update run set branch = 'factory/pbi-9-r1' where item_id = $1 returning id", [id])).rows[0].id;

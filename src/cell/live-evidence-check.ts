@@ -58,7 +58,7 @@ export async function startLineRule(dir: string, item: string): Promise<StartLin
 /** For an agent's brief, or a finding: the one log line that counts as the item's Live evidence. */
 export const startLineNote = (r: StartLineRule): string =>
   `A log line counts as Live evidence only when it's the item's own start line: its text stands in \`${r.file}\` itself, as one string or template string, has at least three words and ends with \`${r.ending}\`. ` +
-  "The worker prints it as it starts. An ordinary log message doesn't count, nor does another item's start line, or text the file takes from another module.";
+  "The worker prints it as it starts. An ordinary log message carries no issue number and doesn't count. Nor does another item's start line, or text the file takes from another module.";
 
 /** Reads the section as the factory will after merge, and checks that the factory can find what it reads, for issue `item`. */
 export async function checkLiveEvidenceFindable(d: { dir: string; item: string; body: string }): Promise<LiveEvidenceFindable> {
@@ -118,10 +118,8 @@ async function checkStartLine(dir: string, rule: StartLineRule, line: string): P
  * is that line, with a template's values filled in.
  */
 function startLines(text: string, ending: string): { source: string; gives: (line: string) => boolean }[] {
-  return [...text.matchAll(COMMENT_OR_STRING)].flatMap((m) => {
-    const source = m[1] ?? m[2] ?? m[3];
-    if (source === undefined) return [];
-    if (m[3] !== undefined && source.includes("${")) {
+  return strings(text).flatMap(({ source, template }) => {
+    if (template && source.includes("${")) {
       const fixed = fixedParts(source);
       const last = fixed.at(-1)!;
       const enough = !tooShort(last) || fixed.reduce((n, f) => n + words(f), 0) >= LOG_LINE_MIN_WORDS;
@@ -132,8 +130,51 @@ function startLines(text: string, ending: string): { source: string; gives: (lin
   });
 }
 
-/** A comment, or a string between double quotes, single quotes or backticks, whichever starts first. */
-const COMMENT_OR_STRING = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)'|`((?:[^`\\]|\\[\s\S])*)`/g;
+/** A comment, a string between double or single quotes, or the backtick that opens a template string, whichever starts first. */
+const COMMENT_OR_STRING = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)'|`/g;
+
+/** The strings in the code `text`, as written between their quotes. One inside a template string's value is part of that template. */
+function strings(text: string): { source: string; template: boolean }[] {
+  const found: { source: string; template: boolean }[] = [];
+  const next = new RegExp(COMMENT_OR_STRING);
+  for (let m = next.exec(text); m; m = next.exec(text)) {
+    const quoted = m[1] ?? m[2];
+    if (quoted !== undefined) found.push({ source: quoted, template: false });
+    if (m[0] !== "`") continue;
+    const end = templateEnd(text, next.lastIndex);
+    if (end >= text.length) continue; // Never closed, so it opens no template string.
+    found.push({ source: text.slice(next.lastIndex, end), template: true });
+    next.lastIndex = end + 1;
+  }
+  return found;
+}
+
+/** Where the template string whose text starts at `i` ends: the index of its closing backtick, or past the end of `text`. */
+function templateEnd(text: string, i: number): number {
+  while (i < text.length && text[i] !== "`") {
+    if (text[i] === "\\") i += 2;
+    else if (text[i] === "$" && text[i + 1] === "{") i = valueEnd(text, i + 2);
+    else i++;
+  }
+  return i;
+}
+
+/**
+ * Where the `${...}` value whose code starts at `i` ends: the index after the `}` that closes it, counting braces and
+ * skipping the quoted strings and template strings in its code.
+ */
+function valueEnd(text: string, i: number): number {
+  for (let depth = 1; i < text.length && depth > 0; i++) {
+    const c = text[i]!;
+    if (c === "`") i = templateEnd(text, i + 1);
+    else if (c === "'" || c === "\"") {
+      i++;
+      while (i < text.length && text[i] !== c) i += text[i] === "\\" ? 2 : 1;
+    } else if (c === "{") depth++;
+    else if (c === "}") depth--;
+  }
+  return i;
+}
 
 /** The files tracked in `dir`, under `path` when given, or none when git can't say. */
 async function tracked(dir: string, path?: string): Promise<string[]> {
@@ -169,7 +210,7 @@ const unescape = (s: string) => s.replace(/\\([\s\S])/g, (_, c: string) => (c ==
 
 /**
  * The fixed text of the template string `template`, as written between backticks, split where each `${...}` value
- * stands. A value ends at the `}` that closes its `${`, counting braces and skipping quoted strings in its code.
+ * stands, as valueEnd finds its end.
  */
 export function fixedParts(template: string): string[] {
   const parts: string[] = [];
@@ -183,17 +224,7 @@ export function fixedParts(template: string): string[] {
     } else if (c === "$" && template[i + 1] === "{") {
       parts.push(cur);
       cur = "";
-      let depth = 1;
-      i += 2;
-      while (i < template.length && depth > 0) {
-        const d = template[i]!;
-        if (d === "'" || d === "\"") {
-          i++;
-          while (i < template.length && template[i] !== d) i += template[i] === "\\" ? 2 : 1;
-        } else if (d === "{") depth++;
-        else if (d === "}") depth--;
-        i++;
-      }
+      i = valueEnd(template, i + 2);
     } else {
       cur += c;
       i++;

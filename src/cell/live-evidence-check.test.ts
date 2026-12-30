@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { readStartLines } from "../worker/start-lines.ts";
-import { branchGives, checkLiveEvidenceFindable, LIVE_EVIDENCE_FINDABLE_LINE, printing, startLineRule, templateEmits } from "./live-evidence-check.ts";
+import { branchGives, checkLiveEvidenceFindable, LIVE_EVIDENCE_FINDABLE_LINE, printing, startLineNote, startLineRule, templateEmits } from "./live-evidence-check.ts";
 
 /** A git checkout holding `files`, committed. */
 function repo(files: Record<string, string>): string {
@@ -135,6 +135,25 @@ describe("the item's own start line (#1487)", () => {
     const other = await check(files, "orders: no batch was ever saved (#77)");
     assert.match(other.problem ?? "", /must hold the line's text itself/);
     assert.equal(other.branchOnly, undefined);
+  });
+
+  test("the note for agents says an ordinary log message carries no issue number", () => {
+    assert.match(startLineNote({ file: FILE, ending: "(#77)" }), /An ordinary log message carries no issue number and doesn't count\./);
+  });
+
+  test("a template string inside a value is part of the value: the printed line passes, and the code after it fails", async () => {
+    const source = 'orders: a batch holds ${n ? `up to ${n}` : "no"} orders today (#77)';
+    const files = { [FILE]: `const n = 5;\nexport const line = \`${source}\`;\n` };
+    for (const printed of ["orders: a batch holds up to 5 orders today (#77)", "orders: a batch holds no orders today (#77)"]) {
+      assert.equal((await check(files, printed)).problem, null, printed);
+    }
+    const leftover = await check(files, ': "no"} orders today (#77)');
+    assert.ok(leftover.problem?.includes(`The file holds \`${source}\`: name that line`), leftover.problem ?? "passed");
+  });
+
+  test("a quote or a brace in a template string inside a value doesn't end the value", async () => {
+    const files = { [FILE]: "export const line = `orders: ${n ? `it's } up to ${`${n}`}` : 0} orders are saved (#77)`;" };
+    assert.equal((await check(files, "orders: it's } up to 5 orders are saved (#77)")).problem, null);
   });
 
   test("a line only a comment in the item's file holds fails, as its text comes from another module", async () => {

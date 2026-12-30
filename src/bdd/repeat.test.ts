@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { exactName, notes, parseRepeatArgs, repeat, runArgs, type RunResult } from "./repeat.ts";
+import { pathToFileURL } from "node:url";
+import { keepProcess, type ProcessReader, running, RUN_PROCESSES } from "./scenario-processes.ts";
+import { waitFor } from "../testing/wait.ts";
+import { exactName, notes, parseRepeatArgs, repeat, runArgs, runResult, runScenario, sweepingRun, type RunResult } from "./repeat.ts";
 
 test("--times and --name are read in either order", () => {
   assert.deepEqual(parseRepeatArgs(["--times", "3", "--name", "Counts to three"]), { times: 3, name: "Counts to three" });
@@ -75,6 +82,15 @@ test("failed runs are named with their output, later runs still go ahead, and th
   assert.equal(lines.at(-1), "3 of 5 runs passed. Runs 2 and 4 failed.");
 });
 
+test("once a signal has stopped the runs no further run starts, and it doesn't succeed even when the run passed", async () => {
+  const r = runner([true, true, true]);
+  const lines: string[] = [];
+  const ok = await repeat(3, r.run, (l) => lines.push(l), () => (r.calls.length === 1 ? "SIGINT" : undefined));
+  assert.equal(ok, false);
+  assert.deepEqual(r.calls, [1]);
+  assert.deepEqual(lines.slice(-2), ["Stopped by SIGINT after 1 of 3 runs.", "1 of 3 runs passed."]);
+});
+
 test("a run selects the scenario by its exact name and exits once cucumber-js has finished, without waiting on idle handles", () => {
   const args = runArgs("Counts to three");
   assert.deepEqual(args.slice(args.indexOf("--name"), args.indexOf("--name") + 2), ["--name", exactName("Counts to three")]);
@@ -96,4 +112,174 @@ test("a passed run's notes follow its line, and a failed run's are in the output
   assert.match(lines[2], /^run 2 of 2 failed/);
   assert.equal(out.match(/never heard/g)?.length, 1, out);
   assert.equal(notes(outputs[1]).join(), "the first worker never heard of its lost lock");
+});
+
+test("a process a run listed and left running is gone once the run settles, and the listing is named to the run only", async () => {
+  let pid = 0;
+  let seen: string | undefined;
+  const { value, left } = await sweepingRun({ KEEP: "yes" }, async (env) => {
+    seen = env[RUN_PROCESSES];
+    assert.equal(env.KEEP, "yes");
+    const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    keepProcess(child, env);
+    pid = child.pid!;
+    return "done";
+  }, { waitMs: 60_000 });
+  assert.equal(value, "done");
+  assert.deepEqual(left, []);
+  assert.ok(seen);
+  assert.ok(!running(pid), `process ${pid} still runs`);
+});
+
+test("a run that throws still has its listed processes killed, and the error comes back", async () => {
+  let pid = 0;
+  await assert.rejects(
+    sweepingRun({}, async (env) => {
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      keepProcess(child, env);
+      pid = child.pid!;
+      throw new Error("the run broke");
+    }, { waitMs: 60_000 }),
+    /the run broke/,
+  );
+  assert.ok(!running(pid), `process ${pid} still runs`);
+});
+
+// The leftover writes `expired` if it lives out its own two minutes, which it does when the sweep waits for the output it
+// holds. That is longer than the minute the sweep may wait for the killed leftover to go.
+test("a listed process that holds a killed cucumber-js's output open is killed, not waited for, and the output so far is kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bdd-repeat-held-output-"));
+  const pidFile = join(dir, "pid");
+  const expired = join(dir, "expired");
+  const leftover = `setTimeout(() => { require("node:fs").writeFileSync(${JSON.stringify(expired)}, ""); process.exit(); }, 120_000)`;
+  const bin = join(dir, "cucumber.mjs");
+  writeFileSync(bin, `
+import { spawn } from "node:child_process";
+import { writeFileSync, writeSync } from "node:fs";
+import { keepProcess } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "scenario-processes.ts")).href)};
+const child = spawn(process.execPath, ["-e", ${JSON.stringify(leftover)}], { stdio: ["ignore", "inherit", "inherit"] });
+keepProcess(child);
+writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+writeSync(1, "said before the kill\\n");
+process.kill(process.pid, "SIGKILL");
+`);
+  try {
+    const r = await runScenario({ cwd: dir, env: process.env, bin }, "Leaves a process", { waitMs: 60_000 });
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    assert.ok(!existsSync(expired), "the sweep waited for the process to end by itself");
+    assert.ok(!running(pid), `process ${pid} still runs`);
+    assert.deepEqual(r, { passed: false, output: "said before the kill\n" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The signal goes to the script alone, so cucumber-js ends only if the script passes it on. The script's temp directory
+// is the test's own, so a list the sweep left behind shows there.
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+  test(`${signal} to the script ends its run, sweeps what the run started, and starts no further run`, { skip: process.platform === "win32" }, async () => {
+    const repo = join(import.meta.dirname, "..", "..");
+    const dir = mkdtempSync(join(tmpdir(), "bdd-repeat-signal-"));
+    const temp = join(dir, "tmp");
+    const runs = join(dir, "runs");
+    mkdirSync(temp);
+    mkdirSync(runs);
+    mkdirSync(join(dir, "features", "steps"), { recursive: true });
+    symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
+    writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+    writeFileSync(join(dir, "features", "p.feature"), "Feature: p\n  Scenario: Leaves a process\n    Given a stubborn process is started\n");
+    writeFileSync(join(dir, "features", "steps", "p.steps.ts"), `
+import { Given } from "@cucumber/cucumber";
+import { spawn } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
+import { keepProcess } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "scenario-processes.ts")).href)};
+const stubborn = "for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => {}); setInterval(() => {}, 1000); console.log('up')";
+Given("a stubborn process is started", { timeout: 600_000 }, async () => {
+  const child = spawn(process.execPath, ["-e", stubborn], { stdio: ["ignore", "pipe", "ignore"] });
+  keepProcess(child);
+  await new Promise((resolve) => child.stdout.once("data", resolve));
+  writeFileSync(${JSON.stringify(join(dir, "pids"))}, child.pid + " " + process.pid);
+  renameSync(${JSON.stringify(join(dir, "pids"))}, ${JSON.stringify(runs)} + "/" + process.pid);
+  await new Promise(() => {});
+});
+`);
+    let pids: number[] = [];
+    let out = "";
+    const script = spawn(process.execPath, [join(repo, "scripts", "bdd-repeat.ts"), "--times", "2", "--name", "Leaves a process"], {
+      env: { ...process.env, BDD_REPEAT_CWD: dir, TMPDIR: temp },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    for (const s of [script.stdout, script.stderr]) s.on("data", (b: Buffer) => void (out += b));
+    let ended = false;
+    const exit = new Promise<number | null>((resolve) => script.once("close", (c) => {
+      ended = true;
+      resolve(c);
+    }));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const deadline = Date.now() + 120_000;
+      while (readdirSync(runs).length === 0) {
+        assert.ok(!ended, `the script ended before its run started a process:\n${out}`);
+        assert.ok(Date.now() < deadline, `the run started no process within 2 minutes:\n${out}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      pids = readFileSync(join(runs, readdirSync(runs)[0]), "utf8").split(" ").map(Number);
+      script.kill(signal);
+      const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`the script still ran 2 minutes after ${signal}:\n${out}`)), 120_000)));
+      assert.equal(await Promise.race([exit, late]), code, out);
+      // The script's sweep gives up on a killed process after KILL_MS, which a busy machine can take longer than.
+      for (const pid of pids) await waitFor(`process ${pid} is gone:\n${out}`, () => !running(pid));
+      assert.deepEqual(readdirSync(temp).filter((f) => f.startsWith("bdd-repeat-processes-")), []);
+      assert.equal(readdirSync(runs).length, 1, "a second run began");
+      assert.match(out, new RegExp(`Stopped by ${signal} after 1 of 2 runs\\.`));
+    } finally {
+      clearTimeout(timer);
+      script.kill("SIGKILL");
+      for (const pid of pids) if (running(pid)) process.kill(pid, "SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a process the run didn't list is left running", async () => {
+  const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  try {
+    await sweepingRun({}, async () => undefined);
+    assert.ok(running(other.pid!));
+  } finally {
+    other.kill("SIGKILL");
+  }
+});
+
+test("a listed process whose start time can't be read is left running and named in what the sweep writes", async () => {
+  const unreadable: ProcessReader = { platform: "win32", procStat: () => undefined, windowsStartTime: () => undefined };
+  let pid = 0;
+  let out = "";
+  try {
+    const { value, left } = await sweepingRun({}, async (env) => {
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      keepProcess(child, env);
+      pid = child.pid!;
+      return "done";
+    }, { waitMs: 60_000, reader: unreadable, write: (t) => void (out += t) });
+    assert.equal(value, "done");
+    assert.deepEqual(left, []);
+    assert.ok(running(pid), `process ${pid} was killed`);
+    assert.match(out, new RegExp(`^bdd:repeat: left process ${pid} running, as its start time couldn't be read`));
+  } finally {
+    if (pid) process.kill(pid, "SIGKILL");
+  }
+});
+
+test("a run that leaves a process running fails, naming it, even when its scenario passed", () => {
+  const r = runResult({ code: 0, output: "1 scenario (1 passed)" }, [41, 42]);
+  assert.equal(r.passed, false);
+  assert.match(r.output, /^1 scenario \(1 passed\)\n/);
+  assert.match(r.output, /processes 41, 42 .*still running when it gave up on them/);
+});
+
+test("a run that leaves nothing running passes or fails as cucumber-js did, its output unchanged", () => {
+  assert.deepEqual(runResult({ code: 0, output: "ok" }, []), { passed: true, output: "ok" });
+  assert.deepEqual(runResult({ code: 1, output: "no" }, []), { passed: false, output: "no" });
+  assert.deepEqual(runResult({ code: null, output: "" }, []), { passed: false, output: "" });
 });

@@ -20,7 +20,7 @@ async function check(lines: string[], ci: CiCheck[] | null | "no-pr", judge?: (j
   const text = lines.map((l) => `- [ ] ${l}`).join("\n");
   const dod: Policy = { name: "dod", source: "repo", sha: "s", text, criteria: parseCriteria(text) };
   const asked: string[] = [];
-  const r = await checkDefinitionOfDone({
+  const r = await checkDefinitionOfDone({ item: "77",
     dir, head: "abc1234", dod,
     ciChecks: ci === "no-pr" ? null : async (sha) => { asked.push(sha); return ci; },
     judge: judge ?? (async (j) => { throw new Error(`judged ${j.map((x) => x.index)}`); }),
@@ -106,7 +106,7 @@ describe("checkDefinitionOfDone with Green's gate run", () => {
     setup?.(dir);
     const text = lines.map((l) => `- [ ] ${l}`).join("\n");
     const dod: Policy = { name: "dod", source: "repo", sha: "s", text, criteria: parseCriteria(text) };
-    const r = await checkDefinitionOfDone({ dir, head: "abc1234ffff", dod, ciChecks: null, gate: g, judge: async () => [], store: async () => {} });
+    const r = await checkDefinitionOfDone({ item: "77", dir, head: "abc1234ffff", dod, ciChecks: null, gate: g, judge: async () => [], store: async () => {} });
     return { ...r, ran: existsSync(join(dir, "ran")) };
   };
 

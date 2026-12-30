@@ -70,6 +70,8 @@ export type Ctx = {
   prelude?: () => Promise<void>;
   /** Extra engine dependencies, as PBI 399's steps add to run the repo's commands on a fake clock. */
   deps?: Record<string, unknown>;
+  /** #713: the run's branch, when a scenario names its own. Defaults to factory/pbi-482-r1. */
+  branch?: string;
   /** PBI 423: the answers the cell's leases got, in order, as endState reads whether a restart or a drain was set. */
   leaseAnswers?: { restarting?: boolean }[];
 };
@@ -203,6 +205,17 @@ export function setUp(world: object, nextStage: string, signedOff: boolean): Ctx
   };
   (world as { pbi18?: Ctx }).pbi18 = c;
   return c;
+}
+
+/**
+ * Names the run's item, for a scenario about what the engine makes of the item's number (#1487). The cell's context
+ * holds the number, and the reports of the item's scenarios carry its tag, as they would for that item. The branch and
+ * the feature file keep the harness's names. Call it before the cell runs.
+ */
+export function nameItem(c: Ctx, item: number): void {
+  c.context = { ...c.context, externalId: String(item) };
+  for (const s of c.scenarios) s.tags = s.tags.map((t) => (t.startsWith("@pbi-") ? `@pbi-${item}` : t));
+  if (c.lockSha !== null) writeFileSync(join(c.fixtures, "parse.ndjson"), report(c.scenarios, () => "red"));
 }
 
 After(function () {
@@ -396,7 +409,7 @@ export async function runTheCell(world: object): Promise<void> {
       ctx: {
         externalId: "482", title: "Item 482", acceptanceCriteria: Array.from({ length: c.criteria }, (_, i) => `Criterion ${i + 1} holds`),
         nextStage: c.nextStage, decision: c.decision, lockSha: c.lockSha, lockedFiles: c.lockedFiles, prNumber: c.prNumber,
-        repo: "acme/app", base: "main", branch: BRANCH, configSha: "c0ffee", sopVersion: "0.1.0",
+        repo: "acme/app", base: "main", branch: c.branch ?? BRANCH, configSha: "c0ffee", sopVersion: "0.1.0",
         dodVerdicts: [], dodCheckedSha: null,
         // The control plane's filter (Run contract 10): only trusted authors reach the cell's context.
         trustedComments: comments.filter((x) => x.author === "owner"),
@@ -407,7 +420,7 @@ export async function runTheCell(world: object): Promise<void> {
         ...c.context,
       },
       agent: ((base) => c.agent ? (a: any) => c.agent!(a, base) : base)(c.wrapAgent ? c.wrapAgent(agent(c)) : agent(c)),
-      git: shellGit(c.dir, BRANCH, c.gitDeps),
+      git: shellGit(c.dir, c.branch ?? BRANCH, c.gitDeps),
       dir: c.dir,
       repoHost: c.repoHost ?? {
         async openOrUpdatePr(p: { body: string }) { c.prBodies.push(p.body); return { number: 7, url: "https://github.com/acme/app/pull/7" }; },

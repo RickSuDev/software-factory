@@ -1,5 +1,7 @@
 // Step definitions for features/pbi-596-no-address-or-review-on-merged-pr.feature.
 //
+// Its hooks also run for #1340's scenarios (features/steps/pbi-1340.steps.ts), which build on these steps.
+//
 // Every scenario runs on PBI 711's harness, whose hooks also run for @pbi-596: PBI 89's control plane on PBI 4's test
 // database, with a fake board and a fake repo host, and the real scheduler on the real clock with a launcher that
 // records each cell it starts (PBI 515's `started`, and each cell's environment in PBI 17's). Reused as they are:
@@ -62,7 +64,7 @@ function ctx(world: object): Ctx {
 // ---- other harnesses' steps, on this one ----
 
 // PBI 194's "PR N is still open" checks this feature's PR through here, as PBI 358's does.
-Before({ tags: "@pbi-596" }, function () {
+Before({ tags: "@pbi-596 or @pbi-1340" }, function () {
   (this as { prStillOpen?: (n: number) => Promise<void> }).prStillOpen = async (n) => {
     const pr = prNumbered(this, n);
     assert.equal(pr.open, true, `PR ${n} isn't open`);
@@ -70,7 +72,7 @@ Before({ tags: "@pbi-596" }, function () {
   };
 });
 
-BeforeStep({ tags: "@pbi-596" }, async function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-596 or @pbi-1340" }, async function ({ pickleStep }) {
   const control = p89(this);
   if (pickleStep.text === "the scheduler ticks three times") {
     const s = p17(this);
@@ -101,7 +103,7 @@ async function attemptsOf(id: string): Promise<number> {
   )).rows[0].n;
 }
 
-async function mark(world: object, name: string): Promise<void> {
+export async function mark(world: object, name: string): Promise<void> {
   const id = itemOf(world, name).id;
   ctx(world).marks.set(name, { since: new Date(), attempts: await attemptsOf(id) });
 }
@@ -119,7 +121,7 @@ async function openRunId(name: string, id: string): Promise<string> {
 }
 
 /** The item's PR, which the repo host numbered on its own, renumbered to `n` on the host and on the run. */
-async function renumber(world: object, name: string, n: number) {
+export async function renumber(world: object, name: string, n: number) {
   const it = itemOf(world, name);
   const h = host(world);
   const pr = h.prs.find((p) => p.repo === REPO && p.branch === `factory/pbi-${it.ext}-r1`);
@@ -234,7 +236,7 @@ Given(re(`the scheduler has ticked once`), long, async function () {
 
 // ---- what the Thens read ----
 
-async function noAttemptSince(world: object, name: string): Promise<void> {
+export async function noAttemptSince(world: object, name: string): Promise<void> {
   const id = itemOf(world, name).id;
   const before = markOf(world, name).attempts;
   const now = await attemptsOf(id);

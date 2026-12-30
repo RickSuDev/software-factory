@@ -8017,6 +8017,29 @@ describe("open-pr on a head whose CI failed, before its session (#1483)", () => 
     assert.deepEqual(stored.map((b) => [b.checkedSha, b.verdicts.map((v: any) => [v.index, v.status])]), [[head, [[1, "failed"]]]]);
   });
 
+  test("the base question hands on the findings no session has read, and none a spent try left about the summary", async () => {
+    const note = "The owner turned the request down: keep the old wording.";
+    const finding = `the reply didn't start with "## Problem"`;
+    for (const [tried, carried, handedOn] of [[0, note, { tried: 0, findings: [note] }], [1, finding, undefined]] as const) {
+      const { h, sessionsOnHead } = atFailedHead({ stageAttempts: { "open-pr": 1 }, retry: { stageId: "open-pr", tried, findings: [carried] } });
+      const passing = h.deps.api.ciChecks;
+      h.deps.api.ciChecks = async () => FAILED;
+      assert.equal(await h.run(), "waiting");
+      assert.deepEqual(sessionsOnHead, []);
+      assert.equal(h.transitions().at(-1)!.question?.baseFailure?.tests?.[0], "totals");
+      const asked = ended(h);
+      assert.equal(asked.status, "failed");
+      assert.deepEqual(asked.retryCarry, handedOn);
+      // The next claim, once the base passes, sends the failure back to Green.
+      h.deps.api.ciChecks = passing;
+      h.deps.ctx = { ...h.deps.ctx, stageAttempts: { "open-pr": 2 }, retry: asked.retryCarry ? { stageId: "open-pr", ...asked.retryCarry } : null };
+      await h.run();
+      const briefed: string[] = greenStarted(h).briefedFindings;
+      assert.ok(briefed.some((f) => f.includes("https://ci/1")));
+      assert.equal(briefed.includes(carried), tried === 0);
+    }
+  });
+
   test("the worker's startup line says so", async () => {
     const { line } = await import("../worker/start-lines/1483.ts");
     assert.match(line(), /open-pr acts on a failed CI read of the head before it starts its agent session/);

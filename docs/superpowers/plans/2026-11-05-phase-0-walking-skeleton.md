@@ -692,6 +692,7 @@ A task that touches one of them follows this section and does not restate it.
    Findings the claim carried for a session that hasn't run go to Green with the failure.
    The failed report carries them as `retryCarry` too,
    so a claim that ends before Green starts hands them to the next one, which gives them to Green.
+   An attempt that ends on the base question carries only those findings too, and none that a spent try left about its reply.
    Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead.
    The attempt's own failures about its reply don't go to Green,
    and findings about the PR body wait for Open PR's next brief.
@@ -3751,7 +3752,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
     or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
     or on a pr-review attempt that went back to another stage before its review with findings no agent had read (PBI 840),
-    or on an open-pr attempt that went back to Green on failed CI before its session with such findings (#1483),
+    or on an open-pr attempt that went back to Green, or asked the base question, on failed CI before its session with such findings (#1483),
     or, at open-pr, with tries spent (#701, PBI 840),
     and null on every other.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,

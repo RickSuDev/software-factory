@@ -4030,7 +4030,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // PBI 840: an attempt that ends on that read hands its findings on, since no session has read them. The stops that
       // hand on spent tries too put them in place of the 0 here.
       if (current && last.length) current.retryCarry = { tried: 0, findings: last };
-      const before = await actOnCi(attempt, waited, tried - 1, last);
+      const unreadBySession = tried === 1 ? unreadOf(from, bodyNow) : [];
+      const before = await actOnCi(attempt, waited, tried - 1, last).catch((e: unknown) => {
+        // #1483: the base question ends the attempt failed, so its report keeps only the findings no session has read. A
+        // spent try's findings are about its own reply, and handed on with no try spent they would reach Green as unread.
+        if (e instanceof BaseFails && current) current.retryCarry = unreadBySession.length ? { tried: 0, findings: unreadBySession } : undefined;
+        throw e;
+      });
       if (before === "none") waited = null;
       if (current) current.retryCarry = undefined;
       // #1483: CI failed on the head, so the item goes back to Green with no session. Findings the claim carried for a
@@ -4039,7 +4045,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // hands them to the next one. The body's findings wait for Open PR's next brief.
       if (typeof before === "object") {
         heldBodyFindings = bodyNow;
-        const unreadBySession = tried === 1 ? unreadOf(from, bodyNow) : [];
         if (current && unreadBySession.length) current.retryCarry = { tried: 0, findings: unreadBySession };
         return failOn([...unreadBySession, ...before.lines, ...backToGreen(before.failed)]);
       }

@@ -1941,6 +1941,24 @@ stateDiagram-v2
 
     since only an approved one changed the feature files that merged (PBI 917).
 
+    The last record says how the PBI closed (#879):
+
+    the event that closed it,
+
+    the state it left and the one it reached,
+
+    when,
+
+    and whether a person, a bot or the factory closed it.
+
+    When a person closed the PBI's issue,
+
+    the record also carries their login and the comment they closed it with, if there was one,
+
+    and when only its PR was closed, the login GitHub's delivery names,
+
+    so the Retro doesn't blame the factory for work the owner chose to stop.
+
     One attempt's digest is cut to 40,000 characters, keeping the transcript's first and last entries,
 
     and every digest of the item shares 160,000 characters, so an item with many attempts still fits the model's context,
@@ -2867,11 +2885,11 @@ stateDiagram-v2
 
       When the retries are spent and the body still fails, the item goes to Needs input with the finding and the body, not to Failed.
 
-      The exception is a Live evidence line that no body written on that commit can meet, because no code file on the branch prints the log line the body names, or because the line's judge says only a change to the branch can meet it.
+      The exception is a Live evidence line that no body written on that commit can meet, because the body names a log line and the branch holds no start line of the item's own that §10 accepts, or because the line's judge says only a change to the branch can meet it.
 
       The first time that happens in a run, with every line about the branch passing, the item goes back to Green with the finding, as for a failed line about the branch.
 
-      Green adds code that prints the line, or makes no commit and names a line the branch already prints that shows the change is live.
+      Green adds the item's own start line, or makes no commit and names the one the branch already holds, when it shows the change is live.
 
       Open PR's next brief says what Green did.
 
@@ -7488,6 +7506,11 @@ Feature: Export invoices to CSV
 
     The judge's last line names each rule it finds the item changes.
 
+    Of the paths it names, the section is held only to policy files and this spec, since a rule change can name no other file (PBI 857),
+    so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
+    A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
+    So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
+
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 
     and the finding names each section the item's section should cover.
@@ -10517,8 +10540,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     One with the section goes to the judge with the summary.
 
     The cell first reads a "Live evidence" section as the factory will read it after merge, and checks that the factory can find what it reads (#1139).
-    A log line passes when it has at least three words and a code file on the branch prints it, as written or from a template string, so text under three words, such as <code>main()</code>, fails even when the branch holds it.
-    The check reads no test, feature or prose file, since none of them prints a line the worker logs.
+    A log line passes when it has at least three words, ends with the item's issue number, as in (#1139), and stands in the item's own file in <code>src/worker/start-lines/</code>, which is named after the issue, as written or as a template string.
+    So text under three words, such as <code>main()</code>, fails, and so does an ordinary log message, another item's start line, or a line whose text the item's file takes from another module.
+    An ordinary log message carries no issue number.
+    The finding names the file the line belongs in and how it must end.
+    In a repo with no <code>src/worker/start-lines/</code> folder, a log line needs no issue number and passes when it has at least three words and a code file on the branch prints it, as written or from a template string.
+    That check reads no test, feature or prose file.
     A route, or what its answer holds, that holds a placeholder such as <code>&lt;id&gt;</code> fails the line.
     A failed check fails the line without the judge, and its finding names the log line the factory would look for, or the placeholder.
     A section that names nothing in backticks goes to the judge as before.
@@ -10572,7 +10599,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     A PR body with no such section, one naming nothing in backticks, or one the factory can't read moves the item to Done when CI passes, as before (PBI 960).
 
-    A change that acts only on a rare event has the worker print a line as it starts, and each such line lives in its own file in <code>src/worker/start-lines/</code>, so two items that each add one never edit the same lines (#1083).
+    A change whose live evidence is a log line has the worker print that line as it starts, and each such line lives in its own file in <code>src/worker/start-lines/</code>, so two items that each add one never edit the same lines (#1083).
 
     The worker prints the line of every file it finds there; a file that gives no line, or fails as it gives one, is logged by name with the reason, and the worker prints the rest and goes on starting.
 

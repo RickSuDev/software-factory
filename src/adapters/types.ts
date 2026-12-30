@@ -1,5 +1,7 @@
 // The backlog and repo host interfaces every adapter implements (plan Task 6). src/adapters/contract.ts checks backlogs.
 
+import type { IssueClose } from "../core/issue-close.ts";
+
 export type FactoryItem = {
   sourceId: string; externalId: string; title: string; body: string;
   acceptanceCriteria: string[]; labels: string[]; status: string; rank: number;
@@ -26,8 +28,10 @@ export type CloseReason = "completed" | "not_planned" | "duplicate";
 /**
  * What an item's own issue says about its place in the backlog (PBI 520), and, once it's closed, how it was closed
  * where the backlog says (PBI 426). A deleted issue counts as closed, with no labels, and says it was deleted (PBI 579).
+ * #879: a closed issue's read also gives who closed it and when, and, when asked, the comments posted around the close, so
+ * the withdrawal can record who closed it and the comment they closed it with (src/core/issue-close.ts).
  */
-export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason; deleted?: true };
+export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason; deleted?: true } & IssueClose;
 
 export type FactoryWebhookEvent =
   | { kind: "item_changed"; externalId: string }
@@ -55,8 +59,10 @@ export interface BacklogAdapter {
    * `repo` is the issue's repo where the factory knows it. A deleted issue answers as closed: one GitHub answers 410 Gone
    * or 404 for while a read of its repo succeeds with Issues turned on (PBI 579). GitHub answers 410 for every issue in a
    * repo with Issues off, so a 410 or 404 alone never counts as deleted. Any other failed read throws, so the item stays put.
+   * #879: `closeComments` also reads the comments posted around a closed issue's close, one more request, which only a
+   * withdrawal needs.
    */
-  readIssue?(externalId: string, repo: string | null): Promise<IssueStanding>;
+  readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<IssueStanding>;
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;

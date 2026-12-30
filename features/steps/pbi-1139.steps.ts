@@ -79,7 +79,7 @@ function onBranch(world: object, name: string, text: string): void {
 }
 
 /** Every file in the branch's checkout holding `text`, by git grep. */
-function holding(c: CellCtx, text: string): string[] {
+export function holding(c: CellCtx, text: string): string[] {
   try {
     return git(c.dir, "grep", "-l", "-F", "--", text).split("\n").filter(Boolean);
   } catch {
@@ -158,7 +158,7 @@ When("Open PR checks the Definition of Done", { timeout: 120_000 }, async functi
 
 type V = { index: number; criterion: string; status: string; reason: string };
 
-function verdict(world: object): V {
+export function verdict(world: object): V {
   const c = cell(world);
   const live = liveLine(world);
   const all = [...(c.earlierCalls ?? []), ...c.calls]
@@ -224,7 +224,7 @@ Then("the factory's live evidence check finds the log line {string} on the branc
   const c = cell(this);
   const b = mine(this).bodies.at(-1);
   assert.ok(b, `Open PR's agent wrote no PR body${failedHow(c)}`);
-  const r = await checkLiveEvidenceFindable({ dir: c.dir, body: b });
+  const r = await checkLiveEvidenceFindable({ dir: c.dir, item: String(c.context?.externalId), body: b });
   assert.deepEqual(r.evidence, { kind: "log", line }, `the check reads ${JSON.stringify(r.evidence)} from the section`);
   assert.ok(r.printedBy.length > 0, `the check finds no file on the branch that prints "${line}"`);
   assert.equal(r.problem, null, `the check found a problem: ${r.problem}`);
@@ -232,7 +232,7 @@ Then("the factory's live evidence check finds the log line {string} on the branc
 
 // ---- the judge ----
 
-function liveJudged(world: object): string[] {
+export function liveJudged(world: object): string[] {
   const live = liveLine(world);
   return mine(world).judged.filter((p) => [...p.matchAll(JUDGED)].some((g) => JSON.parse(`"${g[2]}"`) === live));
 }

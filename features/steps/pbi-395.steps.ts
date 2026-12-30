@@ -112,15 +112,15 @@ export function ctx(world: object): Ctx {
 
 const pool = () => need().pool;
 
-// PBI 414's feature runs on these steps too, with its own item, as do PBI 604's @ac-2 scenarios.
-Before({ tags: "@pbi-395 or @pbi-414 or (@pbi-604 and @ac-2)", ...long }, async function () {
+// PBI 414's feature runs on these steps too, with its own item, as do PBI 604's @ac-2 scenarios and #857's.
+Before({ tags: "@pbi-395 or @pbi-414 or (@pbi-604 and @ac-2) or @pbi-857", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-// PBI 439's and PBI 880's features run on these steps too.
-After({ tags: "@pbi-395 or @pbi-414 or @pbi-439 or @pbi-880 or (@pbi-604 and @ac-2)", ...long }, async function () {
+// PBI 439's, PBI 880's and #857's features run on these steps too.
+After({ tags: "@pbi-395 or @pbi-414 or @pbi-439 or @pbi-880 or (@pbi-604 and @ac-2) or @pbi-857", ...long }, async function () {
   // PBI 131's After only closes its own scenarios' server, and this feature builds its own API.
   await (this as { pbi395?: Ctx }).pbi395?.api?.close();
 });

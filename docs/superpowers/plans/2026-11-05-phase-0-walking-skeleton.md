@@ -4212,7 +4212,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[]; since?: (cursor: string | null) => FactoryItem[] }>; // board: every item the read found (PBI 470); since: that read's opted-in items changed since an earlier cursor (PBI 578)
   getItem(externalId: string): Promise<FactoryItem | null>;
-  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), and whether it was deleted (PBI 579)
+  readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true; closedBy?: string; closedAt?: string; comments?: { login: string; body: string; postedAt: string }[] }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), whether it was deleted (PBI 579), and who closed it and when, with the comments around the close when closeComments asks (#879)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
@@ -4371,6 +4371,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       and answers whether it's closed and which labels it carries (PBI 520).
       A closed issue also says how it was closed, from its `state_reason`: completed, not planned or a duplicate (PBI 426).
       One closed before GitHub kept a reason says nothing.
+      A closed issue also gives who closed it and when, from `closed_by` and `closed_at`,
+      and, only when asked with `closeComments`, as a withdrawal does, the comments GitHub lists since a minute before the close (#879).
+      Comments that can't be read are left out, and the log says so.
       A deleted issue answers as closed, with no labels and `deleted: true` (PBI 579):
       one GitHub answers 410 Gone or 404 for while `GET /repos/{owner}/{repo}` reads with `has_issues: true`.
       Any other failed read throws: a 404 in a repo that answers 404 too,
@@ -4799,6 +4802,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Either way the poller closes the run's PR if it's still open,
     with a comment that names the kept branch,
     since Run contract 8's hook only arrives in Task 12.
+    When the item's issue is closed,
+    the `withdrawn` event also records who closed it and the comment they closed it with,
+    as `closedBy` and `closeComment` (#879).
+    A failed read of either is logged and never holds the withdrawal up.
   - **Withdrawal before the queue.**
     An Eligible or NotReady item with the label gone,
     or closed,
@@ -5595,13 +5602,24 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the Before must appear in it as whole words.
     The judge's last line carries `"rules":[...]`,
     each rule it finds the item changes.
+    `judgedRules` reads each as every `§N` and every policy file path or bare `.md` name found in its text.
+    One with none of these is kept as its own text,
+    so a rule named only in words, such as `the state machine` or `section 5`, still needs cover,
+    unless it names a path no entry can name, such as `sop/default.yml`, with only punctuation, a line number or filler words around it,
+    which is dropped (PBI 857).
+    Any other word beside the path, as in `src/store/items.ts (item states)`, may name a rule, so that entry is kept.
+    The spec's own path with no `§N` is kept too, since it names a rule change without saying which section.
+    A policy file's name counts in any letter case and keeps the judge's spelling, so `Policy/dor.md` still needs cover.
+    A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
+    and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
     After the judge,
     an entry with no Before,
     no After or a Before off `main` adds a failed `rule change` verdict naming its section.
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
-    `judgedRuleNames` reads every place an entry names, each `§N` and each path, as its own rule,
+    `judgedRuleNames` reads every place an entry names, each `§N` and each policy file, as its own rule,
     and keeps a §6 stage's name from an entry such as `§6 address stage`,
     and a few words naming a rule from one such as `§5 NotReady state`,
     so the reason names the stage or rule (PBI 687).
@@ -5612,7 +5630,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
     the engine sets the rules line to passed with its own reason.
     When every found rule is §7 or §8 and that pass doesn't apply, and no section holds against `main`, each found §7 or §8 is one to cover after all, so the line fails and asks for the section, whatever the judge said of it.
-    `entryPlaces` reads a second number after `§N` only under `§§`, and a word as a path only under `policy/` or `.factory/` or as a bare `.md` name,
+    `entryPlaces` reads a second number after `§N` only under `§§`, and a path only when it's a policy file's, a `.md` file directly under `policy/` or `.factory/`, or a bare `.md` name (PBI 857),
+    `onlyOutsideRules` reads the judge's raw list, so a dropped name such as `sop/default.yml` beside `§7` still keeps the engine from passing the line on §7 alone,
     and `onlyOutsideRules` and `namesOtherRule` both treat the rules `dor.md` names in words (a stage, the state machine and its states, leases, the scenario lock, red proof, approval counting, path floors, a policy file) as another rule.
     `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
     then gives the coding model `dor.md` without that line when the whole body has no section and passed it,
@@ -5652,7 +5671,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The engine passing the rules line (PBI 414) is an engine rule too,
     so PBI 414 raised `READINESS_VERSION` to 5.
     PBI 687's pass for a §7 or §8 item is one too,
-    so `READINESS_VERSION` is 6,
+    so PBI 687 raised `READINESS_VERSION` to 6.
+    Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
+    so `READINESS_VERSION` is 7,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
@@ -8327,7 +8348,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The worker's `main` prints `LIVE_EVIDENCE_REREAD_LINE` once as it starts, as #1034's live evidence.
     Each line the worker's `main` prints as it starts, as a rare event's live evidence, has its own file in `src/worker/start-lines/` (#1083).
     Such a file is a `.ts` file, other than a `*.test.ts` file, named after its issue (such as `1053.ts`), that exports `line`: the line's text, or a function giving it, or a promise of it, when it needs a value from the config or the environment.
-    The lines named above each come from one that imports its constant.
+    The lines named above each come from one that imports its constant, from before #1487, which has a new file hold the text itself.
     `printStartLines` in `src/worker/start-lines.ts` reads the folder in file name order and prints each line, before `main` reads its settings, and `main` names no line itself.
     A file that exports no `line`, whose `line` throws, or that gives empty text, non-text or more than one line is logged by name with the reason, and the rest are printed.
     `src/worker/start-lines.test.ts` reads the folder beside it and fails when two files give the same text, naming both, or when a file gives no line, so a new line is a new file with no edit to `main` or to a test.
@@ -8339,10 +8360,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Open PR's Definition of Done check passes `checkDefinitionOfDone` the summary as `prBody`: a line requiring a quoted section of the PR body fails when the summary lacks it.
     #1139: for the "Live evidence" line, `checkDefinitionOfDone` first runs `checkLiveEvidenceFindable` from `src/cell/live-evidence-check.ts` on the checkout.
     It reads the section with `parseLiveEvidence`, now in `src/core/live-evidence-reading.ts` with `describeCheck`, so the cell loads no store code.
-    A log line under three words, a log line no tracked code file prints (outside `features/` and `*.test.*` files) as written or through `templateEmits`, or a route or answer holding a `<placeholder>` fails the line with the check's `problem`, and no judge is asked.
+    A log line under three words, a log line the branch doesn't give, or a route or answer holding a `<placeholder>` fails the line with the check's `problem`, and no judge is asked.
+    #1487: `startLineRule` gives the item's file, `src/worker/start-lines/<issue number>.ts`, and the ending, `(#<issue number>)`, when the branch has that folder.
+    The branch then gives a log line only when it ends with that ending and that file holds it as a string, or as a template string through `templateEmits`.
+    Text in a comment there, or taken from another module, doesn't count.
+    The `problem` names the file and the ending, and the item's own start line when the file holds one.
+    In a repo without the folder, the branch gives a log line that a tracked code file prints (outside `features/` and `*.test.*` files), as written or through `templateEmits`.
+    When the Definition of Done has the "Live evidence" line and the repo has the folder, Green's and Open PR's briefs hold `startLineNote`: the file, the ending and what doesn't count.
+    The PR addresser's new summary goes through the same check, at address and at PR review.
+    The worker prints the line in `src/worker/start-lines/1487.ts` as it starts, as #1487's live evidence.
     `templateEmits` lets each `${...}` value take any text, finding where a value ends by counting braces, and lets the line start or end inside the template's fixed text; the fixed text the line takes must hold at least `LOG_LINE_MIN_WORDS` words.
     It matches with plain string search, not a generated pattern.
-    A log line also passes when a file holds it once its string's escapes, such as `\"`, are undone.
+    A log line also counts as held when a file holds it once its string's escapes, such as `\"`, are undone.
     Otherwise the line goes to the judge, whose prompt adds `liveEvidenceNote`: the check in `describeCheck`'s words, as Floor shows it.
     The worker prints `LIVE_EVIDENCE_FINDABLE_LINE` from `src/worker/start-lines/1139.ts` as it starts, as #1139's live evidence.
     #1075: `aboutBody` names such a line.
@@ -8356,13 +8385,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `/context` reads `heldBodyFindings` from the newest failed or passed `open-pr` or `pr-review` attempt.
     Such a body is rare, so the worker's `main` prints `BODY_REWRITE_LINE` from `src/cell/engine.ts` once as it starts, as #1075's live evidence.
     #1322: at Open PR, with every line about the branch passing, `onlyBranchCanMeet` tells whether no body on the commit can meet the failed "Live evidence" line.
-    That holds when `checkLiveEvidenceFindable` marks the named log line `unprinted`, or when the judge's last answer about the line holds `"needs":"branch"`, which its prompt asks for (`needsNote` in `src/cell/live-evidence-back.ts`).
+    That holds when `checkLiveEvidenceFindable` marks the named log line `branchOnly`, or when the judge's last answer about the line holds `"needs":"branch"`, which its prompt asks for (`needsNote` in `src/cell/live-evidence-back.ts`).
+    Code under three words that the section's prose names, such as `main()`, isn't marked `branchOnly`, so Open PR writes the body again.
     The first time in a run, the attempt fails with `evidenceBack` on its `/stage` report, `{ criterion, sha, section, lookedFor?, answer? }`, and the item goes back to Green, whether or not Open PR has a retry left.
     Each Green attempt until one passes has `evidenceBackNote` in its brief, and Green gets a try for it even when it has spent its own.
-    That brief says the factory reads only the worker's own output, so a line another process prints doesn't count.
+    That brief names the item's own start line file and ending (#1487).
+    In a repo without the start lines folder, it says the factory reads only the worker's own output, so a line another process prints doesn't count.
     Green's reply names the line the branch prints after `LIVE EVIDENCE LINE:`, which its report carries as `evidenceLine`.
-    Open PR's briefs after that hold `sinceEvidenceBackNote`: the commits since the one that failed, and the named line once a code file on the branch is found to print it.
-    Until an Open PR body has been checked since Green passed, the note also says a finding about the live evidence at the earlier commit may no longer hold, and tells the agent to name Green's line if the worker prints it.
+    Open PR's briefs after that hold `sinceEvidenceBackNote`: the commits since the one that failed, and the named line once `branchGives` finds it's the item's own start line, or, in a repo without the folder, that a code file on the branch prints it.
+    Until an Open PR body has been checked since Green passed, the note also says a finding about the live evidence at the earlier commit may no longer hold, and tells the agent to name Green's line.
     After that it keeps the facts alone and lets the newer finding stand; the attempt that was checked sets `evidenceJudged` on its `/stage` report.
     `stage_run.evidence_back`, `stage_run.evidence_line` and `stage_run.evidence_judged` (migration 040) store the three, and `/context` hands them on for the rest of the run, with `pending` true until a Green attempt passes and `judged` true once a body has been checked after that.
     The worker prints the line in `src/worker/start-lines/1322.ts` as it starts, as #1322's live evidence.
@@ -11562,6 +11593,23 @@ A later stage can change what an earlier one made, so the Retro is asked only fo
   A note under it says how many lines were cut short and how many more aren't shown.
   A part the diff doesn't change is named as such, and a process problem, or an item with no merged PR, quotes nothing.
 - Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature`.
+
+**The Retro reads how its item closed (#879).**
+An item the owner closed by hand looked to its Retro like one the factory stalled on, so the records now end with how it closed.
+- `closeRecord` in `src/control/retro.ts` gives the last of the records `stageRecords` builds, `Close record` under the stage "Close".
+  It reads the item's latest move to the Done or Abandoned it is in, and gives none for an item that isn't closed.
+  Its `close` holds the event, the states it left and reached, the time, and `by`: `person` for `withdrawn` or a person's override, `factory` for any other event, such as `timed_out` or `dod_verified`.
+  A withdrawal whose issue or PR a bot closed is `factory` when the bot is the repo's trusted bot, and `bot` for any other.
+  Its detail says the same in words, so the Retro's prompt shows it.
+- `withdrawalDetail` in `src/core/issue-close.ts` picks what the poller, or the `pr_closed` webhook, records on the `withdrawn` event from `readIssue`: the login of the person who closed the issue, and that person's newest comment posted in the minute up to the close.
+  An older comment isn't the one they closed it with.
+  The comment is made text Postgres takes, and its credentials are removed, before it's recorded.
+  Both read it through `readCloseDetail` in `src/watcher/close-detail.ts`, and a failed read is logged and never holds the withdrawal up.
+  The webhook gives the read `WEBHOOK_CLOSE_READ_MS` (5 seconds), since GitHub wants its answer within 10, and a slower one counts as failed.
+  When the issue is open or its read fails, the webhook records the login that closed the PR, as `closedBy`, with no comment.
+  Taking the label off records neither, nor does a poll that finds only the PR closed, and the close record still says a person closed the item.
+- The worker prints the line in `src/worker/start-lines/879.ts` as it starts.
+- Tests: `src/core/issue-close.test.ts`, `src/control/retro.test.ts`, `src/watcher/poller.test.ts`, `src/watcher/webhook.test.ts`, `src/adapters/github/backlog.test.ts` and `features/pbi-879-retro-reads-how-its-item-closed.feature`.
 
 **The item page's Retro section (PBI 453).**
 `retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.

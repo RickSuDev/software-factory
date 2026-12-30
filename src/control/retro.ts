@@ -42,6 +42,7 @@
 import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
+import { botKey, loginKey } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { withTx } from "../store/db.ts";
@@ -68,7 +69,21 @@ export type RetroRecord = {
   commits?: RecordCommit[];
   /** #1346: true on the one record stageRecords was asked to give whole. */
   whole?: true;
+  /** #879: how the item closed, on its close record alone. */
+  close?: ClosedHow;
 };
+
+/**
+ * #879: how the item closed, which the close record carries. `event` is the transition that closed it, such as
+ * `withdrawn`, `timed_out` or `dod_verified`, `from` the state it left and `to` the state it reached, Done or Abandoned,
+ * and `at` when. `by` says who closed it: a person, for a withdrawal, since only someone closing the item's issue or PR
+ * or taking its label off withdraws it, or for a person's override, whose event is `override`, or the factory, for any
+ * other move. A withdrawal whose issue or PR a bot closed is no person's: `by` is the factory when the bot is the repo's trusted
+ * bot, as when a PR the factory merged closed the issue, and `bot` for any other, such as a stale-issue workflow.
+ * `login` is who closed the issue, or the PR when only that was closed, and `comment` the comment they closed it with, where the withdrawal recorded them
+ * (src/core/issue-close.ts).
+ */
+export type ClosedHow = { event: string; from: string; to: string; at: Date; by: "person" | "bot" | "factory"; login?: string; comment?: string };
 
 /** #1052: one entry of a transcript digest. `at` is the entry's time as an ISO string, or null when the line had none. */
 export type DigestEntry = { kind: "agent message" | "tool call"; text: string; at: string | null };
@@ -377,6 +392,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * - Each commit whose failed checks were re-run, under CI, with the checks and when.
  * - (PBI 917) Each feature change request, under "Feature change", with when it was made, each file's reason, before
  *   and after, and the owner's decision on it: approved or turned down and when, or still waiting. It is listed among the stage attempts by its time, after the attempts that started before it.
+ * - (#879) Last, for a closed item, its close record: see closeRecord.
  * A record is named by its run when the item has had more than one.
  * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
  * (#1346) `whole` names one record to give in full, marked `whole`: no text in it is cut, and a transcript's digest
@@ -522,7 +538,49 @@ export async function stageRecords(
   for (const x of reruns) {
     out.push(recordOf("CI", `${prefix(x.run_number)}CI re-run of ${x.sha.slice(0, 7)}`, () => `re-ran ${x.checks.join(", ") || "no checks"} at ${iso(x.requested_at)}`));
   }
+  const close = await closeRecord(c, itemId, isWhole(CLOSE_RECORD));
+  if (close) out.push(close);
   return out;
+}
+
+/** #879: the close record's name. */
+const CLOSE_RECORD = "Close record";
+
+/**
+ * #879: the close record of a closed item, the last of the records stageRecords builds for its Retro: under the stage
+ * "Close", named "Close record", it carries how the item closed (ClosedHow), read from the item's latest transition to
+ * Done or Abandoned, an operator's override included, and its detail says the same in words, so the Retro's prompt shows
+ * who closed it and how. An item not closed has none. Its detail clips the closing comment, unless it's the record given
+ * `whole` (#1346).
+ */
+export async function closeRecord(c: pg.Pool | pg.PoolClient, itemId: string, whole = false): Promise<RetroRecord | null> {
+  const e = (await c.query<{
+    actor: string; kind: string; at: Date; trusted_bot: string | null;
+    payload: { event?: string; from: string; to: string; closedBy?: string; closeComment?: string };
+  }>(
+    `select e.actor, e.kind, e.at, e.payload,
+       (select repo.trusted_bot from run r join repo on repo.id = r.repo_id where r.item_id = i.id order by r.run_number desc limit 1) as trusted_bot
+     from event e join item i on i.id = e.item_id
+     where e.item_id = $1 and e.kind in ('transition', 'override') and i.final_stage is not null
+       and i.state in ('Done', 'Abandoned') and e.payload->>'to' = i.state
+     order by e.at desc, e.id desc limit 1`, [itemId],
+  )).rows[0];
+  if (!e) return null;
+  const { from, to, closedBy, closeComment } = e.payload;
+  const event = e.payload.event ?? e.kind;
+  // REST names every App's login with "[bot]", so a login without it is a person's (issue #79).
+  const bot = closedBy !== undefined && loginKey(closedBy).endsWith("[bot]");
+  const by = event === "withdrawn" ? (!bot ? "person" : e.trusted_bot && loginKey(closedBy) === botKey(e.trusted_bot) ? "factory" : "bot")
+    : e.kind === "override" && e.actor === "human" ? "person" : "factory";
+  const close: ClosedHow = {
+    event, from, to, at: e.at, by, ...(closedBy ? { login: closedBy } : {}), ...(closeComment ? { comment: closeComment } : {}),
+  };
+  const closer = by === "factory" ? "The factory closed it" : `Closed by a ${by}`;
+  const who = `${closer}${closedBy ? `, ${closedBy}` : ""}${closeComment ? `, with the comment ${JSON.stringify((whole ? uncut : clip)(closeComment))}` : ""}`;
+  return {
+    stage: "Close", record: CLOSE_RECORD, detail: `${event}: the item went from ${from} to ${to} at ${iso(e.at)}. ${who}`, close,
+    ...(whole ? { whole: true as const } : {}),
+  };
 }
 
 /** #1052: the longest any one digest entry's text is kept, so one long tool call can't fill a digest. */

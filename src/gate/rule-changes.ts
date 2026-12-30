@@ -47,26 +47,31 @@ const ROOT = String.raw`(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\
  * Each policy file of the factory named in free text, with or without a leading `./` or `/`, a GitHub link or the repo's
  * name in front. It must stand as a whole path, so `docs/policy/x.md` and `policy/x.md.bak` name none. The repo has one
  * `.factory/`, at its root, so a path that ends in a file directly under `.factory/` names that file whatever is in front.
+ * Any letter case counts, and the name keeps the judge's spelling, so `Policy/dor.md` needs cover rather than being dropped.
  */
-const POLICY_IN_TEXT = new RegExp(String.raw`(?:(?<![\w./-])(?:${ROOT}|\.?\/)?(?=policy\/)|(?<![\w.-])(?=\.factory\/))((?:policy|\.factory)\/[A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)`, "g");
+const POLICY_IN_TEXT = new RegExp(String.raw`(?:(?<![\w./-])(?:${ROOT}|\.?\/)?(?=policy\/)|(?<![\w.-])(?=\.factory\/))((?:policy|\.factory)\/[A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)`, "gi");
 /** The "/" that joins a file or a "§N" to a rule named after it, as in `.factory/dor.md/.factory/dod.md`, `dor.md/dod.md` or `§6/policy/dor.md`. */
-const JOINING_SLASH = /(?<=\.(?:md|[cm]?[jt]sx?|ya?ml|json|html?)|§\s*\d+(?:\.\d+)*)\/(?=§|\.?\/?(?:policy|\.factory)\/|[\w-]+\.md(?![\w/-]|\.\w))/g;
+const JOINING_SLASH = /(?<=\.(?:md|[cm]?[jt]sx?|ya?ml|json|html?)|§\s*\d+(?:\.\d+)*)\/(?=§|\.?\/?(?:policy|\.factory)\/|[\w-]+\.md(?![\w/-]|\.\w))/gi;
 /**
  * A bare Markdown file name, such as "dor.md", which may be short for a policy file's path. The names of a repo's own
  * root files, such as CLAUDE.md, are left out, since they never are.
  */
-const BARE_MD_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?!(?:CLAUDE|AGENTS|README)\.md)([A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/g;
+const BARE_MD_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?!(?:CLAUDE|AGENTS|README)\.md)([A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/gi;
 /** The extensions that make a word with no "/" a file's name, so "e.g" isn't one. */
 const BARE_FILE = /^[\w-]+(?:\.[\w-]+)*\.(?:md|[cm]?[jt]sx?|ya?ml|json|toml|html?|css|sql|sh|feature)$/i;
 
 /** A file with no extension, by its well-known name or its leading ".", such as `cell/Dockerfile` or `.gitignore`, but not `.factory` or a bare `.md`. */
 const NO_EXTENSION = /(?:^|\/)(?:Dockerfile|Containerfile|Makefile|CODEOWNERS|LICENSE|\.(?!(?:factory|md)$)[A-Za-z][\w-]*)$/;
 
-/** `text` without its file and folder paths, but for the folders `policy/` and `.factory/` themselves. */
+/** The spec's file name, by which an entry names the spec whatever is in front of it, such as a GitHub link. */
+const SPEC_FILE = SPEC_PATH.split("/").at(-1)!;
+
+/** `text` without its file and folder paths, but for the spec's own and the folders `policy/` and `.factory/` themselves. */
 function withoutPaths(text: string): string {
   return text.replace(/[\w./-]+/g, (word) => {
     const w = word.replace(/[.-]+$/, "");
-    const folder = w.endsWith("/") && !/^(?:\.?\/)?(?:policy|\.factory)\/$/.test(w);
+    if (w.toLowerCase().endsWith(SPEC_FILE) || /^(?:\.?\/)?(?:policy\/|\.factory\/?)$/i.test(w)) return word;
+    const folder = w.endsWith("/");
     return folder || /\/[^/]*\.[A-Za-z]\w*(?:\/|$)/.test(w) || BARE_FILE.test(w) || NO_EXTENSION.test(w) ? " " : word;
   });
 }
@@ -96,8 +101,9 @@ type EntryPlace = { key: string; match?: string };
  * names, as "§N", the path of each policy file in it, whatever words the judge puts around it, and each bare Markdown
  * file name, such as "dor.md". An entry with none of these is one place, its trimmed text, so a rule named only in
  * words, such as "the state machine" or "section 5", still needs cover. #857: unless what it names is a path no rule
- * change can name, such as `sop/default.yml` or the spec's own path, with only filler around it. That gives none. Any
- * other word beside the path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover.
+ * change can name, such as `sop/default.yml`, with only filler around it. That gives none. Any other word beside the
+ * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
+ * own path with no "§N": it names a rule change without saying which section.
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];

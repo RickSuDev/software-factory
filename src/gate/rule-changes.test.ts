@@ -133,7 +133,7 @@ test("#857: a path no rule change can name is dropped from the judge's rules", (
   assert.deepEqual(judgedRules(["sop/default.yml", "§6"]), ["§6"]);
   assert.deepEqual(judgedRules(["`sop/default.yml`", "spec §6"]), ["§6"]);
   assert.deepEqual(judgedRules(["sop/default.yml", "src/gate/readiness.ts"]), []);
-  assert.deepEqual(judgedRules(["docs/superpowers/plans/2026-11-05-phase-0-walking-skeleton.md", SPEC_PATH, "§6"]), ["§6"]);
+  assert.deepEqual(judgedRules(["docs/superpowers/plans/2026-11-05-phase-0-walking-skeleton.md", "§6"]), ["§6"]);
   assert.deepEqual(judgedRules([".factory/dor.md", "`policy/pr-review.md`", "§6"]), [".factory/dor.md", "policy/pr-review.md", "§6"]);
 });
 
@@ -148,10 +148,23 @@ test("#857: a rule the judge names only in words, or a policy file by its bare n
 });
 
 test("#857: a path no rule change can name is dropped with the filler around it", () => {
-  for (const named of ["sop/default.yml (the default SOP)", "src/gate/readiness.ts:68", "src/gate/readiness.ts:68-70", "src/gate/readiness.ts, lines 68 and 70", "the file `sop/default.yml`", "sop/default.yml and src/gate/readiness.ts", "src/policy/policy.ts.", "src/policy/", "docs/*.md", "default.yml", "CLAUDE.md", ".factory/config.yml", SPEC_PATH,
+  for (const named of ["sop/default.yml (the default SOP)", "src/gate/readiness.ts:68", "src/gate/readiness.ts:68-70", "src/gate/readiness.ts, lines 68 and 70", "the file `sop/default.yml`", "sop/default.yml and src/gate/readiness.ts", "src/policy/policy.ts.", "src/policy/", "docs/*.md", "default.yml", "CLAUDE.md", ".factory/config.yml",
     "cell/Dockerfile", "Dockerfile", ".github/CODEOWNERS", "CODEOWNERS", ".dockerignore", ".gitignore", "aspire-apphost/.gitignore",
     "https://github.com/RickSuDev/software-factory/blob/main/sop/default.yml", "https://github.com/RickSuDev/software-factory/blob/main/sop/default.yml?plain=1#L8-L10"])
     assert.deepEqual(judgedRules([named]), [], named);
+});
+
+test("#857: the spec named by its path with no section still needs cover, and with a section gives that section alone", () => {
+  for (const named of [SPEC_PATH, `${SPEC_PATH}#sop`, `${SPEC_PATH}:2377`, `the file ${SPEC_PATH}`, `https://github.com/RickSuDev/software-factory/blob/main/${SPEC_PATH}`, `sop/default.yml and ${SPEC_PATH}`])
+    assert.deepEqual(judgedRules(["§6", named]), ["§6", named], named);
+  assert.deepEqual(judgedRules([`\`${SPEC_PATH}\``]), [SPEC_PATH]);
+  assert.deepEqual(judgedRules([`${SPEC_PATH} §6`]), ["§6"]);
+});
+
+test("#857: a policy file or folder named in another letter case still needs cover, in the judge's spelling", () => {
+  for (const named of ["Policy/dor.md", ".Factory/dor.md", "POLICY/DOR.MD", "DOR.MD", "Policy/", ".Factory/", ".Factory"])
+    assert.deepEqual(judgedRules(["§6", named]), ["§6", named], named);
+  assert.deepEqual(judgedRules(["DOR.MD/DOD.MD"]), ["DOR.MD", "DOD.MD"]);
 });
 
 test("#857: an entry with any other word beside its path still needs cover, since the words may name a rule", () => {

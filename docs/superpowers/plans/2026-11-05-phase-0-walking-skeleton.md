@@ -5601,6 +5601,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     unless it names a path no entry can name, such as `sop/default.yml`, with only punctuation, a line number or filler words around it,
     which is dropped (PBI 857).
     Any other word beside the path, as in `src/store/items.ts (item states)`, may name a rule, so that entry is kept.
+    The spec's own path with no `§N` is kept too, since it names a rule change without saying which section.
+    A policy file's name counts in any letter case and keeps the judge's spelling, so `Policy/dor.md` still needs cover.
     A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
     and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
     The worker prints `JUDGED_RULES_LINE` as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.

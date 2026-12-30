@@ -13,6 +13,8 @@ export function fakeBacklog(): ContractTarget & {
   filed: string[];
   closeAs(externalId: string, reason: CloseReason): Promise<void>;
   reopen(externalId: string): Promise<void>;
+  /** #1548: puts a label on the issue, or takes it off, at once. Answers whether that changed anything. */
+  setLabel(externalId: string, label: string, on: boolean): boolean;
 } {
   const items = new Map<string, FactoryItem & { seq: number }>();
   const filed: string[] = [];
@@ -146,6 +148,13 @@ export function fakeBacklog(): ContractTarget & {
         i.closed = false;
       });
       closedAs.delete(id);
+    },
+    setLabel(id, label, on) {
+      if (get(id).labels.includes(label) === on) return false;
+      touch(id, (i) => {
+        i.labels = on ? [...i.labels, label] : i.labels.filter((l) => l !== label);
+      });
+      return true;
     },
   };
 }

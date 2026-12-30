@@ -43,6 +43,9 @@ export type FactoryWebhookEvent =
   | { kind: "review"; prNumber: number; repo: string; state: "changes_requested" | "approved" | "commented"; submittedAt: string; author: string; body: string }
   | { kind: "ignored" };
 
+/** #1548: one change of one label on an issue, as GitHub's issue events give it, and who made it, or null for a deleted account. */
+export type LabelChange = { label: string; change: "added" | "removed"; login: string | null };
+
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   /**
@@ -73,6 +76,15 @@ export interface BacklogAdapter {
    * without finding it on the board, so an item taken off the board can be asked a question (PBI 583).
    */
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>;
+  /**
+   * #1548: puts `label` on the item's issue. One already there changes nothing. Given the issue's `repo`, it goes straight
+   * to the issue, as `comment` does. Optional only until the GitHub adapter has it: no real adapter implements it yet.
+   */
+  addLabel?(externalId: string, label: string, repo?: string | null): Promise<void>;
+  /** #1548: takes `label` off the item's issue. One that isn't there changes nothing. `repo` is as in `addLabel`. */
+  removeLabel?(externalId: string, label: string, repo?: string | null): Promise<void>;
+  /** #1548: every label change on the item's issue, oldest first, the factory's own included. `repo` is as in `addLabel`. */
+  labelChanges?(externalId: string, repo?: string | null): Promise<LabelChange[]>;
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;

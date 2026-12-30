@@ -42,7 +42,7 @@ import { text } from "./pbi-175.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO = "octo/repo";
-const KINDS: Record<string, string> = { "Start now": "start_now", "Move up": "move_up", "Move down": "move_down" };
+const KINDS: Record<string, string> = { Hold: "hold", "Start now": "start_now", "Move up": "move_up", "Move down": "move_down" };
 /** The adapter calls that read the board, or only comment on it. Anything else could change the board. */
 const READS = new Set(["listEligible", "getItem", "openDependencies", "parseWebhook", "comment", "capabilities"]);
 

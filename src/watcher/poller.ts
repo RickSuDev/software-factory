@@ -31,6 +31,7 @@ import { retryFailedFilings, tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { readCloseDetail } from "./close-detail.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { labelClock, takeInLabels } from "../store/control-labels.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
 import { approvedRulesHash, ruleChangesChecked } from "../store/rule-changes.ts";
@@ -353,6 +354,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // The board is read once, before any step, and every step looks its items up in that read (PBI 470). A change made
   // on the board while the poll runs is newer than the cursor this read saves, so the next poll lists it.
   w.step("listing new and changed items");
+  const began = await labelClock(pool);
   const listed = await adapter.listEligible(src.cursor);
   // An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
   let onBoard: Map<string, FactoryItem> | undefined;
@@ -488,6 +490,11 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     );
     if (!unread.has(id)) await returnWithdrawn(pool, id);
   });
+
+  // 1b. #1548: an on-hold or start-now label an operator or an owner changed on GitHub sets or ends the item's hold or
+  //     Start now, before any step below merges a PR or moves an item. An item the read left out keeps both.
+  w.step("taking in the on-hold and start-now labels");
+  await takeInLabels({ pool, adapter, sourceId, began }, (onBoard ?? firsts).values());
 
   w.step("reading the PRs of items in review");
   // #1137: a flaky-test filing GitHub failed on an earlier poll goes first, since its item may have merged or gone back.

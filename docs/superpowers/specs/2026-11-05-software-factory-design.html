@@ -9768,6 +9768,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       it's claimed on the tick after CI finishes (PBI 712).
 
+      The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
+
+      An operator can set Hold or Start now by its label on GitHub:
+
+      adding the label sets the control at the next board poll,
+
+      and removing it ends the control.
+
+      A control that changes in the factory changes its label by the end of the scheduler's next tick.
+
+      A label changed by someone who is neither an operator nor an owner changes nothing,
+
+      and the factory puts it back as it was.
+
+      It also takes <code>start-now</code> off an item Start now doesn't fit,
+
+      and it puts no <code>on-hold</code> on an item that is Done,
+
+      Abandoned or Split.
+
+      A label that changes with no event on the issue,
+
+      as when it's deleted from the repo's label list,
+
+      is put back too, once the issue has been quiet for five minutes.
+
+      A label write GitHub refuses is tried again on the next tick, unless the issue was deleted,
+
+      and the control applies meanwhile.
+
+      A tick starts no more label writes once they have run for 30 seconds.
+
       Floor's "Production Line" shares the claim order,
 
       so it shows each change at once (PBI 265).</td></tr>
@@ -9930,7 +9962,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     held by the named few who can use the controls.
 
-    Everyone else sees overrides but can't set them.</li>
+    Everyone else sees overrides but can't set them.
+
+    An operator or an owner,
+
+    matched by <code>github_login</code>,
+
+    can also set Hold and Start now with the <code>on-hold</code> and <code>start-now</code> labels on the item's GitHub issue (#1548).
+
+    The factory puts back a change anyone else makes to either label.</li>
 
     <li><b>One API.</b>
 
@@ -12535,7 +12575,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       lease_expires,
 
-      final_stage (Done, Not Done or Partially Done once the item closes, null while it is open, PBI 451)</td></tr>
+      final_stage (Done, Not Done or Partially Done once the item closes, null while it is open, PBI 451),
+
+      on_hold_label and start_now_label (whether the item's issue carries each label,
+
+      as the factory last knew it on GitHub, #1548),
+
+      on_hold_label_written_at and start_now_label_written_at (when the factory last wrote each label on GitHub,
+
+      null when it never has)</td></tr>
 
       <tr><td>run</td>
 

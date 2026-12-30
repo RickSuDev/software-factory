@@ -48,7 +48,8 @@ export async function transitionItem(
   // Taking an InProgress item off the board fences its cell the same way, so its started attempts stop too (PBI 583).
   if (from === "InProgress" && event === "taken_off_board") await closeStartedAttempts(c, itemId, opts.at ?? null, null, ITEM_TAKEN_OFF_BOARD);
   // A merge answers whatever the item waited on, so its open question closes unanswered and nobody is asked any more (PBI 194).
-  if (from === "NeedsInput" && to === "Accepted") {
+  // So does its open sign-off question (#1340).
+  if ((from === "NeedsInput" || from === "SignOff") && to === "Accepted") {
     await c.query("update question set closed_at = now() where item_id = $1 and answer is null and closed_at is null", [itemId]);
   }
   // An item that reaches Done, or Abandoned from Queued or later, closes there as Done or Not Done, and its Retro is

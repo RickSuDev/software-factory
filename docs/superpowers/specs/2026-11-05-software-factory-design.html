@@ -892,7 +892,8 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
-  Queued --> Accepted: merged by a person while waiting at address or PR review
+  Queued --> Accepted: merged by a person while waiting with its PR open
+  SignOff --> Accepted: merged by a person while waiting, with the PR an unlock kept open
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
@@ -1475,19 +1476,8 @@ stateDiagram-v2
 
     so its slot goes to no other item (PBI 711).
 
-    Before it claims a Queued item whose run resumes at address or PR review,
-
-    or a Sign-off or Needs input item there whose question was answered,
-
-    the scheduler reads the item's PR.
-
-    One that has merged,
-
-    or closed without a merge,
-
-    leaves the stage nothing to do,
-
-    so the item is passed over:
+    Before it claims a Queued item whose run records a PR, or a Sign-off or Needs input item with one whose question was answered, the scheduler reads the item's PR.
+    One that has merged leaves every stage nothing to do, and one closed without a merge leaves address and PR review nothing to do, so the item is passed over:
 
     no cell starts for it,
 
@@ -1617,9 +1607,7 @@ stateDiagram-v2
 
     or while it waits in Needs input after its PR opened,
 
-    or while it waits Queued with its PR open,
-
-    sent back to address or waiting for PR review (#596),
+    or while it waits Queued with its PR open, at any stage (#596),
 
     counts the same way:
 
@@ -1628,6 +1616,8 @@ stateDiagram-v2
     or the poller when no webhook came,
 
     moves the item to Accepted or withdraws it.
+
+    A merge while the item waits in Sign-off, with the PR an unlock kept open, moves it to Accepted too and closes its open question (#1340).
 
     A move to Accepted from Needs input closes the open question,
 
@@ -2610,6 +2600,20 @@ stateDiagram-v2
 
       Green's next claim reads CI on that commit without its agent running again.
 
+      Any Green claim, before its agent runs, looks for a gate pass at the branch's head: Green's gate run an earlier attempt or claim reported at that commit, or a dod.md ci: check that passed on it.
+
+      When one passed, Green checks dod.md at that commit and passes on that result without running its agent, and the attempt's message names the commit and the gate run or check it relied on.
+
+      A gate pass at any other commit stands in for nothing.
+
+      A claim that owes Green work a gate pass can't judge runs the agent even so:
+
+      a CI failure to fix, an earlier attempt's findings, the owner's answer, or Open PR's send-back for its live evidence (#1322) that Green hasn't passed since.
+
+      So does a claim whose head CI failed on.
+
+      A claim that ended on running CI reads that CI first, as above.
+
       Green's retries hold across the claims a CI wait spans:
 
       the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
@@ -2661,9 +2665,7 @@ stateDiagram-v2
 
       which says the same.
 
-      Its brief is the repo's <code>pr-review.md</code>,
-
-      plus the engine's BDD checks:
+      Its brief is the item's title and acceptance criteria, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
 
       every step definition asserts something,
 
@@ -3510,7 +3512,7 @@ stateDiagram-v2
 
       <code>pr-addresser</code></td>
 
-      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code> before any person is asked to look,
+      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code>, with the item's title and acceptance criteria in its brief, before any person is asked to look,
 
       while the item is still In progress.
 
@@ -3524,7 +3526,7 @@ stateDiagram-v2
 
       and a finding on a line outside it goes in the review's summary instead,
 
-      as a bullet naming its <code>path:line</code> and its text,
+      as a bullet naming its <code>path:line</code> and holding its whole text, every paragraph under that bullet (#413),
 
       since GitHub turns down the whole review for one line it can't place.
 
@@ -3894,7 +3896,7 @@ stateDiagram-v2
 
       and leaves the item for the poller or the webhook to move to Accepted (PBI 194).
 
-      The scheduler doesn't claim an item at address or PR review whose PR it reads as merged or closed.
+      The scheduler doesn't claim an item whose PR it reads as merged, at any stage, or one at address or PR review whose PR it reads as closed.
 
       It starts no cell, records no attempt and leaves the item for the poller to move.
 
@@ -6115,9 +6117,19 @@ Feature: Export invoices to CSV
 
       what the linked item asks for,
 
-      and the repo's own <code>AGENTS.md</code>,
+      the rules the repo states for itself, as in its <code>AGENTS.md</code>, <code>CLAUDE.md</code> or <code>CONTRIBUTING.md</code>,
 
-      <code>CLAUDE.md</code> or <code>CONTRIBUTING.md</code></td></tr>
+      personal data,
+
+      writes that land whole and once,
+
+      errors, timeouts and bounds,
+
+      callers of what the change touches,
+
+      queries and hot paths,
+
+      and a test of each behaviour (#413)</td></tr>
 
       <tr><td><code>risk.md</code></td>
 
@@ -6564,6 +6576,70 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>A resumed Green passes on an earlier gate pass at the head (#850).</b>
+
+    A drain, a restart, a pause, an operator's stop or a lost lease can cut a Green attempt short after its gate passed.
+
+    So a stopped or failed green attempt reports the gate run it passed too, and the cell API keeps it with the attempt's number.
+
+    A claim that starts at Green after an earlier Green attempt looks at the head of the run's branch before its agent runs.
+
+    A claim with a CI failure, an earlier attempt's findings or the owner's answer to act on runs the agent instead,
+
+    and so does one whose head CI failed on.
+
+    So does a claim Open PR sent back to Green for its live evidence (#1322), until a Green attempt passes,
+
+    since the gate can't judge that evidence.
+
+    A claim that takes up a CI wait reads that CI first.
+
+    An attempt stopped before its gate passed hands on the findings it was briefed with, such as a failed merge check's,
+
+    so the next claim runs the agent on them.
+
+    So does one a usage limit, a failed push or another error ended,
+
+    unless its gate passed on a commit that reached the branch.
+
+    A brief that resumes a stopped attempt says that attempt was given those findings.
+
+    It doesn't say so when the claim adds the Product Owner's note on a merge's turned-down request, which that attempt was never given.
+
+    Once the Product Owner approves a later request, that note is dropped from the findings handed on.
+
+    When a commit from outside the factory changed a locked feature file at the head, nothing stands in:
+
+    the factory restores the signed-off file in a commit of its own, and Green runs its agent.
+
+    Otherwise, an earlier attempt's gate run that passed at the head comes first.
+
+    Next comes each CI check a <code>dod.md</code> <code>ci:</code> line names that passed on the head,
+
+    but only when CI as a whole passed there: while any check failed, still runs or was cancelled, none stands in.
+
+    With either, Green checks the Definition of Done at the head, with that gate run standing in for the lines it covers.
+
+    Only the Definition of Done's judge may spend tokens there, on a line that no command or CI check decides.
+
+    When every line passes, Green passes without running its own agent,
+
+    and its message on Run detail names the commit and the gate run or CI check it relied on.
+
+    When a line fails, Green runs its agent, with that line's failure in its brief.
+
+    A gate run or a check at any other commit stands in for nothing, so Green runs its agent as before.
+
+    The resume brief of every stage now names the factory as the source of the stop, with its reason,
+
+    such as a drain with the operator's reason, a restart, a pause, the kill switch, an operator's stop or the cell's lease being lost.
+
+    It tells the agent to carry on without waiting for a go-ahead,
+
+    and has no wording that presents the stop as a request from its reader.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Defaults.</b>
 
     The factory ships each default under <code>policy/</code> in its own repo,
@@ -6708,7 +6784,9 @@ Feature: Export invoices to CSV
 
     <li><b>One rubric.</b>
 
-    The vendored <code>self-reviewer</code> and <code>pr-reviewer</code> keep only their review loop and report format.
+    The vendored <code>self-reviewer</code> and <code>pr-reviewer</code> keep only how they review and their report format.
+
+    Each call is one review of one head, and the engine decides whether to call the reviewer again.
 
     Their rubric comes from <code>pr-review.md</code> alone.
 
@@ -10069,6 +10147,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The next cell resumes that stage on the branch at that commit and is told to carry on from the work there instead of starting over.
 
+    Its brief says the factory stopped the earlier attempt and why, such as a drain, a restart, a pause, an operator's stop or a lost lease, and tells the agent to carry on now without waiting for a go-ahead, so the agent never takes the stop as a request from the person it is talking to.
+
     A cell the launcher stopped resumes the same way,
 
     from its last pushed commit.
@@ -10077,7 +10157,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the next cell starts that stage over,
 
-    unless the claim it ended was a restart's (PBI 239).
+    unless the claim it ended was a restart's (PBI 239) or the stage is Green (#850).
+
+    That cell never wrapped up, so its attempt may have pushed all of its work, part of it or none.
+
+    The next Green brief names the lost lease and says so, and tells the agent to read the branch's commits and carry on from any of that work it finds there.
 
     Nor is one a withdrawal closed (PBI 574),
 
@@ -10238,7 +10322,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     as the break's <code>main_break</code> row records them,
 
-    the self-review and PR review briefs included, though they hold no item data for any other item,
+    the self-review and PR review briefs included,
 
     with at most 20 failing tests for each check, as the item's body lists them, and a count of the rest,
 

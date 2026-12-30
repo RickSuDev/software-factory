@@ -5315,10 +5315,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // again, keeping the agent's side where a hunk conflicts, since that side is already its resolution.
       const rewrote = await keepPushed();
       await git.commitAll(`merge ${ctx.base}`);
-      await unhide();
       const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
       await askMergedLock(before, baseAt);
+      // Only now, since askMergedLock commits too. When a step above throws, the claim ends, and what it still commits or
+      // pushes leaves setup's files out as well.
+      await unhide();
       if (!mergeAsk) await end("passed");
     } else if (ctx.lockSha && ctx.lockedFiles.length && (await git.head()) !== before
       && !(await matchesLock(dir, before, ctx.lockedFiles)) && !(await matchesLock(dir, ctx.lockSha, ctx.lockedFiles))) {

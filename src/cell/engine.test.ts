@@ -2848,6 +2848,23 @@ describe("runCell", () => {
     assert.ok(!git(h.dir, "log", "--format=%s").split("\n").includes("merge main"), "the engine added a second merge commit");
   });
 
+  test("what setup writes before the conflict pass stays out of the commit that restores a locked feature file (#918)", async () => {
+    let written = false;
+    const h = harness({ nextStage: "open-pr", conflict: true, script: (a, stage) => {
+      if (stage !== "merge") return;
+      written = existsSync(join(a.cwd, "setup.log"));
+      appendFileSync(join(a.cwd, FEATURE), "# fits the base\n");
+      return resolves(a, stage);
+    } });
+    h.deps.config.commands.setup = "echo x > setup.log";
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.transitions().at(-1)!.event, "feature_change_requested");
+    assert.ok(written, "setup wrote its file before the pass");
+    const pushed = (...args: string[]) => git(h.root, "--git-dir", h.origin, ...args);
+    assert.match(pushed("log", "-1", "--format=%s", BRANCH), /restore the locked feature files/);
+    assert.ok(!pushed("ls-tree", "-r", "--name-only", BRANCH).split("\n").includes("setup.log"), "the pushed branch holds setup's file");
+  });
+
   test("a setup stopped at its time limit before the conflict pass doesn't ask the agent to change the limit (#918)", async () => {
     const h = harness({ nextStage: "open-pr", conflict: true, script: resolves });
     h.deps.config.commands.setup = "install-tools";

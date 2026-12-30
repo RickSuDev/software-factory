@@ -8890,7 +8890,7 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   The pass's brief holds `conflictCommandsNote`: the config's `bdd.run`, `commands.test` and `commands.lint` word for word,
   the rule to run only single scenarios, with `bdd.run` and a further `--tags` filter, or single test files,
   and a ban on the full suite, in one run or in shards, and on a bare `npm run bdd`.
-  As it starts, the worker prints `CONFLICT_COMMANDS_LINE`, since a conflict is rare.
+  As it starts, the worker prints the line in `src/worker/start-lines/918.ts`, since a conflict is rare.
   A conflict still left goes to `blocked`,
   with the conflicting paths.
   The check after the pass calls `mergeAt` with that same commit and doesn't fetch again,

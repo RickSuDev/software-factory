@@ -1737,8 +1737,6 @@ export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of D
 export const RESUMED_GREEN_LINE = "worker: a resumed Green passes on a gate run or CI check that passed at the branch head, without running its agent, and its resume brief names the factory's stop (#850)";
 // #980: the worker prints this as it starts, the live evidence that address runs the PR addresser on a carried line.
 export const CARRIED_DOD_LINE = "worker: an address attempt that carries a failed Definition of Done line runs the PR addresser on it, and passes only once the line holds at its head (#980)";
-// #918: the worker prints this as it starts, the live evidence for a brief only a base merge that conflicts gives.
-export const CONFLICT_COMMANDS_LINE = "worker: a merge conflict pass runs after the repo's commands.setup, and its brief names the repo's own bdd.run, commands.test and commands.lint and forbids the full suite (#918)";
 
 /** #1139: whether a section the Definition of Done requires is the "Live evidence" one the factory reads after merge. */
 const isLiveEvidence = (section: string) => section.trim().toLowerCase() === "live evidence";

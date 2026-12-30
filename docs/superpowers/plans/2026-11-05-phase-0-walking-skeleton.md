@@ -3188,11 +3188,15 @@ Azure comes in Task 19.
     when a person merges its PR while it waits to be claimed, at any stage (#596, #1340).
     It isn't `merged`,
     since PBI 7's table of the edges `merged` takes leaves Queued out.
+    `merged_in_sign_off` does the same for a SignOff item,
+    whose run keeps its open PR when an operator unlocks its scenarios (#1340).
+    `mergeEvent` names the event a merge fires in each state.
     `feature_change_decided` moves a FeatureChangeRequest item to Queued once the Product Owner approves or turns down its request,
     and the run resumes at the stage that asked,
     or for pr-review at the open-pr or address stage it ran under (PBI 365).
     `ci_finished` moves a NeedsInput item to Queued once the poller answers its pending-CI question itself,
     after CI on the commit the question names passed or failed (#964).
+  - `function mergeEvent(state: string): ItemEvent`.
   - `function next(from: ItemState, event: ItemEvent): ItemState | null`,
     which returns null for an edge the diagram doesn't draw.
   - `function overrideTo(from: ItemState, to: ItemState): ItemState`,
@@ -3235,6 +3239,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "feature_change_requested", "FeatureChangeRequest"], ["FeatureChangeRequest", "merged", "Accepted"],
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
   ["Queued", "merged_while_queued", "Accepted"],
+  ["SignOff", "merged_in_sign_off", "Accepted"],
   ["NotReady", "rule_change_approved", "Eligible"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).map((s) => [s, "rules_edited", "Eligible"]),
 ];
@@ -4804,7 +4809,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A Queued item whose open run has a `pr_number` does the same through `merged_while_queued`,
     since a person may merge its PR while it waits to be claimed, at any stage,
     and the scheduler passes such an item over (#596, #1340).
-    The PRs of all five states are read before withdrawal,
+    A SignOff item whose open run has a `pr_number` does the same through `merged_in_sign_off`,
+    its question answered or not,
+    and the move closes an open one (#1340).
+    The poller leaves a SignOff item whose PR closed without a merge where it is.
+    The PRs of all six states are read before withdrawal,
     so a merge that closed the board item still counts as a merge.
   - **Closed PR.**
     An InReview,
@@ -8116,7 +8125,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Such an item starts no cell and records no attempt,
     and is left out of the PR work, so it keeps no slot and lends none,
     and a free slot goes to the next item in claim order.
-    The poller then moves it to Accepted, a Queued item through `merged_while_queued` and an answered one through `merged`, or withdraws it.
+    The poller then moves it to Accepted, a Queued item through `merged_while_queued`, a SignOff one through `merged_in_sign_off` and a NeedsInput one through `merged`, or withdraws it.
     A read that fails passes over nothing, so the item is claimed as before.
     A pin failure or a start that throws ends that tick's starts,
     so an item sent back to Queued isn't claimed again in the same tick.
@@ -11212,8 +11221,9 @@ from spec §6 rows 1 to 7:
   - `pr_merged` moves InReview,
     InProgress during address,
     NeedsInput (PBI 194),
-    FeatureChangeRequest (PBI 364)
-    or Queued waiting to be claimed at any stage (#596, #1340, through `merged_while_queued`) to Accepted through `merged`,
+    FeatureChangeRequest (PBI 364),
+    Queued waiting to be claimed at any stage (#596, #1340, through `merged_while_queued`)
+    or SignOff (#1340, through `merged_in_sign_off`) to Accepted through `merged`,
     and stores `run.merge_sha`.
     When the cached check status of `merge_sha` reaches `success`,
     through `checks_completed` matched on `merge_sha` or the poll in Task 13,

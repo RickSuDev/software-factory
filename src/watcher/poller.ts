@@ -9,7 +9,7 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
 import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, offBoardQuestion, olderCiFailedQuestion, pendingCiAnswer, pendingCiShaOf } from "../core/questions.ts";
-import type { ItemEvent, ItemState } from "../core/states.ts";
+import { mergeEvent, type ItemEvent, type ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
 import { filedAsIs } from "../scheduler/main-break.ts";
@@ -493,8 +493,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    the factory answers it (PBI 305). An item waiting in FeatureChangeRequest has its PR's merge or close noticed too
   //    (PBI 364), and so has a Queued item whose run has a PR, one the scheduler passes over since its PR merged
   //    (#1340), or closed while it waited at address or pr-review (#596). Nothing else about a Queued item's PR moves it.
+  //    A SignOff item whose run kept its PR through an unlock has its PR's merge noticed, and nothing else (#1340).
   const trusted = (await pool.query<{ github_login: string }>(`select github_login from "user" where github_login is not null`)).rows.map((u) => u.github_login);
-  await each(await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued"]), (row) => `reading the PR of item ${row.external_id}`, async (row) => {
+  await each(await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued", "SignOff"]), (row) => `reading the PR of item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     const repo = fi?.repo ?? repoFromUrl(row.run_repo_url);
     if (!repo || !row.pr_number) return;
@@ -514,11 +515,13 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     };
     if (pr.merged) {
       // A merge the factory asked for whose answer it never got is still logged as the factory's (PBI 181).
-      await move(pool, row.id, row.state === "Queued" ? "merged_while_queued" : "merged", async (c) => {
+      await move(pool, row.id, mergeEvent(row.state), async (c) => {
         await c.query("update run set merge_sha = $2 where id = $1", [row.run_id, pr.mergeSha]);
         await logAttemptedMerge(c, row.id, row.pr_number!, pr.mergeSha, system);
       });
       await dropMergeCheckBranch(repoHost, repo, row.pr_number, "merged");
+    } else if (row.state === "SignOff") {
+      return;
     } else if (!pr.open) {
       await move(pool, row.id, "withdrawn");
       await dropMergeCheckBranch(repoHost, repo, row.pr_number, "closed");

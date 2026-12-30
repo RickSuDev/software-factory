@@ -2192,6 +2192,31 @@ describe("cell API", dbTest, () => {
       assert.deepEqual(await retryOf(cell), { stageId: "green", ...greens });
     });
 
+    test("a note open-pr left unread is dropped once a Green attempt since has passed, but a spent try's carry and a newer note stay (#1483)", async () => {
+      const cell = await claimed("open-pr");
+      const attempt = (stage: string, n: number, status: string, carry: object | null = null) => db.pool.query(
+        "insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at) values ($1, $2, $3, $4, $5, clock_timestamp())",
+        [cell.runId, stage, n, status, carry && JSON.stringify(carry)]);
+      const unread = { tried: 0, findings: ["An older note."] };
+      const spent = { tried: 1, findings: ["The summary names no log line."] };
+      // A Green pass from before the open-pr attempt never read the note.
+      await attempt("green", 1, "passed");
+      await attempt("open-pr", 1, "failed", unread);
+      assert.deepEqual(await retryOf(cell), { stageId: "open-pr", ...unread });
+      await attempt("green", 2, "stopped");
+      assert.deepEqual(await retryOf(cell), { stageId: "open-pr", ...unread });
+      await attempt("green", 3, "passed");
+      await attempt("self-review", 1, "passed");
+      assert.equal(await retryOf(cell), null);
+      await attempt("open-pr", 2, "failed", spent);
+      await attempt("green", 4, "passed");
+      assert.deepEqual(await retryOf(cell), { stageId: "open-pr", ...spent });
+      await attempt("open-pr", 3, "failed", unread);
+      await attempt("green", 5, "passed");
+      await decided(cell, "changes");
+      assert.deepEqual(await retryOf(cell), { stageId: "open-pr", tried: 0, findings: [turnedDownFinding(note, true)] });
+    });
+
     for (const next of ["pr-review", "open-pr", "address"]) for (const ends of ["failed", "stopped", "passed", "stalled"]) {
       test(`at ${next}, a note an Open PR attempt that ${ends} held for the PR review reaches the next claim, apart from Open PR's own findings`, async () => {
         const cell = await claimed(next);

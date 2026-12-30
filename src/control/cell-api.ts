@@ -1208,6 +1208,12 @@ const routes: Record<string, Route> = {
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
     }
+    // #1483: findings an open-pr attempt left with no try spent went to Green, so a Green attempt that started since and
+    // passed has acted on them. A carry with a try spent stays, since its findings are about open-pr's own reply.
+    if (retry?.stageId === "open-pr" && retry.tried === 0 && (await c.query(
+      `select from stage_run g where g.run_id = $1 and g.stage_id = 'green' and g.status = 'passed'
+         and g.started_at > (select o.started_at from stage_run o where o.run_id = $1 and o.stage_id = 'open-pr' order by o.attempt desc limit 1)
+       limit 1`, [run.run_id])).rowCount) retry = null;
     // #1102: a question a stage after Specify asked, since the run's sign-off, and a person's answer to it (the poller's
     // own answers leave answered_by null), for the brief of the claim's next agent that can change the branch, until an attempt briefed with it passes, itself or through the claim that takes over its CI wait. Of two
     // unused answers, only the newer.

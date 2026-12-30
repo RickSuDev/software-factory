@@ -5602,13 +5602,24 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the Before must appear in it as whole words.
     The judge's last line carries `"rules":[...]`,
     each rule it finds the item changes.
+    `judgedRules` reads each as every `§N` and every policy file path or bare `.md` name found in its text.
+    One with none of these is kept as its own text,
+    so a rule named only in words, such as `the state machine` or `section 5`, still needs cover,
+    unless it names a path no entry can name, such as `sop/default.yml`, with only punctuation, a line number or filler words around it,
+    which is dropped (PBI 857).
+    Any other word beside the path, as in `src/store/items.ts (item states)`, may name a rule, so that entry is kept.
+    The spec's own path with no `§N` is kept too, since it names a rule change without saying which section.
+    A policy file's name counts in any letter case and keeps the judge's spelling, so `Policy/dor.md` still needs cover.
+    A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
+    and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
     After the judge,
     an entry with no Before,
     no After or a Before off `main` adds a failed `rule change` verdict naming its section.
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
-    `judgedRuleNames` reads every place an entry names, each `§N` and each path, as its own rule,
+    `judgedRuleNames` reads every place an entry names, each `§N` and each policy file, as its own rule,
     and keeps a §6 stage's name from an entry such as `§6 address stage`,
     and a few words naming a rule from one such as `§5 NotReady state`,
     so the reason names the stage or rule (PBI 687).
@@ -5619,7 +5630,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
     the engine sets the rules line to passed with its own reason.
     When every found rule is §7 or §8 and that pass doesn't apply, and no section holds against `main`, each found §7 or §8 is one to cover after all, so the line fails and asks for the section, whatever the judge said of it.
-    `entryPlaces` reads a second number after `§N` only under `§§`, and a word as a path only under `policy/` or `.factory/` or as a bare `.md` name,
+    `entryPlaces` reads a second number after `§N` only under `§§`, and a path only when it's a policy file's, a `.md` file directly under `policy/` or `.factory/`, or a bare `.md` name (PBI 857),
+    `onlyOutsideRules` reads the judge's raw list, so a dropped name such as `sop/default.yml` beside `§7` still keeps the engine from passing the line on §7 alone,
     and `onlyOutsideRules` and `namesOtherRule` both treat the rules `dor.md` names in words (a stage, the state machine and its states, leases, the scenario lock, red proof, approval counting, path floors, a policy file) as another rule.
     `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
     then gives the coding model `dor.md` without that line when the whole body has no section and passed it,
@@ -5659,7 +5671,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The engine passing the rules line (PBI 414) is an engine rule too,
     so PBI 414 raised `READINESS_VERSION` to 5.
     PBI 687's pass for a §7 or §8 item is one too,
-    so `READINESS_VERSION` is 6,
+    so PBI 687 raised `READINESS_VERSION` to 6.
+    Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
+    so `READINESS_VERSION` is 7,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,

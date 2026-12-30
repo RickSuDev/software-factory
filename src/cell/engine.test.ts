@@ -8040,6 +8040,54 @@ describe("open-pr on a head whose CI failed, before its session (#1483)", () => 
     }
   });
 
+  // The question is asked by the read before the session, or after a session told CI is pending.
+  for (const asks of ["the read before the session", "a session told CI is pending"] as const) {
+    test(`the pending-CI question asked by ${asks} hands a spent try's findings on for Open PR's session, and never to Green`, async () => {
+      const finding = `the reply didn't start with "## Problem"`;
+      const pastCap = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
+      for (const next of ["failure", "success"] as const) {
+        const { h, head, sessionsOnHead } = atFailedHead({ stageAttempts: { "open-pr": 1 }, retry: { stageId: "open-pr", tried: 1, findings: [finding] } });
+        h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: pastCap, sessionAgain: true };
+        const { checks, ciChecks } = h.deps.api;
+        const agent = h.deps.agent;
+        const running = [{ name: "ci", conclusion: "pending" as const, url: "https://ci/1" }];
+        let told = false;
+        h.deps.api.checks = async () => ({ status: asks === "a session told CI is pending" && !told ? "success" : "pending", failedChecks: [] });
+        h.deps.api.ciChecks = async () => told || asks === "the read before the session" ? running : [];
+        h.deps.agent = async (a) => {
+          const r = await agent(a);
+          if (a.ciStatus) {
+            told = true;
+            await a.ciStatus(head);
+          }
+          return r;
+        };
+        assert.equal(await h.run(), "waiting");
+        assert.ok(h.transitions().at(-1)!.question.pendingCi, "the claim asked another question");
+        assert.equal(sessionsOnHead.length, asks === "a session told CI is pending" ? 1 : 0);
+        const asked = ended(h);
+        assert.deepEqual([asked.status, asked.retryCarry], ["failed", { tried: 1, findings: [finding] }]);
+
+        // The claim after the answer, once CI has finished on the head.
+        Object.assign(h.deps.api, { checks, ciChecks });
+        h.deps.agent = agent;
+        if (next === "success") h.deps.api.checks = async () => ({ status: "success", failedChecks: [] });
+        h.deps.ctx = { ...h.deps.ctx, stageAttempts: { "open-pr": 2 }, ciWait: undefined, retry: { stageId: "open-pr", ...asked.retryCarry } };
+        const from = h.calls.length;
+        await h.run();
+        const started = (stageId: string) => h.calls.slice(from).find((c) => c.route === "/stage" && c.body.stageId === stageId && c.body.status === "started")?.body;
+        if (next === "failure") {
+          const briefed: string[] = started("green").briefedFindings;
+          assert.ok(briefed.some((f) => f.includes("https://ci/1")));
+          assert.ok(!briefed.includes(finding));
+        } else {
+          assert.equal(started("green"), undefined);
+          assert.ok(h.agentCalls.filter((a) => a.ciStatus).at(-1)!.prompt.includes(finding), "Open PR's session wasn't told the finding");
+        }
+      }
+    });
+  }
+
   test("the worker's startup line says so", async () => {
     const { line } = await import("../worker/start-lines/1483.ts");
     assert.match(line(), /open-pr acts on a failed CI read of the head before it starts its agent session/);

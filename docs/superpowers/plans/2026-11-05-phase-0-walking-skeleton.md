@@ -693,6 +693,8 @@ A task that touches one of them follows this section and does not restate it.
    The failed report carries them as `retryCarry` too,
    so a claim that ends before Green starts hands them to the next one, which gives them to Green.
    An attempt that ends on the base question carries only those findings too, and none that a spent try left about its reply.
+   One that ends on the pending-CI question carries all its findings with the tries spent,
+   so the next claim gives a spent try's findings to Open PR's session once CI passes, and never to Green.
    Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead.
    The attempt's own failures about its reply don't go to Green,
    and findings about the PR body wait for Open PR's next brief.

@@ -4027,9 +4027,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       holdBody(bodyNow);
       // #701: every attempt, a first one, a retry in this claim or one carried from an earlier claim, and one that takes
       // the item back after a lease expired, reads CI before its session. CI still pending ends the claim with no session.
-      // PBI 840: an attempt that ends on that read hands its findings on, since no session has read them. The stops that
-      // hand on spent tries too put them in place of the 0 here.
-      if (current && last.length) current.retryCarry = { tried: 0, findings: last };
+      // PBI 840: an attempt that ends on that read hands its findings on, with the tries spent. With none spent,
+      // no session has read them. With one spent, a session has, so the next claim keeps them for Open PR's own session
+      // and out of Green's brief (#1483), as after the pending-CI question.
+      if (current && last.length) current.retryCarry = { tried: tried - 1, findings: last };
       const unreadBySession = tried === 1 ? unreadOf(from, bodyNow) : [];
       const before = await actOnCi(attempt, waited, tried - 1, last).catch((e: unknown) => {
         // #1483: the base question ends the attempt failed, so its report keeps only the findings no session has read. A
@@ -4057,8 +4058,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // On the commit an earlier claim ended waiting on, the wait counts from when that one began. Past the cap CI is read
       // here, which asks the question as the read after the session does, so claims don't each run a session for nothing.
       if (told) {
-        // PBI 840: the next claim runs the session again, so it gets this one's findings too.
-        if (current && last.length) current.retryCarry = { tried: 0, findings: last };
+        // PBI 840: the next claim runs the session again, so it gets this one's findings too, with the tries spent before it.
+        if (current && last.length) current.retryCarry = { tried: tried - 1, findings: last };
         const since = waited?.sha === told.sha ? new Date(waited.since) : told.since;
         if (d.now().getTime() - since.getTime() >= ciCapMs) {
           await readPastCap(told.sha, since, tried - 1, last);

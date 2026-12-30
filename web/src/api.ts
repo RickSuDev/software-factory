@@ -242,6 +242,8 @@ export type ItemData = {
 export type RetroImprovementData = {
   text: string; kind: string; stage: string; record: string; about?: string;
   pbi: { repo: string; number: number; action: "filed" | "commented"; url: string } | null;
+  /** #1346: what the check before filing answered, when it dropped the claim, so no PBI is filed for it. */
+  dropped?: { verdict: string; evidence: string };
 };
 
 /**

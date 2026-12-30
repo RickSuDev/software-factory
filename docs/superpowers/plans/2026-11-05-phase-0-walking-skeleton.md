@@ -11424,6 +11424,31 @@ from spec §6 rows 1 to 7:
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`, `features/pbi-752-retro-writer-gets-current-rules.feature` and `features/pbi-1028-retro-comments-on-closed-not-planned-issue.feature`.
 
+**A Retro's claims are checked before they're filed (#1346).**
+A claim, one entry under "What can be improved", that no issue covers is checked by an agent before a retro PBI is written for it.
+- `fileImprovement` calls `checkImprovement` once `covering` has named no open issue and no newest closed one that gets a comment, so a claim that gets a comment is never checked.
+  Migration 042 adds `retro_check`, one row per checked claim with its verdict and evidence.
+  A claim with a row isn't checked again: one that `holds` goes on to the writer, and any other is dropped before the repo's issues are read.
+  A failed check throws and writes no row, so the claim is tried again with the backoff any failed improvement gets, and a GitHub rate limit on a lookup waits for the reset.
+- `checkClaim` in `src/control/retro-check.ts` runs the check through `RetroFilingDeps.check`, `runAgent` in judge mode with one turn and no tools, on the coding model.
+  Each request is a new call whose prompt holds everything: the claim, the records, and what each earlier round of lookups found.
+  The reply is `{"verdict", "evidence"}` or `{"lookups": [...]}`, each lookup `{"search"}` or `{"path", "from", "to"}`, read by `parseCheckReply`.
+  An answer other than `can't tell` needs evidence, and any other reply counts as a failed check.
+  Evidence is kept on one line, with credentials removed, up to `EVIDENCE_MAX_CHARS` (2,000).
+  After `LOOKUP_ROUNDS` (3) a reply that asks for more counts as `can't tell`.
+- `stageRecords` takes the name of one record to give whole, marked `whole`: none of its text is cut and its digest holds every entry.
+  The other digests share what it leaves of `RETRO_DIGESTS_LIMIT`.
+  A whole record too long for the model's context window fails the check, so that claim is tried again and its filing given up after `MAX_TRIES`.
+- `answerLookups` gives each line as `<path>:<line number>: <line>`, holding one reply's lookups to `LOOKUP_MAX_CHARS` (20,000) and a line to `LOOKUP_LINE_CHARS` (2,000), and counts what it leaves out.
+  It answers a reply's first `LOOKUPS_PER_ROUND` (10) lookups and says how many more weren't looked up.
+- `RetroFilingDeps.code` answers the lookups, from `githubCheckCode` in `src/adapters/github/repo-code.ts`.
+  It reads the commit's tarball from GitHub in one request, unpacks it in memory with `tarFiles`, and leaves out binary files.
+  One check reads one commit, the default branch's newest when its first lookup is answered, and `codeOnce` reads each commit once per filing of a Retro.
+- `retroPbiBody` gives the evidence under "Where it came from".
+  `retroView` puts `dropped`, the verdict and evidence, on each improvement its check dropped, and `RetroSection` shows "Not filed: a check found it" with `wrong`, `already done` or `not shown to hold`, then the evidence.
+- The worker prints `RETRO_CLAIMS_CHECKED_LINE` once as it starts, from `src/worker/start-lines/1346.ts`, as #1346's live evidence.
+- Tests: `src/control/retro-check.test.ts`, `src/control/retro-filing.test.ts`, `src/control/retro.test.ts`, `src/adapters/github/repo-code.test.ts`, `web/src/page.test.ts` and `features/pbi-1346-retro-claims-checked-before-filing.feature`.
+
 **The Retro skips problems a later stage fixed (PBI 917).**
 A later stage can change what an earlier one made, so the Retro is asked only for problems the merged result still has, and a code problem's retro PBI quotes the merged diff.
 - `stageRecords` lists each self-review or pr-review attempt's message as `<stage> round <attempt> findings`, right after its transcript.
@@ -11473,7 +11498,7 @@ A PBI with no stage attempt, no `stage_run` row in any of its runs, gets no Retr
 **Issue references in the judge-mode writers' prompts (PBI 568).**
 `ISSUE_REFERENCE_RULE` in `src/core/issue-refs.ts` is one line: reference an issue or PR as `#N`, or as `owner/repo#N` when it is in another repo, never as "PBI N", and put no closing word (fix, close or resolve, in any tense) right before `#N`.
 Quoted text, such as a rule change's Before, stays word for word, so it still matches `main`.
-- `writerPrompt`, `retroPrompt`, `splitPrompt` and `rewritePrompt` each add it as a line of its own after the reply's shape, outside any fenced data, since these agents run in judge mode and never load the repo's `CLAUDE.md`.
+- `writerPrompt`, `retroPrompt`, `checkPrompt`, `splitPrompt` and `rewritePrompt` each add it as a line of its own after the reply's shape, outside any fenced data, since these agents run in judge mode and never load the repo's `CLAUDE.md`.
 - The line is part of `splitPrompt`'s template, which `splitKey` and the readiness logic's fingerprint cover, so it counts as a split prompt change as PBI 159 describes.
 - Tests: `src/core/issue-refs.test.ts` and `features/pbi-568-judge-mode-writers-reference-issues-as-hash-n.feature`.
 

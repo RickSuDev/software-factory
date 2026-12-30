@@ -220,7 +220,10 @@ const gitOf = (phrase: string): GitFault => {
 
 // ---- Given: the run ----
 
-Given("a run for item {int} at green", function (_item: number) {
+Given("a run for item {int} at green", { timeout: 60_000 }, function (_item: number) {
+  // #962's @db scenarios run green against the real cell API, as PBI 634's do.
+  const own = (this as { pbi962?: { runAtGreen?: () => Promise<void> } }).pbi962?.runAtGreen;
+  if (own) return own();
   const r = setUp(this, "green", true);
   const c = ctx(this);
   c.pbi18 = r;
@@ -347,6 +350,11 @@ Given("its second git push is rejected because the run's branch moved on", funct
   const p = ctx(this).git.get("push");
   assert.ok(p, "no git push failure was planned before this one");
   p.tries[1] = "rejected";
+  // #713: no commit moved the branch really, so the shared push step's integration would find nothing to take in and
+  // push a third time. This feature is about the network retries, so its cell pushes once on a rejection, as before #713.
+  const r = ctx(this).pbi18;
+  assert.ok(r, "no run was set up");
+  r.deps = { ...r.deps, pushIntegration: false };
 });
 
 // ---- When ----

@@ -2,11 +2,14 @@
 // acted on once, so a redelivery never produces a second event (spec §10).
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { botKey, loginKey, type ChangeCause, type FactoryWebhookEvent, type RepoHost } from "../adapters/types.ts";
+import { mergeEvent } from "../core/states.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
 import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
+import { tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
 import { dropMergeCheckBranch } from "./merge-check.ts";
 import { logAttemptedMerge } from "./merge.ts";
@@ -29,6 +32,8 @@ export type WebhookDeps = {
    * the head of an InReview item's PR sends the item back to address. Unset, such a delivery only records its event.
    */
   repoHost?: RepoHost;
+  /** #1137: where a worker re-run that passed files its flaky test, as the poller's `flakyTracker`. Unset, nothing is filed. */
+  flakyTracker?: FlakyTracker;
 };
 
 /**
@@ -79,7 +84,7 @@ export async function handleWebhook(deps: WebhookDeps, req: { headers: Record<st
   // and the poller's next pass catches the same merge, close or review from the PR's state.
   await applyPrEvent(deps.pool, event, deps.repoHost).catch((e) => console.error(`applying ${event.kind} failed, the poller retries it:`, e));
   if (event.kind === "checks_completed" && deps.repoHost) {
-    await applyChecksCompleted(deps.pool, deps.repoHost, event).catch((e) => console.error("applying checks_completed failed, the poller retries it:", e));
+    await applyChecksCompleted(deps.pool, deps.repoHost, event, deps.flakyTracker).catch((e) => console.error("applying checks_completed failed, the poller retries it:", e));
   }
   return { status: 204 };
 }
@@ -88,8 +93,8 @@ const github = { actor: "system", actorId: "github" } as const;
 
 /**
  * Plan Task 17: what a merge, a close or a review does to the item whose open run holds the PR. A merge moves InReview,
- * InProgress during address, NeedsInput (PBI 194), FeatureChangeRequest (PBI 364), or Queued waiting to be claimed at
- * address or pr-review (#596) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
+ * InProgress during address, NeedsInput (PBI 194), FeatureChangeRequest (PBI 364), Queued waiting to be claimed at any
+ * stage (#596, #1340), or SignOff with the PR an unlock kept (#1340) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
  * Failed. A close without a merge withdraws the item. A changes-requested review with a summary from an allowlisted
  * login, newer than `run.reviews_seen_at`, sends an InReview item back to address (Run contract 10). An item another path moved
  * first is left alone.
@@ -104,9 +109,9 @@ async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent, host?: RepoHo
   if (!row) return;
   try {
     if (e.kind === "pr_merged") {
-      if (!["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued"].includes(row.state)) return;
+      if (!["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued", "SignOff"].includes(row.state)) return;
       await withTx(pool, async (c) => {
-        await transitionItem(c, row.item_id, row.state === "Queued" ? "merged_while_queued" : "merged", github);
+        await transitionItem(c, row.item_id, mergeEvent(row.state), github);
         await c.query("update run set merge_sha = $2 where id = $1", [row.run_id, e.mergeSha]);
         // A merge the factory asked for whose answer it never got is still logged as the factory's (PBI 181).
         await logAttemptedMerge(c, row.item_id, e.prNumber, e.mergeSha, github);
@@ -145,7 +150,12 @@ async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent, host?: RepoHo
  * sends it, a standing break's bug item included when main's head fails the same tests (PBI 618). A delivery about an
  * older commit of the PR, one the PR has since moved past, or a commit on no PR the factory holds sends nothing back.
  */
-async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<FactoryWebhookEvent, { kind: "checks_completed" }>): Promise<void> {
+async function applyChecksCompleted(
+  pool: pg.Pool, host: RepoHost, e: Extract<FactoryWebhookEvent, { kind: "checks_completed" }>, flakyTracker?: FlakyTracker,
+): Promise<void> {
+  // #1137: a re-run the worker asked for on this commit, on a PR's head or a merge check, that has finished files the
+  // tests its passing checks' first runs failed as flaky. It reads CI only when such a re-run waits to be filed.
+  await tryFileWorkerReruns(pool, host, flakyTracker, e.repo, e.sha);
   // Most deliveries are for CI that passed, so one read of the commit's checks spares reading every PR's head.
   if ((await host.checksOnSha(e.repo, e.sha)) !== "failure") return;
   const rows = (await pool.query<{ item_id: string; external_id: string; run_id: string; pr_number: number }>(

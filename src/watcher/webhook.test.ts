@@ -177,6 +177,13 @@ describe("handleWebhook", dbTest, () => {
       assert.equal((await db.pool.query("select merge_sha from run where item_id = $1", [item])).rows[0].merge_sha, "abc5678");
     });
 
+    test("a merge while the item waits in SignOff moves it to Accepted with its merge commit (#1340)", async () => {
+      const { item, pr } = await inReview(null, "SignOff");
+      await send({ kind: "pr_merged", prNumber: pr, repo: "o/r", mergeSha: "abc3456" });
+      assert.equal(await state(item), "Accepted");
+      assert.equal((await db.pool.query("select merge_sha from run where item_id = $1", [item])).rows[0].merge_sha, "abc3456");
+    });
+
     test("a merge while the item waits Queued to be claimed at address moves it to Accepted with its merge commit (#596)", async () => {
       const { item, pr } = await inReview(null, "Queued");
       await send({ kind: "pr_merged", prNumber: pr, repo: "o/r", mergeSha: "abc9012" });

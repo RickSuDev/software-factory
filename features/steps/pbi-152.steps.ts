@@ -39,6 +39,8 @@ export type Ctx = {
   openedAt: string[];
   replies: { threadId: string; body: string }[];
   that: { stage: string; attempt: number } | null;
+  /** The text each locked file holds at the lock commit, in place of featureText's, as PBI 840's steps give it. */
+  texts?: Map<string, string>;
 };
 
 export function mine(world: object): Ctx {
@@ -134,7 +136,7 @@ export function ensure(world: object): { c: CellCtx; m: Ctx } {
   rmSync(join(c.dir, "features/pbi-482.feature"), { force: true });
   for (const p of m.lockedFiles) {
     mkdirSync(dirname(join(c.dir, p)), { recursive: true });
-    writeFileSync(join(c.dir, p), featureText(p));
+    writeFileSync(join(c.dir, p), m.texts?.get(p) ?? featureText(p));
   }
   commit(c.dir, "specify(@pbi-482): scenarios");
   git(c.dir, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
@@ -465,7 +467,11 @@ Then("the branch is pushed at least once", function () {
 Then("every push of the branch has {string} as it was at the lock commit", function (path: string) {
   const c = cell(this);
   const lock = lockText(c, path);
-  for (const sha of pushes(this)) assert.equal(at(c.dir, sha, path), lock, `push ${sha} carried ${path} in its edited form`);
+  // #962's address scenarios log their pushes on #1074's harness, which hands them over.
+  const own = (this as { pbi962?: { pushes?: () => string[] } }).pbi962?.pushes;
+  const all = own ? own() : pushes(this);
+  if (own) assert.ok(all.length > 0, "the branch was never pushed");
+  for (const sha of all) assert.equal(at(c.dir, sha, path), lock, `push ${sha} carried ${path} in its edited form`);
 });
 
 // ---- the PR ----

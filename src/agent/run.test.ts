@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, BACKGROUND_RUN_TAKEN, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
+import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
 import { pipefailed } from "../core/pipefail.ts";
 
 const ids = { uuid: "00000000-0000-0000-0000-000000000000", session_id: "s1" };
@@ -418,6 +419,9 @@ test("the judge prompt fences the item so its text can't close the fence", () =>
   // PBI 395: the last line names each factory rule the item changes, whether its rules section lists it or not.
   assert.match(p, /Add "rules":\[\.\.\.\] to that last line too/);
   assert.match(p, /## Changes the factory's rules/);
+  // PBI 687: a §6 stage is named with its stage, and §7 and §8 aren't the factory's rules.
+  assert.match(p, /"§6 address stage"/);
+  assert.match(p, /WIP and scheduling in spec §7 and the dashboard in spec §8 aren't among the factory's rules\./);
 });
 
 test("the judge prompt flags a credential, CI change or outside access only when building or testing the item needs it (PBI 433)", () => {
@@ -531,7 +535,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a test run in the agent's own shell runs with pipefail, so it ends with the suite's status (PBI 827)", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const input of [{ command: "npm test 2>&1 | grep -E 'passing|failing'" }, { command: "npm test", run_in_background: false }]) {
       const out = await hook(input) as any;
       assert.equal(out.hookSpecificOutput.permissionDecision, "allow");
@@ -542,7 +546,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a background test run goes to the cell, and the agent is told the cell hands it the run's result", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     const out = await hook({ command: "npm run bdd 2>&1 | tee /tmp/bdd.log", run_in_background: true }) as any;
     assert.deepEqual(runs, ["npm run bdd 2>&1 | tee /tmp/bdd.log"]);
     assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
@@ -551,14 +555,14 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a background test run goes to the cell with the agent's working directory", async () => {
     const runs: [string, string | undefined][] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c, cwd) => runs.push([c, cwd]) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c, cwd) => void runs.push([c, cwd]) }));
     await hook({ command: "npm test", run_in_background: true }, "/repo/web");
     assert.deepEqual(runs, [["npm test", "/repo/web"]]);
   });
 
   test("a foreground command, or a background one that is no test run, runs as the agent asked", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     assert.deepEqual(await hook({ command: "ls" }), {});
     assert.deepEqual(await hook({ command: "npm run lint", run_in_background: false }), {});
     assert.deepEqual(await hook({ command: "npm run dev", run_in_background: true }), {});
@@ -570,7 +574,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a test run sent to the background with & or nohup is refused, and the agent told to use run_in_background", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const input of [{ command: "npm run bdd > /tmp/bdd.log 2>&1 &" }, { command: "nohup npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: false },
       { command: "npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: true }, { command: "timeout 900 npm run bdd > /tmp/bdd.log 2>&1 &" },
       { command: `(npm run bdd > /tmp/bdd.log 2>&1; echo "exit:$?" >> /tmp/bdd.log) &` }]) {
@@ -602,7 +606,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a wrapped test run sent to the background, outside or inside its quoted command, is refused with the unwrapped run's message (PBI 509)", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const command of [`bash -c "npm run bdd > /tmp/bdd.log 2>&1" &`, `nohup sh -c "npm test" > /tmp/test.log 2>&1 &`,
       `bash -c "npm run bdd > /tmp/bdd.log 2>&1 &"`, `zsh -c "nohup npm test > /tmp/test.log 2>&1 &"`])
       for (const run_in_background of [false, true]) {
@@ -623,7 +627,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     for (const c of wrapped) assert.ok(isTestRun(c), c);
     for (const c of [`bash -o pipefail -c "tail -f /tmp/bdd.log"`, `bash -euo pipefail -c "tail -f /tmp/bdd.log"`, `bash --login -c "npm run dev"`]) assert.ok(!isTestRun(c), c);
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const c of wrapped) {
       const command = `${c} &`;
       const out = await hook({ command }) as any;
@@ -635,7 +639,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a wrapped background test run made with run_in_background is the cell's to run (PBI 509)", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     const command = `bash -c "npm run bdd > /tmp/bdd.log 2>&1"`;
     const out = await hook({ command, run_in_background: true }) as any;
     assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN(command));
@@ -643,9 +647,130 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     assert.deepEqual(runs, [command]);
   });
 
+  test("a test run quoted as $'...' or after -- in a shell's -c is read by its quoted command's program (#841)", async () => {
+    const runs = [`bash -c $'npm test'`, `bash -c -- "npm test"`, `bash -c -- 'npm test'`, `bash -c -- $'npm test'`, `sh -c $'npm test'`,
+      `zsh -lc -- "npm run bdd"`, `bash -c $'npm run bdd -- --tags \\'@ac-1\\''`, `bash -c $'cd web && npm test'`, `bash -c $'npm run bdd > /tmp/bdd.log 2>&1'`];
+    for (const c of runs) assert.ok(isTestRun(c), c);
+    assert.ok(isTestRun(String.raw`bash -c $'cd web\nnpm test'`), "a \\n in $'...' ends a command");
+    for (const c of [`bash -c $'tail -f /tmp/bdd.log'`, `bash -c -- "tail -f /tmp/bdd.log"`, `bash -c $'until grep -q scenarios /tmp/bdd.log; do sleep 10; done'`, `bash -c $'echo npm test'`])
+      assert.ok(!isTestRun(c), c);
+    const taken: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void taken.push(c) }));
+    for (const command of [...runs.map((c) => `${c} &`), `bash -c $'npm test > /tmp/test.log 2>&1 &'`, `bash -c -- "nohup npm test > /tmp/test.log &"`]) {
+      const out = await hook({ command }) as any;
+      assert.equal(out.hookSpecificOutput.permissionDecisionReason, SHELL_BACKGROUND_REFUSED(command), command);
+    }
+    assert.deepEqual(taken, []);
+    for (const command of [`bash -c $'npm test'`, `bash -c -- "npm test"`]) {
+      const out = await hook({ command, run_in_background: true }) as any;
+      assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN(command), command);
+    }
+    assert.deepEqual(taken, [`bash -c $'npm test'`, `bash -c -- "npm test"`]);
+    for (const command of [`bash -c $'tail -f /tmp/bdd.log' &`, `bash -c -- "tail -f /tmp/bdd.log" &`]) assert.deepEqual(await hook({ command }), {}, command);
+  });
+
   test("a call given no hand, and a judge, get no hook", () => {
     assert.equal(agentOptions({ ...base, mode: "cell" }).hooks, undefined);
     assert.equal(agentOptions({ ...base, mode: "judge", backgroundRun: () => {} }).hooks, undefined);
+  });
+});
+
+// #701: the CI status tool reads CI once and answers at once, and a pending answer tells the session not to wait.
+describe("the CI status tool (#701)", () => {
+  const base: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+
+  test("a pending answer comes from one read and says not to wait or ask again", async () => {
+    const asked: string[] = [];
+    const handler = ciStatusHandler(async (sha) => (asked.push(sha), { sha, status: "pending" }), async () => "c0ffee1");
+    const r = await handler();
+    assert.deepEqual(asked, ["c0ffee1"]);
+    assert.match(r.content[0]!.text, /^CI on c0ffee1 is pending/);
+    assert.match(r.content[0]!.text, /Don't wait for it, poll it, sleep or ask again/);
+  });
+
+  test("a finished CI is named as it ended", async () => {
+    const r = await ciStatusHandler(async (sha) => ({ sha, status: "failure" }), async () => "c0ffee1")();
+    assert.equal(r.content[0]!.text, "CI on c0ffee1 has finished: failure.");
+  });
+
+  test("a cell call given the tool gets its MCP server, and one without it or a judge gets none", () => {
+    const ciStatus = async (sha: string) => ({ sha, status: "none" as const });
+    assert.ok(agentOptions({ ...base, ciStatus }).mcpServers?.[CI_STATUS_SERVER]);
+    assert.equal(agentOptions(base).mcpServers, undefined);
+    assert.equal(agentOptions({ ...base, mode: "judge", ciStatus }).mcpServers, undefined);
+  });
+
+  test("a call given both the CI status tool and readBackground gets one factory server holding both", async () => {
+    const ciStatus = async (sha: string) => ({ sha, status: "none" as const });
+    const server = agentOptions({ ...base, ciStatus, readBackground: () => ({ denied: true, command: "x", reason: "r", text: "r" }) }).mcpServers?.[CI_STATUS_SERVER] as any;
+    assert.ok(server);
+    const tools = Object.keys(server.instance._registeredTools ?? {});
+    assert.deepEqual(tools.sort(), ["background_output", "ci_status"]);
+  });
+});
+
+describe("reading a background run's output (PBI 636)", () => {
+  const preToolUse = (o: ReturnType<typeof agentOptions>) => {
+    const m = o.hooks?.PreToolUse?.find((x) => x.matcher === "Bash");
+    assert.ok(m, "no PreToolUse hook on Bash");
+    return (tool_input: unknown) => m.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input, tool_use_id: "t", session_id: "s", transcript_path: "", cwd: "." } as never,
+      "t", { signal: new AbortController().signal });
+  };
+  const allowed = (text: string): BackgroundRead => ({ denied: false, command: "npm test", output: "2 passing\n", running: true, exitCode: null, stoppedAtMinutes: null, text });
+
+  test("the agent is told its run's id and the tool that reads the run's output", async () => {
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: () => "bg-7", readBackground: () => allowed("") }));
+    const out = await hook({ command: "npm test", run_in_background: true }) as any;
+    assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN("npm test", "bg-7"));
+    assert.ok(BACKGROUND_RUN_TAKEN("npm test", "bg-7").includes("`bg-7`"));
+    assert.ok(BACKGROUND_RUN_TAKEN("npm test", "bg-7").includes(BACKGROUND_OUTPUT_TOOL));
+  });
+
+  test("a call the cell hands readBackground gets the background_output tool, which answers with what the cell read", async () => {
+    const asked: string[] = [];
+    const o = agentOptions({ ...base, mode: "cell", backgroundRun: () => "bg-1", readBackground: (id) => { asked.push(id); return allowed("still running: 2 passing"); } });
+    assert.ok(o.mcpServers?.factory, "no factory MCP server");
+    assert.equal(BACKGROUND_OUTPUT_TOOL, "mcp__factory__background_output");
+    const t = backgroundOutputTool((id) => { asked.push(id); return allowed("still running: 2 passing"); });
+    assert.equal(t.name, "background_output");
+    const r = await t.handler({ id: "bg-1", offset: undefined }, {});
+    assert.deepEqual(asked, ["bg-1"]);
+    assert.deepEqual(r.content, [{ type: "text", text: "still running: 2 passing" }]);
+    assert.ok(!r.isError);
+  });
+
+  test("a denied read answers with the cell's reason, as an error", async () => {
+    const t = backgroundOutputTool(() => ({ denied: true, command: "npm run bdd", reason: "not yours", text: "denied: not yours" }));
+    const r = await t.handler({ id: "bg-2", offset: undefined }, {});
+    assert.deepEqual(r.content, [{ type: "text", text: "denied: not yours" }]);
+    assert.equal(r.isError, true);
+  });
+
+  test("the tool hands the agent's offset on to readBackground", async () => {
+    const asked: [string, number | undefined][] = [];
+    const t = backgroundOutputTool((id, offset) => { asked.push([id, offset]); return allowed(""); });
+    await t.handler({ id: "bg-1", offset: 1200 }, {});
+    assert.deepEqual(asked, [["bg-1", 1200]]);
+  });
+
+  test("the agent isn't told of BashOutput or TaskOutput, which a cell's call doesn't have", () => {
+    assert.ok(!/BashOutput|TaskOutput/.test(BACKGROUND_RUN_TAKEN("npm test", "bg-1")));
+  });
+
+  test("a named factory agent that limits its tools gets the background_output tool when the call can read its runs", () => {
+    for (const agent of ["factory-pr-addresser", "factory-self-reviewer", "factory-pr-reviewer"]) {
+      const o = agentOptions({ ...base, mode: "cell", agent, backgroundRun: () => "bg-1", readBackground: () => allowed("") });
+      const tools = o.agents?.[agent]?.tools;
+      assert.ok(tools?.includes(BACKGROUND_OUTPUT_TOOL), `${agent} isn't offered the tool: ${tools}`);
+      assert.ok(tools!.includes("Bash"));
+    }
+    const without = agentOptions({ ...base, mode: "cell", agent: "factory-pr-addresser" });
+    assert.ok(!without.agents?.["factory-pr-addresser"]?.tools?.includes(BACKGROUND_OUTPUT_TOOL), "the cached definition was changed");
+  });
+
+  test("a call given no readBackground, and a judge, get no tool", () => {
+    assert.equal(agentOptions({ ...base, mode: "cell", backgroundRun: () => {} }).mcpServers, undefined);
+    assert.equal(agentOptions({ ...base, mode: "judge", readBackground: () => allowed("") }).mcpServers, undefined);
   });
 });
 
@@ -685,6 +810,44 @@ test("the call's last message is its last assistant text, even when it ran out o
 test("a call that said nothing has no last message", async () => {
   const r = await fold(result("success", false, {}));
   assert.equal(r.lastMessage, undefined);
+});
+
+test("#843: a call with more than one result keeps the earlier results' text, its last result as its text", async () => {
+  const r = await fold(result("success", false, {}, { result: "first" }), result("success", false, {}, { result: "second" }), result("success", false, {}, { result: "last" }));
+  assert.equal(r.text, "last");
+  assert.deepEqual(r.earlierResults, ["first", "second"]);
+});
+
+test("#843: a call with one result has no earlier results", async () => {
+  const r = await fold(result("success", false, {}));
+  assert.equal(r.earlierResults, undefined);
+});
+
+/** Runs a call that streams `msgs`, then is interrupted by the cell while a turn that never ends goes on. */
+function cutOffAfter(...msgs: object[]): Promise<AgentResult> {
+  const interrupt = new AbortController();
+  const send = (() => (async function* () {
+    yield* msgs;
+    interrupt.abort();
+    // The timer keeps the test's process running while the turn hangs, for longer than the call's limits.
+    await new Promise((res) => setTimeout(res, 200));
+  })()) as unknown as Send;
+  return runAgent({ prompt: "do it", model: "claude-opus-5-5", effort: "low", cwd: process.cwd(), agent: "implementer", mode: "cell",
+    signal: new AbortController().signal, interrupt: interrupt.signal }, send, { turnMs: 20, stopMs: 20, closeMs: 20, termMs: 20 });
+}
+
+test("#843: a call cut off in a later turn keeps each result it gave before", async () => {
+  const r = await cutOffAfter(result("success", false, {}, { result: "first" }), said("Reading on.", "m1"),
+    result("success", false, {}, { result: "FEATURE CHANGE: a.feature: why" }), said("Working again.", "m2"));
+  assert.equal(r.ok, false);
+  assert.match(r.text, /^the cell interrupted the call/);
+  assert.deepEqual(r.earlierResults, ["first", "FEATURE CHANGE: a.feature: why"]);
+});
+
+test("#843: a call cut off before any result has no earlier results", async () => {
+  const r = await cutOffAfter(said("Working.", "m1"));
+  assert.match(r.text, /^the cell interrupted the call/);
+  assert.equal(r.earlierResults, undefined);
 });
 
 const idle = { type: "system", subtype: "session_state_changed", state: "idle", ...ids };

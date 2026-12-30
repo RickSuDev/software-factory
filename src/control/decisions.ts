@@ -53,17 +53,17 @@ function allowed(kind: DecisionKind, u: { role: string; product_owner: boolean }
 /**
  * Answers the item's open question with the decision. Run contract 1 sets the resume point: approve resumes at red
  * and locks the scenarios, changes sends the run back to specify, and an answer leaves the resume point where the
- * question was asked. An Abandoned item comes back through `requeued`. A user without the right role gets
+ * question was asked. An Abandoned item comes back through `requeued`, or `reopened_question` off the board. A user without the right role gets
  * `forbidden`, and an item with no open question of the right kind gets `ignored`. An applied decision writes its
  * event and the event's decision announcement outbox row on the caller's transaction.
  */
 export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
   const user = (await c.query<{ role: string; product_owner: boolean }>(`select role, product_owner from "user" where id = $1`, [d.userId])).rows[0];
   if (!user || !allowed(d.kind, user)) return "forbidden";
-  const item = (await c.query<{ state: ItemState }>("select state from item where id = $1 for update", [d.itemId])).rows[0];
+  const item = (await c.query<{ state: ItemState; off_board_from: string | null }>("select state, off_board_from from item where id = $1 for update", [d.itemId])).rows[0];
   const kind = d.kind === "answer" ? "needs_input" : "sign_off";
-  const question = (await c.query<{ id: string; asked_at: Date }>(
-    "select id, asked_at from question where item_id = $1 and kind = $2 and answer is null and closed_at is null order by asked_at desc limit 1",
+  const question = (await c.query<{ id: string; asked_at: Date; body: string }>(
+    "select id, asked_at, body from question where item_id = $1 and kind = $2 and answer is null and closed_at is null order by asked_at desc limit 1",
     [d.itemId, kind],
   )).rows[0];
   const waiting = d.kind === "answer" ? "NeedsInput" : "SignOff";
@@ -72,6 +72,16 @@ export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
   if (d.askedBy && question.asked_at.getTime() > d.askedBy.getTime()) return "ignored";
   if (item.state !== waiting && !(item.state === "Abandoned" && (await revivable(c, d.itemId)))) return "ignored";
 
+  // PBI 583: an item that timed out while off the board takes a late answer through `reopened_question`, the move a
+  // re-queue makes: back to NeedsInput, still off the board, with its question open again and its clock reset. So no
+  // cell claims it, and a board read that holds it again answers the question as it does for any off-board item. The
+  // announcement says it waits until it's back on the board.
+  const offBoard = item.off_board_from !== null;
+  if (item.state === "Abandoned" && offBoard) {
+    await transitionItem(c, d.itemId, "reopened_question", { actor: "human", actorId: d.userId }, { question: question.body });
+    await c.query("update question set asked_at = now(), reminders_sent = 0 where id = $1", [question.id]);
+    return announce(c, d, true);
+  }
   await c.query(
     "update question set answer = $2, decision = $3, answered_by = $4, answered_at = coalesce($5, now()) where id = $1",
     [question.id, d.answer ?? d.text, d.kind, d.userId, d.answeredAt ?? null],
@@ -83,7 +93,15 @@ export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
     await c.query(`update run set next_stage = 'specify' where id = ${run}`, [d.itemId]);
   }
   if (item.state === "Abandoned") await transitionItem(c, d.itemId, "requeued", { actor: "human", actorId: d.userId });
-  const eventId = await appendEvent(c, { actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision", payload: { kind: d.kind, via: d.via, text: d.text } });
+  return announce(c, d, offBoard);
+}
+
+/** Writes the applied decision's event and its announcement outbox row on the caller's transaction. */
+async function announce(c: pg.PoolClient, d: Decision, offBoard: boolean): Promise<Outcome> {
+  const eventId = await appendEvent(c, {
+    actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision",
+    payload: { kind: d.kind, via: d.via, text: d.text, ...(offBoard ? { offBoard: true } : {}) },
+  });
   await writeOutboxRows(c, CONSUMER.decisionAnnouncement, eventId, [d.itemId]);
   return "applied";
 }
@@ -94,6 +112,12 @@ const announcements: Record<DecisionKind, string> = {
   answer: "Answer received. The factory picks the item up again.",
 };
 
+/**
+ * PBI 583: the announcement of an answer given while the item is off the board. The factory doesn't pick it up until a
+ * board read holds it again.
+ */
+export const OFF_BOARD_ANSWER = "Answer received. The item is still off the board, so it waits until it's back on the board.";
+
 /** The `about` of a decision event on a feature change request (PBI 365). A sign-off or an answer has none. */
 export const FEATURE_CHANGE = "feature_change";
 
@@ -101,13 +125,19 @@ const featureChangeAnnouncements: Record<"approve" | "changes", string> = {
   approve: "Feature change approved. The factory committed the proposed feature files to the branch, locked them there, and resumes the stage that asked.",
   changes: "Feature change turned down. The locked feature files stay as they were, and the stage that asked runs again with this note.",
 };
+/** PBI 840: the same for a request a merge of the base asked, where no stage asked. */
+const mergeChangeAnnouncements: typeof featureChangeAnnouncements = {
+  approve: "Feature change approved. The factory committed the proposed feature files to the branch, locked them there, and resumes the run at the stage the merge came before.",
+  changes: "Feature change turned down. The locked feature files stay as they were, and the stage the merge came before runs with this note.",
+};
 
 /**
  * The comment that announces an applied decision on the item, quoting its text. The worker posts it from the decision's
  * outbox row (PBI 219), so the dashboard and a comment command only apply the decision, and it's announced once.
  */
-export function announcement(kind: DecisionKind, text: string, about?: string): string {
-  const said = about === FEATURE_CHANGE && kind !== "answer" ? featureChangeAnnouncements[kind] : announcements[kind];
+export function announcement(kind: DecisionKind, text: string, about?: string, offBoard = false, byMerge = false): string {
+  const said = offBoard && kind === "answer" ? OFF_BOARD_ANSWER
+    : about === FEATURE_CHANGE && kind !== "answer" ? (byMerge ? mergeChangeAnnouncements : featureChangeAnnouncements)[kind] : announcements[kind];
   return text ? `${said}\n\n> ${text.replace(/\n/g, "\n> ")}` : said;
 }
 
@@ -180,10 +210,40 @@ async function refuseEmpty(pool: pg.Pool, itemId: string, e: { externalId: strin
   );
 }
 
-/** The finding a turned-down feature change request hands the stage that asked, the Product Owner's note whole. */
-export function turnedDownFinding(note: string): string {
-  const head = "The Product Owner turned down your feature change request, so the locked feature files stay as they were at the lock commit. Make the scenarios pass as they're locked.";
+/**
+ * The finding a turned-down feature change request hands the stage that asked, the Product Owner's note whole. For a
+ * request a merge of the base asked (PBI 840), the stage the merge came before gets it, and it says whose request it was.
+ */
+export function turnedDownFinding(note: string, byMerge = false): string {
+  const asked = byMerge ? "the feature change request made when the base was merged into this branch" : "your feature change request";
+  const head = `The Product Owner turned down ${asked}, so the locked feature files stay as they were at the lock commit. Make the scenarios pass as they're locked.`;
   return note ? `${head} Their note:\n\n${note}` : head;
+}
+
+/**
+ * PBI 840: an approval moves the run's lock, so the note on a merge's earlier request that was turned down no longer
+ * holds. It may still wait for an agent on any of the run's attempts: the `merge` one, the ones that handed it on in
+ * their carry, the Open PR one that held it for the PR review, and a stopped Green one briefed with it, whose briefed
+ * findings the next claim gets again (#850). Only that note goes, since the same lists can hold
+ * findings that still stand, and the tries a carry spent stay spent.
+ */
+async function dropMergeNotes(c: pg.PoolClient, runId: string): Promise<void> {
+  const head = turnedDownFinding("", true);
+  const kept = (findings: string[]) => findings.filter((f) => !f.startsWith(head));
+  const rows = (await c.query<{ id: string; retry_carry: { tried: number; findings: string[] } | null; unread_note: string[] | null; briefed_findings: string[] | null }>(
+    "select id, retry_carry, unread_note, briefed_findings from stage_run where run_id = $1 and (retry_carry is not null or unread_note is not null or briefed_findings is not null)", [runId])).rows;
+  for (const { id, retry_carry: carry, unread_note: unread, briefed_findings: briefed } of rows) {
+    const findings = kept(carry?.findings ?? []);
+    const held = kept(unread ?? []);
+    const told = kept(briefed ?? []);
+    if (findings.length === (carry?.findings.length ?? 0) && held.length === (unread?.length ?? 0) && told.length === (briefed?.length ?? 0)) continue;
+    await c.query("update stage_run set retry_carry = $2::jsonb, unread_note = $3::jsonb, briefed_findings = $4::jsonb where id = $1", [
+      id,
+      carry && (findings.length || carry.tried > 0) ? JSON.stringify({ ...carry, findings }) : null,
+      held.length ? JSON.stringify(held) : null,
+      told.length ? JSON.stringify(told) : null,
+    ]);
+  }
 }
 
 /**
@@ -191,7 +251,8 @@ export function turnedDownFinding(note: string): string {
  * a product owner's applies, as at sign-off (spec §8). Approve commits each file's proposed version to the run's
  * branch in one commit on top of its head, through the repo host, and moves the run's lock to that commit, so every
  * later gate compares the feature files against it. Changes keeps the lock and puts the note in the findings of the
- * run's last attempt, which `/context` hands the stage's next attempt as its retry. Either way the item goes back to
+ * run's last attempt, which `/context` hands the stage's next attempt as its retry. A merge's request puts it on the
+ * `merge` attempt, which `/context` hands the next attempt of the stage the merge came before (PBI 840). Either way the item goes back to
  * Queued at the stage that asked, and the decision is logged with `about: "feature_change"` and announced from its
  * outbox row. The item's row stays locked while the commit is made, so the same decision handled twice commits once:
  * the second finds the item Queued and is ignored. The commit outlives a transaction that then rolls back, so a decision
@@ -218,6 +279,13 @@ export async function decideFeatureChange(
       // The request was asked after the command was posted, so its author never saw it.
       if (asked && asked.at.getTime() > d.askedBy.getTime()) return "ignored";
     }
+    // PBI 840: a merge's request is told by its files, not by the run's last attempt: Green sends one held at address or
+    // PR review, after the `merge` attempt has ended. Its note goes on the run's newest `merge` attempt all the same.
+    // Any other request was asked by the run's last attempt.
+    const byMerge = run.feature_change.some((f) => f.merge);
+    const asker = (await c.query<{ id: string }>(
+      `select id from stage_run where run_id = $1 and (stage_id = 'merge' or not $2)
+       order by started_at desc, attempt desc limit 1`, [run.id, byMerge])).rows[0];
     if (d.kind === "approve") {
       if (!deps.repoHost) throw new Error("approving a feature change request needs a repo host to commit the proposed files");
       if (!run.repo_url) throw new Error(`run ${run.id} has no repo`);
@@ -229,19 +297,19 @@ export async function decideFeatureChange(
         files: files.map((f) => ({ path: f.path, text: f.after })),
       });
       await c.query("update run set features_lock_sha = $2 where id = $1", [run.id, sha]);
+      await dropMergeNotes(c, run.id);
     } else {
-      // The run's last attempt, at any stage but a claim's base merge, is the one that asked, which `/context` reads as
-      // the next claim's retry. For pr-review, which runs while the run stays at open-pr or address, `/context` hands
-      // it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer
+      // `/context` reads the note on the attempt that asked as the next claim's retry. For pr-review, which runs while
+      // the run stays at open-pr or address, `/context` hands it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer
       // gives the stage its tries afresh.
-      await c.query(
-        `update stage_run set retry_carry = $2 where id = (
-           select id from stage_run where run_id = $1 and stage_id <> 'merge' order by started_at desc, attempt desc limit 1)`,
-        [run.id, JSON.stringify({ tried: 0, findings: [turnedDownFinding(d.text)] })]);
+      if (asker) {
+        await c.query("update stage_run set retry_carry = $2 where id = $1",
+          [asker.id, JSON.stringify({ tried: 0, findings: [turnedDownFinding(d.text, byMerge)] })]);
+      }
     }
     await transitionItem(c, d.itemId, "feature_change_decided", { actor: "human", actorId: d.userId }, { decision: d.kind });
     const eventId = await appendEvent(c, {
-      actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision", payload: { about: FEATURE_CHANGE, kind: d.kind, via: d.via, text: d.text },
+      actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision", payload: { about: FEATURE_CHANGE, kind: d.kind, via: d.via, text: d.text, ...(byMerge ? { byMerge } : {}) },
     });
     await writeOutboxRows(c, CONSUMER.decisionAnnouncement, eventId, [d.itemId]);
     return "applied";

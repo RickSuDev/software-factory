@@ -584,6 +584,28 @@ flowchart LR
 
       If the issue can't be read, its repo answering 404 too or the read failing any other way, the item stays put, the poll logs the failed read and the next poll looks again.
 
+      A Queued, InProgress or InReview item that such a read leaves out while its issue is open and labelled has a first miss recorded (PBI 583).
+
+      If the next such read leaves it out again, the item moves to NeedsInput:
+
+      an InProgress item's cell stops and its WIP slot goes to the next claim, and its PR stays open.
+
+      Its running attempt is closed as stopped, with a message saying the item was taken off the board, and when the item is claimed again that stage starts over rather than resuming.
+
+      Its question shows on Floor and as a comment on its issue, naming both ways out:
+
+      put the item back on the board to carry on its run, or close the issue or remove the opt-in label to withdraw it.
+
+      The board mirror sets no board status for this move, since the issue is no longer on the project for a status to land on, and posts no second waiting comment, since the question is already on the issue.
+
+      A read that holds the item clears its miss.
+
+      Once a read holds an item waiting this way, the factory answers its question,
+
+      and the item goes back to InReview if it came from there, or the scheduler claims it at its run's next stage.
+
+      While it's still off the board, the scheduler doesn't claim it, whoever answered its question.
+
       A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
 
       before anything is withdrawn or closed,
@@ -854,20 +876,24 @@ stateDiagram-v2
   Queued --> InProgress: WIP slot + claim
   InProgress --> SignOff: scenarios written
   SignOff --> InProgress: approved, or changes asked
-  InProgress --> NeedsInput: agent blocked
-  InProgress --> FeatureChangeRequest: a stage after sign-off asks to change a locked feature file
+  InProgress --> NeedsInput: agent blocked, or off the board on two polls in a row with its issue open and labelled
+  Queued --> NeedsInput: off the board on two polls in a row with its issue open and labelled
+  InReview --> NeedsInput: off the board on two polls in a row with its issue open and labelled
+  NeedsInput --> InReview: back on the board, after it left InReview for being off it
+  InProgress --> FeatureChangeRequest: a stage after sign-off asks to change a locked feature file, or a merge of the base changes one
   FeatureChangeRequest --> Accepted: PR merged by a person while waiting
   FeatureChangeRequest --> Abandoned: label removed, item closed, or PR closed unmerged
   FeatureChangeRequest --> Queued: acceptance criteria changed
   FeatureChangeRequest --> Queued: the Product Owner approves or turns down the request, and the run resumes at the stage that asked
   FeatureChangeRequest --> Eligible: its rules section no longer reads as the owner approved it
-  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed
+  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed, or once the item is back on the board after it went to Needs input for being off it
   InProgress --> InReview: PR open, CI green
   InReview --> Queued: changes requested, a conflict, or a failed merge check
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
-  Queued --> Accepted: merged by a person while waiting at address or PR review
+  Queued --> Accepted: merged by a person while waiting with its PR open
+  SignOff --> Accepted: merged by a person while waiting, with the PR an unlock kept open
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
@@ -915,6 +941,8 @@ stateDiagram-v2
 
     So does a withdrawal that takes an InProgress item to Abandoned, with a message saying the item was withdrawn while the attempt ran (PBI 574).
 
+    So does a second board miss that takes an InProgress item to NeedsInput, with a message saying the item was taken off the board while the attempt ran (PBI 583).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
@@ -928,6 +956,8 @@ stateDiagram-v2
     A claim a restart or a drain ended doesn't count toward the three,
 
     nor does one whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an operator's stop,
+
+    nor one whose cell released it because GitHub failed before its first attempt began,
 
     since that cell was alive to report.
 
@@ -983,6 +1013,9 @@ stateDiagram-v2
     An agent call waiting on a tool call it made, such as a test run of the repo's full suite,
     sends that report again once a minute until every tool call it has open has its result,
     even when the agent made several at once and some answered first.
+    An agent call whose turn has ended while a background command it started still runs sends that report again once a minute,
+    for up to 30 minutes from the turn's end.
+    The cell then stops the command, tells the agent which one it stopped, and the stage goes on in the same session.
     An agent call silent for any other reason, such as a model request that hangs, sends none.
 
     A lease renewal isn't progress.
@@ -1425,6 +1458,9 @@ stateDiagram-v2
     A re-run counts as still running while a check it re-ran is pending, or still shows its old failed run, by the same URL and no later finish,
     as the item's claim counts it, so the item isn't claimed again on CI GitHub hasn't updated yet (#974).
 
+    A commit with no checks yet holds the item for 10 minutes from when its stage began waiting, and so does a commit whose checks have all finished, passed or failed, while a check the repo requires on <code>main</code>, by its branch protection or rulesets, hasn't reported on it yet, as a check run or a commit status.
+    So a fast check such as <code>lint</code> finishing before <code>ci</code> has started doesn't let the item be claimed by a cell that would find CI still running (#759).
+
     The control plane takes a start of waiting later than its own clock as its own clock,
 
     since a cell's clock may be skewed and a wait that began in the future would never reach the cap.
@@ -1440,19 +1476,8 @@ stateDiagram-v2
 
     so its slot goes to no other item (PBI 711).
 
-    Before it claims a Queued item whose run resumes at address or PR review,
-
-    or a Sign-off or Needs input item there whose question was answered,
-
-    the scheduler reads the item's PR.
-
-    One that has merged,
-
-    or closed without a merge,
-
-    leaves the stage nothing to do,
-
-    so the item is passed over:
+    Before it claims a Queued item whose run records a PR, or a Sign-off or Needs input item with one whose question was answered, the scheduler reads the item's PR.
+    One that has merged leaves every stage nothing to do, and one closed without a merge leaves address and PR review nothing to do, so the item is passed over:
 
     no cell starts for it,
 
@@ -1582,9 +1607,7 @@ stateDiagram-v2
 
     or while it waits in Needs input after its PR opened,
 
-    or while it waits Queued with its PR open,
-
-    sent back to address or waiting for PR review (#596),
+    or while it waits Queued with its PR open, at any stage (#596),
 
     counts the same way:
 
@@ -1593,6 +1616,8 @@ stateDiagram-v2
     or the poller when no webhook came,
 
     moves the item to Accepted or withdraws it.
+
+    A merge while the item waits in Sign-off, with the PR an unlock kept open, moves it to Accepted too and closes its open question (#1340).
 
     A move to Accepted from Needs input closes the open question,
 
@@ -1748,6 +1773,32 @@ stateDiagram-v2
 
     keeps the branch and moves the item to Abandoned.
 
+    A Queued, InProgress or InReview item that two board reads in a row leave out,
+
+    while its issue is open and carries the opt-in label,
+
+    goes to Needs input instead.
+
+    The factory stops the run and frees the slot the same way,
+
+    keeps the PR open,
+
+    and asks the owner on Floor and on the issue whether to withdraw the item.
+
+    Closing the issue or removing its label withdraws it as above.
+
+    Putting it back on the board answers the question:
+
+    an item that left InReview returns to InReview,
+
+    and any other is claimed again at its run's next stage.
+
+    Until a board read holds it again,
+
+    an answer typed on the question doesn't resume it.
+
+    With no answer in 5 days it is Abandoned like any Needs input item.
+
     An Eligible or NotReady item that loses its label or closes is withdrawn to Abandoned the same way,
 
     on the next poll and before the readiness gate sees it,
@@ -1872,6 +1923,10 @@ stateDiagram-v2
 
     what it spent and its last message,
 
+    and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
+
+    each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
+
     each CI failure an attempt was sent back to fix,
 
     each question with its answer,
@@ -1886,11 +1941,31 @@ stateDiagram-v2
 
     since only an approved one changed the feature files that merged (PBI 917).
 
-    Each review finding on its own with its verdict,
+    One attempt's digest is cut to 40,000 characters, keeping the transcript's first and last entries,
 
-    base merges and the full transcripts aren't kept apart by the factory yet,
+    and every digest of the item shares 160,000 characters, so an item with many attempts still fits the model's context,
 
-    so the call doesn't get them.
+    and an attempt with no stored transcript says so (#1052).
+
+    An agent's commands can hold a credential, and the Retro files what it finds in a repo that may be public,
+
+    so each digest entry has its credentials replaced with <code>[removed]</code> before it's cut:
+
+    GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
+
+    The call is told never to quote a credential from a record,
+
+    and a retro PBI's title and body, and a retro comment, go through the same removal again just before the tracker files them.
+
+    A merged item's commits are read from its PR, since its branch is deleted on merge,
+
+    and when neither the PR nor the branch lists them, the records say they're unknown.
+
+    The call is told that a finding about what an attempt did must agree with that attempt's transcript digest.
+
+    Each review finding on its own with its verdict isn't kept apart by the factory yet,
+
+    so the call doesn't get it.
 
     A later stage can change what an earlier one made,
 
@@ -2044,7 +2119,7 @@ stateDiagram-v2
 
     <li><b>Retro PBIs.</b>
 
-    Each mistake or inefficiency a recorded Retro lists becomes work (PBI 452).
+    Each mistake or inefficiency a recorded Retro lists becomes work once a check shows that it holds, or a comment when an issue already covers it (#452).
 
     After each Retro sweep the worker runs a filing sweep over the recorded Retros not yet filed.
 
@@ -2080,9 +2155,13 @@ stateDiagram-v2
 
     and it files one the same way when the newest has no recorded close reason.
 
-    Otherwise it files one retro PBI,
+    Before it files any retro PBI, one agent call on the coding model, with no tools, checks the claim against the Retro's records, the ones it cites given in full, and against the repo's default branch.
 
-    carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,
+    The call may ask for text searches and line ranges, which the worker looks up and sends back, 3 times at most.
+
+    A claim that is wrong, already done or can't be shown to hold isn't filed, and the item's Run detail shows it with the verdict and its evidence.
+
+    When no issue covers the problem and the claim holds, the factory files one retro PBI, carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,
 
     and puts it on that board in its backlog status, as it does a split's child issue,
 
@@ -2092,7 +2171,30 @@ stateDiagram-v2
 
     and the log says so, since the factory won't pick it up.
 
-    Another agent call on the coding model writes its title,
+    A claim's check reads the repo the claim would be filed in, at the default branch's newest commit when its first lookup is answered (#1346).
+
+    The worker reads that commit's text files from GitHub's tarball of it, once for all the Retro's claims.
+
+    A transcript given in full holds everything the agent said and each command it ran, with no entry cut or left out,
+
+    and the item's other records come as the Retro read them, their digests sharing what it leaves of the 160,000 characters.
+
+    A search answers with each matching line's path, line number and text, or says it matched nothing.
+
+    One reply gets 10 lookups at most, and the answer says how many past that weren't looked up.
+    What one reply's lookups find is held to 20,000 characters, and each line to 2,000,
+
+    with a note counting the lines left out, so the check can ask for something narrower.
+
+    A check that still asks for lookups after the third time counts as one that can't tell.
+
+    The evidence of a claim that holds goes in its retro PBI under "Where it came from".
+
+    Each answer is kept, so a claim is checked once, however often the Retro's filing is tried again, and a dropped claim stays dropped.
+
+    The worker prints one line as it starts saying it checks each claim before it's filed, which is the change's live evidence.
+
+    Another agent call on the coding model writes a retro PBI's title,
 
     body and acceptance criteria against that repo's Definition of Ready,
 
@@ -2162,6 +2264,8 @@ stateDiagram-v2
 
     or whose filing found no spec on <code>main</code>,
 
+    or whose check failed or gave a reply that can't be read,
+
     is tried again with the Retro's backoff,
 
     while the Retro's other improvements go ahead.
@@ -2186,7 +2290,7 @@ stateDiagram-v2
 
     <li><b>Issue references in the judge-mode writers' text.</b>
 
-    The retro PBI writer, the Retro, the split and the readiness rewrite write text that ends up on GitHub,
+    The retro PBI writer, the Retro, the check of its claims, the split and the readiness rewrite write text that ends up on GitHub,
 
     but they run in judge mode, so they never load the repo's <code>CLAUDE.md</code>, where the rule on issue references lives (PBI 568).
 
@@ -2202,7 +2306,7 @@ stateDiagram-v2
 
     so it appears whatever that data says,
 
-    and it is the same line, word for word, in all four prompts.
+    and it is the same line, word for word, in all five prompts.
 
     <span class="tag call">My call</span></li>
 
@@ -2231,6 +2335,8 @@ stateDiagram-v2
     its Retro's filing is done without it, as for a code improvement of an item with no repo or a Retro recorded before filing began,
 
     or was given up after its tries ran out.
+
+    An improvement its check dropped says it wasn't filed because a check found it wrong, already done or not shown to hold, with the check's evidence (#1346).
 
     Each PBI is linked once, however often the Retro is handled.
 
@@ -2494,6 +2600,20 @@ stateDiagram-v2
 
       Green's next claim reads CI on that commit without its agent running again.
 
+      Any Green claim, before its agent runs, looks for a gate pass at the branch's head: Green's gate run an earlier attempt or claim reported at that commit, or a dod.md ci: check that passed on it.
+
+      When one passed, Green checks dod.md at that commit and passes on that result without running its agent, and the attempt's message names the commit and the gate run or check it relied on.
+
+      A gate pass at any other commit stands in for nothing.
+
+      A claim that owes Green work a gate pass can't judge runs the agent even so:
+
+      a CI failure to fix, an earlier attempt's findings, the owner's answer, or Open PR's send-back for its live evidence (#1322) that Green hasn't passed since.
+
+      So does a claim whose head CI failed on.
+
+      A claim that ended on running CI reads that CI first, as above.
+
       Green's retries hold across the claims a CI wait spans:
 
       the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
@@ -2545,9 +2665,7 @@ stateDiagram-v2
 
       which says the same.
 
-      Its brief is the repo's <code>pr-review.md</code>,
-
-      plus the engine's BDD checks:
+      Its brief is the item's title and acceptance criteria, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
 
       every step definition asserts something,
 
@@ -2558,6 +2676,60 @@ stateDiagram-v2
       The builder fixes or rebuts each finding and sends it back,
 
       the same loop your CLAUDE.md sets for every PR.
+
+      Self-review pushes its result through the cell's one push step,
+
+      which every stage's push goes through.
+
+      When origin turns the push down because the run's branch moved on,
+
+      that step fetches the branch,
+
+      integrates it keeping both sides' commits,
+
+      and pushes once more.
+
+      A conflict while integrating,
+
+      or a second push turned down,
+
+      ends the step with a push failure that names the branch,
+
+      the local commit and the commit on origin,
+
+      and the step pushes no more.
+
+      The stage records a passed review whose push failed,
+
+      so the stage's next attempt in the run reuses that review's result and pushes again without reviewing again.
+
+      For that reuse, the failed attempt keeps the reviewed commit on a side ref under <code>refs/factory/</code>,
+
+      which the retry takes into its fresh clone (#713).
+
+      The retry reviews again when the failed attempt kept no such commit,
+
+      or when the retry can't take it in.
+
+      The attempt keeps none after a conflict while integrating,
+
+      after a push the cell refused because HEAD no longer holds the branch's head,
+
+      after a push the step refused because someone removed a commit from the branch,
+
+      after the cell lost its lease,
+
+      or when the side ref can't be pushed.
+
+      The retry can't take it in when the side ref can't be fetched or has moved,
+
+      when the reviewed commit no longer merges cleanly into the branch,
+
+      when it holds a commit someone has since removed from the branch,
+
+      or when the retry's checkout already holds work of its own, such as a merge of the base.
+
+      It also reviews again when another stage, or a self-review attempt that was stopped, ran in between.
 
       Commits already on the item's branch are its history:
 
@@ -2695,6 +2867,16 @@ stateDiagram-v2
 
       When the retries are spent and the body still fails, the item goes to Needs input with the finding and the body, not to Failed.
 
+      The exception is a Live evidence line that no body written on that commit can meet, because no code file on the branch prints the log line the body names, or because the line's judge says only a change to the branch can meet it.
+
+      The first time that happens in a run, with every line about the branch passing, the item goes back to Green with the finding, as for a failed line about the branch.
+
+      Green adds code that prints the line, or makes no commit and names a line the branch already prints that shows the change is live.
+
+      Open PR's next brief says what Green did.
+
+      The second time in the same run, Open PR writes the body again as for any other line about it.
+
       A failed line about the branch beside it still sends the item to Green, with the branch's findings alone, and Open PR's next brief holds the body's finding.
 
       A PR review whose Definition of Done check fails only lines about the PR body, as when the addresser's fix renames the log line the body names, sends the item back to Open PR with the finding, not to Green.
@@ -2759,11 +2941,19 @@ stateDiagram-v2
 
       as when a person cancelled the run,
 
-      the cell waits as it does for pending CI,
+      the cell ends the claim as it does for pending CI, without charging the attempt,
 
-      for a re-run or a push,
+      and the item goes back to Queued at the same stage to wait for a re-run or a push.
 
-      and after a fixed hour, whatever the repo's <code>ci_pending_minutes</code>, asks a person instead.
+      After a fixed hour, whatever the repo's <code>ci_pending_minutes</code>,
+
+      counted from the earlier of when the run was cancelled and when the stage began waiting on the commit,
+
+      the cell asks a person instead, on the first read past that hour.
+
+      The item goes back through <code>ci_pending</code>, which records when the run was cancelled (#1040).
+
+      The next claim reads CI on the same commit, so a re-run that passed goes on as after any pass.
 
       A pass on the re-run counts as green,
 
@@ -2902,7 +3092,31 @@ stateDiagram-v2
 
       each commit CI failed on,
 
-      and how many times Green tried.
+      and how many times Green tried,
+
+      counting every CI failure a Green attempt was sent to fix across the run's claims,
+
+      and none that only the PR addresser was sent to fix in its own retries (#1292).
+
+      An attempt the stall check fails hands its retry the stall's message, then the findings its own brief held,
+
+      such as the CI failure Green was fixing or its last attempt's lint failure,
+
+      so no later claim, merge or start stage loses them (#1292).
+
+      The cell API keeps at most 50 such findings for an attempt, each whole up to 40,000 characters, and leaves out a longer one rather than cut it,
+
+      since a cut CI log would lose the last lines that name the error and leave its fenced block open;
+
+      a report whose findings aren't all text is refused, and nothing from it is stored (#1292).
+
+      A claim at Green that starts on a commit an earlier claim saw CI fail on,
+
+      with no owner's answer given since that failure was recorded, or with Green's retry carrying that commit's CI failure,
+
+      briefs Green with that failure,
+
+      and asks that question when Green leaves the commit unchanged (#1292).
 
       It also carries what the stage noted about re-running that commit's checks,
 
@@ -2984,9 +3198,37 @@ stateDiagram-v2
 
       and the freed WIP slot starts the next item.
 
+      Open PR also reads CI on the branch's head before its agent runs, on every attempt: the first, a retry, a resume, and the first attempt of a claim after a lease expired.
+
+      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
+
+      CI on the head that has finished starts the agent as before.
+
+      The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
+
+      An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
+
+      Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+
+      So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
+
+      A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again, unless a <code>dod.md</code> line names a <code>ci:</code> check, when Open PR's agent runs again (PBI 807).
+
+      The wait after Open PR's session counts from when the earlier claim began waiting on the commit,
+
+      unless the read before that session found no CI on it, when it counts afresh from the next read that finds CI still running.
+
+      At Open PR, a check that failed while another still runs counts as CI still running, in the read before its agent runs and in the agent's own reads.
+
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.
+
+      An item that went back on a run a person cancelled is passed over while that run stays cancelled and the branch still points at the commit,
+
+      for the hour from the earlier of when the stage began waiting and when the run was cancelled (#1040).
+
+      A re-run of that run still going holds it as pending CI does, under the repo's <code>ci_pending_minutes</code> from when the stage began waiting.
 
       It reads CI for every item waiting on it at once, once per commit however many items wait on it,
 
@@ -3003,6 +3245,20 @@ stateDiagram-v2
       address's resolving the threads its addresser marked fixed, unless a reviewer replied in one since,
 
       and a failure goes back to stage 5.
+
+      A claim that also carries findings, such as the Product Owner's note on a merge's turned-down request, is different:
+
+      at address the stage's agent runs on them before CI is read,
+
+      as Green's does on that note, though not on findings its agent has read already.
+
+      Open PR still reads CI on the branch's head first, and its agent runs on them once that CI has finished.
+
+      An Open PR claim that ends on running CI or a pending-CI question, before its agent runs or because its agent read CI still running, hands them to the next claim.
+
+      So does a pr-review claim that ends that way before the review (PBI 840).
+
+      When a stale PR body sends PR review back to Open PR before its review, the PR review after it gets those findings, in this claim or the next, or Green does when Open PR goes back there first (PBI 840).
 
       Address doesn't pass on that CI read while a trusted person's comment left since the attempt that pushed is unanswered (#808).
 
@@ -3127,10 +3383,12 @@ stateDiagram-v2
 
       A claim after an answer to a question that blamed the base still merges the base (PBI 754).
 
-      When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
+      When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Red, Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
+      Red is one of them since Red's own question can send the item to Needs input (#820, #1181).
 
       The answer holds until an attempt whose agent was briefed with it passes, so a claim that only waited on CI, or an attempt that failed or was stopped, doesn't use it up.
       A push that cancels CI on the waited commit doesn't drop it either.
+      The exception is a base merge in a claim that resumes at Red: its agent is briefed with the answer, but its pass leaves the answer for Red (#1181).
 
       A newer answer replaces it.
       It unlocks no signed-off scenario.
@@ -3144,6 +3402,8 @@ stateDiagram-v2
       The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
 
       and records that tier without classifying the change again.
+
+      A claim that ends this way at open-pr having written no PR body carries the self-review rounds and each scenario's results alone, on its wait or its pending-CI question, and the next claim lists them in the body it writes (#701).
 
       The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.
 
@@ -3244,7 +3504,7 @@ stateDiagram-v2
 
       <code>pr-addresser</code></td>
 
-      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code> before any person is asked to look,
+      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code>, with the item's title and acceptance criteria in its brief, before any person is asked to look,
 
       while the item is still In progress.
 
@@ -3258,7 +3518,7 @@ stateDiagram-v2
 
       and a finding on a line outside it goes in the review's summary instead,
 
-      as a bullet naming its <code>path:line</code> and its text,
+      as a bullet naming its <code>path:line</code> and holding its whole text, every paragraph under that bullet (#413),
 
       since GitHub turns down the whole review for one line it can't place.
 
@@ -3341,6 +3601,10 @@ stateDiagram-v2
       The stage passes when a review brings no new finding and none of the factory's threads is open,
 
       and the PR body then states its rounds.
+
+      When a comment asks for a change to the PR body, the addresser, here or at address, writes a new summary and the cell puts it on the PR once it passes the checks Open PR makes on one, so the thread counts as fixed without a commit.
+
+      Whenever the factory writes the PR body again, it keeps a summary a person edited on the PR and updates only the parts it writes itself.
 
       Only then does the factory request reviewers and move the item to In review.
 
@@ -3470,6 +3734,8 @@ stateDiagram-v2
 
       a flaky check doesn't cost the item a claim, a base merge and a PR review round.
 
+      A check that passed on its re-run had a flaky first run, so each test that first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065).
+
       The re-run is recorded by run and sha with the cell's,
 
       so a commit's checks are re-run once whichever asks,
@@ -3574,6 +3840,36 @@ stateDiagram-v2
 
       Each tool call denied during an address attempt goes on that attempt's record (#545).
 
+      A review comment may ask for a change to the PR's description, at address or from the factory's own reviewer at PR review.
+
+      The PR addresser then writes a new summary to its reply file and marks the thread fixed, with no commit.
+
+      The summary is the part of the description before the factory's <code>Refs</code> line, the one right above its <code>Reviewed against</code> line, and the factory's own parts follow from that line on: the review rounds, the scenario table, the Definition of Done list and the shadow risk tier.
+
+      The cell checks the new summary as it checks Open PR's: it must start with <code>## Problem</code>, hold every section a <code>dod.md</code> line requires of the PR body, and, when one requires "Live evidence", name evidence the factory can find on the branch (#1139).
+
+      Any of the factory's own parts the summary holds are cut off, so they stay the factory's.
+
+      A summary that passes goes on the PR above the factory's own parts, written from what the factory last wrote the description from,
+
+      and the thread marked fixed is resolved with no commit.
+
+      A summary that fails leaves the description as it was, and goes back to the PR addresser with the failed check in the same attempt, at most twice, before the attempt fails on it.
+
+      At PR review a summary that still fails is dropped with a note, and the PR reviewer still holds its thread; one that passes goes on the PR before the next round.
+
+      A summary on the PR that a person changed after the addresser's brief showed it counts as a failed check: the addresser gets the person's summary back to add its change to, so their edit isn't written over.
+
+      A write GitHub still refuses after the cell's tries fails the attempt with a message that names the write, and the thread stays open.
+
+      Every write to an open PR's description, Open PR's again after a return to Green and a passing PR review's alike, reads the description first, with the write's tries.
+
+      A summary a person edited on GitHub since the factory last wrote it is kept, and only the factory's own parts are written again; a section a person added below them is kept at the end.
+
+      A read GitHub still refuses leaves the description as it was, with a note on the attempt, since a stale round count costs less than a lost edit.
+
+      Each attempt that writes the description records what it wrote it from, and the next claim's context hands back the newest (#1202).
+
       The webhook can't see a review's line comments,
 
       so it leaves a review with no summary to the poller.
@@ -3592,7 +3888,7 @@ stateDiagram-v2
 
       and leaves the item for the poller or the webhook to move to Accepted (PBI 194).
 
-      The scheduler doesn't claim an item at address or PR review whose PR it reads as merged or closed.
+      The scheduler doesn't claim an item whose PR it reads as merged, at any stage, or one at address or PR review whose PR it reads as closed.
 
       It starts no cell, records no attempt and leaves the item for the poller to move.
 
@@ -3878,6 +4174,8 @@ stateDiagram-v2
 
       A failed check is re-run once on GitHub.
 
+      When that re-run passes, each test the first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065), and the merge goes on.
+
       A cancelled run proves nothing, so the poller has GitHub merge the same pair again, and the check runs on the new commit.
 
       When it fails again,
@@ -3960,7 +4258,7 @@ stateDiagram-v2
 
       records what went well and what can be improved,
 
-      and files a PBI for each mistake or inefficiency it finds,
+      and files a PBI for each mistake or inefficiency it finds that a check shows to hold,
 
       with the factory's opt-in label and a <code>retro</code> label.
 
@@ -4164,6 +4462,18 @@ Feature: Export invoices to CSV
 
     since no answer would change the files.
 
+    A merge of the base that changes a locked feature file is the exception,
+
+    since the merged code is written against that change.
+
+    The factory restores the locked files,
+
+    pushes the rest of the merge,
+
+    and moves the item from InProgress to FeatureChangeRequest with the merge's version as the proposed text,
+
+    as for a stage that asks (PBI 364).
+
     A stage that thinks a locked scenario is wrong may ask to change it instead (PBI 364).
 
     Its agent edits the file as it would have it,
@@ -4171,6 +4481,18 @@ Feature: Export invoices to CSV
     and its report names each such file and the reason,
 
     one line each, <code>FEATURE CHANGE: &lt;path&gt;: &lt;reason&gt;</code>.
+
+    A line in any result of the stage's session asks (#843),
+
+    not only one in its last result:
+
+    a session ends more than once when the cell hands it a background test run's result,
+
+    or when a background task's notification starts another turn in the same call.
+
+    A path named in more than one result is asked for once, with the later result's reason,
+
+    and the session's last result is still the stage's message.
 
     The factory still restores the locked files to the lock commit,
 
@@ -4180,7 +4502,63 @@ Feature: Export invoices to CSV
 
     where its run goes no further.
 
+    That push is checked as every other push of the stage is (#962).
+
+    At address and PR review, the Definition of Done lines with a <code>run:</code> command and no <code>ci:</code> check run at the PR addresser's own commit before it's pushed,
+
+    and a failed line goes back to the PR addresser in the same attempt, at most 2 times, as for any of its commits (#1074).
+
+    The locked files stay as it left them meanwhile, and nothing is pushed.
+
+    Once a commit passes, the factory restores the locked files, pushes, and moves the item to FeatureChangeRequest with the version and reason first asked for,
+
+    even when the later commit's report doesn't ask again.
+
+    A commit still failing after the 2 hand-backs fails the attempt with the line as its reason, and no request reaches the owner.
+
+    At address the request stays held for the stage's next attempt in the same claim, which goes on from the same commits.
+
+    A request made in any result of an address session that ends by saying it failed is held for that next attempt too (#843):
+
+    the attempt fails, nothing is pushed, and the locked file stays as the session left it.
+
+    The same holds for an address session stopped at its stage's time limit.
+
+    At any other stage that may ask, a request made before the time limit goes to the owner at once, unless a merge's request is held:
+
+    the attempt fails as timed out, the factory restores the locked files and pushes the stage's work so far, and the item moves to FeatureChangeRequest.
+
+    The exception is Green while the request of a base merge made at address or PR review is held,
+
+    because the merge failed a Definition of Done line that names no CI check and went back to Green (PBI 840).
+
+    A request of Green's own then joins the held one, whether Green's session ended or was stopped at its time limit (#843),
+
+    and for a file both name, the merge's version and reason win.
+
+    After a time limit the attempt still fails as timed out and the locked files are restored, but nothing is pushed and nothing goes to the owner yet.
+
+    A later Green attempt sends the joined request once its commit passes those lines.
+
+    If Green runs out of attempts first, no request reaches the owner.
+
+    At PR review the factory restores the locked files, the item goes back to Green, and the request is dropped.
+
+    A feature change's push that fails ends the claim at once through attempt_failed and counts towards the push-failure cap (PBI 634),
+
+    and a report the cell API turns down after it, as the stopped report after a push the rate limit refuses again past its reset, blocks the item (#806).
+
     The request holds each file's text at the lock commit and the version the stage proposed.
+
+    A merge's request holds each locked file the merge changed, with its text at the lock commit, the merge's version
+
+    and a reason that says the merge of the base changed it, and whether the change is the base's own (PBI 840).
+
+    A merge with no conflict asks too, when it brings in the base's own change to a locked file.
+
+    The request is recorded before the merge is pushed, so a claim that ends before asking leaves it for the next claim to send.
+
+    A merge that changes no locked feature file goes on to the stage as before.
 
     The item page shows it under "Feature change request":
 
@@ -4214,11 +4592,13 @@ Feature: Export invoices to CSV
 
     <code>/changes</code> keeps the lock where it was,
 
-    and the stage that asked gets the note in its findings.
+    and the stage that asked, or for a merge's request the stage the merge came before, gets the note in its findings.
 
     Either way the item goes back to Queued,
 
-    and the run resumes at the stage that asked.
+    and the run resumes at the stage that asked,
+
+    or, for a merge's request, at the stage the merge came before.
 
     While it waits, the item waits on a person as one in SignOff does,
 
@@ -4376,6 +4756,88 @@ Feature: Export invoices to CSV
 
     Red's stage on Run detail names the command it ran.
 
+    Red reads only the report that run writes during the attempt (#820).
+
+    The report file is removed just before the run,
+
+    so neither a report left from before the attempt nor the one Red's dry run wrote stands in for it.
+
+    A run that writes no report fails Red,
+
+    and every scenario Red expects is reported as not run,
+
+    whatever the agent says.
+
+    Red passes only on the factory's own red verdict for every scenario it expects,
+
+    and a scenario with no verdict is reported as not run.
+
+    Red also reads how its agent ended.
+
+    An agent whose last message says it couldn't read the run's results,
+
+    or asks anything, on any line of it,
+
+    never passes Red,
+
+    even when the report holds a red verdict for every expected scenario.
+
+    Either ending by itself moves the item to Needs input,
+
+    with the agent's last message whole in the question,
+
+    and pushes the attempt's work first.
+
+    Red's prompt asks an agent that couldn't read the results, or needs an answer, for a line that starts <code>QUESTION:</code>,
+
+    and that line counts whatever the rest of the message says,
+
+    unless it is empty, says only that there is no question, such as "none" or "N/A", or sits inside a code block.
+
+    A message without a line that counts is read for what it says.
+
+    A <code>?</code> inside code, a table, quoted text or the name of one of the item's scenarios asks nothing,
+
+    and nor does a failure in which the product, not the agent, couldn't read something.
+
+    An empty output from the command under test isn't an unread result either.
+
+    A plain request, such as "let me know how you'd like to go on", asks as a question does.
+
+    So does saying the work is stopped until the owner answers, such as "I won't go on without your go-ahead".
+
+    So does leaving a choice to the owner, such as "it's up to you whether I stub the service".
+
+    So does asking the owner to allow a read, or saying the agent needs permission or access.
+
+    An attempt that also edited a locked feature file still moves to Needs input,
+
+    with the file restored and the question saying so.
+
+    An agent refused the results couldn't read them,
+
+    but one that says it then read them another way, or on a later try, did.
+
+    An agent that says it hasn't seen the results, or isn't certain the scenarios fail, didn't read them either.
+
+    Saying what the results don't hold, such as "I did not get any results with an undefined step", shows it did.
+
+    A Red attempt that reaches its real run of <code>bdd.run</code> keeps red evidence on its record:
+
+    the report's path and each expected scenario's verdict from it,
+
+    red, green, crash or not run,
+
+    with an entry for each row of an outline whose rows share a name.
+
+    One that ends before that run keeps none,
+
+    as when its agent's last message asks something, it edited a locked feature file, or <code>bdd.parse</code> or the dry run fails.
+
+    The cell never reports Red as passed with no red evidence, or with evidence that holds a crash or not run verdict.
+
+    The worker prints a line saying so as it starts.
+
     Traceability still counts every scenario,
 
     filtered or not.
@@ -4517,6 +4979,38 @@ Feature: Export invoices to CSV
     A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
 
     A passed run's output isn't printed, so its notes follow its line (PBI 571).
+
+    Each run lists the processes its scenario starts, such as a BFF, as <code>npm run bdd</code> does,
+
+    and once its cucumber-js has ended, whether it passed, failed or was killed, the script kills each one that is still running and still the process listed,
+
+    and waits until each it killed is gone.
+
+    So a run doesn't find a BFF the run before it started still running, or that BFF's port taken (PBI 721),
+
+    except in the cases below.
+
+    The script waits up to 10 seconds for the killed processes to go.
+
+    If any is still running then, that run fails even when its scenario passed, its output names the processes,
+
+    and the next run still starts.
+
+    A listed process whose start time can't be read, when it's listed or when the run ends, is left running,
+
+    as <code>npm run bdd</code> leaves it, since it may not be the process the run started.
+
+    The script names it on stderr, in a line starting <code>bdd:repeat: </code>.
+
+    Each other listed process the script doesn't kill gets such a line too, saying why, as when killing it failed.
+
+    None of these lines fails the run.
+
+    So a run can find an earlier run's BFF when the 10 seconds ran out, when a start time couldn't be read, or when killing the BFF failed.
+
+    Stopping the script while it repeats, with Ctrl+C or a SIGTERM, ends the run in progress, and the script still kills what that run left running.
+
+    It then starts no further run and exits with a code other than 0.
 
     Under the fault that keeps the first worker working after it loses its lock connection,
 
@@ -4902,7 +5396,41 @@ Feature: Export invoices to CSV
 
     Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
 
+    Each file's count must match the breaks it holds, so the allowlist can only shrink: a count above them fails the guard and says what number to write, and an entry for a file with no break, or one that's gone, fails it and says to remove the entry.
+
     The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
+
+    The scenarios and unit tests the guard first found show the same behaviour without a limit on real time (#1210):
+
+    a limit the code sets is shown on a fake clock the test moves, giving up when that clock reaches it;
+
+    things that must run at the same time are each held open until all have started;
+
+    something that must not wait for a thing left behind is checked while that thing is still open;
+
+    and something that must not cost much real time is shown by a count of the clock's moves or the timers fired.
+
+    A wait for an outcome ends as soon as the outcome happens and gives up only after 60 seconds or more,
+
+    and the guard's allowlist no longer names those files.
+
+    Tests that start a detached program open no console window on Windows, and leave no process running there (#1409).
+
+    Linux stops such a program and everything it started with one signal to its process group.
+
+    Windows has no process groups, and gives a detached program a console window of its own,
+
+    so there the program is started as any other is, and stopping it ends it with every process Windows finds under it by parent id.
+
+    That leaves out a Git Bash program that <code>sh</code> started in the background, which runs on until it ends by itself.
+
+    A test in <code>npm test</code> reads every <code>.ts</code>, <code>.mjs</code> and <code>.js</code> file under <code>src/</code> and <code>features/</code>,
+
+    the text of a program that a test writes and runs included,
+
+    and fails on each program started with <code>detached: true</code>, naming the file and the line,
+
+    unless a comment on that line says why.
 
     No step starts a server on, or connects to, a port fixed in its code:
 
@@ -4926,6 +5454,10 @@ Feature: Export invoices to CSV
     A step that starts a server in its own process does the same when the listen fails because the port is taken,
 
     and the server's start rejects then instead of ending the process.
+
+    So do the steps that start the API, the orchestrator API, the cell API services or a stand-in BFF on a port they picked themselves (PBI 1198):
+
+    they try 5 ports at most, and when every one was taken, the step fails saying the port was in use.
 
     PBI 133's Postgres container, bound to one host port so its URL survives a restart, moves to another free port the same way when Docker refuses its pick as taken (PBI 876).
 
@@ -4999,6 +5531,18 @@ Feature: Export invoices to CSV
 
     A BFF the run didn't start is never listed, so it's left running.
 
+    The run lists each BFF with the time it started,
+
+    from <code>/proc</code> on Linux and from Windows' own record of the process on Windows (PBI 720),
+
+    and kills a listed BFF only while it is still the process listed,
+
+    so a process that has since been given a listed BFF's process id keeps running.
+
+    A listed process whose start time can't be read, when it's listed or when the run ends, is left running too,
+
+    and the run names it in its output.
+
     PBI 468's scenarios hold a run's end to this by asking whether any BFF the run started is still running,
 
     and the failure names each one by its process id, its port and the scenario that started it.
@@ -5035,7 +5579,15 @@ Feature: Export invoices to CSV
 
     So a scenario that resumes at Green, whose agent makes one commit, and goes on to open its PR,
 
-    starts 27 git processes between its setup and the engine, where it started 66 on main at b668862.
+    starts 28 git processes between its setup and the engine, where it started 66 on main at b668862.
+
+    That count holds only the git processes that scenario's own setup and the engine started (#1232):
+
+    each practice scenario passes its name to every process it starts, and a git process that a process an earlier scenario left running starts isn't counted,
+
+    and the stand-in git logs each process's start to the millisecond cut from <code>date +%s%N</code>, since uutils' <code>date</code> drops the leading zeros of <code>%3N</code> and so logged a process up to 0.9 s late, in the wrong scenario's window,
+
+    so the same run gets the same count every time, and a count over its limit lists each counted process with its arguments.
 
     Every worker writes into the one Cucumber Messages report,
 
@@ -5071,7 +5623,7 @@ Feature: Export invoices to CSV
 
     its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
-    A guard in a session of its own does the same once the pipe from the run's main process closes,
+    A guard in a session of its own, except on Windows (#1409), does the same once the pipe from the run's main process closes,
 
     so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
 
@@ -5126,6 +5678,8 @@ Feature: Export invoices to CSV
 
     The increase leaves out what the other worker threads' own isolates grew by over the scenario, since their scenarios grow the same process at the same time,
     and over a scenario that ran for minutes on a CI runner their growth alone went past the threshold.
+    Each thread's growth runs from its first size report measured at or after the scenario's start to its last, so memory a thread held before the start never counts as growth, even when its reports arrive late.
+    The starting scenario asks every other thread for its size at once, so a thread's first report comes one turn of its event loop after the start, and what it takes just after the start still counts as its growth.
 
     The run samples the resident memory of the test process and its child processes together while it runs,
 
@@ -5136,6 +5690,16 @@ Feature: Export invoices to CSV
     A run whose peak reaches the suite's memory budget, 3584 MiB, fails, naming the budget, the peak and the scenarios at the peak.
 
     On GitHub Actions, whose runners have more memory than a cell, the run reports that without failing.
+
+    #661's practice run of every scenario that starts a nested run, all together in a cell's 2 workers, took one of CI's test jobs over 10 minutes,
+
+    so it's tagged <code>@local</code> and the owner runs it (#1285).
+
+    CI runs a practice run of a named sample of them in its place, the four with the highest memory peaks when each runs alone,
+
+    and checks that each reports a result, that no process was killed for running out of memory, and that the peak is below 4 GiB.
+
+    The unit tests fail on a name on the sample list that no scenario of the suite has, and give the name.
 
     A run never hangs silently (#649).
 
@@ -5232,6 +5796,22 @@ Feature: Export invoices to CSV
     so Red fails every expected scenario as not run,
 
     and Green fails too (<a href="https://github.com/cucumber/messages/blob/main/jsonschema/messages.md" target="_blank" rel="noopener">schema</a>).
+
+    Red passes only on verdicts the factory read itself from the report <code>bdd.run</code> wrote in that attempt,
+
+    with a red verdict for every scenario Red expects,
+
+    and never on what the agent says about the run.
+
+    An attempt whose agent ends by saying it couldn't read the run's results,
+
+    or by asking how to go on,
+
+    never passes Red:
+
+    the stage goes to Needs input with the agent's question.
+
+    The red evidence kept for the Increment names the report it was read from and each expected scenario's verdict.
 
     cucumber-js writes <code>testRunStarted</code> first and <code>testRunFinished</code> last,
 
@@ -5529,9 +6109,19 @@ Feature: Export invoices to CSV
 
       what the linked item asks for,
 
-      and the repo's own <code>AGENTS.md</code>,
+      the rules the repo states for itself, as in its <code>AGENTS.md</code>, <code>CLAUDE.md</code> or <code>CONTRIBUTING.md</code>,
 
-      <code>CLAUDE.md</code> or <code>CONTRIBUTING.md</code></td></tr>
+      personal data,
+
+      writes that land whole and once,
+
+      errors, timeouts and bounds,
+
+      callers of what the change touches,
+
+      queries and hot paths,
+
+      and a test of each behaviour (#413)</td></tr>
 
       <tr><td><code>risk.md</code></td>
 
@@ -5978,6 +6568,70 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>A resumed Green passes on an earlier gate pass at the head (#850).</b>
+
+    A drain, a restart, a pause, an operator's stop or a lost lease can cut a Green attempt short after its gate passed.
+
+    So a stopped or failed green attempt reports the gate run it passed too, and the cell API keeps it with the attempt's number.
+
+    A claim that starts at Green after an earlier Green attempt looks at the head of the run's branch before its agent runs.
+
+    A claim with a CI failure, an earlier attempt's findings or the owner's answer to act on runs the agent instead,
+
+    and so does one whose head CI failed on.
+
+    So does a claim Open PR sent back to Green for its live evidence (#1322), until a Green attempt passes,
+
+    since the gate can't judge that evidence.
+
+    A claim that takes up a CI wait reads that CI first.
+
+    An attempt stopped before its gate passed hands on the findings it was briefed with, such as a failed merge check's,
+
+    so the next claim runs the agent on them.
+
+    So does one a usage limit, a failed push or another error ended,
+
+    unless its gate passed on a commit that reached the branch.
+
+    A brief that resumes a stopped attempt says that attempt was given those findings.
+
+    It doesn't say so when the claim adds the Product Owner's note on a merge's turned-down request, which that attempt was never given.
+
+    Once the Product Owner approves a later request, that note is dropped from the findings handed on.
+
+    When a commit from outside the factory changed a locked feature file at the head, nothing stands in:
+
+    the factory restores the signed-off file in a commit of its own, and Green runs its agent.
+
+    Otherwise, an earlier attempt's gate run that passed at the head comes first.
+
+    Next comes each CI check a <code>dod.md</code> <code>ci:</code> line names that passed on the head,
+
+    but only when CI as a whole passed there: while any check failed, still runs or was cancelled, none stands in.
+
+    With either, Green checks the Definition of Done at the head, with that gate run standing in for the lines it covers.
+
+    Only the Definition of Done's judge may spend tokens there, on a line that no command or CI check decides.
+
+    When every line passes, Green passes without running its own agent,
+
+    and its message on Run detail names the commit and the gate run or CI check it relied on.
+
+    When a line fails, Green runs its agent, with that line's failure in its brief.
+
+    A gate run or a check at any other commit stands in for nothing, so Green runs its agent as before.
+
+    The resume brief of every stage now names the factory as the source of the stop, with its reason,
+
+    such as a drain with the operator's reason, a restart, a pause, the kill switch, an operator's stop or the cell's lease being lost.
+
+    It tells the agent to carry on without waiting for a go-ahead,
+
+    and has no wording that presents the stop as a request from its reader.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Defaults.</b>
 
     The factory ships each default under <code>policy/</code> in its own repo,
@@ -6122,7 +6776,9 @@ Feature: Export invoices to CSV
 
     <li><b>One rubric.</b>
 
-    The vendored <code>self-reviewer</code> and <code>pr-reviewer</code> keep only their review loop and report format.
+    The vendored <code>self-reviewer</code> and <code>pr-reviewer</code> keep only how they review and their report format.
+
+    Each call is one review of one head, and the engine decides whether to call the reviewer again.
 
     Their rubric comes from <code>pr-review.md</code> alone.
 
@@ -6174,11 +6830,9 @@ Feature: Export invoices to CSV
 
     so a checkout's file of that name can't replace it.
 
-    It reviews the one PR head its brief names against <code>pr-review.md</code>,
-
-    says for each open thread in its brief whether that head settles it,
-
-    and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
+    It reviews the one PR head its brief names against <code>pr-review.md</code>, together with the PR's title and body, which the stage reads through the cell API at the start of each round and puts in the brief as the PR's text to review, since the cell has no <code>gh</code>.
+    It says for each open thread in its brief whether that head settles it, and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
+    A round whose title and body can't be read fails its attempt with a message naming that read, rather than reviewing without them.
 
     An answer the stage can't read gets one restate before the item asks a person:
 
@@ -6211,6 +6865,11 @@ Feature: Export invoices to CSV
     while it may run a single scenario with the repo's tag filter, or a single test file, to check a finding.
 
     With no such result on record, the brief still tells it to run no full suite, since CI runs it on the PR's head (PBI 827).
+    The brief holds the PR's title and body word for word, read through the cell API's <code>GET /pr-text?pr=&lt;n&gt;</code>, so a person's edit between rounds reaches the next brief.
+    They sit in a fenced block, marked as the PR's title and body to review, whose fence is longer than any backtick run in them, and the brief says the cell has no <code>gh</code> and the title and body in the brief are the PR's.
+    The cell API answers a run's own PR only, and turns down any other PR, or a run with no PR, with a 400 before it asks the repo host.
+    A read that still fails after the client's retries fails the attempt before the reviewer is called.
+    One still refused for GitHub's rate limit on the last try stops the attempt instead, as any other call's refusal does (#1167), and spends no retry (PBI 838).
 
     The repo host posts its findings as one review at that commit,
 
@@ -6845,6 +7504,26 @@ Feature: Export invoices to CSV
     such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604),
 
     so the judge doesn't name §6 for an item that changes only how a stage does its work.
+    The judge names a change to what a stage in the §6 stage table does by its stage, such as <code>§6 address stage</code>,
+    and a §5 or §6 rule in a few words, such as <code>§5 NotReady state</code>,
+
+    and the finding names that stage or rule (PBI 687).
+
+    WIP and scheduling in §7 and the dashboard in §8 aren't among the factory's rules,
+
+    so a §7 or §8 change the judge finds needs no section,
+
+    and an item with no section whose every change the judge finds is to §7 or §8 passes that line.
+    Each place an entry of the judge's list names counts on its own, so an entry such as <code>§7/§6</code> or <code>policy/dor.md, on WIP in §7</code> isn't §7 alone,
+    and a judge that failed the line for a reason naming another rule, such as a §6 stage, the state machine, a lease or a policy file, keeps its failure.
+    Only a <code>§</code>, or a list such as <code>§§7, 6</code>, makes a number a section, and only a policy file's path is a path, so the other words of an entry such as <code>§6 leases/claims</code> name no rule of their own.
+    When every change the judge finds is to §7 or §8 and the item can't pass that line this way, as when an entry or the judge's reason names another rule in words, or the item has a section the engine can't read, the line asks for the section, whatever the judge said of it.
+    An entry that says more than §7 or §8 and names no other place the engine can read, such as <code>§7 and the state machine</code>, needs cover whatever else the judge named, and whether or not the item's section holds.
+
+    A rewrite of an item or of a split's child that passed that line with no section isn't given the line to meet,
+
+    and a rules section the coding model adds anyway is dropped from the rewrite;
+    a rewrite that holds nothing but that section leaves the item's body alone.
 
     An item whose section covers every rule the judge finds,
 
@@ -6899,6 +7578,18 @@ Feature: Export invoices to CSV
     An edit anywhere else in the item doesn't ask for approval again,
 
     and an item that changes no rule and has no such section is checked as before.
+
+    Green's brief and the PR addresser's brief carry each After the owner approved, exactly as the item gives it, its quote lines kept, under its heading's label (#638).
+
+    Every such brief says owner-approved text is used word for word, not reworded, split or merged, with no sentence added inside it, and is reported when it can't be used as written.
+
+    The cell reads the item's body from its context, which the control plane fills from the board item as it stands, only while its rules section is the one the owner last approved, so a run's briefs only ever see the section the owner approved.
+
+    The self-reviewer's brief and the PR addresser's brief name each After that the spec section, or the policy file its heading names, doesn't hold on the run's branch, read as prose as a Before is read; in a policy file, each line of the After that opens a list item or heading has to open a line too.
+
+    They quote it, ask for a finding on it, or a fix from the addresser, and say the branch keeps <code>main</code>'s newer words where <code>main</code> changed the same sentence after the approval, and adds what the After adds.
+
+    Self-review still passes or fails on the reviewer's own answer.
 
     The judge's prompt says a rule change that still needs the owner's approval is never a flag,
 
@@ -7190,7 +7881,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A command still running at its limit is stopped,
 
-    with SIGTERM to its whole process group and SIGKILL 10 seconds later,
+    with SIGTERM to its whole process group and SIGKILL 10 seconds later, or on Windows by ending at once the command and every process found under it by parent id (#1409),
 
     and it fails with a finding that names the command and the limit and says the cell stopped it,
 
@@ -7212,6 +7903,12 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A cell that fails still exits non-zero (PBI 503).
 
+    A claim can instead wait on something that never settles and holds nothing open, so the process would end with status 0 and print nothing.
+    Before it ends that way, the cell says on its error output that the claim hadn't ended and names the stage the claim was at,
+    stops what its run left running, and exits with status 1, so the failed attempt's message gives a cause instead of saying the cell printed nothing.
+    A claim that ends normally still prints <code>done</code> or <code>waiting</code> as its last line and exits 0.
+    The worker prints a line saying so once as it starts, as the change's live evidence (#1347).
+
     A stage's agent session keeps its input open after its first result, until no background task it started is left,
     so a turn that a background task's notification starts runs its tool calls through the cell, as the first turn's do,
     and none is cancelled as if a user declined it unless the cell itself refused or interrupted it (#842).
@@ -7230,6 +7927,9 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     A run wrapped in <code>bash -c</code>, <code>sh -c</code> or <code>zsh -c</code> counts by the program of its quoted command, as the same run unwrapped does,
 
     so a wrapped run sent to the background with <code>&amp;</code> or <code>nohup</code>, outside or inside the quotes, is refused too, and a wrapped <code>tail -f</code> stays with the agent (PBI 509).
+
+    The quoted command counts too when the shell's <code>-c</code> is followed by a <code>--</code> or the command is quoted as <code>$'...'</code>, as in <code>bash -c -- "npm test"</code> or <code>bash -c $'npm test'</code> (#841).
+    An octal, hex or unicode escape in such a string isn't read, so a test run spelled with one isn't recognised (#841).
 
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 
@@ -7254,6 +7954,14 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     and the call fails, saying so, with no result message's cost, only the tokens its messages reported.
 
     A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
+
+    The agent hears when such a command ends, and its stage goes on in the same session.
+
+    A command still running 30 minutes after the agent's turn ended, such as a <code>tail -f</code> on a log, is stopped by the cell,
+
+    and the agent's next message, in the same session, names each command the cell stopped and says its stage goes on (#1247).
+
+    A turn that ends with no background command running returns at once.
 
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 
@@ -7285,6 +7993,22 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     so no run outlives its call in the checkout.
 
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
+
+    The agent is told the run's id, and can read the run's output by that id with the cell's <code>background_output</code> tool while the run goes on:
+
+    each answer says first whether the run is still going or how it ended, with its exit code or the time limit the cell stopped it at,
+
+    then gives at most 20,000 characters of its stdout and stderr, so it reaches the model whole: the end of the output,
+
+    or the part from an <code>offset</code> the agent names, which reads the start or only what the run printed since the last read.
+
+    Asked in parts, the whole stdout and stderr of an ended run can be read.
+
+    The named agents that limit their tools, such as the PR addresser, get the tool added for the call.
+
+    An attempt reads only the runs it started itself: a request for a run another attempt or another cell started is denied,
+
+    and the attempt's transcript gets an entry naming the denied request, the run's id, why, and the run's command when this cell started it (PBI 636).
 
     <span class="tag call">My call</span></li>
 
@@ -7344,6 +8068,10 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     This repo sets 90, since its full suite in CI can run past an hour (PBI 853).
 
+    The steps of its CI that run the tests have time limits that together stay 30 minutes below that,
+
+    so tests that hang end as a failed check, and the factory asks only when GitHub takes longer than that to set up and report (#1282).
+
     <span class="tag call">My call</span></li>
 
     <li><b>Protecting the rules.</b>
@@ -7393,7 +8121,7 @@ version: 0.1.0
 budget:              # per PBI, across all stages
   usd: 40
   wall_clock: 8h     # runs only while the item holds a WIP slot
-models:              # IDs live here, never in prompts
+models:              # never in prompts; coding is used while the Configuration page sets none
   coding: claude-opus-5-5
   triage: claude-haiku-5-5
 stages:
@@ -7502,6 +8230,8 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
 
   and nothing it left is pushed or posted.
 
+  A request to change a locked feature file, made in any of its session's results, is held for the stage's next attempt in the same claim (#843).
+
   <span class="tag call">My call</span></p>
 
   <p><b>Effort.</b>
@@ -7511,6 +8241,12 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   and a call missing either one fails before any request goes to the model,
 
   instead of running at a default nobody chose (PBI 319).
+
+  The coding model is a runtime setting on the Configuration page, as the effort is.
+
+  While none is set, the SOP's <code>models.coding</code> is used.
+
+  A cell reads both once, as it starts, and keeps them until it ends.
 
   The effort is a runtime setting on the Configuration page,
 
@@ -7754,6 +8490,55 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The formula's own penalty only shapes the number between those bounds.</li>
 
+    <li><b>Waiting on CI at address.</b>
+
+    The scheduler passes over an item it could claim at address while anything on its PR's head commit is unfinished (#725):
+
+    a check run queued or in progress, a commit status pending, a check suite that still runs between a workflow's jobs, or a check the rules of <code>main</code> require that hasn't reported yet.
+
+    That holds an item Queued by requested changes, by an address attempt that ended without finishing, by its own stage's wait on CI, or after a new push, and one whose question was answered.
+
+    Only the head commit counts, and a head on which nothing has reported and nothing is required holds nothing.
+
+    CI still running on a commit address waited on stops counting once the PR's head is read as a newer commit.
+
+    The wait keeps the repo's <code>ci_pending_minutes</code>, counted from when the item began waiting on the head it waits on now:
+
+    the transition or answer that let it be claimed, or its stage's recorded wait, for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
+
+    A claim handed back before it did any work keeps the wait it was in, so its transition doesn't restart the limit on the same head.
+    So does a claim past the limit that ends before an attempt gets past that wait, as when its cell fails to start, a restart ends it or its lease runs out.
+
+    While a run a person cancelled on the commit address waited on still reads cancelled, and that commit is still the head, the cancelled run's own hour holds the item instead, even when a required check never reported.
+
+    When only required checks that haven't reported are left on the head and its run reads cancelled, they neither hold the item nor lead to a pending-CI question, however the item came to wait: those checks can't report without a re-run, and a re-run counts as unfinished again.
+
+    Once the repo's <code>ci_pending_minutes</code> have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
+
+    so the cell takes it up as its CI wait, reads the head by the same rule, and asks the owner the pending-CI question, naming what is unfinished.
+
+    That holds for the commit address itself pushed and waited on, unless its run reads cancelled, when the cell asks about the cancelled run.
+
+    It holds for a head pushed during address's own CI wait too: the claim takes up the wait on that head, and keeps the threads the earlier attempt fixed and read.
+
+    The poller leaves this question open while a commit status on the head is pending or a required check hasn't reported, even when every check run has passed.
+
+    A person's answer to the pending-CI question lets the claim go past each pending commit status and each unreported required check the question named, for as long as that head is the PR's head.
+
+    A check run that still runs holds the head after the answer too, and a new head starts a new wait.
+
+    While GitHub reports that the PR conflicts with its base, a required check that hasn't reported holds nothing, since GitHub runs no <code>pull_request</code> workflow on such a PR until address merges the base and pushes.
+
+    When no addresser has read the review yet, the addresser is briefed on every trusted comment, a review summary included, once CI has finished.
+
+    When CI on the head failed, the addresser reads that review first, with the failure in its brief, before the run goes back to Green.
+
+    A repo host that can't be read for the head or its checks doesn't hold the item, save a read GitHub's rate limit refused, which does.
+
+    When only the base's rules can't be read, no check counts as required, and the check runs and commit statuses on the head still decide.
+
+    "Production Line" shows such an item as waiting on CI.</li>
+
   </ul>
 
   <p><b>Formula first.</b>
@@ -7855,6 +8640,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       The factory's own note on an attempt whose cell's lease ran out isn't an agent message,
 
       nor is its note on an attempt a withdrawal stopped (PBI 574),
+
+      nor its note on an attempt stopped because its item was taken off the board (PBI 583),
 
       so Floor skips them and Run detail shows them.
 
@@ -8244,6 +9031,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and it never stops or restarts a running cell.
 
+      The coding model is listed next to the effort (#1404).
+
+      While none is set,
+
+      the page shows the SOP's <code>models.coding</code> as the one in use,
+
+      and says it comes from the SOP.
+
+      An operator can set a model ID,
+
+      which starts with <code>claude-</code> and holds only lowercase letters, digits and hyphens,
+
+      or the change is turned down with "A model ID starts with claude- and holds only lowercase letters, digits and hyphens."
+
+      An operator can also clear it with a reason,
+
+      and the SOP's model is the one in use again.
+
+      Its setting event names the models in use before and after,
+
+      and Activity shows a clear as one.
+
+      A cell reads it with its context as it starts,
+
+      names it on every agent call of every stage,
+
+      and each stage attempt records it.
+
+      The split, the rewrite and the Retro read it each time they run,
+
+      and the readiness judge keeps the SOP's <code>models.triage</code>.
+
       A new minimum or maximum that leaves the current WIP outside the range moves the current WIP to the nearest end.
 
       The factory sets the WIP mode and the usage pause itself.
@@ -8314,7 +9133,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>One item's full trail.
 
-      Its Retro section shows the item's Retro, or that it is pending, with a link to each PBI the Retro filed or commented on (PBI 453).
+      Its Retro section shows the item's Retro, or that it is pending, with a link to each PBI the Retro filed or commented on (PBI 453), and why each claim its check dropped wasn't filed (#1346).
 
       A Split parent shows under its state a "Split into" list of the children its split filed,
 
@@ -9320,6 +10139,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The next cell resumes that stage on the branch at that commit and is told to carry on from the work there instead of starting over.
 
+    Its brief says the factory stopped the earlier attempt and why, such as a drain, a restart, a pause, an operator's stop or a lost lease, and tells the agent to carry on now without waiting for a go-ahead, so the agent never takes the stop as a request from the person it is talking to.
+
     A cell the launcher stopped resumes the same way,
 
     from its last pushed commit.
@@ -9328,9 +10149,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the next cell starts that stage over,
 
-    unless the claim it ended was a restart's (PBI 239).
+    unless the claim it ended was a restart's (PBI 239) or the stage is Green (#850).
 
-    Nor is one a withdrawal closed (PBI 574).</li>
+    That cell never wrapped up, so its attempt may have pushed all of its work, part of it or none.
+
+    The next Green brief names the lost lease and says so, and tells the agent to read the branch's commits and carry on from any of that work it finds there.
+
+    Nor is one a withdrawal closed (PBI 574),
+
+    nor one closed because its item was taken off the board (PBI 583).</li>
 
     <li><b>Stale branches.</b>
 
@@ -9408,9 +10235,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the <code>main</code> commit it was merged onto.
 
-    When a check failed that the first parent passed or never ran,
-
-    the merge broke <code>main</code>.
+    When a check failed that the first parent passed or never ran, the factory re-runs that check once on the merge commit.
+    The merge broke <code>main</code> only when the check fails again on that re-run.
+    While the re-run runs, nothing is charged and nothing drains.
+    When the re-run passes, each test that failed is filed as a flaky issue, or added as a comment to the open one that names it.
 
     A check run that was cancelled proves nothing,
 
@@ -9477,6 +10305,24 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     An issue a person files with the same body isn't the break's bug item,
 
     so the judge reads that too (#1185).
+
+    Every stage's brief for the break's bug item holds,
+
+    in the item's data beside its title and acceptance criteria,
+
+    each failed check's name and URL and the failing tests its log names,
+
+    as the break's <code>main_break</code> row records them,
+
+    the self-review and PR review briefs included,
+
+    with at most 20 failing tests for each check, as the item's body lists them, and a count of the rest,
+
+    so a criterion that points at the checks below names checks the brief holds.
+
+    Any other item's brief holds only its title and acceptance criteria as item data,
+
+    a bug item a person filed included, whatever its body lists (#996).
 
     The scheduler claims it before anything else in the queue,
 
@@ -9677,8 +10523,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A failed check fails the line without the judge, and its finding names the log line the factory would look for, or the placeholder.
     A section that names nothing in backticks goes to the judge as before.
     When the section names a log line or a route, the judge's prompt holds the check in the words Floor uses for it.
+    At Open PR the judge also says whether a new PR body on the same commit could meet a failed line, or only a change to the branch (#1322).
 
     A failed line about the PR body stays at Open PR, which writes the body again, as §6's Open PR row says (#1075).
+
+    The first time in a run that only a change to the branch can meet the Live evidence line, the item goes back to Green instead.
 
     Green never judges a line about the PR body: its Definition of Done check stores no verdict for one, and its judge never sees a PR body.
 
@@ -10032,6 +10881,43 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    Every push the cell makes goes through one shared push step (#713).
+    When GitHub rejects a push as non-fast-forward,
+    because the branch gained a commit from elsewhere while a stage worked,
+    the step fetches the branch,
+    takes its new commits into the local branch once,
+    and pushes once more, never with force.
+    When those commits clash with the local ones,
+    it merges nothing and pushes nothing,
+    and its push failure names the branch, the local commit and the remote commit.
+    It never pushes a third time.
+    The cell checks its lease again before the second push.
+    When the branch no longer holds the last commit the cell knew it held,
+    someone removed that commit,
+    so the step merges nothing and pushes nothing,
+    and its push failure names the removed commit.
+    When a commit it took in edits a locked feature file,
+    the cell restores the file to the lock commit and pushes the restore.
+    When a commit lands during Open PR's Definition of Done check,
+    the check runs again at the merged commit before the PR opens,
+    at most twice in an attempt,
+    and a branch that moves once more fails the attempt with no PR opened.
+    A guard test fails when code in <code>src/cell</code>, or in the shared folders the cell runs code from, such as <code>src/bdd</code>, pushes outside that step.
+    A self-review whose reviewer answered APPROVED keeps that review on its attempt,
+    and when its push fails it also keeps the reviewed commit on a side ref under <code>refs/factory/</code>.
+    The retry merges that commit into its fresh clone of the branch,
+    and pushes again without asking the self-reviewer.
+    The failed attempt keeps no review for the retry when the branch's new commits clashed with the local ones,
+    when the cell refused the push because the local branch no longer holds the branch's head on GitHub,
+    when someone removed a commit from the branch,
+    when the cell lost its lease,
+    or when the side ref can't be pushed.
+    The retry then reviews again.
+    It also reviews again when it can't fetch the side ref or finds it moved,
+    when the reviewed commit no longer merges cleanly,
+    when that commit holds one someone has since removed from the branch,
+    when its checkout holds work of its own, such as a merge of the base,
+    or when another stage, or a self-review attempt that was stopped, ran in between.
     A stage attempt whose push fails ends its claim at once (PBI 634),
     whether GitHub rejected the push,
     a repository rule on GitHub declined it,
@@ -10123,6 +11009,25 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     It never remembers an answer over 256 KiB, such as a job log, a compare diff or a file's contents, nor one that came through a redirect, and passes either on as it came.
     The remembered answers' bodies together hold at most 32 MiB, and past that the answer used longest ago is dropped too.
     An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
+    A failed job's log is too big to remember that way, so when the factory reads a commit's checks it remembers the failing tests the log named instead (#1410).
+    A finished job's log doesn't change and a re-run gets a job id of its own, so each process downloads the log once, however often the Floor page and the scheduler read the commit.
+    Each process remembers the last 500 jobs, by repo and job id.
+    A read that failed, was refused or came back empty isn't remembered, so the next one downloads the log again.
+
+    The worker, the API and the cell API each count their GitHub requests by route, so the reads that spend the hourly limit can be found and cut (#1318).
+    A route is its template, such as <code>GET /repos/{owner}/{repo}/commits/{ref}/check-runs</code>, never a filled-in path.
+    An answer GitHub gives as 304 counts as free, any other answer counts as used, and a refusal counts as neither.
+    At the end of each clock hour each process logs one count line, such as <code>github requests (worker, hour): GET /repos/{owner}/{repo}/commits/{ref}/check-runs 1 used 9 free; the rest 0 used; 0 ETag answers dropped</code>.
+    The line names the ten routes that used the most, most first, gives the other routes' use as one number, and says how many remembered answers the ETag store dropped in the hour.
+    When an installation's answers first report 10% or less of the limit left before a reset, which stops the background reads, each process logs its count once, as <code>stop</code>.
+    When the limit is then reached, each logs it once more, as <code>limit</code>: on an answer with nothing left, refused or not, or on a hold with nothing left that it learns from another process through the hold store or a cell's report, since its tracker then sends nothing for GitHub to refuse.
+    A hold with requests left, such as the secondary limit's, logs no <code>limit</code> line.
+    The <code>stop</code> and <code>limit</code> lines count from GitHub's last reset of the installation's REST budget, not from the clock hour, so the <code>limit</code> line less the <code>stop</code> line is what the process used after the stop, whatever clock hour ends between them.
+    After such a stop, the first answer past the reset logs <code>github requests (worker, reset): 37 left before the reset</code>, with what the last answer before the reset said was left, 0 once the limit was reached.
+    No count line holds a repo name, an issue or pull request number, a commit, a token or a URL.
+    The lines don't add up to what GitHub took off the limit: they leave out the owner's board token's requests, which spend the owner's own budget, the App's own requests on its JWT, such as minting an installation token, a request that got no answer, such as one that timed out, and a cell's own requests, which spend the installation's limit on the cell's own client.
+    <code>POST /graphql</code>, every GraphQL query under that one route, counts as used, but GitHub takes it off a separate GraphQL budget, not the REST limit whose 10% stops the background reads.
+    A fault in the counting is logged once and fails no request.
 
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.
 
@@ -10166,9 +11071,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
     Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
     The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
-    The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
+    A push still refused for the rate limit on the cell's last try waits for that reset, an hour at most, and is then tried again, since the stage's work is nowhere but in the cell until it's pushed.
+    While it waits, the cell renews its lease and sends its started report as during any GitHub call, and a stop or a lost lease ends the wait at once.
+    Only a push refused for the rate limit again after the reset stops the attempt.
+    An attempt that another refused call stops has its work so far pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
     A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
+    The push after the reset sends the same commit, so the stage's agent isn't run again, and the cell asks for no GitHub token while it waits (#1320).
+    That holds for the push of Green's work before the question about a failing base as well as for a stage's own push.
+    A stop or a lost lease during the wait leaves that commit unpushed, and the next claim starts the stage afresh.
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
+    The first call a claimed cell makes, its request for its context, reads part of that context from GitHub, so a 5xx there is GitHub failing, not the item or its cell (#950).
+    When that request fails on every try, the cell hands its claim back to the factory before it ends, with a message that names the request, the cell API's answer and its error, and GitHub's reset time when the answer named one.
+    The item goes back to Queued at the stage it was claimed at, and its count of cell deaths in a row stays as it was, so however many claims in a row end this way, none sends the item to Failed.
+    With a reset time the scheduler passes the item over until that reset, as after a stage the rate limit stopped.
+    The lease is renewed every minute while the request and the hand-back are tried, since slow answers and the waits between tries can outlast it.
+    Run detail shows the message until a cell claims the item again.
+    A cell that stops renewing its lease without reporting still counts as a death, and the third in a row at one stage still sends the item to Failed through <code>cell_died</code>.
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).
@@ -10181,7 +11099,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A refusal GitHub gives the cell is reported to the cell API, which keeps it as a hold and saves it, so the worker's board poll and CI reads, and the scheduler's claims, wait it out too.
     The cell is untrusted, so a hold a cell reports lasts at most an hour from its report, whatever reset or <code>retry-after</code> it names.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
-    It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
+    It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.
+    Every GitHub API client the factory builds comes from the tracker's module (#1168), so a new client can't skip the tracker without the change showing there.
+    Only the installation and board clients the tracker paces, and a cell's client given the cell API, keep to its holds.
+    The module's unpaced class, with the time limit and ETags alone, is what an App mints its JWT on, and what a board token or a cell's token sends through when its caller gives no tracker; requests on it keep to no hold.
+    A unit test reads the modules under <code>src/</code> and fails, naming that file, when one makes its own client, sends a request to GitHub's API itself, or uses the unpaced class at all, even as the class an App is built on.
+    A short list in the test names each module excepted, with its reason.</li>
 
     <li><b>Lost database connection.</b>
 
@@ -10441,9 +11364,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and routing" (<a href="https://platform.claude.com/docs/en/models/overview" target="_blank" rel="noopener">models</a>).
 
-  Both IDs live in SOP config,
+  The triage model's ID lives in SOP config.
 
-  so a model change needs no code change.</p>
+  The coding model is a runtime setting on the Configuration page,
+
+  and the SOP's <code>models.coding</code> is used while none is set there,
+
+  so a model change needs no code change or restart.</p>
 
   <h3>Local run</h3>
 
@@ -11651,7 +12578,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       finished,
 
-      denied_tools.
+      denied_tools,
+
+      red_evidence.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -11661,7 +12590,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and its <code>denied_tools</code> lists each tool call its addresser was denied, at most 50 calls, each string in a call's input cut to 1,000 characters and each NUL or unpaired surrogate replaced by U+FFFD.
 
-      Both are null for any other stage's attempt (#545).</td></tr>
+      Both are null for any other stage's attempt (#545).
+
+      A Red attempt's <code>red_evidence</code> names the report its real run of <code>bdd.run</code> wrote during the attempt and gives each scenario Red expects with its verdict from it, red, green, crash or not run,
+
+      as <code>{ report, scenarios: [{ name, verdict }] }</code>.
+
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
 
       <tr><td>readiness_check</td>
 
@@ -11745,7 +12680,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <code>given_up_at</code> is set when it is given up after 8 calls that failed or couldn't be read (migration 027).
 
-      <code>filed_at</code> is set once each of its improvements has been filed as a retro PBI or a comment,
+      <code>filed_at</code> is set once each of its improvements has been filed as a retro PBI or a comment, or dropped by its check,
 
       <code>filing_due_at</code> is when the filing sweep next tries it,
 
@@ -11815,6 +12750,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       An improvement with a row is never filed or commented on again.</td></tr>
 
+      <tr><td>retro_check</td>
+
+      <td>retro_id,
+
+      improvement,
+
+      verdict,
+
+      evidence,
+
+      checked_at.
+
+      One row per claim of a Retro that was checked before filing,
+
+      by its place in the Retro's list (#1346, migration 042).
+
+      <code>verdict</code> is <code>holds</code>, <code>wrong</code>, <code>already done</code> or <code>can't tell</code>,
+
+      and <code>evidence</code> is what the check gave for it.
+
+      A claim with a row is never checked again, and one whose verdict isn't <code>holds</code> is never filed or commented on.
+
+      A check that failed writes no row.</td></tr>
+
       <tr><td>item_split</td>
 
       <td>item_id,
@@ -11845,7 +12804,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       One row per commit a cell asked about,
 
-      which starts that commit's 10-minute clock for "no CI ran".</td></tr>
+      which starts that commit's 10-minute clock for "no CI ran".
+
+      The clock starts again, for every commit of the run, when the run's PR is first recorded,
+
+      since CI that runs only on <code>pull_request</code> starts once the PR is open (#701).</td></tr>
 
       <tr><td>event</td>
 

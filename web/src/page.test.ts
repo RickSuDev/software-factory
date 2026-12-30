@@ -225,5 +225,10 @@ test("Run detail's Retro section: pending until the Retro runs, then both parts 
     assert.match(render({ retro: { state: "recorded", filing, wentWell: [], canBeImproved: [{ ...imp, text: "Not yet", pbi: null }] } }),
       /<li>Not yet [^<]*<span[^>]*>[^<]*<\/span>. Not filed.<\/li>/);
   }
+  // #1346: a claim its check dropped says why, whether or not the Retro's other claims are still to be filed.
+  for (const [verdict, said] of [["wrong", "wrong"], ["already done", "already done"], ["can't tell", "not shown to hold"]]) {
+    assert.match(render({ retro: { state: "recorded", filing: "due", wentWell: [], canBeImproved: [{ ...imp, pbi: null, dropped: { verdict, evidence: "Lint passed" } }] } }),
+      new RegExp(`</span>. Not filed: a check found it ${said}. Lint passed</li>`));
+  }
   assert.match(render({ retro: { state: "recorded", filing: "done", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
 });

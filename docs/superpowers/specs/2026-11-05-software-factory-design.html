@@ -2129,7 +2129,7 @@ stateDiagram-v2
 
     <li><b>Retro PBIs.</b>
 
-    Each mistake or inefficiency a recorded Retro lists becomes work (PBI 452).
+    Each mistake or inefficiency a recorded Retro lists becomes work once a check shows that it holds, or a comment when an issue already covers it (#452).
 
     After each Retro sweep the worker runs a filing sweep over the recorded Retros not yet filed.
 
@@ -2165,9 +2165,13 @@ stateDiagram-v2
 
     and it files one the same way when the newest has no recorded close reason.
 
-    Otherwise it files one retro PBI,
+    Before it files any retro PBI, one agent call on the coding model, with no tools, checks the claim against the Retro's records, the ones it cites given in full, and against the repo's default branch.
 
-    carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,
+    The call may ask for text searches and line ranges, which the worker looks up and sends back, 3 times at most.
+
+    A claim that is wrong, already done or can't be shown to hold isn't filed, and the item's Run detail shows it with the verdict and its evidence.
+
+    When no issue covers the problem and the claim holds, the factory files one retro PBI, carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,
 
     and puts it on that board in its backlog status, as it does a split's child issue,
 
@@ -2177,7 +2181,30 @@ stateDiagram-v2
 
     and the log says so, since the factory won't pick it up.
 
-    Another agent call on the coding model writes its title,
+    A claim's check reads the repo the claim would be filed in, at the default branch's newest commit when its first lookup is answered (#1346).
+
+    The worker reads that commit's text files from GitHub's tarball of it, once for all the Retro's claims.
+
+    A transcript given in full holds everything the agent said and each command it ran, with no entry cut or left out,
+
+    and the item's other records come as the Retro read them, their digests sharing what it leaves of the 160,000 characters.
+
+    A search answers with each matching line's path, line number and text, or says it matched nothing.
+
+    One reply gets 10 lookups at most, and the answer says how many past that weren't looked up.
+    What one reply's lookups find is held to 20,000 characters, and each line to 2,000,
+
+    with a note counting the lines left out, so the check can ask for something narrower.
+
+    A check that still asks for lookups after the third time counts as one that can't tell.
+
+    The evidence of a claim that holds goes in its retro PBI under "Where it came from".
+
+    Each answer is kept, so a claim is checked once, however often the Retro's filing is tried again, and a dropped claim stays dropped.
+
+    The worker prints one line as it starts saying it checks each claim before it's filed, which is the change's live evidence.
+
+    Another agent call on the coding model writes a retro PBI's title,
 
     body and acceptance criteria against that repo's Definition of Ready,
 
@@ -2247,6 +2274,8 @@ stateDiagram-v2
 
     or whose filing found no spec on <code>main</code>,
 
+    or whose check failed or gave a reply that can't be read,
+
     is tried again with the Retro's backoff,
 
     while the Retro's other improvements go ahead.
@@ -2271,7 +2300,7 @@ stateDiagram-v2
 
     <li><b>Issue references in the judge-mode writers' text.</b>
 
-    The retro PBI writer, the Retro, the split and the readiness rewrite write text that ends up on GitHub,
+    The retro PBI writer, the Retro, the check of its claims, the split and the readiness rewrite write text that ends up on GitHub,
 
     but they run in judge mode, so they never load the repo's <code>CLAUDE.md</code>, where the rule on issue references lives (PBI 568).
 
@@ -2287,7 +2316,7 @@ stateDiagram-v2
 
     so it appears whatever that data says,
 
-    and it is the same line, word for word, in all four prompts.
+    and it is the same line, word for word, in all five prompts.
 
     <span class="tag call">My call</span></li>
 
@@ -2316,6 +2345,8 @@ stateDiagram-v2
     its Retro's filing is done without it, as for a code improvement of an item with no repo or a Retro recorded before filing began,
 
     or was given up after its tries ran out.
+
+    An improvement its check dropped says it wasn't filed because a check found it wrong, already done or not shown to hold, with the check's evidence (#1346).
 
     Each PBI is linked once, however often the Retro is handled.
 
@@ -4225,7 +4256,7 @@ stateDiagram-v2
 
       records what went well and what can be improved,
 
-      and files a PBI for each mistake or inefficiency it finds,
+      and files a PBI for each mistake or inefficiency it finds that a check shows to hold,
 
       with the factory's opt-in label and a <code>retro</code> label.
 
@@ -9024,7 +9055,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>One item's full trail.
 
-      Its Retro section shows the item's Retro, or that it is pending, with a link to each PBI the Retro filed or commented on (PBI 453).
+      Its Retro section shows the item's Retro, or that it is pending, with a link to each PBI the Retro filed or commented on (PBI 453), and why each claim its check dropped wasn't filed (#1346).
 
       A Split parent shows under its state a "Split into" list of the children its split filed,
 
@@ -12553,7 +12584,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <code>given_up_at</code> is set when it is given up after 8 calls that failed or couldn't be read (migration 027).
 
-      <code>filed_at</code> is set once each of its improvements has been filed as a retro PBI or a comment,
+      <code>filed_at</code> is set once each of its improvements has been filed as a retro PBI or a comment, or dropped by its check,
 
       <code>filing_due_at</code> is when the filing sweep next tries it,
 
@@ -12622,6 +12653,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and that issue's number (PBI 452).
 
       An improvement with a row is never filed or commented on again.</td></tr>
+
+      <tr><td>retro_check</td>
+
+      <td>retro_id,
+
+      improvement,
+
+      verdict,
+
+      evidence,
+
+      checked_at.
+
+      One row per claim of a Retro that was checked before filing,
+
+      by its place in the Retro's list (#1346, migration 042).
+
+      <code>verdict</code> is <code>holds</code>, <code>wrong</code>, <code>already done</code> or <code>can't tell</code>,
+
+      and <code>evidence</code> is what the check gave for it.
+
+      A claim with a row is never checked again, and one whose verdict isn't <code>holds</code> is never filed or commented on.
+
+      A check that failed writes no row.</td></tr>
 
       <tr><td>item_split</td>
 

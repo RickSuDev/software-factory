@@ -1961,10 +1961,11 @@ A task that touches one of them follows this section and does not restate it.
       The clone in `src/cell/main.ts` isn't retried.
     - **A process that ends before its claim exits 1 (#1347).**
       `src/cell/main.ts` starts `watchClaim` from `src/cell/exit.ts` before the claim,
-      and the engine tells it each stage it begins an attempt of through `CellDeps.onStage`.
+      and the claim's stage comes from the run's `nextStage` once the context arrives,
+      and after that from `CellDeps.onStage`, through which the engine reports each stage it begins an attempt of.
       Node emits `beforeExit` once nothing keeps the process running, and never after `process.exit`,
       so a claim that settles calls `ended()` first and `finish` or `fail` exits as before.
-      A claim still unsettled at `beforeExit` gets one line on stderr saying the claim hadn't ended at its stage, or before any stage,
+      A claim still unsettled at `beforeExit` gets one line on stderr saying the claim hadn't ended at its stage, or before any stage when the context hadn't arrived,
       then `stopLeftovers` and exit 1.
       The worker prints `CLAIM_UNENDED_LINE` as it starts, from `src/worker/start-lines/1347.ts`.
     - **A failed push ends the claim (PBI 634).**
@@ -2382,11 +2383,14 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Output or a finished scenario starts the window again.
   Until the first `testCaseStarted`, the window is the loading window instead, 600 seconds or the idle window when that is longer, since loading the suite prints nothing and took longer than a 3-second window on a loaded CI runner.
   The start line goes on to say that loading window, and a run stopped while loading says "no scenario had started yet, so the run was blocked loading the suite".
-  Once it passes with neither, the run sends cucumber-js SIGUSR2, which `--report-on-signal` turns into a Node diagnostic report holding every worker thread's JavaScript stack, a thread blocked in `Atomics.wait` included.
+  Once it passes with neither, the run sends cucumber-js SIGUSR2, which `--report-on-signal` turns into a Node diagnostic report on every worker thread, a thread blocked in `Atomics.wait` included.
   It prints "stopped the run because no worker produced output and no scenario finished for <n> seconds",
-  then a "blocked worker <id>" section for each worker running a scenario, with the scenario, "step <i> of <n>" and its text, and the thread's stack,
+  then a "blocked worker <id>" section for each worker running a scenario, with the scenario, "step <i> of <n>" and its text, and what its thread was doing,
   then SIGKILLs cucumber-js and every process under it and exits 124.
-  `features/support/watch-threads.ts` writes each worker's thread id to the same file, so its stack is put beside its scenario.
+  A worker whose thread has a JavaScript stack is reported with that stack.
+  A worker that awaits a promise or a timer has no JavaScript stack,
+  so it is reported as idle in its event loop, with the event loop's active handles, such as a timer or a child process.
+  `features/support/watch-threads.ts` writes each worker's thread id to the same file, so its stack or handles are put beside its scenario.
   Only the cucumber-js whose parent is the run, `BDD_WATCH_PARENT`, writes there, so a nested cucumber-js a scenario starts doesn't.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:

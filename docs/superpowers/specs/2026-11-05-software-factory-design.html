@@ -2630,9 +2630,7 @@ stateDiagram-v2
 
       which says the same.
 
-      Its brief is the repo's <code>pr-review.md</code>,
-
-      plus the engine's BDD checks:
+      Its brief is the item's title and acceptance criteria, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
 
       every step definition asserts something,
 
@@ -3471,7 +3469,7 @@ stateDiagram-v2
 
       <code>pr-addresser</code></td>
 
-      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code> before any person is asked to look,
+      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code>, with the item's title and acceptance criteria in its brief, before any person is asked to look,
 
       while the item is still In progress.
 
@@ -3485,7 +3483,7 @@ stateDiagram-v2
 
       and a finding on a line outside it goes in the review's summary instead,
 
-      as a bullet naming its <code>path:line</code> and its text,
+      as a bullet naming its <code>path:line</code> and holding its whole text, every paragraph under that bullet (#413),
 
       since GitHub turns down the whole review for one line it can't place.
 
@@ -6076,9 +6074,19 @@ Feature: Export invoices to CSV
 
       what the linked item asks for,
 
-      and the repo's own <code>AGENTS.md</code>,
+      the rules the repo states for itself, as in its <code>AGENTS.md</code>, <code>CLAUDE.md</code> or <code>CONTRIBUTING.md</code>,
 
-      <code>CLAUDE.md</code> or <code>CONTRIBUTING.md</code></td></tr>
+      personal data,
+
+      writes that land whole and once,
+
+      errors, timeouts and bounds,
+
+      callers of what the change touches,
+
+      queries and hot paths,
+
+      and a test of each behaviour (#413)</td></tr>
 
       <tr><td><code>risk.md</code></td>
 
@@ -6669,7 +6677,9 @@ Feature: Export invoices to CSV
 
     <li><b>One rubric.</b>
 
-    The vendored <code>self-reviewer</code> and <code>pr-reviewer</code> keep only their review loop and report format.
+    The vendored <code>self-reviewer</code> and <code>pr-reviewer</code> keep only how they review and their report format.
+
+    Each call is one review of one head, and the engine decides whether to call the reviewer again.
 
     Their rubric comes from <code>pr-review.md</code> alone.
 
@@ -10199,7 +10209,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     as the break's <code>main_break</code> row records them,
 
-    the self-review and PR review briefs included, though they hold no item data for any other item,
+    the self-review and PR review briefs included,
 
     with at most 20 failing tests for each check, as the item's body lists them, and a count of the rest,
 

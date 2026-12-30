@@ -57,8 +57,8 @@ When("a cell loads that repo's review rubric", async function () {
 const LINES: Record<string, RegExp[]> = {
   "the change is correct and breaks nothing that worked": [/\bcorrect\b/i, /\bbreaks?\b/i],
   "security weaknesses": [/\bsecurity\b/i],
-  "what the linked item asks for": [/\bitem\b/i, /\basks? for\b/i],
-  "the rules the repo states for itself": [/\brepo's own\b/i, /\bAGENTS\.md\b|\bCLAUDE\.md\b|\brules\b/],
+  "what the linked item asks for": [/\blinked item\b/i, /\basks? for\b|\bacceptance criteri(?:on|a)\b/i],
+  "the rules the repo states for itself": [/\brepo's own\b|\brules the repo states for itself\b/i, /\bAGENTS\.md\b|\bCLAUDE\.md\b|\brules\b/],
   "where personal data may go": [/\bpersonal data\b/i],
   "writes that land whole and once": [/\bwrit(?:e|es|ten)\b/i, /\bwhole\b|\batomic|\ball or nothing\b/i, /\bonce\b|\btwice\b|\bidempoten/i],
   "errors, timeouts and bounds on retries and loops": [/\berrors?\b/i, /\btime-?outs?\b/i, /\bbound(?:s|ed)?\b|\blimits?\b/i, /\bretr(?:y|ies)\b/i, /\bloops?\b/i],

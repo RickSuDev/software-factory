@@ -22,6 +22,7 @@ function halfMerged(): string {
   git(dir, "init", "-q", "-b", "main");
   git(dir, "config", "user.email", "t@example.com");
   git(dir, "config", "user.name", "t");
+  git(dir, "config", "core.autocrlf", "false");
   put({ "a file.txt": "one\n", "gone.txt": "one\n", "lock.json": "old\n", "kept.txt": "kept\n" }, "init");
   git(dir, "checkout", "-q", "-b", "side");
   put({ "a file.txt": "side\n", "gone.txt": "side\n", "lock.json": "side\n" }, "side");
@@ -38,7 +39,7 @@ describe("asItWas (#918)", () => {
     const exclude = join(dir, ".git/info/exclude");
     const [status, conflict, excluded] = [git(dir, "status", "--porcelain"), readFileSync(join(dir, "a file.txt"), "utf8"), readFileSync(exclude, "utf8")];
     const { result, unhide } = await asItWas(dir, async () => {
-      for (const f of ["a file.txt", "lock.json", "new [1] file*.log"]) writeFileSync(join(dir, f), "setup\n");
+      for (const f of ["a file.txt", "lock.json", "new [1] file.log"]) writeFileSync(join(dir, f), "setup\n");
       for (const f of ["gone.txt", "kept.txt"]) rmSync(join(dir, f));
       mkdirSync(join(dir, "tools"));
       writeFileSync(join(dir, "tools/bin"), "setup\n");

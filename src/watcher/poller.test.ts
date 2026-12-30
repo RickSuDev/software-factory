@@ -1240,6 +1240,25 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await row(open.ext)).state, "Queued");
   });
 
+  test("a SignOff item whose PR merged moves to Accepted with its merge commit, answered or not, and one whose PR is open or closed stays (#1340)", async () => {
+    const answered = await held("SignOff", { pr: true });
+    const asked = await held("SignOff", { pr: true });
+    const open = await held("SignOff", { pr: true });
+    const closed = await held("SignOff", { pr: true });
+    await db.pool.query("insert into question (item_id, kind, body, asked_at, answer, answered_at, decision) values ($1, 'sign_off', 'q', now(), 'yes', now(), 'approve')", [answered.id]);
+    await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'sign_off', 'q', now())", [asked.id]);
+    for (const h of [answered, asked]) Object.assign(host.prs.find((p) => p.number === h.pr)!, { open: false, merged: true, mergeSha: `m${h.pr}` });
+    Object.assign(host.prs.find((p) => p.number === closed.pr)!, { open: false });
+    await poll();
+    for (const h of [answered, asked]) {
+      assert.equal((await row(h.ext)).state, "Accepted");
+      assert.equal((await db.pool.query("select merge_sha from run where id = $1", [h.run])).rows[0].merge_sha, `m${h.pr}`);
+    }
+    assert.equal((await db.pool.query("select 1 from question where item_id = $1 and closed_at is null", [asked.id])).rowCount, 0);
+    assert.equal((await row(open.ext)).state, "SignOff");
+    assert.equal((await row(closed.ext)).state, "SignOff");
+  });
+
   test("a NeedsInput item whose PR closed without a merge is withdrawn (PBI 194)", async () => {
     const { ext, pr, run } = await held("NeedsInput", { pr: true });
     Object.assign(host.prs.find((p) => p.number === pr)!, { open: false });

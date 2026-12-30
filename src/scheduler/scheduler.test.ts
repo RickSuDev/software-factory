@@ -73,11 +73,11 @@ describe("scheduler", dbTest, () => {
     setOverride(db.pool, { scope: targetId ? "item" : "factory", targetId, kind, reason: "unit", createdBy: operator, expiresAt: null });
   const state = async (id: string) => (await db.pool.query("select state, held from item where id = $1", [id])).rows[0];
 
-  const atAddress = async (st: string, pr: { open: boolean; merged: boolean }, set = "") => {
+  const atAddress = async (st: string, pr: { open: boolean; merged: boolean }, set = "", stage = "address") => {
     const id = await item("57", st, set);
     const { number } = await repoHost.openOrUpdatePr({ repo: REPO, branch: "b57", base: "main", title: "t", body: "" });
     Object.assign(repoHost.prs.find((p) => p.number === number)!, pr);
-    await openRun(id, `next_stage = 'address', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${number}`);
+    await openRun(id, `next_stage = '${stage}', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${number}`);
     return id;
   };
 
@@ -94,6 +94,17 @@ describe("scheduler", dbTest, () => {
     await run();
     assert.equal(lines.flatMap((m) => m.mock.calls).filter((c) => /passing over .* merged/.test(String(c.arguments[0]))).length, 1);
   });
+
+  for (const stage of ["green", "open-pr"]) {
+    test(`an item Queued at ${stage} whose PR merged isn't claimed, and one whose PR closed without a merge is (#1340)`, async () => {
+      const id = await atAddress("Queued", { open: false, merged: true }, "", stage);
+      await run();
+      assert.deepEqual(started.map((e) => e.ITEM_ID), []);
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { merged: false });
+      await run();
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+    });
+  }
 
   test("an answered NeedsInput item at address isn't claimed while a check on its PR's head still runs, and is once it finishes (#725)", async () => {
     const id = await atAddress("NeedsInput", { open: true, merged: false });

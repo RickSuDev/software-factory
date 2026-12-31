@@ -4568,6 +4568,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       An emoji the cut would split is left out whole,
       so the line keeps 499 characters and no half of a surrogate pair,
       which Postgres refuses (#1268).
+      Half a pair already in the log becomes U+FFFD before the cut.
       The worker prints the line in `src/worker/start-lines/1268.ts` as it starts,
       as #1268's live evidence.
       When the tail is still over 20,000 characters (`FAILED_LOG_CHARS`),

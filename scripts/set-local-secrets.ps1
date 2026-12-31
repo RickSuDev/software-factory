@@ -22,7 +22,8 @@ $answer = "$($out | Select-Object -Last 1)".Trim()
 if (-not [IO.Path]::IsPathRooted($answer)) { throw "aspire secret path gave '$answer', not an absolute path" }
 
 # Refuse any path inside the checkout, so a changed CLI output can't send the tokens into the working tree.
-$root = (Resolve-Path -LiteralPath $AppHost).ProviderPath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+# GetFullPath on both sides, because on Windows it expands a short path (OCTO~1) and Resolve-Path doesn't.
+$root = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $AppHost).ProviderPath).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 function Test-InCheckout([string]$path) {
   ([IO.Path]::GetFullPath($path) + [IO.Path]::DirectorySeparatorChar).StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
 }
@@ -51,15 +52,20 @@ function Save-Secrets([string]$text) {
   $target = if ($link) { $link.FullName } else { $file }
   $exists = Test-Path -LiteralPath $target
   $tmp = "$target.$([guid]::NewGuid().ToString('N')).tmp"
+  $whole = $false
   try {
     # The copy gives the temporary file the original's mode before any new text goes in.
     if ($exists) { [IO.File]::Copy($target, $tmp) }
     [IO.File]::WriteAllText($tmp, $text)
     if ([IO.File]::ReadAllText($tmp) -cne $text) { throw "the write to '$tmp' came up short, so '$file' is unchanged" }
+    $whole = $true
     # Replace keeps the original's access list on Windows, but needs a file to replace.
     if ($exists) { [IO.File]::Replace($tmp, $target, [NullString]::Value) } else { [IO.File]::Move($tmp, $target) }
   } finally {
-    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+    # On Windows a failed Replace can take the original away, which leaves the temporary file as the only copy.
+    if ($whole -and $exists -and -not (Test-Path -LiteralPath $target)) {
+      Write-Host "'$target' is gone. Rename '$tmp' to it to get the secrets back."
+    } elseif (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
   }
 }
 
@@ -70,10 +76,19 @@ if ($PSBoundParameters.ContainsKey('Remove')) {
   # JsonNode, because ConvertFrom-Json turns date-like strings into dates and could write another tool's value back changed.
   $json = [Text.Json.JsonDocumentOptions]@{ CommentHandling = 'Skip'; AllowTrailingCommas = $true }
   $held = if ("$text".Trim()) { , [Text.Json.Nodes.JsonNode]::Parse($text, $null, $json) }
-  # -eq ignores case, as .NET configuration does when it reads the keys.
-  $keys = @(if ($held) { $held.GetEnumerator() | ForEach-Object Key | Where-Object { $_ -eq "Parameters:$Remove" } })
-  if (-not $keys) { "${Remove}: not set"; return }
-  foreach ($key in $keys) { [void]$held.Remove($key) }
+  # .NET configuration reads "Parameters:<name>" and <name> inside a "Parameters" object as one key, in any case (-eq
+  # ignores it), so both forms go. @() copies the entries, since removing one ends an enumeration.
+  $removed = $false
+  foreach ($entry in @(if ($held) { $held.GetEnumerator() })) {
+    if ($entry.Key -eq "Parameters:$Remove") {
+      $removed = $held.Remove($entry.Key) -or $removed
+    } elseif ($entry.Key -eq 'Parameters' -and $entry.Value -is [Text.Json.Nodes.JsonObject]) {
+      foreach ($inner in @($entry.Value.GetEnumerator())) {
+        if ($inner.Key -eq $Remove) { $removed = $entry.Value.Remove($inner.Key) -or $removed }
+      }
+    }
+  }
+  if (-not $removed) { "${Remove}: not set"; return }
   $format = [Text.Json.JsonSerializerOptions]@{ WriteIndented = $true; Encoder = [Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping }
   Save-Secrets ($held.ToJsonString($format) + [Environment]::NewLine)
   "${Remove}: removed"

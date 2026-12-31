@@ -2914,6 +2914,8 @@ Azure comes in Task 19.
     A save and a removal each write a temporary file beside `secrets.json`,
     read it back and swap it in,
     so a write that stops partway or comes up short leaves the secrets as they were (issue #1588).
+    If Windows fails the swap and takes the original away,
+    the script keeps the temporary file and names it.
   - A `migrate` Node resource,
     `addNodeApp("migrate", "..", "spike/db-probe.ts")`,
     that waits for the database with `waitFor`.

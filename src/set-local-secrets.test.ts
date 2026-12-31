@@ -52,10 +52,10 @@ function setup(t: TestContext, held: string | undefined, answer = (root: string)
     assert.equal(r.error, undefined);
     return { status: r.status, out: r.stdout + r.stderr };
   };
-  const remove = (name: string, limited = false) => run(["-File", SCRIPT, "-AppHost", checkout, "-Remove", name], limited);
+  const remove = (name: string, limited = false, script = SCRIPT) => run(["-File", script, "-AppHost", checkout, "-Remove", name], limited);
   /** Types `value` for claude-api-key and presses Enter for the rest. */
   const save = (value: string, limited = false) => run(["-Command", TYPING], limited, { TYPED: value, SCRIPT, CHECKOUT: checkout });
-  return { secrets, remove, save };
+  return { root, secrets, remove, save };
 }
 
 test("-Remove takes out the named parameter, prints no value, and keeps every other value exactly", (t) => {
@@ -114,6 +114,41 @@ test("-Remove takes out a key whatever its case, as .NET configuration reads it"
   assert.equal(status, 0, out);
   assert.match(out, /claude-api-key: removed/);
   assert.deepEqual(JSON.parse(readFileSync(secrets, "utf8")), { "Parameters:dev-login": "octo-owner" });
+});
+
+test("-Remove takes out a parameter nested under Parameters, in any case and beside the flat form", (t) => {
+  const { secrets, remove } = setup(
+    t,
+    JSON.stringify({
+      Parameters: { "claude-api-key": "key-placeholder", "dev-login": "octo-owner" },
+      parameters: { "CLAUDE-api-key": "key-placeholder" },
+      "Parameters:claude-api-key": "key-placeholder",
+      OtherTool: { "claude-api-key": "kept" },
+    }),
+  );
+  const { status, out } = remove("claude-api-key");
+  assert.equal(status, 0, out);
+  assert.match(out, /claude-api-key: removed/);
+  assert.doesNotMatch(out, /placeholder|octo-owner/);
+  assert.deepEqual(JSON.parse(readFileSync(secrets, "utf8")), { Parameters: { "dev-login": "octo-owner" }, parameters: {}, OtherTool: { "claude-api-key": "kept" } });
+});
+
+test("a swap that fails with the original gone keeps the temporary file and names it", (t) => {
+  const { root, secrets, remove } = setup(t, JSON.stringify({ "Parameters:claude-api-key": "key-placeholder", "Parameters:dev-login": "octo-owner" }));
+  // Windows can't be made to fail this way on demand, so a copy of the script leaves the state ReplaceFile's error 1176 does.
+  const swap = "[IO.File]::Replace($tmp, $target, [NullString]::Value)";
+  const source = readFileSync(SCRIPT, "utf8");
+  assert.ok(source.includes(swap), "the script no longer swaps the file in with that call");
+  const failing = join(root, "failing-swap.ps1");
+  writeFileSync(failing, source.replace(swap, () => "Remove-Item -LiteralPath $target; throw 'stand-in for error 1176'"));
+  const { status, out } = remove("claude-api-key", false, failing);
+  assert.notEqual(status, 0, out);
+  assert.doesNotMatch(out, /: removed|placeholder|octo-owner/);
+  const [left = "", ...more] = readdirSync(dirname(secrets));
+  assert.deepEqual(more, []);
+  assert.match(left, /^secrets\.json\.\w+\.tmp$/);
+  assert.ok(out.includes(left), out);
+  assert.deepEqual(JSON.parse(readFileSync(join(dirname(secrets), left), "utf8")), { "Parameters:dev-login": "octo-owner" });
 });
 
 const POSIX_ONLY = { skip: process.platform === "win32" && "needs POSIX file modes, limits and links" };

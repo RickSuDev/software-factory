@@ -4457,18 +4457,17 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `safeMentions(text, mentions?)` in `src/core/mentions.ts` puts each such name in a code span,
       and leaves names already in a code span, a fenced block or an HTML comment, email addresses and URLs as they were.
       In an HTML block, or beside a stray backtick, where backticks would make no code span, the name goes in a `<code>` element.
+      Backticks and a fence inside an HTML block, which runs to the next blank line, are plain text, so names in them get one too.
       A text that went through it once comes back unchanged.
-      Each method that posts a text calls it:
-      `comment`, `fileItem` and the split board's `createIssue` in `backlog.ts`,
-      `commentOnPr`, `closePr`, `replyToThread`, `postReview`, `editReview` and `openOrUpdatePr` in `repo-host.ts`,
-      and `comment` and `fileIssue` in `retro-tracker.ts`.
-      `editBody` doesn't, since an issue's body holds a person's own mentions.
+      The adapters in `backlog.ts`, `repo-host.ts` and `retro-tracker.ts` send every request through the client in `src/adapters/github/safe-posts.ts`,
+      which calls it on each `body`, and on the `body` of each of a review's `comments`, so a new kind of post is covered too.
+      Only `editBody` opts out, with `asWritten`, since an issue's body holds a person's own mentions.
       `comment` takes `mentions`, the logins it leaves bare, and `applyComment` passes the login of a person who may not approve.
       Code that compares a text with the one GitHub holds compares them made safe:
       `linkFindings`, `filedAsIs`, and `writeDescription` in the cell engine, which keeps the summary as it was posted.
       `commitFiles` takes the `@` off with `plainMentions`, as the cell does.
       The worker prints the line in `src/worker/start-lines/1560.ts` as it starts.
-      Tests: `src/core/mentions.test.ts` and `features/pbi-1560-posts-mention-only-on-purpose.feature`.
+      Tests: `src/core/mentions.test.ts`, `src/adapters/github/safe-posts.test.ts` and `features/pbi-1560-posts-mention-only-on-purpose.feature`.
     - **Tokens.**
       Board reads and writes use `projectToken` when `owner.type` is `user`,
       and the App's installation token when it's `org`.

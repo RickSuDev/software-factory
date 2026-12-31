@@ -79,6 +79,29 @@ describe("safeMentions (#1560)", () => {
     ]);
   });
 
+  test("in an HTML block, backticks, fences, quotes and link brackets hide no name", () => {
+    gives([
+      ["<details><summary>Log of `@ac-1`</summary>\n```\n@ac-2 failed\n```\n</details>", "<details><summary>Log of `<code>@ac-1</code>`</summary>\n```\n<code>@ac-2</code> failed\n```\n</details>"],
+      ["<div>\n> `@a`\n- `@b`\n[c](@c)\n</div>", "<div>\n> `<code>@a</code>`\n- `<code>@b</code>`\n[c](<code>@c</code>)\n</div>"],
+      ["<div>\n>\n- \n`@a`", "<div>\n>\n- \n`<code>@a</code>`"],
+      ["<sub>\n`@a`\n</sub>", "<sub>\n`<code>@a</code>`\n</sub>"],
+      ["- a\n  <div>\n  ```\n  @a", "- a\n  <div>\n  ```\n  <code>@a</code>"],
+      ["- a\n <div>\n```\n@a", "- a\n <div>\n```\n<code>@a</code>"],
+      ["> <div>\n> ```\n> @a\n\n`@b` @c", "> <div>\n> ```\n> <code>@a</code>\n\n`@b` `@c`"],
+    ]);
+  });
+
+  test("after an HTML block, a fence and a code span hold their names again", () => {
+    kept([
+      "<details><summary>Log</summary>\n\n```\n@a\n```\n</details>",
+      "- <div>\n- ```\n  @a\n  ```",
+      "> <div>\n\n```\n@a\n```",
+      "- <div>x</div>\n\n`@a`",
+      "Words\n<b>\n`@a`",
+      "<div>\n<!-- @a\n\n@b -->\n\n```\n@c\n```",
+    ]);
+  });
+
   test("email addresses, URLs, link targets and HTML attributes stay as they were", () => {
     kept([
       "pat@example.com, <pat@example.com>, a.b+c_@example.com, josé@example.com, git@github.com:acme/shop.git",

@@ -5,7 +5,8 @@ import { cellClient, rateLimited, type CellPacing } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
-import { plainMentions, safeMentions } from "../../core/mentions.ts";
+import { plainMentions } from "../../core/mentions.ts";
+import { type PostClient, safePosts } from "./safe-posts.ts";
 import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, type ReportedCheck, RerunRefused, type RefusedCheck, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
@@ -114,15 +115,15 @@ function githubIncomplete(message: string): Error {
   return Object.assign(new Error(message), { name: "HttpError", status: 502 });
 }
 
-// #1560: every text these methods post goes through safeMentions, so a tag in one mentions no one.
-function prMethods(client: () => Promise<GitHubClient>): PrMethods {
+// #1560: the client makes each text these methods post safe, so a tag in one mentions no one.
+function prMethods(client: () => Promise<PostClient>): PrMethods {
   return {
     async replyToThread(_repo, threadId, body) {
-      await (await client()).graphql(REPLY, { thread: threadId, body: safeMentions(body) });
+      await (await client()).graphql(REPLY, { thread: threadId, body });
     },
 
     async commentOnPr(repo, prNumber, body) {
-      await (await client()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...split(repo), issue_number: prNumber, body: safeMentions(body) });
+      await (await client()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...split(repo), issue_number: prNumber, body });
     },
 
     async openReviewComments(repo, prNumber) {
@@ -152,8 +153,8 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       const r = split(repo);
       // Built field by field, so an event a caller slips in never reaches GitHub. Only COMMENT is ever sent.
       const review = (await gh.request("POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews", {
-        ...r, pull_number: prNumber, commit_id: commitSha, body: safeMentions(body), event: "COMMENT",
-        comments: comments.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", body: safeMentions(c.body) })),
+        ...r, pull_number: prNumber, commit_id: commitSha, body, event: "COMMENT",
+        comments: comments.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", body: c.body })),
       })).data as { id: number };
       const reviewId = String(review.id);
       if (!comments.length) return { threads: [], reviewId };
@@ -169,7 +170,7 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
     },
 
     async editReview({ repo, prNumber, reviewId, body }) {
-      await (await client()).request("PUT /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}", { ...split(repo), pull_number: prNumber, review_id: Number(reviewId), body: safeMentions(body) });
+      await (await client()).request("PUT /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}", { ...split(repo), pull_number: prNumber, review_id: Number(reviewId), body });
     },
 
     async diffLines(repo, prNumber, commitSha) {
@@ -238,8 +239,7 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       };
     },
 
-    async openOrUpdatePr({ repo, branch, base, title, body: text }) {
-      const body = safeMentions(text);
+    async openOrUpdatePr({ repo, branch, base, title, body }) {
       const gh = await client();
       const r = split(repo);
       const open = (await gh.request("GET /repos/{owner}/{repo}/pulls", { ...r, head: `${r.owner}:${branch}`, state: "open" })).data as { number: number; html_url: string }[];
@@ -635,8 +635,8 @@ const RESOLVE = `mutation($thread: ID!) {
 
 /** RepoHost on the App's installation token. The control plane alone holds the App key. */
 export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
-  let cached: Promise<GitHubClient> | undefined;
-  const client = () => (cached ??= app.getInstallationOctokit(installationId) as Promise<GitHubClient>);
+  let cached: Promise<PostClient> | undefined;
+  const client = () => (cached ??= (app.getInstallationOctokit(installationId) as Promise<GitHubClient>).then(safePosts));
   const logs: JobLogs = new Map();
   return {
     ...prMethods(client),
@@ -781,7 +781,7 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     async closePr(repo, prNumber, comment) {
       const gh = await client();
       const r = split(repo);
-      await gh.request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...r, issue_number: prNumber, body: safeMentions(comment) });
+      await gh.request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...r, issue_number: prNumber, body: comment });
       await gh.request("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", { ...r, pull_number: prNumber, state: "closed" });
     },
 
@@ -991,5 +991,5 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
  */
 export function cellRepoHost(getToken: () => Promise<string>, pacing?: CellPacing): PrMethods {
   const client = cellClient(getToken, pacing);
-  return prMethods(async () => (await client()) as unknown as GitHubClient);
+  return prMethods(async () => safePosts((await client()) as unknown as GitHubClient));
 }

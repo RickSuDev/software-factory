@@ -1,10 +1,10 @@
 // PBI 452: GitHub as the issue host a Retro files its retro PBIs, comments and `retro` label through, on the App's
 // installation token.
-import { safeMentions } from "../../core/mentions.ts";
 import type { CloseReason } from "../types.ts";
 import type { RepoLabel, RetroIssue, RetroTracker } from "../../control/retro-filing.ts";
 import type { FlakyTracker } from "../../control/flaky-filing.ts";
 import type { GitHubClient } from "./repo-host.ts";
+import { safeRequest } from "./safe-posts.ts";
 
 /** The most pages of 100 issues read when looking for the issues that might cover a problem. */
 const MAX_PAGES = 10;
@@ -24,7 +24,9 @@ type RestIssue = {
 const CLOSE_REASONS: readonly CloseReason[] = ["completed", "not_planned", "duplicate"];
 
 /** The RetroTracker on `client`, the installation's Octokit. */
-export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "request">>): RetroTracker {
+export function githubRetroTracker(raw: () => Promise<Pick<GitHubClient, "request">>): RetroTracker {
+  // #1560: each text it posts is made safe on the way, so a tag in one mentions no one.
+  const client = async () => ({ request: safeRequest(await raw()) });
   /** The issues of `repo` that `query` picks, up to MAX_PAGES pages of them. */
   async function list(repo: string, query: { labels?: string; state: "open" | "all" }): Promise<RetroIssue[]> {
     const gh = await client();
@@ -51,11 +53,11 @@ export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "req
     // PBI 547: an open ordinary PBI can cover a problem too, so the Retro reads every open issue, whatever its labels.
     openIssues: (repo) => list(repo, { state: "open" }),
     async fileIssue(repo, { title, body, labels }) {
-      const { data } = await (await client()).request("POST /repos/{owner}/{repo}/issues", { ...parts(repo), title, body: safeMentions(body), labels });
+      const { data } = await (await client()).request("POST /repos/{owner}/{repo}/issues", { ...parts(repo), title, body, labels });
       return data.number as number;
     },
     async comment(repo, number, body) {
-      await (await client()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...parts(repo), issue_number: number, body: safeMentions(body) });
+      await (await client()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...parts(repo), issue_number: number, body });
     },
     async label(repo, name) {
       try {

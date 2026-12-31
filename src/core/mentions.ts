@@ -1,7 +1,7 @@
 // #1560: GitHub reads an `@name` outside code as a mention, so it links and notifies whoever has that login, and the
 // factory's texts are full of tags such as `@ac-1` and `@pbi-7`. Every text the factory posts goes through safeMentions
-// in the GitHub adapters (src/adapters/github/), which puts each such name in a code span. A commit message has no code
-// spans, so plainMentions takes the `@` off instead, in the commits a cell pushes (src/cell/git.ts).
+// in the GitHub adapters' client (src/adapters/github/safe-posts.ts), which puts each such name in a code span. A commit
+// message has no code spans, so plainMentions takes the `@` off instead, in the commits a cell pushes (src/cell/git.ts).
 //
 // safeMentions reads just enough of GitHub's Markdown to tell where a name already stands in code, an HTML comment, a
 // URL or an email address. Where it can't be sure two parts belong to one paragraph, it takes them as two, since the
@@ -43,7 +43,10 @@ function spanEnd(text: string, from: number, length: number): number {
   return -1;
 }
 
-/** One paragraph, list item, heading or part of an HTML block, with each bare name in a code span. */
+/**
+ * One paragraph, list item, heading or part of an HTML block, with each bare name in a code span. In an HTML block
+ * backticks and link brackets are plain characters, so neither keeps a name from being bare.
+ */
 function safeParagraph(text: string, html: boolean, keep: Set<string>): string {
   if (!text.includes("@")) return text;
   const found: { from: number; to: number; name: string }[] = [];
@@ -52,7 +55,9 @@ function safeParagraph(text: string, html: boolean, keep: Set<string>): string {
   PART.lastIndex = 0;
   for (let m = PART.exec(text); m; m = PART.exec(text)) {
     const { target, ticks, name } = m.groups!;
-    if (ticks) {
+    if (html && (ticks || target)) {
+      if (target) PART.lastIndex = m.index + 2;
+    } else if (ticks) {
       const end = open.has(ticks.length) ? -1 : spanEnd(text, PART.lastIndex, ticks.length);
       if (end < 0) open.add(ticks.length);
       else PART.lastIndex = end;
@@ -80,6 +85,8 @@ const QUOTE = /[ \t]*>[ \t]?/g;
 const FENCE = /^(`{3,}(?=[^`]*$)|~{3,})/;
 /** A tag that opens an HTML block, which runs to the next blank line and in which GitHub reads no Markdown. */
 const HTML_BLOCK = /^<\/?(?:address|article|aside|blockquote|body|caption|center|col|colgroup|dd|details|dialog|div|dl|dt|figcaption|figure|footer|form|h[1-6]|header|hr|html|iframe|legend|li|main|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)(?:[\s/>]|$)/i;
+/** Any other tag alone on its line opens one too, where it doesn't go on with a paragraph. */
+const LONE_TAG = new RegExp(String.raw`^<(?!(?:pre|script|style|textarea)\b)(?:[a-z][a-z0-9-]*(?:${ATTRIBUTE})*\s*\/?|\/[a-z][a-z0-9-]*\s*)>$`, "i");
 
 const indentOf = (line: string) => /^[ \t]*/.exec(line)![0].length;
 
@@ -94,8 +101,9 @@ export function safeMentions(text: string, mentions: string[] = []): string {
   const lines = text.split(/(?<=\n)/);
   let out = "";
   let paragraph = "";
-  let html = false;
-  const flush = () => { out += safeParagraph(paragraph, html, keep); paragraph = ""; };
+  // The HTML block around the line: how many quotes hold it, and the column of the list item that does, 0 for none.
+  let html: { quotes: number; column: number } | null = null;
+  const flush = () => { out += safeParagraph(paragraph, html !== null, keep); paragraph = ""; };
   let fence: { mark: string; quotes: number; column: number } | null = null;
   let comment = false;
   let quotes = 0;
@@ -122,34 +130,46 @@ export function safeMentions(text: string, mentions: string[] = []): string {
       const rest = line.slice(marks.length);
       const body = rest.trim();
       const depth = marks.match(/>/g)?.length ?? 0;
-      if (body === "") {
+      // Quote, list and fence marks are plain text in an HTML block, which else ends only with the quote or list item
+      // that holds it. A tab counts as the most columns it can take, so the block isn't ended too early.
+      if (html && (depth < html.quotes || /^[ \t]*/.exec(line)![0].replace(/\t/g, "    ").length < html.column)) { flush(); html = null; }
+      // In the block, a line of only a list mark or one more quote mark isn't blank.
+      if (body === "" && !(html && (depth > html.quotes || /[^\s>]/.test(marks)))) {
         flush();
-        html = false;
+        html = null;
         out += line;
         continue;
       }
+      if (html && !body.startsWith("<!--")) { paragraph += line; continue; }
       const own = marks.replace(QUOTE, "");
       const listed = own.trim() !== "";
       const at = own.length + indentOf(rest);
       const inBlock = at <= (listed ? own.length : column) + 3;
-      column = listed ? at : Math.min(column, at);
-      if (depth !== quotes) { flush(); html = false; }
-      quotes = depth;
-      const mark = inBlock ? FENCE.exec(body)?.[1] : undefined;
+      const within = listed || at >= column;
+      if (!html) {
+        column = listed ? at : Math.min(column, at);
+        if (depth !== quotes) flush();
+        quotes = depth;
+      }
+      const mark = inBlock && !html ? FENCE.exec(body)?.[1] : undefined;
       if (mark) {
         flush();
         fence = { mark, quotes: depth, column };
         out += line;
         continue;
       }
-      if (inBlock && body.startsWith("<!--")) {
+      if ((inBlock || html) && body.startsWith("<!--")) {
         flush();
         comment = true;
         from = line.indexOf("<!--") + 4;
       } else {
         const heading = /^#{1,6}[ \t]/.test(body);
         if (listed || heading || body.startsWith("|")) flush();
-        if (!html && HTML_BLOCK.test(body)) { flush(); html = true; }
+        if (HTML_BLOCK.test(body) || (paragraph === "" && LONE_TAG.test(body))) {
+          flush();
+          // Where it isn't clear which list item or quote mark holds the block, it's taken to run to the blank line.
+          html = { quotes: depth, column: within && depth === 0 ? column : 0 };
+        }
         paragraph += line;
         if (heading) flush();
         continue;

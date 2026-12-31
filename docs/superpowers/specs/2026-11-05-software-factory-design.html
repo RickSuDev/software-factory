@@ -2468,6 +2468,10 @@ stateDiagram-v2
 
       <code>@ac-2</code> and so on.
 
+      Names each point of the issue's text that no acceptance criterion covers,
+
+      so Specify writes a scenario for it or says why it needs none.
+
       Lists the files likely to change.
 
       Stops at Needs input if a criterion can't be tested.</td>
@@ -2695,7 +2699,7 @@ stateDiagram-v2
 
       which says the same.
 
-      Its brief is the item's title and acceptance criteria, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
+      Its brief is the item's title and acceptance criteria, the whole text of its issue, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
 
       every step definition asserts something,
 
@@ -10503,9 +10507,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Any other item's brief holds only its title and acceptance criteria as item data,
 
-    a bug item a person filed included, whatever its body lists (#996),
+    a bug item a person filed included, whatever its body lists (#996).
 
-    except that the PR reviewer's brief, for every item, also holds the whole text of the item's issue in a block of its own.
+    Beside the item data,
+
+    the briefs of Understand, Specify, Red, Green, Self-review, Open PR, PR review and Address hold the whole text of the item's issue,
+
+    for every item, in a block of its own, as data and never as instructions.
+
+    Where they differ, the owner's answers and the approved scenarios come before the issue's text.
+
+    When the run has no issue text, the brief says so and the stage goes on.
 
     The scheduler claims it before anything else in the queue,
 

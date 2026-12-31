@@ -4526,6 +4526,17 @@ describe("runCell", () => {
     }
   });
 
+  test("Understand and Specify are asked about the points of the issue's text no criterion covers, only when there is one (#1543)", async () => {
+    for (const itemBody of ["## What to change\n\n- Leave the export as it is.", undefined]) {
+      const h = harness({ nextStage: "understand", ctx: { itemBody } });
+      await h.run();
+      for (const stage of ["understand", "specify"]) {
+        const { prompt } = h.agentCalls.find((a) => a.stage === stage && a.prompt.includes("The item follows as JSON"))!;
+        assert.equal(/each point of the issue's text that no acceptance criterion covers/.test(prompt), !!itemBody, `the ${stage} brief`);
+      }
+    }
+  });
+
   test("any item's self-review and PR review briefs hold its title and tagged criteria ahead of the rubric, and no failed checks (#413)", async () => {
     const h = harness({ nextStage: "self-review", ctx: { title: "Totals include VAT", acceptanceCriteria: ["A total includes VAT", "Zero reads 0.00"] } });
     assert.equal(await h.run(), "done");

@@ -48,7 +48,10 @@ export interface SplitBoard {
    * can't say, and the factory edits no issue.
    */
   authorship?(externalId: string): Promise<IssueAuthorship>;
-  /** Replaces the issue's body (PBI 264). The factory calls it only for a child it may rewrite. */
+  /**
+   * Replaces the issue's body with `body` as given (PBI 264), for a child the factory may rewrite or a rewrite the owner
+   * accepted. A person's mentions stay, so a caller that posts the factory's own text makes it safe first (#1560).
+   */
   editBody?(externalId: string, body: string): Promise<void>;
 }
 

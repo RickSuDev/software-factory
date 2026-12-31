@@ -421,6 +421,14 @@ describe("githubRepoHost", () => {
     assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 3, per_page: 100 });
   });
 
+  test("prReviews names each review's commit, and openReviewComments the review each comment belongs to (#1549)", async () => {
+    const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [{ id: 42, state: "COMMENTED", body: "One", commit_id: "abc", user: { login: "factory[bot]" } }] },
+      () => ({ repository: { pullRequest: { reviewThreads: { nodes: [{ id: "t", isResolved: false, path: "a.ts", line: 1,
+        comments: { nodes: [{ author: null, body: "a", pullRequestReview: { databaseId: 42 } }] } }] }, reviews: { nodes: [] } } } }));
+    assert.equal((await host.prReviews("o/r", 3))[0]!.commitSha, "abc");
+    assert.equal((await host.openReviewComments("o/r", 3))[0]!.review, "42");
+  });
+
   test("editReview replaces a posted review's body, and a refusal rejects with GitHub's status (#1533)", async () => {
     const route = "PUT /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}";
     const { calls, host } = stubGitHub({ [route]: () => ({ id: 42 }) });
@@ -490,6 +498,33 @@ describe("githubRepoHost", () => {
       { path: "a.feature", mode: "100644", type: "blob", content: "A" }, { path: "b.feature", mode: "100644", type: "blob", content: "B" }]);
     assert.deepEqual([by("POST /repos/{owner}/{repo}/git/commits").tree, by("POST /repos/{owner}/{repo}/git/commits").parents], ["tree2", ["head1"]]);
     assert.deepEqual(by("PATCH /repos/{owner}/{repo}/git/refs/{ref}"), { owner: "o", repo: "r", ref: "heads/factory/x-r1", sha: "new1", force: false });
+  });
+
+  test("openOrUpdatePr makes a description safe, unless the caller says it holds a person's text (#1560)", async () => {
+    for (const open of [[], [{ number: 7, html_url: "u" }]]) {
+      const { host, calls } = stubGitHub({
+        "GET /repos/{owner}/{repo}/pulls": () => open,
+        "POST /repos/{owner}/{repo}/pulls": () => ({ number: 7, html_url: "u" }),
+        "PATCH /repos/{owner}/{repo}/pulls/{pull_number}": () => ({}),
+      });
+      const pr = { repo: "o/r", branch: "b", base: "main", title: "t", body: "cc @alice" };
+      await host.openOrUpdatePr(pr);
+      await host.openOrUpdatePr({ ...pr, asWritten: true });
+      assert.deepEqual(calls.filter((c) => !c.route.startsWith("GET")).map((c) => c.params.body), ["cc `@alice`", "cc @alice"]);
+    }
+  });
+
+  test("commitFiles takes the @ off a tag in the commit's message (#1560)", async () => {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "head" } }),
+      "GET /repos/{owner}/{repo}/git/commits/{commit_sha}": () => ({ tree: { sha: "t0" } }),
+      "POST /repos/{owner}/{repo}/git/trees": () => ({ sha: "t1" }),
+      "POST /repos/{owner}/{repo}/git/commits": () => ({ sha: "c1" }),
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
+    });
+    await host.commitFiles({ repo: "o/r", branch: "factory/x-r1", message: "Approved\n\n@ac-1 was wrong", files: [{ path: "a.feature", text: "@ac-1" }] });
+    const sent = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/git/commits")!;
+    assert.equal(sent.params.message, "Approved\n\nac-1 was wrong");
   });
 
   test("commitFiles makes no commit and answers the head when the new tree is the head's (PBI 412)", async () => {

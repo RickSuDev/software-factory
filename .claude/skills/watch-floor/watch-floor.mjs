@@ -4,15 +4,20 @@
 // Run from the repo root: node .claude/skills/watch-floor/watch-floor.mjs                  (watch)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --approve <item> (approve a sign-off)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --restart        (drain, pull main, restart)
+//                         node .claude/skills/watch-floor/watch-floor.mjs --priority <issue> <1 or 2>
+//                                                                                          (set an issue's board Priority)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --selftest       (check the digest)
 // FLOOR_URL names the BFF, http://localhost:7400 unless set. FLOOR_USER and FLOOR_PASSWORD name who signs in, the
-// realm's test owner in aspire-apphost/keycloak/factory-realm.json unless set.
+// realm's test owner in aspire-apphost/keycloak/factory-realm.json unless set. GH_TIMEOUT_MS is how long --priority waits for each gh call, two minutes
+// unless set.
 import { execFileSync, execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const BASE = new URL(process.env.FLOOR_URL ?? "http://localhost:7400").origin;
 const POLL_MS = 30_000;
+// Two minutes leaves room for the board's listing, which gh reads page by page. 0 would mean no limit, so it's unset too.
+const GH_TIMEOUT_MS = Number(process.env.GH_TIMEOUT_MS) || 120_000;
 
 /** The digest's view of the Floor's JSON, FloorData in web/src/api.ts, and of the Configuration's, ConfigurationData. */
 export function digest(floor, config = { runtime: [] }, now = Date.now()) {
@@ -148,6 +153,53 @@ async function approve(item) {
   });
   const run = await call(jar, `/bff/v1/items/${item}`);
   console.log(`approved: ${out.outcome}; item ${run.item?.state ?? "?"}${run.run?.next_stage ? `, resumes at ${run.run.next_stage}` : ""}`);
+}
+
+const REPO = "RickSuDev/software-factory";
+const BOARD = ["4", "--owner", "ricksu978", "--format", "json"];
+
+/** The board entry that holds the repo's issue, or undefined. A pull request or another repo's issue is no match. */
+export function boardEntry(items, issue) {
+  return items.find((i) => i.content?.type === "Issue" && i.content.number === issue && i.content.repository === REPO);
+}
+
+/** Runs gh and answers the JSON it prints. An error holds what gh said, or that it ran out of time, not the whole call. */
+function gh(...args) {
+  try {
+    // The board's listing holds every issue's body, more than execFileSync's 1 MB default.
+    return JSON.parse(execFileSync("gh", args, {
+      encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: GH_TIMEOUT_MS, killSignal: "SIGKILL",
+    }));
+  } catch (e) {
+    if (e.code === "ETIMEDOUT") throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: no answer within ${GH_TIMEOUT_MS} ms`);
+    throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${e.stderr?.trim() || e.message}`);
+  }
+}
+
+/**
+ * Sets an issue's Priority on the board and reads it back. gh can't find a board entry by its issue's URL, so the entry
+ * comes from the board's listing (#1566). It takes only 1 and 2, the priorities the skill moves items up to. Any failure,
+ * another priority read back included, throws.
+ */
+function setPriority(issueArg, priority) {
+  if (!/^[1-9]\d*$/.test(issueArg ?? "") || !/^[12]$/.test(priority ?? "")) {
+    throw new Error("--priority takes an issue's number and a priority of 1 or 2, as in --priority 7 1");
+  }
+  const issue = Number(issueArg);
+  const { items } = gh("project", "item-list", ...BOARD, "-L", "2000");
+  const entry = boardEntry(items, issue);
+  if (!entry) throw new Error(`the board doesn't hold issue #${issue}, so nothing was edited`);
+  const project = gh("project", "view", ...BOARD);
+  const field = gh("project", "field-list", ...BOARD, "-L", "100").fields.find((f) => f.name === "Priority");
+  const option = field?.options?.find((o) => o.name === priority);
+  if (!option) throw new Error(`the board's Priority field has no option ${priority}, so issue #${issue} wasn't edited`);
+  gh("project", "item-edit", "--id", entry.id, "--project-id", project.id, "--field-id", field.id,
+    "--single-select-option-id", option.id, "--format", "json");
+  // One entry's field, not the listing again, which costs a large share of the account's GraphQL points.
+  const query = 'query($id: ID!) { node(id: $id) { ... on ProjectV2Item { fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }';
+  const read = gh("api", "graphql", "-f", `query=${query}`, "-f", `id=${entry.id}`).data.node?.fieldValueByName?.name;
+  if (read !== priority) throw new Error(`issue #${issue} reads ${read ? `priority ${read}` : "no priority"} after the edit, not the one asked for`);
+  console.log(`priority set: issue #${issue} reads ${read}`);
 }
 
 /**
@@ -371,6 +423,10 @@ function selftest() {
   check("no start commit yet", after({ started: null, built: null, restart: null }), null);
   check("no cell image", after(null), null);
   check("no answer from the Floor", restartDone(null, A), null);
+  const entry = (id, number, more) => ({ id, content: { type: "Issue", number, repository: "RickSuDev/software-factory", ...more } });
+  const listed = [entry("E70", 70), entry("E17", 17), entry("PR7", 7, { type: "PullRequest" }), entry("O7", 7, { repository: "o/other" }), { id: "D", content: { type: "DraftIssue" } }, entry("E7", 7)];
+  check("board entry", boardEntry(listed, 7)?.id, "E7");
+  check("no board entry", boardEntry(listed.slice(0, -1), 7), undefined);
   console.log("selftest passed");
 }
 
@@ -379,5 +435,6 @@ if (import.meta.main) {
   if (process.argv.includes("--selftest")) selftest();
   else if (process.argv.includes("--approve")) await approve(process.argv[process.argv.indexOf("--approve") + 1]);
   else if (process.argv.includes("--restart")) await restart();
+  else if (process.argv.includes("--priority")) setPriority(...process.argv.slice(process.argv.indexOf("--priority") + 1));
   else await watch();
 }

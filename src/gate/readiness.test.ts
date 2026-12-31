@@ -448,6 +448,20 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     assert.equal(out.item?.body, edited);
   });
 
+  test("a filed child's rewrite is posted with each bare name in a code span (#1560)", async () => {
+    const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
+    const body = childBody(parent, { title: "A", body: "a", criteria: [1], needs: [] }, 1, "Acceptance criteria");
+    const s = await setup("- [ ] Has a title\n", { title: "A", body, acceptanceCriteria: ["one"], repo: "o/r" });
+    const bodies = new Map<string, string>();
+    const agent = async () => answer('{"body":"Follows @pbi-7 and covers `@ac-1`."}');
+    const out = await gate(s.item, s.ctx("", {
+      split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: board(bodies).file },
+      judge: async (i, d) => verdicts(d, !i.body.startsWith("Follows")),
+    }));
+    assert.equal(bodies.get(s.id), `Follows \`@pbi-7\` and covers \`@ac-1\`.\n\n${body.slice(body.indexOf("## Acceptance criteria"))}`);
+    assert.equal(out.item?.body, bodies.get(s.id));
+  });
+
   test("PBI 687: a filed child that passed the rules line on §7 gets no rules section", async () => {
     const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
     const filed = childBody(parent, { title: "A", body: "a", criteria: [1], needs: [] }, 1, "Acceptance criteria");
@@ -901,6 +915,14 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     const [comment] = await s.fake.comments(s.id);
     assert.match(comment, /No screen is named/);
     assert.match(comment, /proposed a rewrite .*item's page/);
+  });
+
+  test("a proposal keeps the names the person mentioned and puts the model's own in a code span (#1560)", async () => {
+    const s = await setup(DOR, { ...item, body: `Ask @someone. ${item.body}` });
+    const c = coder(JSON.stringify({ body: "Make the checkout page faster. Ask @someone. The @regression scenarios cover it." }));
+    const st = store();
+    await gate(s.item, s.ctx(reply(fails(2, "No screen is named")), { split: c.deps, rewrites: st.rewrites }));
+    assert.equal(st.kept[0], "Make the checkout page faster. Ask @someone. The `@regression` scenarios cover it.\n\n## Acceptance criteria\n\n- Loads the card\n- Paying takes one click\n");
   });
 
   test("a text asked about already asks nothing; a standing proposal is still named in the comment", async () => {

@@ -137,6 +137,30 @@ test("#1581: a policy file is matched on its path and on its name without its fo
   assert.deepEqual(placeKeys({ kind: "policy", path: "docs/dor.md" }), ["docs/dor.md"]);
 });
 
+test("#1581: a rule in words beside a policy file needs cover of its own", () => {
+  for (const [named, ...files] of [
+    ["pr-review.md and the state machine", "pr-review.md"],
+    ["policy/pr-review.md and the state machine", "policy/pr-review.md"],
+    ["pr-review.md and the policy file format", "pr-review.md"],
+    ["§7, pr-review.md and the state machine", "§7", "pr-review.md"],
+  ]) assert.deepEqual(judgedRules([named]), [...files, named], named);
+  // Words that only say where the file is, or which of a section's rules is meant, name no other rule.
+  assert.deepEqual(judgedRules(["policy file pr-review.md"]), ["pr-review.md"]);
+  assert.deepEqual(judgedRules(["§6 leases and dor.md"]), ["§6", "dor.md"]);
+});
+
+test("#1581: a bare name takes the folder the judge names apart from it", () => {
+  for (const named of ["policy\\dor.md", "policy\\\\dor.md", "dor.md in policy/", "dor.md in `policy/`.", "the dor.md in the policy folder"])
+    assert.deepEqual(judgedRules([named]), ["policy/dor.md"], named);
+  for (const named of [".factory\\dor.md", "dor.md in .factory/", "the .factory dor.md"])
+    assert.deepEqual(judgedRules([named]), [".factory/dor.md"], named);
+  assert.deepEqual(judgedRules(["dor.md in policy/ and .factory/"]), ["policy/dor.md", ".factory/dor.md"]);
+  assert.deepEqual(judgedRules(["policy/dor.md and the dor.md in .factory/"]), ["policy/dor.md", ".factory/dor.md"]);
+  // Another file's own path, or the word "policy", says nothing of the bare name's folder.
+  assert.deepEqual(judgedRules(["policy/pr-review.md and dor.md"]), ["policy/pr-review.md", "dor.md"]);
+  assert.deepEqual(judgedRules(["policy file dor.md"]), ["dor.md"]);
+});
+
 test("#857: a path no rule change can name is dropped from the judge's rules", () => {
   assert.deepEqual(judgedRules(["sop/default.yml", "§6"]), ["§6"]);
   assert.deepEqual(judgedRules(["`sop/default.yml`", "spec §6"]), ["§6"]);

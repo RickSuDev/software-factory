@@ -731,6 +731,17 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       assert.deepEqual([line.status, waits], ["failed", false], rule);
       assert.ok(line.reason.includes(`The item changes ${rule}, so`), line.reason);
     }
+    // A rule in words beside the file, or the other folder's file however its folder is given, isn't covered.
+    for (const [path, rule, named] of [
+      ["policy/pr-review.md", "pr-review.md and the state machine", "pr-review.md and the state machine"],
+      ["policy/pr-review.md", "policy/pr-review.md and the state machine", "policy/pr-review.md and the state machine"],
+      [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
+      [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],
+    ]) {
+      const { line, waits } = await check(path, rule);
+      assert.deepEqual([line.status, waits], ["failed", false], rule);
+      assert.ok(line.reason.includes(`The item changes ${named}, so`), line.reason);
+    }
   });
 
   test("PBI 414: an unreadable judge reply leaves the rules line failed as unreadable, even with a valid section", async () => {

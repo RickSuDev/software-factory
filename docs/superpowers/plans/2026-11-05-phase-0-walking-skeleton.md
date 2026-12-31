@@ -5778,6 +5778,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `placeKeys` gives both, so an entry for `policy/pr-review.md` covers a judged `pr-review.md`.
     `policy/dor.md` and `.factory/dor.md` share the name `dor.md`, so an entry for either covers it,
     while a judged full path still needs an entry for that very path.
+    So does a bare name whose folder the judge gives apart from it, such as `dor.md in policy/` or `policy\dor.md`.
+    A rule named in words beside a policy file, such as `pr-review.md and the state machine`, needs cover of its own.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
     This is an engine rule too,
     so `READINESS_VERSION` is 8,

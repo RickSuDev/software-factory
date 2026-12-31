@@ -67,6 +67,8 @@ const JOINING_SLASH = /(?<=\.(?:md|[cm]?[jt]sx?|ya?ml|json|html?)|§\s*\d+(?:\.\
  * root files, such as CLAUDE.md, are left out, since they never are.
  */
 const BARE_MD_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?!(?:CLAUDE|AGENTS|README)\.md)([A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/gi;
+/** A policy folder named on its own, as in "dor.md in policy/", "the .factory dor.md" or "the policy folder", and not as part of a file's path. */
+const FOLDER_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?:(policy|\.factory)\/(?![\w-]|\.\w)|(\.factory)(?![\w/-]|\.\w)|(policy)(?=`?\s+(?:folder|directory)\b))/gi;
 /** The extensions that make a word with no "/" a file's name, so "e.g" isn't one. */
 const BARE_FILE = /^[\w-]+(?:\.[\w-]+)*\.(?:md|[cm]?[jt]sx?|ya?ml|json|toml|html?|css|sql|sh|feature)$/i;
 
@@ -102,6 +104,8 @@ function onlyFiller(words: string): boolean {
  * "State" counts only as a noun, as in "the NotReady state" or "a state", so "The item states it ..." names no rule.
  */
 const RULE_WORDS = /\bstages?\b|\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|each|every|which|what|another|one)\s+states?\b|\bstates?\s+(?:transitions?|changes?)\b|\b(?:NotReady|InProgress|SignOff|NeedsInput|InReview|FeatureChangeRequest)\b|\b(?:Eligible|Queued|Accepted|Done|Failed|Abandoned|Split)\s+states?\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy\b|\.factory\b/i;
+/** RULE_WORDS without a plain "policy" or ".factory", which beside a policy file only say where it is, as in "policy file policy/dor.md". */
+const RULE_BESIDE_FILE = new RegExp(RULE_WORDS.source.replace(String.raw`|\bpolicy\b|\.factory\b`, String.raw`|\bpolicy[\s-]+files?[\s-]+format\b`), "i");
 
 /** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
 type EntryPlace = { key: string; match?: string };
@@ -114,6 +118,10 @@ type EntryPlace = { key: string; match?: string };
  * change can name, such as `sop/default.yml`, with only filler around it. That gives none. Any other word beside the
  * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
  * own path with no "§N": it names a rule change without saying which section.
+ * #1581: a bare name takes the folder the entry names apart from it, as in "dor.md in policy/", so an entry for the
+ * other folder's file doesn't cover it. A policy file with a rule in words beside it, as in "pr-review.md and the state
+ * machine", gives the entry's text too, so the words need cover of their own. Beside a "§N" that is a rule, such as
+ * "§6", the words say which of that section's rules it is, so they give nothing more.
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];
@@ -123,13 +131,23 @@ function entryPlaces(entry: string): EntryPlace[] {
   for (const m of entry.matchAll(SECTIONS)) {
     for (const n of (m[1] ?? m[2]).split(/\s*(?:,|\/|&|and|or)\s*/i)) if (n) add({ key: `§${parseInt(n, 10)}`, match: m[0] });
   }
-  const paths = entry.replace(JOINING_SLASH, " ");
+  const text = () => entry.trim().replace(/^`|`$/g, "");
+  const inRuleSection = out.some((o) => isFactoryRule(o.key));
+  const sections = out.length;
+  const paths = entry.replace(/\\+/g, "/").replace(JOINING_SLASH, " ");
   for (const m of paths.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
-  for (const m of paths.matchAll(BARE_MD_IN_TEXT)) if (!out.some((o) => o.key.endsWith(`/${m[1]}`))) add({ key: m[1] });
+  const folders = [...new Set([...paths.matchAll(FOLDER_IN_TEXT)].map((m) => m[1] ?? m[2] ?? m[3]))];
+  const bare = [...new Set([...paths.matchAll(BARE_MD_IN_TEXT)].map((m) => m[1]))];
+  // With both folders and several names, which name goes with which folder can't be told, so the names stay bare.
+  const placed = folders.length === 1 || (folders.length > 1 && bare.length === 1);
+  for (const name of bare) {
+    if (placed) for (const folder of folders) add({ key: `${folder}/${name}` });
+    else if (!out.some((o) => o.key.endsWith(`/${name}`))) add({ key: name });
+  }
   if (out.length === 0) {
     const words = withoutPaths(entry);
-    if (words === entry || !onlyFiller(words)) add({ key: entry.trim().replace(/^`|`$/g, "") });
-  }
+    if (words === entry || !onlyFiller(words)) add({ key: text() });
+  } else if (out.length > sections && !inRuleSection && RULE_BESIDE_FILE.test(withoutPaths(paths))) add({ key: text() });
   return out;
 }
 

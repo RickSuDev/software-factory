@@ -56,6 +56,18 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 | `github-app-id` | `5636555` |
 | `claude-token-created-at` | The date you ran `claude setup-token`, as `yyyy-mm-dd`. It drives the token-expiry banner |
 
+### Spend a plan's API credit first
+
+This is optional. Max, Ultra and Team plans include [API credit each month](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), and what you don't use expires. With an API key set, cells spend that credit first. When it runs out, they carry on with your subscription, and the cell API tries the key again each hour, so the next month's credit is used as soon as it arrives.
+
+1. On claude.ai, open **Settings > Billing**, and link a Claude Console organization under **API credits**. Only support can change the link later.
+2. In that organization, create a key at [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys), scoped to one workspace.
+3. Run `pwsh scripts/set-local-secrets.ps1`, paste the key at `claude-api-key`, and press Enter at the others. Then start the factory again.
+
+Leave auto-reload off in the Console, and buy no credit there you want to keep. The factory can't tell credit you bought from the credit in your plan, so it spends both. The readiness judge, Retros and splits run in the worker and stay on the subscription.
+
+The cell API's log says at start whether a key is set, and says so each time cells move to the subscription. To stop using the key, run `aspire secret delete Parameters:claude-api-key` and start the factory again.
+
 ### Sign in
 
 Open the factory dashboard at http://localhost:7400. The dashboard sends you to Keycloak to sign in, at the local `factory` realm that `aspire run` starts on port 7430. Sign in as the realm's test owner, `owner`. Its password is in [`aspire-apphost/keycloak/factory-realm.json`](aspire-apphost/keycloak/factory-realm.json), under the user's credentials. Keycloak sends you back to the dashboard signed in.

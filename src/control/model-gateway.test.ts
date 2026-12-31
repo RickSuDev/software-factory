@@ -3,7 +3,7 @@ import { createServer, request, type IncomingHttpHeaders, type Server } from "no
 import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { fakeClock, type FakeClock } from "../clock.ts";
-import { cellModelEnv, GatewayUnavailable, handleModelRequest, startModelGateway, type WebTool } from "./model-gateway.ts";
+import { apiKeyFirst, cellModelEnv, GatewayUnavailable, handleModelRequest, startModelGateway, type WebTool } from "./model-gateway.ts";
 
 const port = (s: Server) => (s.address() as AddressInfo).port;
 const listen = (s: Server) => new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
@@ -434,5 +434,134 @@ describe("model gateway slow line (PBI 154)", () => {
       assert.equal(clock.pending(), 0);
       assert.deepEqual(lines, []);
     });
+  });
+});
+
+describe("model gateway with an API key", () => {
+  type Reply = { status: number; body: unknown };
+  const error = (status: number, type: string, message: string, details?: unknown): Reply => ({ status, body: { type: "error", error: { type, message, ...(details ? { details } : {}) } } });
+  const noCredit = error(400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.");
+
+  /** Runs `fn` against a gateway holding the key `api-key`, whose upstream answers a request on that key with `reply()`. */
+  async function withKey(reply: () => Reply, fn: (ctx: { clock: FakeClock; lines: string[]; seen: { auth: string; headers: IncomingHttpHeaders; body: string }[]; call: (path?: string) => Promise<Response> }) => Promise<void>, ownerToken = "owner") {
+    const seen: { auth: string; headers: IncomingHttpHeaders; body: string }[] = [];
+    const up = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        const auth = String(req.headers.authorization).replace("Bearer ", "");
+        seen.push({ auth, headers: req.headers, body });
+        const r = auth === "api-key" ? reply() : { status: 200, body: { paidBy: "subscription" } };
+        res.writeHead(r.status, { "content-type": "application/json", "x-upstream": auth }).end(JSON.stringify(r.body));
+      });
+    });
+    await listen(up);
+    const clock = fakeClock();
+    const lines: string[] = [];
+    const g = await startModelGateway({
+      port: 0, upstream: `http://127.0.0.1:${port(up)}`, ownerToken: () => ownerToken, verify: () => ({ webTools: [] }),
+      apiKey: apiKeyFirst("api-key", { clock, log: (l) => lines.push(l) }),
+    });
+    const call = (path = "/v1/messages") => fetch(`http://127.0.0.1:${port(g)}${path}`, {
+      method: "POST", body: '{"model":"m"}',
+      headers: { authorization: "Bearer sk-ant-oat01-ok", "content-type": "application/json", "anthropic-beta": "claude-code-20250219,oauth-2025-04-20, context-management-2025-06-27" },
+    });
+    try {
+      await fn({ clock, lines, seen, call });
+    } finally {
+      g.closeAllConnections();
+      up.closeAllConnections();
+      await close(g);
+      await close(up);
+    }
+  }
+  const good: Reply = { status: 200, body: { paidBy: "key" } };
+
+  test("sends a message on the key, without the subscription's beta, and everything else on the subscription", async () => {
+    await withKey(() => good, async ({ seen, call, lines }) => {
+      assert.deepEqual(await (await call()).json(), { paidBy: "key" });
+      assert.equal(seen[0].headers["anthropic-beta"], "claude-code-20250219,context-management-2025-06-27");
+      assert.equal(seen[0].headers["x-api-key"], undefined);
+      await (await call("/v1/messages/count_tokens")).text();
+      await (await call("/api/hello")).text();
+      assert.deepEqual(seen.map((s) => s.auth), ["api-key", "owner", "owner"]);
+      assert.match(String(seen[1].headers["anthropic-beta"]), /oauth-2025-04-20/);
+      assert.deepEqual(lines, []);
+    });
+  });
+
+  for (const [name, reply] of [
+    ["has no credit left", noCredit],
+    ["reached the workspace's own spend limit", error(400, "invalid_request_error", "You have reached your specified workspace API usage limits. You will regain access on 2027-02-01 at 00:00 UTC.")],
+    ["reached the organization's own spend limit", error(400, "invalid_request_error", "You have reached your specified API usage limits.")],
+    ["reached the tier's spend cap", error(429, "rate_limit_error", "You have reached your API usage limits", { error_code: "enforced_spend_limit_reached" })],
+    ["is billed out", error(402, "billing_error", "billing")],
+    ["expired", error(401, "authentication_error", "invalid x-api-key")],
+    ["isn't permitted", error(403, "permission_error", "no")],
+  ] as [string, Reply][]) {
+    test(`a key that ${name} hands the same request to the subscription and rests for an hour`, async () => {
+      let answer = reply;
+      await withKey(() => answer, async ({ clock, seen, lines, call }) => {
+        const r = await call();
+        assert.equal(r.status, 200);
+        assert.equal(r.headers.get("x-upstream"), "owner");
+        assert.deepEqual(await r.json(), { paidBy: "subscription" });
+        assert.equal(seen[1].body, seen[0].body);
+        assert.match(String(seen[1].headers["anthropic-beta"]), /oauth-2025-04-20/);
+        assert.equal(lines.length, 1);
+        assert.ok(!lines[0].includes("api-key"), "the line never holds the key");
+
+        answer = good;
+        await clock.advance(59 * 60_000);
+        assert.deepEqual(await (await call()).json(), { paidBy: "subscription" });
+        await clock.advance(60_000);
+        assert.deepEqual(await (await call()).json(), { paidBy: "key" });
+        assert.deepEqual(seen.map((s) => s.auth), ["api-key", "owner", "owner", "api-key"]);
+      });
+    });
+  }
+
+  test("a per-minute rate limit on the key hands over for a minute, so the cell never sees it as a usage limit", async () => {
+    let answer = error(429, "rate_limit_error", "slow down");
+    await withKey(() => answer, async ({ clock, call }) => {
+      assert.deepEqual(await (await call()).json(), { paidBy: "subscription" });
+      answer = good;
+      await clock.advance(59_999);
+      assert.deepEqual(await (await call()).json(), { paidBy: "subscription" });
+      await clock.advance(1);
+      assert.deepEqual(await (await call()).json(), { paidBy: "key" });
+    });
+  });
+
+  test("a short rest never cuts an hour's rest short", async () => {
+    const clock = fakeClock();
+    const lines: string[] = [];
+    const key = apiKeyFirst("api-key", { clock, log: (l) => lines.push(l) });
+    key.rest(3_600_000, "it has no credit left");
+    key.rest(60_000, "its rate limit was reached");
+    await clock.advance(60_000);
+    assert.equal(key.current(), null);
+    assert.equal(lines.length, 1);
+  });
+
+  test("any other error on the key reaches the cell as it came, and the key stays in use", async () => {
+    for (const reply of [error(400, "invalid_request_error", "messages: field required"), error(529, "overloaded_error", "Overloaded")]) {
+      await withKey(() => reply, async ({ seen, lines, call }) => {
+        for (let i = 0; i < 2; i++) {
+          const r = await call();
+          assert.equal(r.status, reply.status);
+          assert.deepEqual(await r.json(), reply.body);
+        }
+        assert.deepEqual(seen.map((s) => s.auth), ["api-key", "api-key"]);
+        assert.deepEqual(lines, []);
+      });
+    }
+  });
+
+  test("an owner token that can't be sent gets 400 after the hand-over, and the gateway keeps answering", async () => {
+    await withKey(() => noCredit, async ({ call }) => {
+      assert.equal((await call()).status, 400);
+      assert.equal((await call()).status, 400);
+    }, "owner\n");
   });
 });

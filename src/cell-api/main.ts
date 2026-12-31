@@ -16,6 +16,7 @@ import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { stageAfter } from "../config/sop.ts";
 import { blobUploadUrl, cellApi } from "../control/cell-api.ts";
+import { apiKeyFirst } from "../control/model-gateway.ts";
 import { platformProbes } from "../control/probes.ts";
 import { startServer, type Handler } from "../http/server.ts";
 import { githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
@@ -33,6 +34,8 @@ export type CellApiDeps = {
   secret: string;
   /** The owner's Claude token, which only the model gateway sends upstream. */
   claudeToken: string;
+  /** An Anthropic API key the model gateway spends before the owner's subscription. Without one, the subscription pays for everything. */
+  claudeApiKey?: string;
   /** Where the model gateway sends a cell's model request: https://api.anthropic.com outside a test. */
   modelUpstream: string;
   uploadUrl: (path: string) => Promise<string>;
@@ -52,7 +55,7 @@ export function cellApiHandler(d: CellApiDeps): Handler {
     boardOf: (id) => d.sources.find((s) => s.id === id)?.board,
     stageAfter: (_version, stageId) => stageAfter(sop, stageId),
     uploadUrl: d.uploadUrl,
-    gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken },
+    gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken, ...(d.claudeApiKey ? { apiKey: apiKeyFirst(d.claudeApiKey) } : {}) },
     webToolsOf: (text) => parseRepoConfig(text).webTools,
     ...(d.rateLimits ? { rateLimits: d.rateLimits } : {}),
     ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
@@ -105,10 +108,13 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
     const served = await serveCellApi({
       pool, sources, repoHost, flakyTracker, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
+      // Trimmed, because a pasted line ending would make every request on it fail.
+      claudeApiKey: env.CLAUDE_API_KEY?.trim(),
       ...(installationId === null ? {} : { rateLimits: { limits, installation: String(installationId) } }),
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);
     console.log(`The cell API answers on port ${port}.`);
+    console.log(env.CLAUDE_API_KEY?.trim() ? "Cells spend the API key's credit first, then the subscription." : "Cells run on the subscription. No CLAUDE_API_KEY is set.");
     return {
       async stop() {
         stopCounting();

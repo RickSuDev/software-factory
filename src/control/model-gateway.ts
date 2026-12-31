@@ -1,9 +1,10 @@
 // The model gateway (issue #33). A cell holds only a stand-in token for its own run. The gateway checks it,
 // swaps in the owner's Claude token, and forwards everything else unchanged, so a steered agent can't leak the
 // owner's token. Built-in modules only, because the @local scenarios run it from a mounted src/ in the cell image.
-import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { pipeline } from "node:stream";
+import { realClock } from "../clock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, type Slow, type Watch } from "./slow-work.ts";
 
 // Claude Code sends CLAUDE_CODE_OAUTH_TOKEN as "Authorization: Bearer <token>", and the prefix marks it as a
@@ -31,9 +32,64 @@ export class GatewayUnavailable extends Error {
   override name = "GatewayUnavailable";
 }
 
+/**
+ * An Anthropic API key that pays for messages before the owner's subscription does, so the API credit a Claude plan
+ * includes each month, which doesn't roll over, is spent first. `current` is the key, or null while it rests.
+ */
+export type ApiKeyFirst = { current(): string | null; rest(ms: number, why: string): void };
+
+/** A key that `rest` takes out of use for a while. It logs each rest that starts or grows, never the key. */
+export function apiKeyFirst(key: string, slow: Slow = {}): ApiKeyFirst {
+  const now = () => (slow.clock ?? realClock).now().getTime();
+  let restsUntil = -Infinity;
+  return {
+    current: () => (now() < restsUntil ? null : key),
+    rest(ms, why) {
+      const until = now() + ms;
+      // Requests in flight together all come back refused, and only the first of them has news.
+      if (until <= restsUntil) return;
+      restsUntil = until;
+      (slow.log ?? ((line: string) => console.warn(line)))(`The model gateway uses the subscription until ${new Date(until).toISOString()}, because the API key can't pay: ${why}.`);
+    },
+  };
+}
+
+// How long a key rests. Credit comes back on a billing date the gateway doesn't know, and a refused request costs
+// nothing, so it asks again each hour. A per-minute rate limit is over in a minute.
+const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
+
+/**
+ * Why the API key can't pay for a request, from the answer it got, and how long to rest it. Null when the subscription
+ * would get the same answer, such as a malformed request or an overloaded API. A cell believes it's on a subscription,
+ * so a 429 for the key would read as the subscription's usage limit and pause the factory. It never reaches the cell.
+ */
+function keyRefusal(status: number, body: string): { ms: number; why: string } | null {
+  if (status === 401 || status === 403) return { ms: HOUR_MS, why: `Anthropic refused it with ${status}` };
+  if (status === 402) return { ms: HOUR_MS, why: "its organization has a billing problem" };
+  // https://platform.claude.com/docs/en/api/rate-limits#reaching-your-spend-cap
+  if (status === 429) return body.includes("enforced_spend_limit_reached") ? { ms: HOUR_MS, why: "its organization reached its monthly spend cap" } : { ms: MINUTE_MS, why: "it reached a rate limit" };
+  if (status !== 400) return null;
+  let message: unknown;
+  try {
+    message = (JSON.parse(body) as { error?: { message?: unknown } } | null)?.error?.message;
+  } catch {
+    return null;
+  }
+  if (typeof message !== "string") return null;
+  if (message.startsWith("Your credit balance is too low")) return { ms: HOUR_MS, why: "its organization has no credit left" };
+  if (/^You have reached your specified (workspace )?API usage limits/.test(message)) return { ms: HOUR_MS, why: "it reached the spend limit set in the Console" };
+  return null;
+}
+
+// The beta that marks a subscription token. The cell sends it, and it doesn't belong on a request an API key pays for.
+const withoutOauthBeta = (beta: string) => beta.split(",").map((b) => b.trim()).filter((b) => b && !b.startsWith("oauth-")).join(",");
+
 export type GatewayConfig = {
   upstream: string;
   ownerToken: () => string;
+  /** Pays for /v1/messages while it isn't resting. The subscription pays for the rest, and for every request without it. */
+  apiKey?: ApiKeyFirst;
   /** The run's grant for a stand-in credential, or null to refuse it. */
   verify: (credential: string) => Grant | null | Promise<Grant | null>;
   /**
@@ -129,6 +185,9 @@ function refuse(req: IncomingMessage, res: ServerResponse, status: number): void
  * Otherwise the owner's token replaces Authorization, any x-api-key is dropped, and every other header,
  * anthropic-beta included, goes through unchanged, as the gateway protocol requires
  * (https://code.claude.com/docs/en/llm-gateway-protocol.md). `path` lets Task 12 mount it under a prefix.
+ * With `cfg.apiKey`, a message goes out on that key first, less the subscription's beta. When the key can't pay, the
+ * same request goes out again on the owner's token, and the cell sees only that answer. The two are separate accounts,
+ * so a session that moves between them loses its earlier thinking blocks and its prompt cache, and carries on.
  * It never throws: a malformed request gets 400, so one cell can't crash the process that hosts it.
  */
 export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessage, res: ServerResponse, path = req.url ?? "/"): Promise<void> {
@@ -143,7 +202,6 @@ export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessag
     delete headers.host;
     delete headers.connection;
     delete headers["x-api-key"];
-    headers.authorization = `Bearer ${cfg.ownerToken()}`;
     let body: Buffer | null = null;
     if (checkedPaths.has(target.pathname)) {
       const encoding = req.headers["content-encoding"];
@@ -167,28 +225,63 @@ export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessag
     // an upstream error or the cell disconnecting all end the watch, so a long stream that started in time is quiet.
     const name = `${req.method} ${target.pathname}`;
     const run = grant.runId ? ` for run ${grant.runId}` : "";
-    w = watch(SLOW_REQUEST_MS, null, (ms) => `slow: the model gateway request ${name}${run} has had no upstream answer for ${seconds(ms)}`, cfg.slow);
-    const up = send(target, { method: req.method, headers }, (upRes) => {
-      w?.end();
-      res.writeHead(upRes.statusCode ?? 502, upRes.headers);
-      // pipeline, not pipe: an upstream reset mid-stream errors upRes, not `up`, and pipeline then destroys res, so
-      // a cut-off stream never ends cleanly for the cell.
-      pipeline(upRes, res, () => {});
-    });
-    // A cell that disconnects, or is stopped, cancels its upstream call instead of leaving it running on the
-    // owner's subscription.
-    res.on("close", () => {
-      w?.end();
-      if (!res.writableFinished) up.destroy();
-    });
-    up.on("error", () => {
+    let up: ClientRequest | undefined;
+    const lost = () => {
       w?.end();
       // After the headers went out, a clean end would make a cut-off stream look complete, so it's destroyed.
       if (res.headersSent) res.destroy();
       else res.writeHead(502).end();
+    };
+    const forward = (key: string | null) => {
+      const sent: OutgoingHttpHeaders = { ...headers, authorization: `Bearer ${key ?? cfg.ownerToken()}` };
+      if (key) {
+        // Uncompressed, so a refusal can be read.
+        sent["accept-encoding"] = "identity";
+        const beta = withoutOauthBeta(String(headers["anthropic-beta"] ?? ""));
+        if (beta) sent["anthropic-beta"] = beta;
+        else delete sent["anthropic-beta"];
+      }
+      w = watch(SLOW_REQUEST_MS, null, (ms) => `slow: the model gateway request ${name}${run} has had no upstream answer for ${seconds(ms)}`, cfg.slow);
+      up = send(target, { method: req.method, headers: sent }, (upRes) => {
+        w?.end();
+        if (key && (upRes.statusCode ?? 502) >= 400) return void keyRefused(upRes);
+        res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+        // pipeline, not pipe: an upstream reset mid-stream errors upRes, not `up`, and pipeline then destroys res, so
+        // a cut-off stream never ends cleanly for the cell.
+        pipeline(upRes, res, () => {});
+      });
+      up.on("error", lost);
+      if (body) up.end(body);
+      else req.pipe(up);
+    };
+    // Reads an error the API key got, then sends the request again on the subscription or passes the error on.
+    const keyRefused = async (upRes: IncomingMessage) => {
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of upRes) chunks.push(chunk as Buffer);
+        const answer = Buffer.concat(chunks);
+        const status = upRes.statusCode ?? 502;
+        const no = keyRefusal(status, answer.toString("utf8"));
+        if (no) cfg.apiKey?.rest(no.ms, no.why);
+        if (res.destroyed) return;
+        if (!no) return void res.writeHead(status, upRes.headers).end(answer);
+      } catch {
+        return lost();
+      }
+      try {
+        forward(null);
+      } catch {
+        w?.end();
+        refuse(req, res, 400);
+      }
+    };
+    // A cell that disconnects, or is stopped, cancels its upstream call instead of leaving it running on the
+    // owner's subscription.
+    res.on("close", () => {
+      w?.end();
+      if (!res.writableFinished) up?.destroy();
     });
-    if (body) up.end(body);
-    else req.pipe(up);
+    forward(body && target.pathname === "/v1/messages" ? cfg.apiKey?.current() ?? null : null);
   } catch {
     // http.request throws synchronously on a header it can't send (an owner token ending in a newline, say). That
     // request never reached the upstream and is answered here, so its watch ends rather than blaming the upstream.

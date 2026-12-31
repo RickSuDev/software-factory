@@ -32,6 +32,7 @@ describe("the cell API service", dbTest, () => {
   let seen: string[];
   let served: Awaited<ReturnType<typeof serveCellApi>>;
   let base: string;
+  let repoHost: ReturnType<typeof fakeRepoHost>;
   let run: { runId: string; generation: number };
 
   before(async () => {
@@ -53,7 +54,7 @@ describe("the cell API service", dbTest, () => {
     // The gateway reads the run's repo config for its web tools, so the run has a repo and a config sha.
     await db.pool.query("insert into repo (host_adapter, url, trusted_bot) values ('github', 'https://github.com/octo/repo', 'factory[bot]')");
     await db.pool.query("update run set repo_id = (select id from repo where url = 'https://github.com/octo/repo'), sop_version = 'default@1', config_sha = 'cfg1234' where id = $1", [run.runId]);
-    const repoHost = fakeRepoHost();
+    repoHost = fakeRepoHost();
     repoHost.files.set("octo/repo@cfg1234:.factory/config.yml", "bdd:\n  parse: p\n  run: r\n  report: out.ndjson\ncommands:\n  test: t\n  lint: l\n");
     served = await serveCellApi({
       pool: db.pool, sources: [{ id: sourceId, adapter: board.adapter }], repoHost, secret,
@@ -89,6 +90,24 @@ describe("the cell API service", dbTest, () => {
     assert.equal(r.status, 200);
     assert.deepEqual(await r.json(), { ok: true });
     assert.deepEqual(seen, ["Bearer owner-secret"]);
+  });
+
+  test("with an API key set, passes a model request on with that key", async () => {
+    const keyed = await serveCellApi({
+      pool: db.pool, sources: [], repoHost, secret, claudeToken: "owner-secret", claudeApiKey: "api-key",
+      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path,
+    }, 0);
+    try {
+      seen.length = 0;
+      const r = await fetch(`http://127.0.0.1:${(keyed.server.address() as AddressInfo).port}/internal/model/v1/messages`, {
+        method: "POST", body: "{}",
+        headers: { authorization: `Bearer sk-ant-oat01-${run.runId}.${run.generation}.${runToken(secret, run.runId, run.generation)}`, "content-type": "application/json" },
+      });
+      assert.equal(r.status, 200);
+      assert.deepEqual(seen, ["Bearer api-key"]);
+    } finally {
+      await keyed.stop();
+    }
   });
 
   test("serves PBI 2's probes on the local platform, without a token, and only there", async () => {

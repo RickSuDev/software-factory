@@ -7407,6 +7407,8 @@ Feature: Export invoices to CSV
 
     The factory keeps the body's acceptance criteria section and the line naming the parent word for word,
 
+    apart from putting a bare <code>@name</code> in a code span (#1560, §9),
+
     edits the issue and gates it again at once,
 
     and that result stands.
@@ -10165,6 +10167,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The answer to a person who may not approve still mentions that person,
 
     and an edit to an issue's body keeps the mentions a person wrote there.
+
+    A filed split child's rewrite is the factory's own text,
+
+    so its whole new body is made safe before the edit posts it.
 
     A pushed commit message has no code spans,
 

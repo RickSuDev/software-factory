@@ -4264,7 +4264,7 @@ export interface BacklogAdapter {
   readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true; closedBy?: string; closedAt?: string; comments?: { login: string; body: string; postedAt: string }[] }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), whether it was deleted (PBI 579), and who closed it and when, with the comments around the close when closeComments asks (#879)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
-  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
+  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null, mentions?: string[]): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583); mentions: the logins the text mentions on purpose (#1560)
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
   labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
@@ -4462,6 +4462,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       The adapters in `backlog.ts`, `repo-host.ts` and `retro-tracker.ts` send every request through the client in `src/adapters/github/safe-posts.ts`,
       which calls it on each `body`, and on the `body` of each of a review's `comments`, so a new kind of post is covered too.
       Only `editBody` opts out, with `asWritten`, since an issue's body holds a person's own mentions.
+      A filed split child's rewrite is the factory's own text, so `repairChild` in `src/gate/readiness.ts` passes the whole new body through `safeMentions` before it calls `editBody`.
       `comment` takes `mentions`, the logins it leaves bare, and `applyComment` passes the login of a person who may not approve.
       Code that compares a text with the one GitHub holds compares them made safe:
       `linkFindings`, `filedAsIs`, and `writeDescription` in the cell engine, which keeps the summary as it was posted.
@@ -6022,6 +6023,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     word for word,
     after the new text,
     dropping any criteria section the model wrote.
+    `safeMentions` then puts each bare `@name` in the whole body in a code span (#1560),
+    the kept section's included,
+    since `editBody` posts a body as given.
     The gate calls `editBody`,
     reads the item back and gates it once more without repair,
     and returns that result with `item`,

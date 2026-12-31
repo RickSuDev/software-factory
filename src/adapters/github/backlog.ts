@@ -7,6 +7,7 @@ import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
 import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding, LabelChange } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
+import { type PostClient, safePosts } from "./safe-posts.ts";
 
 export type FieldMap = {
   acceptanceCriteriaHeading: string;
@@ -201,10 +202,11 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   if (cfg.owner.type === "user" && !cfg.projectToken) {
     throw new Error("githubBacklog: a user-owned project needs the github-project-token secret, and projectToken is null");
   }
-  let installation: Promise<GitHubClient> | undefined;
-  const app = () => (installation ??= cfg.app.getInstallationOctokit(cfg.installationId) as Promise<GitHubClient>);
+  // #1560: both clients make each text they post safe, so a tag in one mentions no one.
+  let installation: Promise<PostClient> | undefined;
+  const app = () => (installation ??= (cfg.app.getInstallationOctokit(cfg.installationId) as Promise<GitHubClient>).then(safePosts));
   const BoardKit = boardOctokit(cfg.owner.login, cfg.rateLimits);
-  const userBoard = cfg.projectToken ? (new BoardKit({ auth: cfg.projectToken }) as unknown as GitHubClient) : null;
+  const userBoard = cfg.projectToken ? safePosts(new BoardKit({ auth: cfg.projectToken }) as unknown as GitHubClient) : null;
   const board = async () => (cfg.owner.type === "user" && userBoard ? userBoard : app());
 
   let project: Promise<Project> | undefined;
@@ -388,8 +390,11 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       const editors = ((res.repository?.issue?.userContentEdits?.nodes ?? []) as { editor: { __typename?: string; login?: string } | null }[]).map((n) => n.editor);
       return { openedByApp: ours(opened.user), editedByOthers: editors.some((e) => !ours(e)), editedByApp: editors.some(ours) };
     },
+    // #1560: the body goes as given, since an accepted rewrite holds what a person wrote, and a mention of theirs stays
+    // one. src/gate/readiness.ts makes the factory's own text safe first: proposeRewrite puts in code each name the person
+    // didn't mention, and repairChild each name in a split child's rewrite.
     async editBody(externalId, body) {
-      await (await app()).request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", { ...(await ref(externalId)), body });
+      await (await app()).request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", { ...(await ref(externalId)), body }, { asWritten: true });
     },
   };
 
@@ -485,7 +490,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       }
     },
 
-    async comment(externalId, body, dedupeKey, repo) {
+    async comment(externalId, body, dedupeKey, repo, mentions) {
       const gh = await app();
       // Given the issue's repo, the comment goes straight to the issue, so one taken off the board gets it too (PBI 583).
       const i = await issueIn(externalId, repo);
@@ -495,7 +500,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       // Only a bot's comment counts. The repo is public and the keys are guessable, so a person could otherwise post
       // the marker first and stop the factory's comment from ever appearing.
       if (existing.some((c) => c.user?.type === "Bot" && c.body?.includes(marker))) return;
-      await gh.request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...i, body: `${marker}\n${body}` });
+      await gh.request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...i, body: `${marker}\n${body}` }, { mentions });
     },
 
     async setStatus(externalId, status) {

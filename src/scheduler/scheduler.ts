@@ -19,7 +19,7 @@ import { prGone } from "../store/pr-gone.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
 import { writeLabels } from "../store/control-labels.ts";
-import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
+import { activeOverrides, applyRelease, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
 import { criteriaHash } from "../watcher/poller.ts";
@@ -292,10 +292,10 @@ async function itemRow(c: pg.Pool | pg.PoolClient, itemId: string) {
 }
 
 /**
- * hold and unhold set `item.held`. stop_run stops the cell, fails the item through overrideTo and holds it. requeue
- * clears the hold and sends a Failed or Abandoned item back. Every one but hold is used up once applied, and an item's
- * other overrides end when it reaches Done, Failed, Abandoned or Split. A requeue stays until it runs, so one that
- * throws retries next tick.
+ * hold and unhold set `item.held`, and an unhold ends only the holds set before it (#1562). stop_run stops the cell,
+ * fails the item through overrideTo and holds it. requeue clears the hold and sends a Failed or Abandoned item back.
+ * Every one but hold is used up once applied, and an item's other overrides end when it reaches Done, Failed, Abandoned
+ * or Split. A requeue stays until it runs, so one that throws retries next tick.
  */
 async function applyItemOverrides(d: TickDeps, overrides: Awaited<ReturnType<typeof activeOverrides>>, result: TickResult) {
   for (const o of overrides) {
@@ -305,10 +305,7 @@ async function applyItemOverrides(d: TickDeps, overrides: Awaited<ReturnType<typ
       if (o.kind === "hold") {
         await d.pool.query("update item set held = true where id = $1", [itemId]);
       } else if (o.kind === "unhold") {
-        await withTx(d.pool, async (c) => {
-          await c.query("update item set held = false where id = $1", [itemId]);
-          await clearItemOverrides(c, itemId, ["hold", "unhold"]);
-        });
+        await withTx(d.pool, (c) => applyRelease(c, itemId, o.id, d.now));
       } else if (o.kind === "requeue") {
         await requeue(d, itemId);
       } else if (o.kind === "stop_run") {

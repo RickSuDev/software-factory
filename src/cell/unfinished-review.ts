@@ -25,6 +25,5 @@ export function unfinishedReview(reviews: Review[], comments: ReviewComment[], t
   const untouched = own.every(([first, ...replies]) =>
     first!.url !== undefined && !last.body.includes(`(${first!.url})`) && !replies.some((c) => factoryThread(c.author, trustedBot)));
   if (!own.length || !untouched) return null;
-  return { head: last.commitSha, round: roundIn(last.body)!,
-    inSummary: summaryFindings(last.body, own.map(([first]) => ({ path: first!.path ?? "", line: first!.line ?? 0, body: first!.body })), posted.slice(0, -1).map((r) => r.body)) };
+  return { head: last.commitSha, round: roundIn(last.body)!, inSummary: summaryFindings(last.body, posted.slice(0, -1).map((r) => r.body)) };
 }

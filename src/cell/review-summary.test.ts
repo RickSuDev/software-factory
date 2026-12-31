@@ -63,6 +63,8 @@ describe("the review's bullets (#1533)", () => {
     const body = reviewBody({ ...base, findings: [{ ...at(`### ${Medium} Reliability · Hangs\r\n\r\nWhy.\n\n\`\`\`\na\n\n  b\n\`\`\`\n`, 90), outside: true }] });
     assert.ok(body.endsWith(`\n\n- ${Medium} **Reliability** · Hangs · \`a.ts:90\`\n\n  Why.\n\n  \`\`\`\n  a\n\n    b\n  \`\`\``), body);
     assert.match(body, /outside the PR's diff/);
+    const alone = reviewBody({ ...base, findings: [{ ...at(`### ${Low} Standards · Vague name`, 90), outside: true }] });
+    assert.deepEqual(bulletsOf(alone), [`- ${Low} **Standards** · Vague name · \`a.ts:90\` (this is its whole text)`]);
   });
 
   test("a title's brackets, code, backslashes and stray marks can't end or break its link", () => {
@@ -97,15 +99,15 @@ describe("summaryFindings (#1549)", () => {
 
   test("reads back each finding outside the diff as it was written, and no line comment's", () => {
     const body = reviewBody({ ...base, findings: [...placed, ...outside.map((f) => ({ ...f, outside: true }))], held: [at("Held.", 6)] });
-    for (const b of [body, body.replace(/\n/g, "\r\n")]) assert.deepEqual(summaryFindings(b, placed, []), [outside[0], outside[1], outside[2], outside[3]]);
-    assert.deepEqual(summaryFindings(reviewBody({ ...base, findings: placed }), [], []), []);
+    for (const b of [body, body.replace(/\n/g, "\r\n")]) assert.deepEqual(summaryFindings(b, []), [outside[0], outside[1], outside[2], outside[3]]);
+    assert.deepEqual(summaryFindings(reviewBody({ ...base, findings: placed }), []), []);
   });
 
   test("a held finding's text comes from the newest earlier review that has it in full", () => {
     const earlier = outside.map((f, i) => reviewBody({ ...base, why: i % 2 ? "422" : "diff", findings: [{ ...f, outside: true }] }));
     const old = reviewBody({ ...base, findings: [{ ...at("Older.", 92), outside: true }] });
     const body = reviewBody({ ...base, findings: placed, held: outside.map((f) => ({ ...f, inSummary: true })) });
-    assert.deepEqual(summaryFindings(body, placed, [old, ...earlier]), outside);
+    assert.deepEqual(summaryFindings(body, [old, ...earlier]), outside);
   });
 });
 

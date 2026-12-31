@@ -122,9 +122,10 @@ const endsLookup = (e: unknown) => e instanceof RateLimitedCall || e instanceof 
 
 /**
  * #1560: the client makes each text these methods post safe, so a tag in one mentions no one.
- * `sleep` waits between the tries of an accepted review's thread lookup (#1549).
+ * `sleep` waits between the tries of an accepted review's thread lookup, and `beforeRetry` runs before each try after
+ * the first and ends them by throwing (#1549).
  */
-function prMethods(client: () => Promise<PostClient>, sleep: (ms: number) => Promise<void> = realSleep): PrMethods {
+function prMethods(client: () => Promise<PostClient>, { sleep = realSleep, beforeRetry }: { sleep?: (ms: number) => Promise<void>; beforeRetry?: () => Promise<void> } = {}): PrMethods {
   return {
     async replyToThread(_repo, threadId, body) {
       await (await client()).graphql(REPLY, { thread: threadId, body });
@@ -174,7 +175,7 @@ function prMethods(client: () => Promise<PostClient>, sleep: (ms: number) => Pro
       // fails throws NetworkError, which has no status, so the caller never reads it as GitHub refusing the review.
       const res = await withRetries(`the lookup of the threads of review ${reviewId}, which GitHub accepted on PR ${repo}#${prNumber},`,
         () => gh.graphql<any>(OWN_THREADS, { owner: r.owner, repo: r.repo, number: prNumber }),
-        { transient: (e) => !endsLookup(e), sleep });
+        { transient: (e) => !endsLookup(e), sleep, beforeRetry });
       const nodes = res.repository.pullRequest.reviewThreads.nodes as { id: string; path: string; line: number | null; comments: { nodes: { body: string; url?: string; pullRequestReview: { databaseId: number | null } | null }[] } }[];
       return { reviewId, threads: nodes.filter((t) => t.comments.nodes[0]?.pullRequestReview?.databaseId === review.id)
         .map((t) => {
@@ -1006,5 +1007,10 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
  */
 export function cellRepoHost(getToken: () => Promise<string>, pacing?: CellPacing): PrMethods {
   const client = cellClient(getToken, pacing);
-  return prMethods(async () => safePosts((await client()) as unknown as GitHubClient), pacing?.sleep);
+  // #1549: the lookup's waits are long, so each later try checks the lease first. A stopped run, or one whose lease is
+  // lost (LeaseLost), asks no more and never goes on to write to the PR.
+  const beforeRetry = pacing && (async () => {
+    if ((await pacing.api.lease()).stop) throw new Stop("stopped by the control plane while it waited to look up an accepted review's threads again");
+  });
+  return prMethods(async () => safePosts((await client()) as unknown as GitHubClient), { sleep: pacing?.sleep, beforeRetry });
 }

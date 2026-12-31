@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { Review, ReviewComment } from "../adapters/types.ts";
-import { reviewBody } from "./review-summary.ts";
+import { reviewBody, SEVERITY_ICONS } from "./review-summary.ts";
 import { unfinishedReview } from "./unfinished-review.ts";
 
 const BOT = "factory[bot]";
@@ -26,6 +26,17 @@ describe("unfinishedReview (#1549)", () => {
     const first = review({ id: "6", body: reviewBody({ ...base, round: 1, held: [], findings: [{ ...old, outside: true }] }) });
     const second = review({ body: reviewBody({ ...base, round: 2, held: [{ ...old, inSummary: true }], findings: [finding, { ...outside, outside: true }] }) });
     assert.deepEqual(unfinishedReview([first, second], [comment()], BOT)?.inSummary, [outside, old]);
+  });
+
+  test("a line comment whose thread a person resolved isn't read back as a finding only the summary holds", () => {
+    const heading = (title: string, rest = "") => `### ${SEVERITY_ICONS.Low} Correctness · ${title}${rest}`;
+    const open = { path: "a.ts", line: 4, body: heading("No VAT", "\n\nWhy.") };
+    const resolved = { path: "b.ts", line: 8, body: heading("Vague name", "\n\nWhy.") };
+    const outside = [{ path: "c.ts", line: 90, body: heading("Refunds twice", "\n\nWhy.") }, { path: "c.ts", line: 91, body: heading("No test") }];
+    const posted = reviewBody({ repo: "o/r", round: 1, head: HEAD, held: [], checked: [], why: "diff",
+      findings: [open, resolved, ...outside.map((f) => ({ ...f, outside: true }))] });
+    // openReviewComments leaves a resolved thread out, so only the open one is given.
+    assert.deepEqual(unfinishedReview([review({ body: posted })], [comment(open)], BOT)?.inSummary, outside);
   });
 
   test("a person's reply in the thread, or a later review by a person, leaves it unfinished", () => {

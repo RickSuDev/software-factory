@@ -28,6 +28,8 @@ export type HeldFinding = LineComment & { url?: string; inSummary?: boolean };
 
 /** What ends the bullet of a held finding whose text only an earlier review's body holds. */
 const IN_EARLIER = " (still open, in full in an earlier review)";
+/** What ends the bullet of a finding held in full whose text is its heading alone, so it doesn't read as a line comment's (#1549). */
+const HEADING_ONLY = " (this is its whole text)";
 /** Why a review's body holds findings in full. */
 const WHY_IN_FULL = {
   diff: "Each finding given in full below names a line outside the PR's diff, so GitHub can't place it as a line comment.",
@@ -91,7 +93,8 @@ function bullet(f: ListedFinding): string {
   const name = layout ? plainTitle(layout.title) : place;
   const shown = f.url ? `[${name}](${f.url})` : layout ? `${name} · ${place}` : name;
   const line = `- ${layout ? `${layout.icon} **${layout.kind}** · ` : ""}${shown}`;
-  return f.outside && layout?.rest ? `${line}\n\n  ${underBullet(layout.rest)}` : line;
+  if (!f.outside || !layout) return line;
+  return layout.rest ? `${line}\n\n  ${underBullet(layout.rest)}` : `${line}${HEADING_ONLY}`;
 }
 
 /** The findings, the most severe first, and those not in the layout last. */
@@ -123,19 +126,13 @@ export function reviewBody(p: {
 /**
  * #1549: the findings only a review's summary holds, read back from the body reviewBody wrote: each one outside the diff,
  * then each held one whose text an earlier review has, taken from `earlier`, those reviews' bodies, oldest first. Every
- * line of a finding after its first is indented, so a line that starts with "- " always starts a bullet. `comments` are
- * the review's line comments: a finding that is its heading alone has the same bullet as one of theirs with no link.
+ * line of a finding after its first is indented, so a line that starts with "- " always starts a bullet. The body alone
+ * tells them from the line comments' bullets, so it doesn't matter which threads a person has resolved since.
  */
-export function summaryFindings(body: string, comments: LineComment[], earlier: string[]): LineComment[] {
+export function summaryFindings(body: string, earlier: string[]): LineComment[] {
   const { whole, held } = readBullets(body);
   const texts = earlier.map((b) => readBullets(b).whole).reverse().flat();
-  return [
-    ...whole.filter((f) => {
-      const layout = readLayout(f.body);
-      return !layout || layout.rest || !comments.some((c) => bullet({ path: c.path, line: c.line, body: c.body }) === bullet(f));
-    }),
-    ...held.flatMap((name) => texts.find((f) => bullet(f) === name) ?? []),
-  ];
+  return [...whole, ...held.flatMap((name) => texts.find((f) => bullet(f) === name) ?? [])];
 }
 
 /** A body's findings in full, and the bullet, without its ending, of each held one an earlier review has in full. */
@@ -150,9 +147,10 @@ function readBullets(body: string): { whole: LineComment[]; held: string[] } {
     const plain = /^- `([^`]+):(\d+)`:(.*)$/.exec(first);
     if (plain) { whole.push({ path: plain[1]!, line: Number(plain[2]), body: `${plain[3]!.trim()}\n${rest}`.trim() }); continue; }
     const icon = ICONS.find((i) => first.startsWith(`- ${i} `));
-    const m = icon && /^ \*\*(.+?)\*\* · (.+) · `([^`]+):(\d+)`$/.exec(first.slice(2 + icon.length));
-    // A line comment's bullet reads as a heading alone, so one counts only in a review that says it has any in full.
-    if (m && (rest || Object.values(WHY_IN_FULL).some((why) => text.includes(why)))) {
+    const headingOnly = first.endsWith(HEADING_ONLY);
+    const m = icon && /^ \*\*(.+?)\*\* · (.+) · `([^`]+):(\d+)`$/.exec(first.slice(2 + icon.length, headingOnly ? -HEADING_ONLY.length : undefined));
+    // A line comment's bullet is a heading with nothing after it, neither text nor HEADING_ONLY.
+    if (m && (rest || headingOnly)) {
       whole.push({ path: m[3]!, line: Number(m[4]), body: `### ${icon} ${m[1]} · ${m[2]}${rest ? `\n\n${rest}` : ""}` });
     }
   }

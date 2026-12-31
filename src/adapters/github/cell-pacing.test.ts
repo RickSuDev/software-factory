@@ -154,11 +154,11 @@ test("#1166: a cell told by GET /rate-limit that its lease is lost sends no writ
 });
 
 /** A cell's repo host whose GitHub accepts every review and answers the lookup of its threads from `lookups`, in turn. */
-function accepting(lookups: (() => Response)[]) {
+function accepting(lookups: (() => Response)[], lease: () => { stop: boolean } = () => ({ stop: false })) {
   const t = { sent: [] as string[], sleeps: [] as number[] };
   const host = cellRepoHost(async () => "ghs_test", {
     log: () => {}, now: () => at("14:20"), sleep: async (ms) => void t.sleeps.push(ms),
-    api: { lease: async () => ({ stop: false }), reportRateLimit: async () => {}, rateLimitHold: async () => null },
+    api: { lease: async () => lease(), reportRateLimit: async () => {}, rateLimitHold: async () => null },
     fetch: (async (u: string, i: RequestInit) => {
       const { pathname } = new URL(u);
       t.sent.push(`${i.method} ${pathname}`);
@@ -207,4 +207,17 @@ test("#1549: a lookup refused for the rate limit stops the attempt at once, with
   const { t, post } = accepting([() => json(429, { message: "API rate limit exceeded" }, { "retry-after": "1200" })]);
   await assert.rejects(post(), RateLimitedCall);
   assert.deepEqual(t.sent, [REVIEW_POST, "POST /graphql"]);
+});
+
+test("#1549: a run stopped, or whose lease is lost, while it waits to look the threads up again asks GitHub no more", async () => {
+  const ends: [() => { stop: boolean }, typeof Stop | typeof LeaseLost][] = [
+    [() => ({ stop: true }), Stop],
+    [() => { throw new LeaseLost("/lease: the lease generation moved on"); }, LeaseLost],
+  ];
+  for (const [lease, error] of ends) {
+    const { t, post } = accepting([() => json(502, { message: "Server Error" }), found], lease);
+    await assert.rejects(post(), error);
+    assert.deepEqual(t.sent, [REVIEW_POST, "POST /graphql"], error.name);
+    assert.equal(t.sleeps.length, 1, error.name);
+  }
 });

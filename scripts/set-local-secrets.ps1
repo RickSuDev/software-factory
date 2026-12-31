@@ -43,6 +43,26 @@ if ((Split-Path $answer -Leaf) -eq 'secrets.json') {
 }
 if (Test-InCheckout $file) { throw "the secrets file '$file' is inside the checkout $AppHost" }
 
+# Written to a temporary file beside the real one, read back, then swapped in, so a write that stops partway leaves the
+# secrets as they were. The read-back is needed because a short write can pass without an error.
+function Save-Secrets([string]$text) {
+  # A link stays a link: the file it points to is the one replaced.
+  $link = if (Test-Path -LiteralPath $file) { [IO.File]::ResolveLinkTarget($file, $true) }
+  $target = if ($link) { $link.FullName } else { $file }
+  $exists = Test-Path -LiteralPath $target
+  $tmp = "$target.$([guid]::NewGuid().ToString('N')).tmp"
+  try {
+    # The copy gives the temporary file the original's mode before any new text goes in.
+    if ($exists) { [IO.File]::Copy($target, $tmp) }
+    [IO.File]::WriteAllText($tmp, $text)
+    if ([IO.File]::ReadAllText($tmp) -cne $text) { throw "the write to '$tmp' came up short, so '$file' is unchanged" }
+    # Replace keeps the original's access list on Windows, but needs a file to replace.
+    if ($exists) { [IO.File]::Replace($tmp, $target, [NullString]::Value) } else { [IO.File]::Move($tmp, $target) }
+  } finally {
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+  }
+}
+
 if ($PSBoundParameters.ContainsKey('Remove')) {
   if ($Remove -notmatch '^[\w-]+$') { throw "'$Remove' is not a parameter name, such as claude-api-key" }
   "Secrets file: $file"
@@ -55,7 +75,7 @@ if ($PSBoundParameters.ContainsKey('Remove')) {
   if (-not $keys) { "${Remove}: not set"; return }
   foreach ($key in $keys) { [void]$held.Remove($key) }
   $format = [Text.Json.JsonSerializerOptions]@{ WriteIndented = $true; Encoder = [Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping }
-  $held.ToJsonString($format) | Set-Content $file -Encoding utf8NoBOM
+  Save-Secrets ($held.ToJsonString($format) + [Environment]::NewLine)
   "${Remove}: removed"
   return
 }
@@ -81,5 +101,5 @@ foreach ($name in $secret + $plain) {
 if ($changed) {
   New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
   # -Depth 100, because the default depth of 2 flattens other tools' nested entries to a type name.
-  $store | ConvertTo-Json -Depth 100 | Set-Content $file -Encoding utf8NoBOM
+  Save-Secrets (($store | ConvertTo-Json -Depth 100) + [Environment]::NewLine)
 }

@@ -738,7 +738,9 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     for (const [path, rule, named] of [
       ["policy/pr-review.md", "pr-review.md and the state machine", "pr-review.md and the state machine"],
       ...["pr-review.md, the state machine", "pr-review.md; the state machine", "pr-review.md + the state machine", "pr-review.md plus the state machine",
-        "pr-review.md or the state machine", "the state machine, pr-review.md", "pr-review.md (and the state machine)"].map((r) => ["policy/pr-review.md", r, r]),
+        "pr-review.md or the state machine", "the state machine, pr-review.md", "pr-review.md (and the state machine)",
+        "pr-review.md and spec section 5", "section 5 and pr-review.md", "pr-review.md and the review stage's row",
+        "pr-review.md and the lease's length", "the state machine's transitions and pr-review.md"].map((r) => ["policy/pr-review.md", r, r]),
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
       [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],
       // An escape the judge left in its text is no part of the path.
@@ -761,10 +763,12 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     for (const [rule, section, status] of [
       ["pr-review.md and the state machine", "§5", "passed"], ["policy/pr-review.md and the state machine", "§5", "passed"],
       ["the state machine, pr-review.md", "§5", "passed"], ["pr-review.md, leases", "§6", "passed"], ["pr-review.md and the NotReady state", "§6", "passed"],
+      ["pr-review.md and spec section 5", "§5", "passed"], ["section 5 and pr-review.md", "§5", "passed"], ["pr-review.md and the review stage's row", "§6", "passed"],
+      ["§6 leases and pr-review.md", "§6", "passed"], ["§6, pr-review.md and the state machine", "§6", "failed"], ["§6, pr-review.md and the state machine", "§5 §6", "passed"], ["pr-review.md and spec section 5", "§6", "failed"],
       // A section that holds another rule doesn't cover it, and neither does one that holds only the first of two.
       ["pr-review.md and the state machine", "§6", "failed"], ["pr-review.md, leases", "§5", "failed"], ["pr-review.md, the state machine, leases", "§5", "failed"],
     ]) {
-      const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n${entry("policy/pr-review.md")}\n${entry(`Spec ${section}`)}` });
+      const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n${[entry("policy/pr-review.md"), ...section.split(" ").map((n) => entry(`Spec ${n}`))].join("\n")}` });
       const out = await gate(s.item, s.ctx(reply([rule], { index: 2, reason: "Not covered." }), { factoryRules: rules }));
       const line = out.results.find((r) => r.index === 2)!;
       assert.equal(line.status, status, `${rule} with ${section}: ${line.reason}`);

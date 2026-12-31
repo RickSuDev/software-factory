@@ -162,6 +162,21 @@ test("#1581: a rule in words joined to a policy file named without its folder ne
     ["pr-review.md in policy/ and the state machine", "policy/pr-review.md"],
     ["the NotReady state and pr-review.md", "pr-review.md"],
     ["pr-review.md, approval counting and dor.md", "pr-review.md", "dor.md"],
+    // A spec section named without a "§".
+    ["pr-review.md and spec section 5", "pr-review.md"],
+    ["section 5 and pr-review.md", "pr-review.md"],
+    ["pr-review.md, sections 7 and 5", "pr-review.md"],
+    ["section 5.2, pr-review.md", "pr-review.md"],
+    // A possessive that names a rule, not the file's own text.
+    ["pr-review.md and the review stage's row", "pr-review.md"],
+    ["pr-review.md and the lease’s length", "pr-review.md"],
+    ["pr-review.md and the item's state changes", "pr-review.md"],
+    ["the state machine's transitions and pr-review.md", "pr-review.md"],
+    // A rule that the "§N" beside it doesn't hold.
+    ["§6, pr-review.md and the state machine", "§6", "pr-review.md"],
+    ["§6 and the state machine, pr-review.md", "§6", "pr-review.md"],
+    ["§6 leases and the state machine, pr-review.md", "§6", "pr-review.md"],
+    ["§5, pr-review.md and section 6", "§5", "pr-review.md"],
   ]) assert.deepEqual(judgedRules([named]), [...files, named], named);
   // Words that describe the file name no other rule. A file named by its full path is read as it was before #1581.
   for (const [named, ...files] of [
@@ -170,6 +185,12 @@ test("#1581: a rule in words joined to a policy file named without its folder ne
     ["pr-review.md (the review stage's rubric)", "pr-review.md"],
     ["pr-review.md, the review stage's rubric", "pr-review.md"],
     ["pr-review.md, the review stage rubric", "pr-review.md"],
+    ["pr-review.md and the review stage's own rubric", "pr-review.md"],
+    ["the review stage's rubric, pr-review.md", "pr-review.md"],
+    ["section 2 of pr-review.md", "pr-review.md"],
+    // §7 and §8 hold none of the factory's rules.
+    ["pr-review.md and section 7", "pr-review.md"],
+    ["sections 7 and 8, pr-review.md", "pr-review.md"],
     ["pr-review.md, which the review stage reads", "pr-review.md"],
     ["pr-review.md for the review and address stages, dor.md", "pr-review.md", "dor.md"],
     ["policy/pr-review.md review stage", "policy/pr-review.md"],
@@ -183,6 +204,8 @@ test("#1581: a rule in words joined to a policy file named without its folder ne
   // Words that only say where the file is, or which of a section's rules is meant, name no other rule.
   assert.deepEqual(judgedRules(["policy file pr-review.md"]), ["pr-review.md"]);
   assert.deepEqual(judgedRules(["§6 leases and dor.md"]), ["§6", "dor.md"]);
+  assert.deepEqual(judgedRules(["§6, dor.md and the review stage's row"]), ["§6", "dor.md"]);
+  assert.deepEqual(judgedRules(["§5, dor.md, the state machine and section 5"]), ["§5", "dor.md"]);
 });
 
 test("#1581: a bare name takes the folder the judge names apart from it", () => {

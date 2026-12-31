@@ -3026,6 +3026,11 @@ Azure comes in Task 19.
     89 and 156 start the AppHost,
     runs no git at all,
     so it never moves the checkout or waits on a credential prompt (PBI 208).
+    It also seeds no board and no repo from `config/sources.yml` (Task 4),
+    and its worker sets up an egress proxy and a cell network of its own,
+    leaves `factory-egress` and `factory-cells` alone,
+    and removes its own when the run stops (#1597,
+    Task 13).
     `nodeStartDeps` hands the start the AppHost's `FACTORY_FLOAT_PORTS`.
     Then,
     when `docker version` fails,

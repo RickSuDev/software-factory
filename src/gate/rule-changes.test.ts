@@ -162,6 +162,16 @@ test("#1581: a rule in words joined to a policy file named without its folder ne
     ["pr-review.md in policy/ and the state machine", "policy/pr-review.md"],
     ["the NotReady state and pr-review.md", "pr-review.md"],
     ["pr-review.md, approval counting and dor.md", "pr-review.md", "dor.md"],
+    // A rule anywhere in the words "and" joins right beside the file, however long they are.
+    ["pr-review.md and the length of a lease", "pr-review.md"],
+    ["pr-review.md and the way the engine counts approvals", "pr-review.md"],
+    ["pr-review.md, and the rules for the scenario lock", "pr-review.md"],
+    ["pr-review.md or how leases expire", "pr-review.md"],
+    ["pr-review.md plus a new row in the stage table", "pr-review.md"],
+    ["pr-review.md & the length of a lease", "pr-review.md"],
+    ["the length of a lease and pr-review.md", "pr-review.md"],
+    ["how leases expire, and pr-review.md", "pr-review.md"],
+    ["§5 and the length of a lease, pr-review.md", "§5", "pr-review.md"],
     // A spec section named without a "§".
     ["pr-review.md and spec section 5", "pr-review.md"],
     ["section 5 and pr-review.md", "pr-review.md"],
@@ -200,6 +210,10 @@ test("#1581: a rule in words joined to a policy file named without its folder ne
     ["pr-review.md, read at the review stage", "pr-review.md"],
     ["pr-review.md at the review stage and dor.md", "pr-review.md", "dor.md"],
     ["pr-review.md and dor.md at the review stage", "pr-review.md", "dor.md"],
+    ["pr-review.md and the text of the review stage's rubric", "pr-review.md"],
+    // Another file's path names no rule, whatever its name.
+    ["pr-review.md and src/gate/lease.ts", "pr-review.md"],
+    ["src/gate/lease.ts and pr-review.md", "pr-review.md"],
   ]) assert.deepEqual(judgedRules([named]), files, named);
   // Words that only say where the file is, or which of a section's rules is meant, name no other rule.
   assert.deepEqual(judgedRules(["policy file pr-review.md"]), ["pr-review.md"]);

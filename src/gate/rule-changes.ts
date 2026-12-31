@@ -139,6 +139,18 @@ const RULE_JOINED_TO_FILE = new RegExp(
     String.raw`(?:<file>|[,;+])(?:(?!\b(?:at|in|on|of|during|for|by|when|where|how|used|read|which|that|whose|as|with)\b)[^<,;+])*?\b(?:and|or|plus)\s+${JOINED_RULE}[^<]*`,
     String.raw`^\s*${JOINED_RULE}\w*(?:['’]s?)?(?:\s+[\w'’-]+){0,3}\s*${JOINER}[^<]*(?=<file>)`,
   ].join("|"), "gi");
+/** What joins a whole phrase to the file right beside it: "and" and words like it, "&" or "+". A comma may open words on the file instead, so it isn't one. */
+const PHRASE_JOINER = String.raw`(?:\b(?:and|or|plus|as\s+well\s+as|along\s+with|together\s+with)\b|[&+])`;
+/**
+ * A rule anywhere in the words a PHRASE_JOINER right beside a file or a "§N" joins to it, however long they are, as in
+ * "<file> and the length of a lease" or "how leases expire and <file>". The words end at the next file or, after the
+ * joiner, at the next "§", so words on another section, as in "§5 of the spec, read at the review stage", don't match.
+ */
+const RULE_IN_JOINED_PHRASE = new RegExp(
+  [
+    String.raw`(?:<file>|§\s*\d+(?:\.\d+)*)\s*(?:[,;]\s*)*${PHRASE_JOINER}[^<§]*?(?:${RULE_BESIDE_FILE.source})[^<]*`,
+    String.raw`^[^<§]*?(?:${RULE_BESIDE_FILE.source})[^<]*?${PHRASE_JOINER}\s*(?=<file>)`,
+  ].join("|"), "gi");
 const BRACKET_OPENS_WITH_JOINER = new RegExp(String.raw`^\(\s*${JOINER}`, "i");
 
 /** The words of `paths`, an entry's text, that join a rule to a policy file it names, whatever quotes, brackets or folder stand beside the file, or "" when none do. */
@@ -148,7 +160,8 @@ function rulesJoinedToFile(paths: string): string {
     .replace(/\([^()]*\)/g, (b) => (b.includes("<file>") || BRACKET_OPENS_WITH_JOINER.test(b) ? ` ${b.slice(1, -1)} ` : " "))
     .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>")
     .replace(FILE_DESCRIPTION, " ").trim();
-  return [...text.matchAll(RULE_JOINED_TO_FILE)].map((m) => m[0]).join(" ; ");
+  // Another file's path, such as `src/gate/lease.ts`, names no rule, so a phrase is read without it.
+  return [...text.matchAll(RULE_JOINED_TO_FILE), ...withoutPaths(text).matchAll(RULE_IN_JOINED_PHRASE)].map((m) => m[0]).join(" ; ");
 }
 
 /**

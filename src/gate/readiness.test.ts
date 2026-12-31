@@ -743,6 +743,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
         "pr-review.md and spec section 5", "section 5 and pr-review.md", "pr-review.md and the review stage's row",
         "pr-review.md and the lease's length", "the state machine's transitions and pr-review.md",
         "pr-review.md, the review stage's rubric and the state machine", "pr-review.md, the review stage's rubric, and the state machine",
+        ...["the length of a lease", "the way the engine counts approvals", "the rules for the scenario lock", "how leases expire", "a new row in the stage table"]
+          .flatMap((words) => [`pr-review.md and ${words}`, `${words} and pr-review.md`]),
         "pr-review.md, its rubric and the state machine", `${SPEC_PATH} section 5 and pr-review.md`].map((r) => ["policy/pr-review.md", r, r]),
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
       [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],
@@ -769,6 +771,7 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ["pr-review.md and the state machine", "§5", "passed"], ["policy/pr-review.md and the state machine", "§5", "passed"],
       ["the state machine, pr-review.md", "§5", "passed"], ["pr-review.md, leases", "§6", "passed"], ["pr-review.md and the NotReady state", "§6", "passed"],
       ["pr-review.md and spec section 5", "§5", "passed"], ["section 5 and pr-review.md", "§5", "passed"], ["pr-review.md and the review stage's row", "§6", "passed"],
+      ["pr-review.md and the length of a lease", "§6", "passed"], ["how leases expire and pr-review.md", "§6", "passed"], ["pr-review.md and the length of a lease", "§5", "failed"],
       ["§6 leases and pr-review.md", "§6", "passed"], ["§6, pr-review.md and the state machine", "§6", "failed"], ["§6, pr-review.md and the state machine", "§5 §6", "passed"], ["pr-review.md and spec section 5", "§6", "failed"],
       // A section that holds another rule doesn't cover it, and neither does one that holds only the first of two.
       ["pr-review.md, the review stage's rubric and the state machine", "§5", "passed"], ["pr-review.md, the review stage's rubric and the state machine", "§6", "failed"],

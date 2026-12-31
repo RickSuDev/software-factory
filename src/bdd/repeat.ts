@@ -24,7 +24,7 @@ import { mkdtempSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { drained } from "./drained.ts";
-import { endRunProcesses, type ProcessReader, RUN_PROCESSES } from "./scenario-processes.ts";
+import { endRunProcesses, type ProcessReader, type RetryWait, RUN_PROCESSES } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
 
 export type RepeatArgs = { times: number; name: string };
@@ -191,12 +191,12 @@ export function runArgs(name: string): string[] {
 export async function sweepingRun<T>(
   env: NodeJS.ProcessEnv,
   fn: (env: NodeJS.ProcessEnv) => Promise<T>,
-  o: { waitMs?: number; reader?: ProcessReader; write?: (text: string) => void } = {},
+  o: { waitMs?: number; reader?: ProcessReader; wait?: RetryWait; write?: (text: string) => void } = {},
 ): Promise<{ value: T; left: number[] }> {
   const write = o.write ?? ((text: string) => void process.stderr.write(text));
   const listed = mkdtempSync(join(tmpdir(), "bdd-repeat-processes-"));
   const ran = await fn({ ...env, [RUN_PROCESSES]: listed }).then((value) => ({ value }), (error: unknown) => ({ error }));
-  const { left } = await endRunProcesses(listed, { waitMs: o.waitMs, reader: o.reader, log: (line) => write(`bdd:repeat: ${line}`) });
+  const { left } = await endRunProcesses(listed, { waitMs: o.waitMs, reader: o.reader, wait: o.wait, log: (line) => write(`bdd:repeat: ${line}`) });
   if ("error" in ran) throw ran.error;
   return { value: ran.value, left };
 }

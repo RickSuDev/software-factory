@@ -7745,6 +7745,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   is left running, and `sweepRunProcesses` names its process id on stderr.
   #1507 has `listProcess`, which `keepProcess` and `startNestedRun` use, and `endRunProcesses` try a failed read or write of a start time again:
   up to 3 tries, 50 ms apart, or 2 for a read on Windows, where each may take PowerShell's 15 seconds.
+  Tests hand in a `RetryWait` that returns at once, so none waits on the clock for the tries.
   When every try at listing fails, `listProcess` leaves an empty file in the run's directory whose name holds the process id,
   whether the read or the write failed, and the first 150 bytes of the error, so it can often be made on a full disk too.
   The process's line, "left process <pid> running, as", then says its start time was missing when it was listed,

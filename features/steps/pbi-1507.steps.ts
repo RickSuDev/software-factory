@@ -15,13 +15,15 @@
 //
 // Writes go through a ListWriter. One made to fail is any that holds the process's start time, so the test doesn't
 // mind which file it goes to, and a note of what went wrong can still be written.
+//
+// The wait between two tries returns at once, so no scenario waits on the clock for them.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keepProcess, type ListWriter, type ProcessReader, RUN_PROCESSES, running, startTime, systemReader } from "../../src/bdd/scenario-processes.ts";
+import { keepProcess, type ListWriter, type ProcessReader, type RetryWait, RUN_PROCESSES, running, startTime, systemReader } from "../../src/bdd/scenario-processes.ts";
 
 type Platform = "Linux" | "Windows";
 type Which = "the" | "first" | "second";
@@ -57,6 +59,9 @@ interface Ctx {
 const KEEP_RUNNING = "setInterval(() => undefined, 1_000);";
 /** 2025-12-31T00:00:00Z as a Windows FILETIME. */
 const FILETIME_BASE = 134116128000000000n;
+
+/** The wait between two tries of a read or write. */
+const noWait: RetryWait = () => undefined;
 
 /** The run's own copy of the module, sharing no memory with the one that lists the processes. */
 const runEnd = (await import(new URL("../../src/bdd/scenario-processes.ts?pbi-1507-run-end", import.meta.url).href)) as typeof import("../../src/bdd/scenario-processes.ts");
@@ -136,7 +141,7 @@ function list(c: Ctx, p: Started): void {
   };
   c.phase = "listing";
   try {
-    keepProcess(p.child, { [RUN_PROCESSES]: c.dir }, reader(c), write);
+    keepProcess(p.child, { [RUN_PROCESSES]: c.dir }, reader(c), write, noWait);
   } finally {
     c.phase = undefined;
   }
@@ -256,7 +261,7 @@ When(/^the BDD run ends while (?:the process is|both processes are) still runnin
   let output = "";
   c.phase = "ending";
   try {
-    await runEnd.sweepRunProcesses(c.dir, { waitMs: 60_000, reader: reader(c), write: (text) => void (output += text) });
+    await runEnd.sweepRunProcesses(c.dir, { waitMs: 60_000, reader: reader(c), wait: noWait, write: (text) => void (output += text) });
   } finally {
     c.phase = undefined;
   }

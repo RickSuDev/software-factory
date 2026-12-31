@@ -49,17 +49,26 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const oneLine = (e: unknown) => String(e).replace(/\s+/g, " ").trim();
 
 /**
- * What `attempt` gives, trying it up to `tries` times while it throws and `worthwhile` holds, or the last try's error. It
- * blocks the thread between tries, as a process is listed before the step that started it goes on.
+ * Waits `ms` between two tries, before it returns. Tests hand in one that returns at once, so none waits on the clock for
+ * the tries (#1507).
  */
-function retried<T>(attempt: () => T, tries: number, worthwhile: () => boolean): { value: T } | { error: string } {
+export type RetryWait = (ms: number) => void;
+
+/** The real wait. It blocks the thread, as a process is listed before the step that started it goes on. */
+const blockThread: RetryWait = (ms) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * What `attempt` gives, trying it up to `tries` times while it throws and `worthwhile` holds, or the last try's error. It
+ * calls `wait` between tries.
+ */
+function retried<T>(attempt: () => T, tries: number, worthwhile: () => boolean, wait: RetryWait): { value: T } | { error: string } {
   for (let n = 1; ; n++) {
     try {
       return { value: attempt() };
     } catch (e) {
       if (n >= tries || !worthwhile()) return { error: oneLine(e) };
     }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RETRY_MS);
+    wait(RETRY_MS);
   }
 }
 
@@ -154,8 +163,8 @@ export function startTime(pid: number, reader: ProcessReader = systemReader): st
 }
 
 /** `pid`'s start time, tried again while it can't be read and the process is running, or the last try's error (#1507). */
-const startTimeRetried = (pid: number, reader: ProcessReader) =>
-  retried(() => readStartTime(pid, reader), reader.platform === "win32" ? WINDOWS_READ_TRIES : TRIES, () => running(pid, reader));
+const startTimeRetried = (pid: number, reader: ProcessReader, wait: RetryWait) =>
+  retried(() => readStartTime(pid, reader), reader.platform === "win32" ? WINDOWS_READ_TRIES : TRIES, () => running(pid, reader), wait);
 
 /** Whether a process with `pid` is running: it exists and isn't a zombie waiting to be reaped. */
 export function running(pid: number, reader: ProcessReader = systemReader): boolean {
@@ -213,21 +222,22 @@ export function listProcess(
   dir: string,
   reader: ProcessReader = systemReader,
   write: ListWriter = writeFileSync,
+  wait: RetryWait = blockThread,
 ): () => void {
   const entry = join(dir, String(pid));
   let note: string | undefined;
   const leaveNote = (lost: Lost, error: string) => {
     note = join(dir, noteName(pid, lost, error));
-    const noted = retried(() => write(note!, ""), TRIES, () => existsSync(dir));
+    const noted = retried(() => write(note!, ""), TRIES, () => existsSync(dir), wait);
     // With the directory gone, the run has ended. The scenario still ends the process.
     if ("error" in noted && existsSync(dir)) {
       console.error(`[scenario processes] couldn't list process ${pid}, so the run may leave it running: ${error}. Noting that failed too: ${noted.error}`);
     }
   };
-  const started = startTimeRetried(pid, reader);
+  const started = startTimeRetried(pid, reader, wait);
   if ("error" in started) leaveNote("read", started.error);
   else {
-    const written = retried(() => write(entry, started.value), TRIES, () => existsSync(dir));
+    const written = retried(() => write(entry, started.value), TRIES, () => existsSync(dir), wait);
     if ("error" in written) leaveNote("write", written.error);
   }
   return () => {
@@ -245,12 +255,13 @@ export function keepProcess(
   env: NodeJS.ProcessEnv = process.env,
   reader: ProcessReader = systemReader,
   write: ListWriter = writeFileSync,
+  wait: RetryWait = blockThread,
 ): void {
   const pid = child.pid;
   if (pid === undefined || exited(child)) return;
   kept.add(child);
   const dir = env[RUN_PROCESSES];
-  const unlist = dir ? listProcess(pid, dir, reader, write) : undefined;
+  const unlist = dir ? listProcess(pid, dir, reader, write, wait) : undefined;
   child.once("exit", () => {
     kept.delete(child);
     unlist?.();
@@ -297,11 +308,17 @@ export async function endScenarioProcesses(o = { graceMs: STOP_GRACE_MS, killMs:
 }
 
 /** The start time the run's list in `dir` gives `pid`, or why it gives none, worded for the run's output (#1507). */
-function listedStartTime(dir: string, pid: number, note: Note | undefined, reader: ProcessReader): { value: string } | { error: string } {
+function listedStartTime(
+  dir: string,
+  pid: number,
+  note: Note | undefined,
+  reader: ProcessReader,
+  wait: RetryWait,
+): { value: string } | { error: string } {
   const missing = "its start time was missing when it was listed";
   // A note comes before the entry, since a failed write may have left part of the start time there.
   if (note) return { error: `${missing}, as it couldn't be ${note.lost === "read" ? "read" : "written to the run's list"}: ${note.error}` };
-  const entry = retried(() => readFileSync(join(dir, String(pid)), "utf8"), TRIES, () => running(pid, reader));
+  const entry = retried(() => readFileSync(join(dir, String(pid)), "utf8"), TRIES, () => running(pid, reader), wait);
   if ("error" in entry) return { error: `its start time couldn't be read from the run's list as the run ended: ${entry.error}` };
   // As when the worker was killed while it wrote the entry.
   return entry.value === "" ? { error: `${missing}, and no error was noted` } : entry;
@@ -324,9 +341,10 @@ export interface RunEnd {
  */
 export async function endRunProcesses(
   dir: string,
-  o: { waitMs?: number; reader?: ProcessReader; log?: (line: string) => void } = {},
+  o: { waitMs?: number; reader?: ProcessReader; wait?: RetryWait; log?: (line: string) => void } = {},
 ): Promise<RunEnd> {
   const reader = o.reader ?? systemReader;
+  const wait = o.wait ?? blockThread;
   const waitMs = o.waitMs ?? KILL_MS;
   const log = o.log ?? (() => undefined);
   /** Each listed process id, with its note if it has one. */
@@ -346,8 +364,8 @@ export async function endRunProcesses(
       log(`skipping listed process ${pid}: it isn't running\n`);
       continue;
     }
-    const started = listedStartTime(dir, pid, note, reader);
-    const now = startTimeRetried(pid, reader);
+    const started = listedStartTime(dir, pid, note, reader, wait);
+    const now = startTimeRetried(pid, reader, wait);
     if ("error" in started || "error" in now) {
       // It may have exited while its start time was read, which takes a moment on Windows.
       if (running(pid, reader)) {
@@ -385,10 +403,10 @@ export async function endRunProcesses(
  */
 export async function sweepRunProcesses(
   dir: string,
-  o: { waitMs?: number; reader?: ProcessReader; write?: (text: string) => void } = {},
+  o: { waitMs?: number; reader?: ProcessReader; wait?: RetryWait; write?: (text: string) => void } = {},
 ): Promise<RunEnd> {
   const write = o.write ?? ((text: string) => void process.stderr.write(text));
-  const end = await endRunProcesses(dir, { waitMs: o.waitMs, reader: o.reader, log: (line) => write(`npm run bdd: ${line}`) });
+  const end = await endRunProcesses(dir, { waitMs: o.waitMs, reader: o.reader, wait: o.wait, log: (line) => write(`npm run bdd: ${line}`) });
   if (end.left.length > 0) throw new Error(`processes ${end.left.join(", ")} were still running when it gave up on them`);
   return end;
 }

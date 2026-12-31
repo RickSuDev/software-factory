@@ -104,6 +104,8 @@ Given("the stand-in gh accepts each edit but goes on showing issue {int} with no
 // ---- The command ---------------------------------------------------------------------------------------------------
 
 When("the watch-floor command {string} runs", async function (line: string) {
+  // Windows passes over a shell script named gh and runs the machine's own gh.exe, which would edit the real board.
+  if (process.platform === "win32") return "skipped";
   const c = ctx(this);
   const dir = (c.dir = mkdtempSync(join(tmpdir(), "pbi-1566-")));
   writeFileSync(join(dir, "board.json"), JSON.stringify(boardOf(this)));

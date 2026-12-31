@@ -9,7 +9,10 @@ import { after, before, describe, test } from "node:test";
 
 const SCRIPT = join(import.meta.dirname, "../.claude/skills/watch-floor/watch-floor.mjs");
 
-describe("watch-floor --priority", () => {
+/** Windows passes over a shell script named gh and runs the machine's own gh.exe, which would reach the real board. */
+const posixOnly = { skip: process.platform === "win32" ? "the stand-in gh is a shell script" : false };
+
+describe("watch-floor --priority", posixOnly, () => {
   let dir: string;
   let asked: string; // the stand-in creates this file when it's called
   before(() => {

@@ -186,7 +186,7 @@ export function runArgs(name: string): string[] {
  * listed. Once `fn` has settled, however it settled, kills every process still listed and waits until each is gone, up to
  * `waitMs`, or KILL_MS when unset.
  * Gives `fn`'s value and the process ids of any still running when it gave up on them. Writes to `write`, stderr when
- * unset, why it skipped each listed process and which it left running because their start time couldn't be read.
+ * unset, why it skipped or left running each listed process it didn't kill.
  */
 export async function sweepingRun<T>(
   env: NodeJS.ProcessEnv,
@@ -196,8 +196,7 @@ export async function sweepingRun<T>(
   const write = o.write ?? ((text: string) => void process.stderr.write(text));
   const listed = mkdtempSync(join(tmpdir(), "bdd-repeat-processes-"));
   const ran = await fn({ ...env, [RUN_PROCESSES]: listed }).then((value) => ({ value }), (error: unknown) => ({ error }));
-  const { left, unread } = await endRunProcesses(listed, { waitMs: o.waitMs, reader: o.reader, log: (line) => write(`bdd:repeat: ${line}`) });
-  for (const pid of unread) write(`bdd:repeat: left process ${pid} running, as its start time couldn't be read to tell it's the one the run started\n`);
+  const { left } = await endRunProcesses(listed, { waitMs: o.waitMs, reader: o.reader, log: (line) => write(`bdd:repeat: ${line}`) });
   if ("error" in ran) throw ran.error;
   return { value: ran.value, left };
 }

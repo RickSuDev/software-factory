@@ -5062,7 +5062,7 @@ Feature: Export invoices to CSV
 
     as <code>npm run bdd</code> leaves it, since it may not be the process the run started.
 
-    The script names it on stderr, in a line starting <code>bdd:repeat: </code>.
+    The script names it on stderr, in a line starting <code>bdd:repeat: </code> that says when its start time was lost and gives the error (#1507).
 
     Each other listed process the script doesn't kill gets such a line too, saying why, as when killing it failed.
 
@@ -5619,6 +5619,14 @@ Feature: Export invoices to CSV
 
     and the run names it in its output.
 
+    A start time that can't be read, or can't be written to the run's list, is tried again first,
+
+    so a fault that passes leaves no BFF running (#1507).
+
+    When every try fails, the process's line says at which point its start time was lost,
+
+    when the process was listed or as the run ended, and gives the error.
+
     PBI 468's scenarios hold a run's end to this by asking whether any BFF the run started is still running,
 
     and the failure names each one by its process id, its port and the scenario that started it.
@@ -5697,7 +5705,7 @@ Feature: Export invoices to CSV
 
     Each listed process the run leaves alone gets a line in the run's output saying why:
 
-    its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
+    its start time couldn't be read or written to the list, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
     A guard in a session of its own, except on Windows (#1409), does the same once the pipe from the run's main process closes,
 

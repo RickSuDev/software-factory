@@ -2677,7 +2677,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The run's output names the processes, and the next run still starts.
   A process the run never listed is left running.
   Like `npm run bdd`, the sweep writes to stderr why it skipped a listed process, each line starting "bdd:repeat:",
-  and names one it left running because its start time couldn't be read.
+  and names one it left running because its start time couldn't be read or written to the list, with the error (#1507).
   Neither fails the run.
   While the runs go on, `holdSignals` keeps a SIGINT, as from Ctrl+C, or a SIGTERM from ending the script,
   and passes it on to cucumber-js, as `npm run bdd` does.
@@ -7725,7 +7725,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so a BFF left running fails that step, and a run that would have passed exits 1, where before it only printed a line (#1180).
   `endRunProcesses` takes a `log` option, and `sweepRunProcesses` passes one that writes to stderr:
   each listed process it skips gets a line, "npm run bdd: skipping listed process <pid>:" and why,
-  when its list entry can't be read, it isn't running, its start time has changed, or killing it fails.
+  when it isn't running, its start time has changed, or killing it fails.
   `src/bdd/cleanup.test.ts` covers it.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
@@ -7734,6 +7734,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   Before, both times were blank on Windows, the blanks matched, and the sweep killed whatever held a listed id.
   A listed process still running whose start time can't be read, when it was listed or at the run's end,
   is left running, and `sweepRunProcesses` names its process id on stderr.
+  #1507 has `listProcess`, which `keepProcess` and `startNestedRun` use, and `endRunProcesses` try a failed read or write of a start time again:
+  up to 3 tries, 50 ms apart, or 2 for a read on Windows, where each may take PowerShell's 15 seconds.
+  When every try at listing fails, `listProcess` leaves an empty file in the run's directory whose name holds the process id,
+  whether the read or the write failed, and the first 150 bytes of the error, so it can often be made on a full disk too.
+  The process's line, "left process <pid> running, as", then says its start time was missing when it was listed,
+  or couldn't be read as the run ended, and gives the error.
+  `features/pbi-1507-run-end-retries-and-says-why-a-process-was-left.feature` covers it.
   `features/pbi-720-run-end-sweep-real-start-time-on-windows.feature` and `src/bdd/scenario-processes.test.ts` cover it.
   PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
   which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.

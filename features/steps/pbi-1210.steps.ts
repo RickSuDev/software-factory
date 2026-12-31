@@ -15,13 +15,14 @@
 //   with a step that CHECKS says checks that behaviour, read from the feature file as it is when the step runs. A
 //   scenario "failed, on the step that checks <behaviour>" when its first step that didn't pass failed, and is such a
 //   step, and no hook of its failed.
-// - "A test that checks <behaviour>" is a test whose name TESTS says checks it. The tests' results are read from the
-//   TAP report `node --test` prints.
+// - "A test that checks <behaviour>" is a test whose name TESTS says checks it. A row of the unit test outline runs only
+//   the tests its behaviour names (#1379), and fails, naming the behaviour, when its file holds none. The tests' results
+//   are read from the TAP report `node --test` prints.
 // - @ac-2's stand-ins hold an outcome back through globalThis.__pbi1210Hold, which the hook defines: it lets the outcome
 //   happen 20 real seconds on and logs each hold's start and end to the file PBI1210_HELD_LOG names, a temp file each
 //   run gets. "The stand-in held it back for 20 real seconds" in a scenario is a hold of 20 seconds or more that began
 //   and ended while that scenario ran.
-import { Given, Then, When } from "@cucumber/cucumber";
+import { Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -194,8 +195,10 @@ type Ctx = {
   standIn?: { text: string; built: StandIn };
   /** The nested run: the scenarios it was asked to run and the step that checks their behaviour. */
   nested?: { selected: string[]; check?: RegExp; behaviour: string; scenarios: Scenario[]; out: string; why?: string; holds: Hold[] };
+  /** The behaviour the scenario's last step says the failing unit test checks. */
+  checked?: string;
   /** The unit-test run: each test's name and whether it passed. */
-  unit?: { file: string; behaviour: string; tests: { name: string; ok: boolean }[]; out: string; why?: string };
+  unit?: { file: string; tests: { name: string; ok: boolean }[]; out: string };
 };
 
 function ctx(world: object): Ctx {
@@ -361,9 +364,10 @@ function tapTests(out: string): { name: string; ok: boolean }[] {
   return tests;
 }
 
-function runTests(file: string, env: NodeJS.ProcessEnv): Promise<string> {
+/** Runs the tests of `file` whose name, or that of a test around them, `named` matches. */
+function runTests(file: string, named: RegExp, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", file], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", `--test-name-pattern=${named}`, file], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
     const out: string[] = [];
     for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
     const timer = setTimeout(() => child.kill("SIGKILL"), UNIT_LIMIT_MS);
@@ -378,22 +382,37 @@ function runTests(file: string, env: NodeJS.ProcessEnv): Promise<string> {
   });
 }
 
+/** The step that names the behaviour the failing unit test checks, which the step that runs the tests needs already. */
+const CHECKED = re(`a test that fails is one that checks (.+)`);
+
+// Untagged, as #1379 runs copies of the outline's rows in a feature file of its own.
+Before(function ({ pickle }) {
+  const checked = pickle.steps.map((s) => CHECKED.exec(s.text)?.[1]).find(Boolean);
+  if (checked) ctx(this).checked = checked;
+});
+
 When(re(`the unit tests in "([^"]+)" run against it`), unit, async function (file: string) {
   const c = ctx(this);
   const s = c.standIn;
   assert.ok(s, "the scenario describes no stand-in");
   assert.ok(existsSync(join(repo, file)), `there's no ${file}`);
-  const out = await runTests(file, standInEnv(s.built, process.env));
-  c.unit = { file, behaviour: "", tests: tapTests(out), out };
+  const behaviour = c.checked;
+  assert.ok(behaviour, "the scenario names no behaviour that a failing test checks");
+  const checks = TESTS[`${file}|${behaviour}`];
+  assert.ok(checks, `no test in ${file} is known to check ${behaviour}`);
+  const out = await runTests(file, checks, standInEnv(s.built, process.env));
+  const tests = tapTests(out);
+  assert.ok(tests.some((t) => checks.test(t.name)), `no test in ${file} that checks ${behaviour} ran: none has a name that ${checks} matches\n${tail(out)}`);
+  c.unit = { file, tests, out };
 });
 
 Then("at least one of them fails", function () {
   const u = ctx(this).unit;
   assert.ok(u, "no unit test ran");
-  assert.ok(u.tests.some((t) => !t.ok), `no test in ${u.file} failed${u.why ? `: ${u.why}` : ""}${u.out ? `\n${tail(u.out)}` : ""}`);
+  assert.ok(u.tests.some((t) => !t.ok), `no test in ${u.file} failed${u.out ? `\n${tail(u.out)}` : ""}`);
 });
 
-Then(re(`a test that fails is one that checks (.+)`), function (behaviour: string) {
+Then(CHECKED, function (behaviour: string) {
   const u = ctx(this).unit;
   assert.ok(u, "no unit test ran");
   const checks = TESTS[`${u.file}|${behaviour}`];

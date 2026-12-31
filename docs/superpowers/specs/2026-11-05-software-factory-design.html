@@ -5430,6 +5430,20 @@ Feature: Export invoices to CSV
 
     The suite queues the <code>@serial</code> scenarios last.
 
+    CI's machines share the scenarios out by the time each was measured to take (#1379):
+
+    the longest go out first, each to the machine with the least time so far,
+
+    so no machine's total is above the even share by more than the longest scenario.
+
+    The measured times are in <code>features/scenario-times.json</code>, written from the reports of a CI run.
+
+    A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.
+
+    On a machine with more than 6 GiB of memory, up to 4 of the runs that scenarios start themselves go at once, and on any other machine 1.
+
+    The suite finds each step's definitions a faster way than cucumber-js's own, with the same outcome.
+
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
     A step that sets no time limit of its own gets 60 seconds, not cucumber-js's default of 5 (#1190),

@@ -2405,6 +2405,18 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   starts only when no other runs,
   and none starts while it runs.
   `src/bdd/serial-last.ts` queues the `@serial` scenarios last.
+  `--shard <machine>/<machines>`, as CI gives each machine, shares the scenarios out by the time each was measured to take (#1379),
+  through the plugin `src/bdd/share-plugin.ts` in place of cucumber-js's own `--shard`, which deals them out in turn.
+  `shareOf` in `src/bdd/shares.ts` gives the scenarios out from the longest to the shortest, each to the machine with the least time so far,
+  so no machine's total is above the even share by more than the longest scenario.
+  Each machine works out its own share from the same scenarios and the same times file, so each scenario goes to exactly one.
+  The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
+  A scenario with no time in it counts as the mean of those that have one.
+  With no times file, or one that can't be read, the scenarios are dealt out in turn.
+  `features/support/step-matching.ts` puts `src/bdd/step-matching.ts`'s faster matching in place of cucumber-js's own (#1379).
+  It turns a definition down when the step doesn't start with the plain text the definition's pattern starts with,
+  and otherwise runs the pattern alone, asking for the arguments only once it matches.
+  It finds the same definitions with the same arguments, which #1379's @ac-2 scenarios check for every step of the suite.
   `features/support/step-limit.ts` sets cucumber-js's default step limit to `DEFAULT_STEP_LIMIT_MS` in `src/bdd/step-limit.ts`, 60 seconds (#1190),
   in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
   A step that sets its own limit keeps it,
@@ -2457,6 +2469,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `features/steps/pbi-1210.steps.ts` breaks the code each changed check guards with a stand-in,
   `features/fixtures/pbi-1210/stand-in-hook.ts` loaded through `NODE_OPTIONS` that edits one source file as it loads,
   and runs the check in a nested run or `node --test` to show it fails.
+  A row of its unit test outline runs only the tests its behaviour names, through `--test-name-pattern`, and fails, naming the behaviour, when the file holds none (#1379).
   For this, `timedOctokit` in `src/adapters/github/rate-limit.ts` builds an Octokit as `TimedOctokit` is with the limit's signal and the fetch a test hands it,
   and the worker prints `GITHUB_REQUEST_LIMIT_LINE` as it starts (`src/worker/start-lines/1210.ts`);
   `waitUntilGone` in `src/bdd/scenario-processes.ts` takes optional hooks for its asks and pauses, so a test counts them.
@@ -2530,7 +2543,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and waits for one when every slot is taken.
   `NESTED_SLOTS` comes from `nestedSlotsFor(memoryLimitBytes())` in `src/bdd/memory.ts` (#661):
   the lower of the machine's memory and its cgroup's limit gives 1 slot up to 6 GiB, so in a 4 GiB cell or a factory cell's 6 GiB no two nested suite runs overlap,
-  and 2 above 6 GiB, as on CI's runners.
+  and 4 above 6 GiB, as on CI's runners, one for each of the suite's 4 workers there (#1379).
   The steps that take one are
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   #681 adds one shared helper that starts a nested run, `nestedRun` in `src/bdd/nested-run.ts`, which takes one of those slots itself.
@@ -2574,6 +2587,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `stopRegistered` stops a nested registry's servers too, so the outer run's guard still reaches them if the outer run is killed first.
   `src/bdd/nested-slots.test.ts` drives the slots from `BDD_WORKERS` worker threads after such a process, and hangs against the directory named for the id alone.
   #649's scenario that takes the fix out checks that.
+  Its scenario of a practice suite that contends for the slots runs that suite 3 times (#1379).
   `src/bdd/deadlock.ts`'s `putBackWithoutFix` (#990) puts each file the fix changed back in a scratch copy as it stood in the parent of `1ba833e`, the fix's merge to main, and keeps the regression test as main holds it.
   It once put them back as they stood on main, which held the fix once it merged, so the copy was the fixed code and the scenario failed on main.
   A file named as one the fix changed that `1ba833e` never changed fails the scenario, which names that file alone.
@@ -2756,6 +2770,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and `features/steps/pbi-5.steps.ts` defines their steps.
   One of them runs `npm run bdd` in a scratch copy of the project and checks its report,
   so no separate smoke scenario is needed.
+  Another runs `npm test` in a copy of the repo that holds no test file but the scenario's own, so it doesn't run the whole unit test suite again (#1379).
   Run `npm run bdd`.
   Expected:
   every scenario passes,

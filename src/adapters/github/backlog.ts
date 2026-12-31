@@ -391,7 +391,8 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       return { openedByApp: ours(opened.user), editedByOthers: editors.some((e) => !ours(e)), editedByApp: editors.some(ours) };
     },
     // #1560: the body goes as given, since an accepted rewrite holds what a person wrote, and a mention of theirs stays
-    // one. A split child's rewrite is the factory's own text, so repairChild (src/gate/readiness.ts) makes it safe first.
+    // one. src/gate/readiness.ts makes the factory's own text safe first: proposeRewrite puts in code each name the person
+    // didn't mention, and repairChild each name in a split child's rewrite.
     async editBody(externalId, body) {
       await (await app()).request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", { ...(await ref(externalId)), body }, { asWritten: true });
     },

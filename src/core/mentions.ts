@@ -26,13 +26,14 @@ const PART = new RegExp([
 ].join("|"), "g");
 
 /**
- * Whether the `@` at `at` in `text` belongs to a word or an email address, so GitHub reads no mention there. `since` is
+ * Whether the `@` at `at` in `text` belongs to a word or an email address, so GitHub reads no mention there. An App's
+ * address has `[bot]` before its `@`, as in `1+dependabot[bot]@users.noreply.github.com`. `since` is
  * where the last name put in a code span ends. That name is no part of the word, since a code mark will stand after it.
  */
 function inWord(text: string, at: number, sign = at, since = 0): boolean {
   const before = text.slice(Math.max(since, at - 8), at);
   return /[\p{L}\p{N}]$/u.test(before)
-    || (/[\p{L}\p{N}][_%+-]+$/u.test(before) && /^@[\w-]+(?:\.[\w-]+)+/.test(text.slice(sign, sign + 260)));
+    || (/(?:[\p{L}\p{N}][_%+-]+|\[bot\])$/u.test(before) && /^@[\w-]+(?:\.[\w-]+)+/.test(text.slice(sign, sign + 260)));
 }
 
 /** Where the code span that a run of `length` backticks opens ends, `from` the run's end, or -1 when none closes it. */

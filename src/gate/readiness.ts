@@ -3,7 +3,7 @@ import type { BacklogAdapter, FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult, JudgeSpend } from "../agent/run.ts";
 import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind } from "../store/readiness-checks.ts";
 import { jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
-import { safeMentions } from "../core/mentions.ts";
+import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { tmpdir } from "node:os";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
@@ -396,7 +396,9 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   if (asked !== null || !ctx.rewrites.fresh) return asked === "standing";
   const heading = deps.file?.criteriaHeading ?? "Acceptance criteria";
   const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, ctx.dor, ctx, deps, "item", item.body);
-  const proposed = text === null ? null : proposedBody(item.body, item.acceptanceCriteria, text, failed);
+  // #1560: accepting posts the proposal as given, so each name the person didn't mention is put in code here. The owner
+  // then sees the text that gets posted.
+  const proposed = text === null ? null : safeMentions(proposedBody(item.body, item.acceptanceCriteria, text, failed), mentionsIn(item.body));
   // PBI 880: the proposed body's rules section is held to main as the item's own is. One entry that fails keeps no
   // proposal, so the owner is never offered a rules section to approve with one click that doesn't hold. The attempt
   // is still kept, so this version of the text doesn't ask the coding model again.

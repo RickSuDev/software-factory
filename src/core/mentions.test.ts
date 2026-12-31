@@ -177,11 +177,15 @@ describe("safeMentions (#1560)", () => {
   test("email addresses, URLs, link targets and HTML attributes stay as they were", () => {
     kept([
       "pat@example.com, <pat@example.com>, a.b+c_@example.com, josé@example.com, git@github.com:acme/shop.git",
+      "The commit's author is 49699333+dependabot[bot]@users.noreply.github.com.",
       "https://www.npmjs.com/package/@types/node and http://x.test/?q=@octo, www.example.com/@octo",
       "[a](https://example.com/@octo/a) [b](docs/@octo.md \"by @octo\") <https://example.com/@octo>",
       "<img alt=\"by @octo\" src=\"x.png\">",
     ]);
-    gives([["[a](https://example.com/@octo) @pat", "[a](https://example.com/@octo) `@pat`"]]);
+    gives([
+      ["[a](https://example.com/@octo) @pat", "[a](https://example.com/@octo) `@pat`"],
+      ["dependabot[bot]@octo hi", "dependabot[bot]`@octo` hi"],
+    ]);
   });
 
   test("a login the factory mentions on purpose stays bare, and no other does", () => {
@@ -199,7 +203,7 @@ describe("plainMentions (#1560)", () => {
   });
 
   test("email addresses, URLs and Co-Authored-By lines stay as they were", () => {
-    const m = "See https://example.com/@octo\n\nSigned-off-by: Pat <pat@example.com>\nCo-authored-by: Pat @octo <pat@example.com>\n";
+    const m = "See https://example.com/@octo\n\nSigned-off-by: Pat <pat@example.com>\nSigned-off-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>\nCo-authored-by: Pat @octo <pat@example.com>\n";
     assert.equal(plainMentions(m), m);
   });
 });

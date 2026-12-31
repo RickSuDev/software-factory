@@ -917,6 +917,14 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     assert.match(comment, /proposed a rewrite .*item's page/);
   });
 
+  test("a proposal keeps the names the person mentioned and puts the model's own in a code span (#1560)", async () => {
+    const s = await setup(DOR, { ...item, body: `Ask @someone. ${item.body}` });
+    const c = coder(JSON.stringify({ body: "Make the checkout page faster. Ask @someone. The @regression scenarios cover it." }));
+    const st = store();
+    await gate(s.item, s.ctx(reply(fails(2, "No screen is named")), { split: c.deps, rewrites: st.rewrites }));
+    assert.equal(st.kept[0], "Make the checkout page faster. Ask @someone. The `@regression` scenarios cover it.\n\n## Acceptance criteria\n\n- Loads the card\n- Paying takes one click\n");
+  });
+
   test("a text asked about already asks nothing; a standing proposal is still named in the comment", async () => {
     for (const asked of ["standing", "spent"] as const) {
       const s = await setup(DOR, item);

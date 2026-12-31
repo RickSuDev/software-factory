@@ -4468,6 +4468,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       it makes the factory's own parts safe itself and sends the person's as they wrote them.
       A new summary the PR addresser writes from a person's keeps the names `mentionsIn` finds in the person's.
       A filed split child's rewrite is the factory's own text, so `repairChild` in `src/gate/readiness.ts` passes the whole new body through `safeMentions` before it calls `editBody`.
+      `proposeRewrite` there does the same to the rewrite it proposes for an item a person wrote, but keeps the names `mentionsIn` finds in the person's body.
       `comment` takes `mentions`, the logins it leaves bare, and `applyComment` passes the login of a person who may not approve.
       Code that compares a text with the one GitHub holds compares them made safe:
       `linkFindings`, `filedAsIs`, and `writeDescription` in the cell engine, which keeps the summary as it was posted.
@@ -6062,6 +6063,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     the clause doesn't find it testable,
     and the criterion isn't only part of a longer criterion the clause names,
     then `## Notes` with the model's own notes and a line for each criterion moved there with the judge's reason.
+    `safeMentions` then puts each `@name` the item's body doesn't mention in a code span (#1560),
+    so the owner reads the text that accepting it posts.
     PBI 880: `rulesHold` runs `checkRuleChanges` over the proposal's "Changes the factory's rules" section with `ctx.factoryRules`,
     as `ruleVerdicts` does for the item's own section,
     and a proposal with any entry that has a problem is dropped,

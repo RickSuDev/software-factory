@@ -5785,6 +5785,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A `§N` in the same entry answers only for the rules that section holds, so `§6, pr-review.md and the state machine` still needs §5.
     The spec's own path beside such a file, with no section named, needs cover too, and no entry gives it, since the judge didn't say which section.
     Words that only describe the file, such as `pr-review.md (the review stage's rubric)`, don't, and nor do words beside a file's full path.
+    The engine knows those describing phrases, and any other wording that names a rule beside the file asks for cover.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
     This is an engine rule too,
     so `READINESS_VERSION` is 8,

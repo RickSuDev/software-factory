@@ -116,52 +116,43 @@ const WORDED_SECTION = String.raw`\bsections\s+(\d+(?:\.\d+)*(?:\s*(?:,|\/|&|and
  * where it is, as in "policy file policy/dor.md".
  */
 const RULE_BESIDE_FILE = new RegExp(RULE_WORDS.source.replace(String.raw`|\bpolicy\b|\.factory\b`, String.raw`|\bpolicy[\s-]+files?[\s-]+format\b|${WORDED_SECTION}`), "i");
-/** Up to three words before a rule's own, as in "the ten-minute leases". A word such as "at" or "read" says how the file is used instead. */
-const RULE_LEAD = String.raw`(?:(?!(?:at|in|on|during|for|by|when|where|how|used|read|which|that|whose|as|with)\b)[\w-]+(?:['’]s?)?\s+){0,3}`;
-/** A rule in words, but for one that only describes the file, as in "the review stage's rubric". "The review stage's row" is a rule. */
-const JOINED_RULE = String.raw`${RULE_LEAD}(?:${RULE_BESIDE_FILE.source})(?!(?:['’]s?)?\s+(?:own\s+)?(?:rubric|prompt|brief)\b)`;
-/** A phrase that only describes a policy file, as in "the review stage's rubric", with up to three words before its rule's own. */
-const FILE_DESCRIPTION = new RegExp(String.raw`(?:\b(?!(?:and|or|plus|as|with)\b)[\w-]+(?:['’]s?)?\s+){0,3}(?:${RULE_BESIDE_FILE.source})(?:['’]s?)?\s+(?:own\s+)?(?:rubric|prompt|brief)\b`, "gi");
 /** What joins a rule in words to a policy file: "and" and words like it, or a comma, ";", "&", "+" or "/". */
 const JOINER = String.raw`(?:\b(?:and|or|plus|as\s+well\s+as|along\s+with|together\s+with)\b|[,;&+/])`;
-/**
- * A rule in words joined to a policy file, each file written as "<file>": "<file> and the state machine", "<file>, the
- * rubric, leases", or "the state machine, <file>". One joined to a "§N" beside the file counts too, as in "§6 and the
- * state machine, <file>". The match runs on to the next file, so it holds each rule joined
- * there. Words that describe the file, as in "<file>, read at the review stage", don't match. An "and" after a few words
- * on the file joins a rule too, as in "<file>, its rubric and the state machine", unless those words say how the file is
- * used, as in "<file>, read at the plan and review stages".
- */
-const RULE_JOINED_TO_FILE = new RegExp(
-  [
-    String.raw`(?:<file>|§[^<]*?)\s*(?:${JOINER}\s*)+${JOINED_RULE}[^<]*`,
-    String.raw`[,;+]\s*(?:${JOINER}\s*)*${JOINED_RULE}[^<]*`,
-    String.raw`(?:<file>|[,;+])(?:(?!\b(?:at|in|on|of|during|for|by|when|where|how|used|read|which|that|whose|as|with)\b)[^<,;+])*?\b(?:and|or|plus)\s+${JOINED_RULE}[^<]*`,
-    String.raw`^\s*${JOINED_RULE}\w*(?:['’]s?)?(?:\s+[\w'’-]+){0,3}\s*${JOINER}[^<]*(?=<file>)`,
-  ].join("|"), "gi");
-/** What joins a whole phrase to the file right beside it: "and" and words like it, "&" or "+". A comma may open words on the file instead, so it isn't one. */
-const PHRASE_JOINER = String.raw`(?:\b(?:and|or|plus|as\s+well\s+as|along\s+with|together\s+with)\b|[&+])`;
-/**
- * A rule anywhere in the words a PHRASE_JOINER right beside a file or a "§N" joins to it, however long they are, as in
- * "<file> and the length of a lease" or "how leases expire and <file>". The words end at the next file or, after the
- * joiner, at the next "§", so words on another section, as in "§5 of the spec, read at the review stage", don't match.
- */
-const RULE_IN_JOINED_PHRASE = new RegExp(
-  [
-    String.raw`(?:<file>|§\s*\d+(?:\.\d+)*)\s*(?:[,;]\s*)*${PHRASE_JOINER}[^<§]*?(?:${RULE_BESIDE_FILE.source})[^<]*`,
-    String.raw`^[^<§]*?(?:${RULE_BESIDE_FILE.source})[^<]*?${PHRASE_JOINER}\s*(?=<file>)`,
-  ].join("|"), "gi");
+/** A bracket that joins a rule to the file before it, as in "(and the state machine)". */
 const BRACKET_OPENS_WITH_JOINER = new RegExp(String.raw`^\(\s*${JOINER}`, "i");
+/** A phrase that only describes a policy file, as in "the review stage's rubric", with up to three words before its rule's own. "The review stage's row" is a rule. */
+const FILE_DESCRIPTION = new RegExp(String.raw`(?:\b(?!(?:and|or|plus|as|with)\b)[\w-]+(?:['’]s?)?\s+){0,3}(?:${RULE_BESIDE_FILE.source})(?:['’]s?)?\s+(?:own\s+)?(?:rubric|prompt|brief)\b`, "gi");
+/** Stages by name, as in "the review stage" or "the plan and review stages". No name may be another rule, as in "the lease and review stages". */
+const STAGE_NAME = String.raw`(?!(?:${RULE_BESIDE_FILE.source}))[\w-]+`;
+const NAMED_STAGES = String.raw`(?:(?:the|each|every|both)\s+)?${STAGE_NAME}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*[&/]\s*)${STAGE_NAME})*\s+stages?\b`;
+const STAGE_USE = String.raw`(?:(?:which\s+is\s+|that\s+is\s+)?(?:(?:read|used)\s+)?(?:at|in|on|during|for|by|of)\s+${NAMED_STAGES}|(?:(?:which|that)\s+)?${NAMED_STAGES}\s+(?:reads?|uses?))`;
+/**
+ * Words that say which stages use a file, as in "<file>, read at the plan and review stages", "<file>'s findings line,
+ * which the review stage reads" or "the rubric for the review stage". They have to follow the file, the spec, a "§N" or
+ * the file's rubric, since "a new row for the review stage" is a rule, and to end there, since "the review stage row" is one.
+ */
+const FILE_USE = new RegExp(
+  String.raw`(<file>|${SPEC_FILE.replaceAll(".", String.raw`\.`)}|§\s*\d+(?:\.\d+)*(?:\s+of\s+the\s+spec)?|\b(?:rubric|prompt|brief)\b)(?:['’]s?)?(?:\s+(?:findings?|rubric|rules?|lines?|text|wording)\b){0,3}\s*,?\s*${STAGE_USE}(?=\s*(?:$|[.:]|<file>|${JOINER}))`, "gi");
+/** The same said before the file: "at the review stage, <file>", "the review stage reads <file>" or "the review stage's <file>". */
+const USE_BEFORE_FILE = new RegExp(String.raw`^\s*(?:(?:(?:read|used)\s+)?(?:at|in|on|during|for|by)\s+${NAMED_STAGES}\s*[,:]?|${NAMED_STAGES}(?:['’]s?|\s+(?:reads?|uses?)))\s*(?:the\s+)?(?=<file>)`, "gi");
+/** A section of the policy file itself, as in "section 2 of <file>" or "<file> section 2". */
+const FILE_SECTION = new RegExp(String.raw`(?:${WORDED_SECTION})\s+(?:of|in)\s+(?:the\s+)?(?=<file>)|(?<=<file>(?:['’]s?)?\s+)(?:${WORDED_SECTION})`, "gi");
+const STATE_MACHINE = /\bstate[\s-]+machine\b/gi;
 
-/** The words of `paths`, an entry's text, that join a rule to a policy file it names, whatever quotes, brackets or folder stand beside the file, or "" when none do. */
-function rulesJoinedToFile(paths: string): string {
-  const text = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "")
+/**
+ * The rules in words that `paths`, an entry's text, names beside a policy file, or "" when it names none. Every rule in
+ * the entry counts, wherever it stands, but for the known phrases that only describe the file. So a wording this doesn't
+ * know asks for cover, and never passes unseen.
+ */
+function rulesBesideFile(paths: string): string {
+  const files = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "")
     // A bracket only describes what it follows, unless it holds a file or opens with a joiner, as in "(and the state machine)".
     .replace(/\([^()]*\)/g, (b) => (b.includes("<file>") || BRACKET_OPENS_WITH_JOINER.test(b) ? ` ${b.slice(1, -1)} ` : " "))
-    .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>")
-    .replace(FILE_DESCRIPTION, " ").trim();
-  // Another file's path, such as `src/gate/lease.ts`, names no rule, so a phrase is read without it.
-  return [...text.matchAll(RULE_JOINED_TO_FILE), ...withoutPaths(text).matchAll(RULE_IN_JOINED_PHRASE)].map((m) => m[0]).join(" ; ");
+    .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>");
+  // Another file's path, such as `src/gate/lease.ts`, names no rule.
+  const text = withoutPaths(files).replace(FILE_USE, "$1").replace(USE_BEFORE_FILE, " ").replace(FILE_SECTION, " ").replace(FILE_DESCRIPTION, " ");
+  // The state machine is read first, or "the state" in it would read as a state.
+  return [...text.matchAll(STATE_MACHINE), ...text.replace(STATE_MACHINE, " ; ").matchAll(new RegExp(RULE_BESIDE_FILE.source, "gi"))].map((m) => m[0]).join(" ; ");
 }
 
 /**
@@ -199,7 +190,7 @@ function wordsOnSpec(paths: string): string | undefined {
 
 /**
  * A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. `homes` is
- * set for rules in words joined to a policy file: for each rule, the spec sections of which one has to be covered.
+ * set for rules in words beside a policy file: for each rule, the spec sections of which one has to be covered.
  */
 type EntryPlace = { key: string; match?: string; homes?: string[][] };
 
@@ -212,8 +203,8 @@ type EntryPlace = { key: string; match?: string; homes?: string[][] };
  * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
  * own path with no "§N": it names a rule change without saying which section.
  * #1581: a bare name takes the folder the entry names apart from it, as in "dor.md in policy/", so an entry for the
- * other folder's file doesn't cover it. A rule in words joined to a file named without its folder, as in "pr-review.md
- * and the state machine", gives the entry's text too, or the file's cover would hide it. An entry for the spec section
+ * other folder's file doesn't cover it. A rule in words anywhere beside a file named without its folder, as in
+ * "pr-review.md and the state machine", gives the entry's text too, or the file's cover would hide it. An entry for the spec section
  * that holds the rule covers it (`homes`). The spec's own path beside such a file, with no section by "§N" or in words,
  * gives the spec's path, which no entry covers, since the judge didn't say which section. A file named by its full path gives nothing more, as before #1581. Nor do
  * words that only describe the file, as in "pr-review.md (the review stage's rubric)", or a rule that a "§N" in the entry
@@ -248,7 +239,7 @@ function entryPlaces(entry: string): EntryPlace[] {
     const bareFile = out.slice(sections.length).some((o) => !full.has(o.key));
     // A "§N" already says which section, so the words beside the spec's path aren't read for one.
     const onSpec = bareFile && sections.length === 0 ? wordsOnSpec(paths) : undefined;
-    const joined = bareFile ? [rulesJoinedToFile(paths), onSpec ?? ""].join(" ; ") : "";
+    const joined = bareFile ? [rulesBesideFile(paths), onSpec ?? ""].join(" ; ") : "";
     const homes = homesOf(joined).filter((h) => !h.some((key) => sections.includes(key)));
     if (homes.length > 0) add({ key: text(), homes });
     // "Section 7" gives no home but is still a section, so the spec's path asks for nothing more.
@@ -316,12 +307,12 @@ export function namesOtherRule(text: string): boolean {
  * cover it: any place but §7 or §8, and §7 or §8 too when its entry says more than §7 or §8 alone, such as
  * "§7 and the state machine", and names no other place the engine can read (PBI 687). Such an entry may hide another
  * rule in words, so its key is held to the section like any rule, whatever else the judge named.
- * `homes` is set for rules in words joined to a policy file named without its folder (#1581): for each such rule, the
+ * `homes` is set for rules in words beside a policy file named without its folder (#1581): for each such rule, the
  * spec sections that may hold it.
  */
 export type JudgedRule = { key: string; name: string; rule: boolean; homes?: string[][] };
 
-/** True when a section that covers the keys `covered` covers the judged rule: by its key, or for rules in words joined to a file, by a spec section that holds each (#1581). */
+/** True when a section that covers the keys `covered` covers the judged rule: by its key, or for rules in words beside a file, by a spec section that holds each (#1581). */
 export function coversRule(covered: Set<string>, r: JudgedRule): boolean {
   return covered.has(r.key) || (!!r.homes?.length && r.homes.every((homes) => homes.some((h) => covered.has(h))));
 }

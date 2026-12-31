@@ -745,6 +745,7 @@ describe("gate on an item's rule changes (PBI 395)", () => {
         "pr-review.md, the review stage's rubric and the state machine", "pr-review.md, the review stage's rubric, and the state machine",
         ...["the length of a lease", "the way the engine counts approvals", "the rules for the scenario lock", "how leases expire", "a new row in the stage table"]
           .flatMap((words) => [`pr-review.md and ${words}`, `${words} and pr-review.md`]),
+        "pr-review.md findings and how leases expire", "pr-review.md, the length of a lease",
         "pr-review.md, its rubric and the state machine", `${SPEC_PATH} section 5 and pr-review.md`].map((r) => ["policy/pr-review.md", r, r]),
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
       [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],

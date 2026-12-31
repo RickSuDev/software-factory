@@ -4,6 +4,7 @@ import type { CloseReason } from "../types.ts";
 import type { RepoLabel, RetroIssue, RetroTracker } from "../../control/retro-filing.ts";
 import type { FlakyTracker } from "../../control/flaky-filing.ts";
 import type { GitHubClient } from "./repo-host.ts";
+import { safeRequest } from "./safe-posts.ts";
 
 /** The most pages of 100 issues read when looking for the issues that might cover a problem. */
 const MAX_PAGES = 10;
@@ -23,7 +24,9 @@ type RestIssue = {
 const CLOSE_REASONS: readonly CloseReason[] = ["completed", "not_planned", "duplicate"];
 
 /** The RetroTracker on `client`, the installation's Octokit. */
-export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "request">>): RetroTracker {
+export function githubRetroTracker(raw: () => Promise<Pick<GitHubClient, "request">>): RetroTracker {
+  // #1560: each text it posts is made safe on the way, so a tag in one mentions no one.
+  const client = async () => ({ request: safeRequest(await raw()) });
   /** The issues of `repo` that `query` picks, up to MAX_PAGES pages of them. */
   async function list(repo: string, query: { labels?: string; state: "open" | "all" }): Promise<RetroIssue[]> {
     const gh = await client();

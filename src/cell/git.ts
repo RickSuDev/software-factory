@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { plainMentions } from "../core/mentions.ts";
 import { dropSkipMarkers, holdsSkipMarker } from "../core/skip-ci.ts";
 import { pushArgs, pushRefArgs } from "./push.ts";
 import { rateLimitedFrom, realSleep, type RetryFence, withRetries } from "./retry.ts";
@@ -82,11 +83,11 @@ export type Git = {
    */
   uncommitted(): Promise<string[]>;
   /**
-   * #1132: takes GitHub's skip-CI markers out of the messages of the commits a push would add, those in HEAD's history
-   * that neither `keep`, the branch's tip on origin, nor any remote-tracking ref holds, so main's commits a base merge
-   * took in keep their SHAs. Each such commit is made again with its tree, authors and dates, and the rest of its
-   * message, on its rewritten parents, and the branch moves to the new HEAD; the working tree and the index stay as
-   * they were. Returns HEAD, unchanged when no such commit holds a marker.
+   * #1132: takes GitHub's skip-CI markers, and (#1560) the `@` of each name GitHub would read as a mention, out of the
+   * messages of the commits a push would add, those in HEAD's history that neither `keep`, the branch's tip on origin,
+   * nor any remote-tracking ref holds, so main's commits a base merge took in keep their SHAs. Each such commit is made
+   * again with its tree, authors and dates, and the rest of its message, on its rewritten parents, and the branch moves
+   * to the new HEAD; the working tree and the index stay as they were. Returns HEAD, unchanged when no such commit holds either.
    */
   dropSkipMarkers(keep: string | null): Promise<string>;
 };
@@ -159,6 +160,9 @@ export function headFromFiles(dir: string): string | null {
     return null;
   }
 }
+
+/** Whether a commit message, or several, holds a skip-CI marker (#1132) or a mention (#1560) no push may carry. */
+const toReword = (text: string) => holdsSkipMarker(text) || plainMentions(text) !== text;
 
 export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
   const exec = deps.exec ?? execGit;
@@ -270,18 +274,18 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       return [...new Set(paths)];
     },
     async dropSkipMarkers(keep) {
-      // PBI 1136 counts the git processes a run starts, and this runs before every push, so the common case, no marker,
-      // starts at most one: HEAD comes from the files, a push that adds nothing reads no history, and one rev-list
-      // prints every message to push. Its "commit <sha>" lines hold no marker, so a marker in its output is in a message.
+      // PBI 1136 counts the git processes a run starts, and this runs before every push, so the common case, no marker
+      // and no mention, starts at most one: HEAD comes from the files, a push that adds nothing reads no history, and one rev-list
+      // prints every message to push. Its "commit <sha>" lines hold neither, so one in its output is in a message.
       const head = await readHead();
       if (head === keep) return head;
       const range = ["HEAD", "--not", "--remotes", ...(keep ? [keep] : [])];
-      if (!holdsSkipMarker(await git("rev-list", "--format=%B", ...range))) return head;
+      if (!toReword(await git("rev-list", "--format=%B", ...range))) return head;
       const shas = (await git("rev-list", "--reverse", "--topo-order", ...range)).split("\n").filter(Boolean);
       const raws = new Map<string, string>();
       for (const sha of shas) raws.set(sha, (await exec(["cat-file", "commit", sha], { cwd: dir })).stdout);
       const bodyOf = (raw: string) => raw.slice(raw.indexOf("\n\n") + 2);
-      if (![...raws.values()].some((r) => holdsSkipMarker(bodyOf(r)))) return head;
+      if (![...raws.values()].some((r) => toReword(bodyOf(r)))) return head;
       const made = new Map<string, string>();
       const tmp = mkdtempSync(join(tmpdir(), "skip-markers-"));
       try {
@@ -298,14 +302,14 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
             headers.push(h.startsWith("parent ") ? `parent ${made.get(h.slice(7)) ?? h.slice(7)}` : h);
           }
           const file = join(tmp, sha);
-          writeFileSync(file, `${headers.join("\n")}\n\n${dropSkipMarkers(bodyOf(raw))}`);
+          writeFileSync(file, `${headers.join("\n")}\n\n${plainMentions(dropSkipMarkers(bodyOf(raw)))}`);
           made.set(sha, await git("hash-object", "-t", "commit", "-w", file));
         }
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
       const now = made.get(head) ?? head;
-      await git("update-ref", "-m", "drop skip-CI markers (#1132)", "HEAD", now, head);
+      await git("update-ref", "-m", "drop skip-CI markers (#1132) and mentions (#1560)", "HEAD", now, head);
       return now;
     },
     async historyFrom(tip) {

@@ -249,6 +249,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     file: "features/steps/pbi-1347.steps.ts",
     reason: "A run of one practice feature in an empty temp directory, with a practice step file whose Then throws and nothing from features/steps or features/support, only to read the failing report the practice repo's Red needs, as PBI 503 reads its dry-run report.",
   },
+  {
+    file: "features/steps/pbi-1379.steps.ts",
+    reason: "It checks which scenarios `npm run bdd -- --shard` itself runs on each machine, so it starts `npm run bdd` over a practice suite of its own.",
+  },
 ];
 
 /** The arguments cucumber-js's bin gets for a nested run that loads `stepFiles`, writing its report to `report`. */

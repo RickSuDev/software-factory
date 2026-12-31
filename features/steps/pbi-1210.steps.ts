@@ -84,7 +84,7 @@ const FEATURES: Record<string, string> = {
 const CHECKS: Record<string, RegExp> = Object.assign({}, ...groups.map((g) => g.checks));
 
 /** The tests, by file and behaviour, that check that behaviour, by their names. */
-const TESTS: Record<string, RegExp> = Object.assign({}, ...groups.map((g) => g.tests));
+export const TESTS: Record<string, RegExp> = Object.assign({}, ...groups.map((g) => g.tests));
 
 const STEP = /^\s*(?:Given|When|Then|And|But|\*)\s+(.*?)\s*$/;
 const SCENARIO = /^\s*(?:Scenario|Scenario Outline|Scenario Template|Example):/;
@@ -128,13 +128,13 @@ function scenariosChecking(feature: string, check: RegExp): string[] {
 
 type Step = { text: string; status: string; message?: string };
 /** A scenario's result, with when its attempt started and finished, in epoch milliseconds. */
-type Scenario = { name: string; steps: Step[]; hooksFailed: string[]; passed: boolean; startedAt: number; finishedAt: number };
+export type Scenario = { name: string; steps: Step[]; hooksFailed: string[]; passed: boolean; startedAt: number; finishedAt: number };
 
 /** A Cucumber Messages timestamp in epoch milliseconds. */
 const ms = (t: { seconds: number; nanos: number } | undefined) => (t ? t.seconds * 1000 + Math.floor(t.nanos / 1e6) : NaN);
 
 /** Each scenario the report names, with each of its steps' statuses, a retried attempt in place of the one before. */
-function scenariosOf(report: string): Scenario[] {
+export function scenariosOf(report: string): Scenario[] {
   const pickles = new Map<string, { name: string; steps: Map<string, string> }>();
   const cases = new Map<string, { pickleId: string; steps: [string, string | null][] }>();
   const started = new Map<string, string>();

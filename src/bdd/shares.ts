@@ -13,7 +13,8 @@
 // `{ "features/desk.feature": { "The desk opens": [12.5], "A row": [3, 4] } }`
 // Its key UNIT_TESTS holds a number instead: what `npm test` costs machine 1, which CI has run it before its scenarios,
 // counted in the seconds of the scenarios that would have kept that machine busy as long. Machine 1 starts from it, so
-// it gets that much less of the suite.
+// it gets that much less of the suite. That never puts another machine's scenarios above the even share by more than
+// the longest one: a machine a scenario would take past that is passed over.
 // A scenario the file gives no number for has no measured time. A file that's missing or can't be read gives none,
 // and the scenarios are then dealt out in turn. `node scripts/scenario-times.ts` writes the file from CI's reports.
 import { readFileSync } from "node:fs";
@@ -68,22 +69,25 @@ export function shareOf<T extends SharedScenario>(scenarios: readonly T[], { mac
   const measured = secondsOf(scenarios, times);
   const known = measured.filter((s) => s !== undefined);
   const mean = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 1;
-  const totals = Array.from({ length: machines }, () => ({ seconds: 0, scenarios: 0 }));
-  // With no scenario's time known, there's nothing to weigh the unit tests against.
-  if (known.length) totals[0]!.seconds = asSeconds(held(times, UNIT_TESTS)) ?? 0;
+  // `before` is what the machine runs besides its scenarios. With no scenario's time known, there's nothing to weigh the
+  // unit tests against.
+  const unitTests = known.length ? asSeconds(held(times, UNIT_TESTS)) ?? 0 : 0;
+  const totals = Array.from({ length: machines }, (_, m) => ({ before: m === 0 ? unitTests : 0, seconds: 0, scenarios: 0 }));
+  const all = measured.map((s) => s ?? mean);
+  const most = all.reduce((a, b) => a + b, 0) / machines + all.reduce((a, b) => Math.max(a, b), 0);
   const mine = new Set<number>();
-  measured
-    .map((s, i) => ({ i, seconds: s ?? mean }))
+  all
+    .map((seconds, i) => ({ i, seconds }))
     .sort((a, b) => b.seconds - a.seconds || a.i - b.i)
     .forEach(({ i, seconds }) => {
-      let to = 0;
-      totals.forEach((t, m) => {
-        const least = totals[to]!;
-        if (t.seconds < least.seconds || (t.seconds === least.seconds && t.scenarios < least.scenarios)) to = m;
-      });
-      totals[to]!.seconds += seconds;
-      totals[to]!.scenarios++;
-      if (to === machine - 1) mine.add(i);
+      const least = (among: typeof totals, busy: (t: (typeof totals)[number]) => number) =>
+        among.reduce((a, b) => (busy(b) < busy(a) || (busy(b) === busy(a) && b.scenarios < a.scenarios) ? b : a));
+      // The machine with the least scenario time always has room, but for a rounding error in the sums.
+      const room = totals.filter((t) => t.seconds + seconds <= most);
+      const to = room.length ? least(room, (t) => t.before + t.seconds) : least(totals, (t) => t.seconds);
+      to.seconds += seconds;
+      to.scenarios++;
+      if (to === totals[machine - 1]) mine.add(i);
     });
   return scenarios.filter((_, i) => mine.has(i));
 }

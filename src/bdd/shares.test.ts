@@ -39,6 +39,12 @@ test("machine 1 starts from what its unit tests cost, so it gets that much less 
   assert.deepEqual(shares(desk("a", "b", "c", "d"), 2), [["a", "c"], ["b", "d"]]);
 });
 
+test("however much the unit tests cost, no machine's scenarios go above the even share by more than the longest", () => {
+  writeFileSync(timesFile, JSON.stringify({ "features/desk.feature": { a: [4], b: [4], c: [4], d: [4] }, [UNIT_TESTS]: 1000 }));
+  // The even share is 8 and the longest 4, so machine 2 stops at 12.
+  assert.deepEqual(shares(desk("a", "b", "c", "d"), 2), [["d"], ["a", "b", "c"]]);
+});
+
 test("the unit tests' cost changes nothing when no scenario's time is known", () => {
   writeFileSync(timesFile, JSON.stringify({ [UNIT_TESTS]: 500 }));
   assert.deepEqual(shares(desk("a", "b", "c", "d"), 2), [["a", "c"], ["b", "d"]]);

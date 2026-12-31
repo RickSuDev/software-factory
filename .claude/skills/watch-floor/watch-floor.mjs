@@ -4,7 +4,7 @@
 // Run from the repo root: node .claude/skills/watch-floor/watch-floor.mjs                  (watch)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --approve <item> (approve a sign-off)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --restart        (drain, pull main, restart)
-//                         node .claude/skills/watch-floor/watch-floor.mjs --priority <issue> <1-5>
+//                         node .claude/skills/watch-floor/watch-floor.mjs --priority <issue> <1 or 2>
 //                                                                                          (set an issue's board Priority)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --selftest       (check the digest)
 // FLOOR_URL names the BFF, http://localhost:7400 unless set. FLOOR_USER and FLOOR_PASSWORD name who signs in, the
@@ -178,11 +178,12 @@ function gh(...args) {
 
 /**
  * Sets an issue's Priority on the board and reads it back. gh can't find a board entry by its issue's URL, so the entry
- * comes from the board's listing (#1566). Any failure, another priority read back included, throws.
+ * comes from the board's listing (#1566). It takes only 1 and 2, the priorities the skill moves items up to. Any failure,
+ * another priority read back included, throws.
  */
 function setPriority(issueArg, priority) {
-  if (!/^[1-9]\d*$/.test(issueArg ?? "") || !/^[1-5]$/.test(priority ?? "")) {
-    throw new Error("--priority takes an issue's number and a priority from 1 to 5, as in --priority 7 1");
+  if (!/^[1-9]\d*$/.test(issueArg ?? "") || !/^[12]$/.test(priority ?? "")) {
+    throw new Error("--priority takes an issue's number and a priority of 1 or 2, as in --priority 7 1");
   }
   const issue = Number(issueArg);
   const { items } = gh("project", "item-list", ...BOARD, "-L", "2000");

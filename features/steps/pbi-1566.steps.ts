@@ -26,7 +26,7 @@ const SKILL_DIR = join(process.cwd(), ".claude", "skills", "watch-floor");
 const STAND_IN = join(process.cwd(), "features", "fixtures", "pbi-1566-stand-in-gh.ts");
 
 type Run = { status: number | null; signal: string | null; watching: boolean; stdout: string; stderr: string };
-type Ctx = { board?: Board; dir?: string; child?: ChildProcess; run?: Run; skill?: string; setStep?: string | null };
+type Ctx = { board?: Board; dir?: string; child?: ChildProcess; run?: Run; skill?: string; setStep?: string };
 
 function ctx(world: object): Ctx {
   const w = world as { pbi1566?: Ctx };
@@ -51,7 +51,15 @@ function boardOf(world: object): Board {
   return b;
 }
 
+/** Sets the scenario's board up, once it has checked that each entry is one a board could hold. */
 function holds(world: object, entries: Entry[]): void {
+  assert.equal(ctx(world).board, undefined, "the scenario already set up a board");
+  for (const e of entries) {
+    const shown = JSON.stringify(e);
+    assert.ok(Number.isInteger(e.issue) && e.issue > 0, `a board entry needs an issue number: ${shown}`);
+    assert.ok(e.entry, `a board entry needs an ID: ${shown}`);
+    assert.ok(e.priority === null || /^[1-5]$/.test(e.priority), `a board entry's priority is 1 to 5, or none: ${shown}`);
+  }
   ctx(world).board = { entries };
 }
 
@@ -216,18 +224,21 @@ Then("the watch-floor command's error says it read no priority", function () {
 // ---- SKILL.md ------------------------------------------------------------------------------------------------------
 
 Given("the text of the watch-floor skill", function () {
-  ctx(this).skill = readFileSync(join(SKILL_DIR, "SKILL.md"), "utf8");
+  const skill = readFileSync(join(SKILL_DIR, "SKILL.md"), "utf8");
+  assert.ok(skill.trim(), "SKILL.md is empty");
+  ctx(this).skill = skill;
 });
 
 When("its \"Set\" step is read", function () {
   const c = ctx(this);
   // From "2. **Set.**" to the next numbered step, or to the next text that isn't indented under it.
-  c.setStep = /^\d+\. \*\*Set\.\*\*.*(?:\n(?:[ \t]+.*|(?=\n)))*/m.exec(c.skill ?? "")?.[0] ?? null;
+  c.setStep = /^\d+\. \*\*Set\.\*\*.*(?:\n(?:[ \t]+.*|(?=\n)))*/m.exec(c.skill ?? "")?.[0];
+  assert.ok(c.setStep, 'SKILL.md has no numbered step "**Set.**"');
 });
 
 function setStep(world: object): string {
   const s = ctx(world).setStep;
-  assert.ok(s, 'SKILL.md has no numbered step "**Set.**"');
+  assert.ok(s, 'the "Set" step wasn\'t read');
   return s;
 }
 

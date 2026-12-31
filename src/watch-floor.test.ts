@@ -26,11 +26,11 @@ describe("watch-floor --priority", () => {
     return spawnSync(process.execPath, [SCRIPT, "--priority", ...args], { encoding: "utf8", env, timeout: 120_000, killSignal: "SIGKILL" });
   };
 
-  for (const args of [[], ["7"], ["", "1"], ["0", "1"], ["7x", "1"], ["#7", "1"], ["7", "P1"], ["7", "0"], ["7", "6"], ["7", "12"]]) {
+  for (const args of [[], ["7"], ["", "1"], ["0", "1"], ["7x", "1"], ["#7", "1"], ["7", "P1"], ["7", "0"], ["7", "3"], ["7", "5"], ["7", "6"], ["7", "12"]]) {
     test(`refuses ${JSON.stringify(args)} before it asks gh for anything`, () => {
       const r = priority(...args);
       assert.equal(r.status, 1, r.stderr);
-      assert.match(r.stderr, /--priority takes an issue's number and a priority from 1 to 5/);
+      assert.match(r.stderr, /--priority takes an issue's number and a priority of 1 or 2/);
       assert.equal(existsSync(asked), false, "gh should not have been called");
     });
   }

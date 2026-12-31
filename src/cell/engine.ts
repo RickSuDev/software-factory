@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
+import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
@@ -33,6 +34,7 @@ import { failureReason, limitText, type FailureDetail } from "../core/failure-re
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
+import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
@@ -50,7 +52,7 @@ import { approvedTextBlock, missingApprovedText, missingTextBlock, wordForWordNo
 import { isRulesFile } from "../gate/rule-changes.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
-import { itemData, type RedMainCheck } from "./item-data.ts";
+import { issueBrief, itemData, type RedMainCheck } from "./item-data.ts";
 
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
@@ -201,7 +203,7 @@ export type CellContext = {
    * #638: the item's body, as GET /context reads it from the board item, handed over only while its rules section is
    * the one the owner last approved, so the section a run sees is the approved one. Its "## Changes the factory's rules" section gives the After
    * texts Green's and the PR addresser's briefs carry, and self-review checks the branch for (src/cell/approved-text.ts).
-   * Absent when the item's body is empty or its rules section isn't the approved one.
+   * #1533: the PR reviewer's brief holds the whole of it. Absent when the item's body is empty or its rules section isn't the approved one.
    */
   itemBody?: string;
 };
@@ -239,7 +241,7 @@ export type CellDeps = {
    * hands the PR to people as it did before PBI 128. The cell's own GitHub host always has both.
    */
   repoHost: Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "replyToThread" | "commentOnPr" | "prState">
-    & Partial<Pick<RepoHost, "postReview" | "resolveThread" | "diffLines" | "openReviewComments" | "prReviews">>;
+    & Partial<Pick<RepoHost, "postReview" | "resolveThread" | "diffLines" | "openReviewComments" | "prReviews" | "editReview">>;
   sop: Sop; config: RepoConfig; policies: Policies; now: () => Date;
   /** Waits between CI polls. Tests pass one that returns at once. */
   sleep?: (ms: number) => Promise<void>;
@@ -774,6 +776,8 @@ function lastLine(text: string): string {
  */
 export type ReviewThread = {
   threadId: string; path: string; line: number; body: string;
+  /** #1533: the page of the comment that opened it, which a review that still holds it links to. */
+  url?: string;
   inSummary?: boolean;
   /** How many times the addresser replied on it instead of fixing it. */
   replies: number;
@@ -863,15 +867,14 @@ export function factoryThreadsOnPr(comments: ReviewComment[], trustedBot: string
     });
     const reason = conversation.filter((c) => !("person" in c) && c.from === "you").at(-1)?.body ?? null;
     // An outdated thread has no line on the head any more; postReview's threads take 0 for it too.
-    threads.push({ threadId, path: first.path, line: first.line ?? 0, body: first.body, replies: 0, reason, conversation });
+    threads.push({ threadId, path: first.path, line: first.line ?? 0, body: first.body, replies: 0, reason, conversation, ...(first.url ? { url: first.url } : {}) });
   }
   return threads;
 }
 
-/** The highest round the factory's own reviews on the PR name, from reviewBody's first line, or 0 (PBI 318). */
+/** The highest round the factory's own reviews on the PR name in their first line, the old one or #1533's, or 0 (PBI 318). */
 export function lastFactoryRound(reviews: Review[], trustedBot: string | null | undefined): number {
-  const rounds = reviews.filter((r) => factoryThread(r.author, trustedBot))
-    .map((r) => /^The factory's PR review, round (\d+), /.exec(r.body)?.[1]).filter((n) => n !== undefined).map(Number);
+  const rounds = reviews.filter((r) => factoryThread(r.author, trustedBot)).map((r) => roundIn(r.body)).filter((n) => n !== null);
   return Math.max(0, ...rounds);
 }
 
@@ -886,39 +889,15 @@ export function placeFindings(findings: LineComment[], diff: DiffRange[] | null)
 }
 
 /**
- * A finding's place, then its text. Text of more than one line starts a paragraph of its own, so its first line is read
- * as the Markdown it is, such as a code block's fence.
- */
-const placedFinding = (f: { path: string; line: number; body: string }) =>
-  `\`${f.path}:${f.line}\`:${f.body.includes("\n") ? "\n\n" : " "}${f.body}`;
-
-/** `text` with each line after its first indented to a bullet's text, so Markdown keeps it in the bullet (#413). Blank lines stay blank. */
-const underBullet = (text: string) => text.replace(/\n(?=[^\r\n])/g, "\n  ");
-
-/** A finding as a summary bullet or a list item: its place, then its whole text, every paragraph in the bullet. */
-const findingLine = (f: { path: string; line: number; body: string }) => `- ${underBullet(placedFinding(f))}`;
-
-/**
- * The body of the factory's review for a round: its counts, then a bullet for each finding that goes in the summary
- * instead of a line comment, and why (PBI 266).
- */
-export function reviewBody(p: { round: number; head: string; findings: number; held: number; inSummary: LineComment[]; why: "diff" | "422" }): string {
-  const counts = `The factory's PR review, round ${p.round}, at ${p.head}: ${p.findings} new finding${p.findings === 1 ? "" : "s"}, ${p.held} earlier thread${p.held === 1 ? "" : "s"} still open.`;
-  if (!p.inSummary.length) return counts;
-  const why = p.why === "diff"
-    ? `${p.inSummary.length === 1 ? "This finding names a line" : "These findings name lines"} outside the PR's diff, so GitHub can't place ${p.inSummary.length === 1 ? "it" : "them"} as a line comment:`
-    : "GitHub turned down this review with its line comments, so every finding is here instead:";
-  return `${counts}\n\n${why}\n\n${p.inSummary.map(findingLine).join("\n")}`;
-}
-
-/**
  * The PR reviewer's answer: its new findings, a verdict for each open thread it judged, and its last line. An answer
  * whose last line is neither APPROVED nor OPEN, a finding with no file and line, a finding line that isn't valid JSON
- * (#413), or an OPEN with nothing open behind it can't be acted on, so it comes back unreadable.
+ * (#413), or an OPEN with nothing open behind it can't be acted on, so it comes back unreadable. `checked` is what the
+ * reviewer says it checked, which an approval lists (#1533). An answer that names nothing reads as well.
  */
 export function readReview(text: string, threads: ReviewThread[]):
-  { findings: LineComment[]; verdicts: Map<string, { settled: boolean; reason: string }> } | { unreadable: string } {
+  { findings: LineComment[]; verdicts: Map<string, { settled: boolean; reason: string }>; checked: string[] } | { unreadable: string } {
   const findings: LineComment[] = [];
+  const checked: string[] = [];
   const verdicts = new Map<string, { settled: boolean; reason: string }>();
   const ids = new Set(threads.map((t) => t.threadId));
   // jsonLines skips a line that doesn't parse, as prose, which would lose the finding without a trace.
@@ -934,18 +913,20 @@ export function readReview(text: string, threads: ReviewThread[]):
       findings.push({ path: x.path, line: x.line as number, body: x.finding });
     } else if (typeof x.thread === "string" && ids.has(x.thread) && typeof x.settled === "boolean") {
       verdicts.set(x.thread, { settled: x.settled, reason: typeof x.reason === "string" && x.reason.trim() ? x.reason : "The reviewer gave no reason." });
+    } else if (typeof x.checked === "string" && x.checked.trim()) {
+      checked.push(x.checked);
     }
   }
   const last = lastLine(text);
   const open = /^OPEN:\s*(\d+)$/.exec(last);
   if (last !== "APPROVED" && !open) return { unreadable: `its last line is neither APPROVED nor OPEN: <n>: ${last.slice(0, 200)}` };
-  const provisional = last === "APPROVED" ? provisionalLine(text) : null;
+  const provisional = last === "APPROVED" ? provisionalLine(text, checked) : null;
   if (provisional !== null) {
     return { unreadable: `it ends with APPROVED but calls the approval provisional for want of a full-suite result, or makes it wait on one: "${provisional.slice(0, 200)}". An approval doesn't wait on anything: end with APPROVED, and call it nothing else, when your review leaves nothing open, or with OPEN: <n> when it does` };
   }
   const held = threads.filter((t) => verdicts.get(t.threadId)?.settled !== true).length;
   if (open && Number(open[1]) > 0 && !findings.length && !held) return { unreadable: `it answered ${last} with no new finding and no thread held` };
-  return { findings, verdicts };
+  return { findings, verdicts, checked };
 }
 
 /** PBI 827: a word that makes an approval wait on something it doesn't have. */
@@ -954,15 +935,16 @@ const WAITS_ON = String.raw`provisional(?:ly)?|pending|assuming|assumes?|until|c
 const NEGATED_WAIT = new RegExp(String.raw`\b(?:\w+n't|not|never|no\s+longer|nothing)\s+(?:\w+\s+){0,2}(?:${WAITS_ON})\b`, "gi");
 
 /**
- * PBI 827: the line of a PR reviewer's prose, outside its JSON lines, that calls its approval provisional for want of a
- * full-suite result, or makes it wait on one, such as "pending a green full-suite run" or "assuming the full suite
- * passes", or null. Such an APPROVED isn't read as one. The line names the approval, so a waiting word used in passing,
+ * PBI 827: the line of a PR reviewer's prose, or the text of one of its `checked` lines (#1533), that calls its
+ * approval provisional for want of a full-suite result, or makes it wait on one, such as "pending a green full-suite
+ * run" or "assuming the full suite passes", or null. Such an APPROVED isn't read as one. The line names the approval, so a waiting word used in passing,
  * such as "the pending-CI path", doesn't count, and nor does a line that says the approval is not provisional.
  */
-function provisionalLine(text: string): string | null {
+function provisionalLine(text: string, checked: string[]): string | null {
   const waits = new RegExp(String.raw`\b(?:${WAITS_ON})\b`, "i");
-  return text.split(/\r?\n/).map((l) => l.trim()).find((l) => {
-    if (l.startsWith("{") || !/\bsuite\b/i.test(l) || !/\bapprov/i.test(l)) return false;
+  const prose = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => !l.startsWith("{"));
+  return [...prose, ...checked].find((l) => {
+    if (!/\bsuite\b/i.test(l) || !/\bapprov/i.test(l)) return false;
     return waits.test(l.replace(NEGATED_WAIT, " "));
   }) ?? null;
 }
@@ -1018,7 +1000,7 @@ export function restateBrief(reason: string): string {
   return [
     "The factory couldn't read your answer, for this reason:",
     `> ${reason.replace(/\n/g, "\n> ")}`,
-    "Don't review the PR again. Restate the answer you just gave, in the format your brief asks for: one JSON line per new finding, with its text, a path and a line, one JSON line per open thread you judged, and a last line of APPROVED or \"OPEN: <n>\", and nothing after it.",
+    "Don't review the PR again. Restate the answer you just gave, in the format your brief asks for: one JSON line per new finding, with its text, a path and a line, one JSON line per open thread you judged, one JSON line per thing you checked or couldn't check when you approve, and a last line of APPROVED or \"OPEN: <n>\", and nothing after it.",
   ].join("\n\n");
 }
 
@@ -1507,6 +1489,29 @@ export function ciGateBriefNote(checks: string[], commands: string[]): string {
 }
 
 /**
+ * #918: the conflict pass's note on the repo's own test commands, so its agent doesn't guess at one, such as a bare
+ * `npm run bdd`, that drops the repo's tag filter and runs scenarios that can't pass in a cell. It names each command as
+ * the repo's config sets it and holds the agent to single scenarios and single test files. `parseRepoConfig` refuses a
+ * config with no `commands.lint`, but given one, this note names no lint command. `setupFailed` says how
+ * `commands.setup` failed before the pass, as it can on a conflict in a file it reads, or is "" when it didn't.
+ */
+export function conflictCommandsNote(config: { bdd: Pick<RepoConfig["bdd"], "run">; commands: { test: string; lint?: string } }, tag: string, setupFailed = ""): string {
+  const { test, lint } = config.commands;
+  return [
+    "## Checking your resolution",
+    ["The repo's .factory/config.yml sets these commands:", "",
+      `- \`bdd.run\`: \`${config.bdd.run}\``,
+      `- \`commands.test\`: \`${test}\``,
+      ...(lint === undefined ? [] : [`- \`commands.lint\`: \`${lint}\``])].join("\n"),
+    "Run only single scenarios or single test files to check your resolution.",
+    `Run a single scenario with bdd.run and a further \`--tags\` filter that picks it, such as \`${itemRun(config.bdd.run, `${tag} and @ac-1`)}\`.`,
+    "Never run the full suite, in one run or split into shards.",
+    "Never run a bare `npm run bdd`: without the repo's tag filter it runs scenarios that can't pass in this cell.",
+    setupFailed && `The cell ran the repo's setup before this pass and it failed, which a conflict in a file it reads can cause, so the tools these commands need may be missing. The cell runs it again once you've committed the merge. Only resolve the conflict: don't change the setup command or its time limit, whatever the output below says.\n\n${setupFailed}`,
+  ].filter(Boolean).join("\n\n");
+}
+
+/**
  * Where the full suite passed at the commit under review, found by a self-review claim with no gate run of its own
  * (PBI 680): Green's gate in an earlier claim of the run, or the CI check a Definition of Done `ci:` line names.
  */
@@ -1797,10 +1802,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   let setupStale = false;
   const freshSetup = async () => {
     if (!setupStale) return;
-    if (config.commands.setup) {
-      const r = await exec(config.commands.setup);
-      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
-    }
+    const failed = await runSetup();
+    if (failed) throw new Blocked(failed);
     setupStale = false;
   };
 
@@ -4450,7 +4453,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
   };
   const reviews = Boolean(d.repoHost.postReview && d.repoHost.resolveThread);
-  const host = d.repoHost as Required<CellDeps["repoHost"]>;
+  const host = d.repoHost as Omit<Required<CellDeps["repoHost"]>, "editReview"> & Pick<RepoHost, "editReview">;
 
   const threadList = (list: ReviewThread[]) => list.map((t) =>
     `${findingLine(t)}${t.reason ? `${t.body.includes("\n") ? "\n" : ""}\n  The PR reviewer still holds it: ${underBullet(t.reason)}` : ""}`).join("\n");
@@ -4560,7 +4563,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // PBI 838: the PR's title and body as they are now, read afresh each round so a person's edit reaches the brief.
       // A read that fails after the client's retries fails the attempt here, before the reviewer is called.
       const prText = prTextBrief(pr.number, await readPrText(api.prText, pr.number));
-      let r = await say("pr-review", brief(await promptOf("pr-review"), item(),
+      let r = await say("pr-review", brief(await promptOf("pr-review"), item(), issueBrief(ctx.itemBody),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         prText, await prSuiteNote(head),
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
@@ -4580,15 +4583,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // comment, and any other goes in the review's summary, since GitHub turns down the whole review with a 422 for one
       // line it can't place (PBI 266). Then each thread the reviewer judged is resolved, or answered with what still fails.
       await guard();
-      const held = threads.filter((t) => review.verdicts.get(t.threadId)?.settled !== true).length;
+      const { checked } = review;
+      const held = threads.filter((t) => review.verdicts.get(t.threadId)?.settled !== true);
       // The round the review names, on from every earlier pass in this cell and every earlier claim's (PBI 318).
       const shown = earlierRounds! + prRounds;
       const diff = host.diffLines ? await host.diffLines(ctx.repo, pr.number, head) : null;
       let { placed, outside } = placeFindings(review.findings, diff);
-      const send = (why: "diff" | "422") => host.postReview({ repo: ctx.repo, prNumber: pr.number, commitSha: head, comments: placed,
-        body: reviewBody({ round: shown, head, findings: review.findings.length, held, inSummary: outside, why }) });
+      const bodyOf = (why: "diff" | "422", inComments: ListedFinding[]) => reviewBody({ repo: ctx.repo, round: shown, head, held, checked, why,
+        findings: [...inComments, ...outside.map((f) => ({ ...f, outside: true }))] });
+      const send = (why: "diff" | "422") => host.postReview({ repo: ctx.repo, prNumber: pr.number, commitSha: head, comments: placed, body: bodyOf(why, placed) });
       const one = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim();
-      let posted: { threads: OpenedThread[] };
+      let posted: { threads: OpenedThread[]; reviewId?: string };
       try {
         posted = await send("diff");
         if (outside.length) note(`Round ${shown}: ${outside.map((f) => `\`${f.path}:${f.line}\``).join(", ")} moved to the review's summary, because ${outside.length === 1 ? "its line isn't" : "their lines aren't"} in the PR's diff at ${head}.`);
@@ -4602,6 +4607,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           throw new Blocked(`GitHub turned down the PR review on PR #${pr.number} at ${head} twice, the second time with every finding in its summary and no line comment: ${one(e)}; then ${one(e2)}\n${review.findings.map(findingLine).join("\n")}`);
         });
         note(`Round ${shown}: GitHub turned the review down with a 422 (${one(e)}), so the factory posted it again with every finding in the review's summary: ${review.findings.map((f) => `\`${f.path}:${f.line}\``).join(", ")}.`);
+      }
+      // #1533: a comment has a page only once it's posted, so an edit adds each new finding's link to the list. The
+      // review stands without them when GitHub refuses the edit, and posting it again would repeat it.
+      const linked = linkFindings(placed, posted.threads);
+      if (host.editReview && posted.reviewId !== undefined && linked.some((f) => f.url)) {
+        try {
+          await host.editReview({ repo: ctx.repo, prNumber: pr.number, reviewId: posted.reviewId, body: bodyOf("diff", linked) });
+        } catch (e) {
+          if (e instanceof LeaseLost || e instanceof Stop || e instanceof RateLimitedCall) throw e;
+          console.error(`adding the links to the PR review of round ${shown} on PR #${pr.number} failed, so its list has none: ${one(e)}`);
+        }
       }
       for (const t of [...threads]) {
         const v = review.verdicts.get(t.threadId);
@@ -5174,6 +5190,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return resolved;
   };
 
+  // Runs the repo's `commands.setup`, and gives what it says when it fails, or "" when it passes or the repo sets none.
+  // PBI 1076: the repo's package cache goes into the cell user's home before the claim's first run, so setup installs from it.
+  let cacheCopied = false;
+  const runSetup = async (): Promise<string> => {
+    if (!cacheCopied) {
+      cacheCopied = true;
+      await startFromCache({ home: d.home, folder: config.commands.setupCache, volume: d.setupCache, copy: d.copyCache, log: d.log ?? ((l) => console.error(l)) });
+    }
+    if (!config.commands.setup) return "";
+    const r = await exec(config.commands.setup);
+    return r.code === 0 ? "" : failedRun("commands.setup", config.commands.setup, r);
+  };
+
   // PBI 840: a merge of the base may change a locked feature file: the merge agent edits it to fit the base, as when the
   // base renamed a step the item's scenarios use, or git takes the base's own change to it. Restoring it silently at the
   // next stage would leave the item's own scenarios failing on the base, so the merge asks for the feature change instead.
@@ -5260,10 +5289,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       throw e;
     });
     if (conflict.length) {
+      // #918: the pass's commands need the repo's tools, so setup runs first. It can fail on a file that holds conflict
+      // markers, such as package.json, so a failure here goes in the brief: only the run after the merge blocks.
+      // What it writes stays out of the merge commit: the agent finds the conflict as git left it.
+      const { result: setupFailed, unhide } = config.commands.setup ? await asItWas(dir, runSetup) : { result: "", unhide: async () => {} };
+      // This run also covers a commit taken in earlier, so `begin` below doesn't run setup again and block on the markers.
+      setupStale = false;
       await begin("merge");
       // #1181: a merge before Red leaves the answer for Red, which keeps getting it until an attempt of its own passes.
       await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, answeredNow({ keep: stage === "red" }), lockedNote(), await commitNote()));
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, conflictCommandsNote(config, tag, setupFailed), answeredNow({ keep: stage === "red" }), lockedNote(), await commitNote()));
       // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
       const marked = /^(<{7}|>{7})( |$)/m;
       const left: string[] = [];
@@ -5277,6 +5312,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
       await askMergedLock(before, baseAt);
+      // Only now, since askMergedLock commits too. When a step above throws, the claim ends, and what it still commits or
+      // pushes leaves setup's files out as well.
+      await unhide();
       if (!mergeAsk) await end("passed");
     } else if (ctx.lockSha && ctx.lockedFiles.length && (await git.head()) !== before
       && !(await matchesLock(dir, before, ctx.lockedFiles)) && !(await matchesLock(dir, ctx.lockSha, ctx.lockedFiles))) {
@@ -5369,13 +5407,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
     // A fresh clone has none of the repo's dependencies, and a cell that resumes past green runs no agent that would
     // install them, so the first gate command would fail (PBI 105's open-pr exited 127). Setup runs after the merge,
-    // which can change a lockfile, and before any stage.
-    // PBI 1076: the repo's package cache goes into the cell user's home first, so setup installs from it.
-    await startFromCache({ home: d.home, folder: config.commands.setupCache, volume: d.setupCache, copy: d.copyCache, log: d.log ?? ((l) => console.error(l)) });
-    if (config.commands.setup) {
-      const r = await exec(config.commands.setup);
-      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
-    }
+    // which can change a lockfile, and before any stage. A conflict pass had a run of its own before it (#918).
+    const setupFailed = await runSetup();
+    if (setupFailed) throw new Blocked(setupFailed);
 
     const start = ctx.nextStage;
     let carried: string[] = ciOnHead ? backToGreen(ciOnHead) : [];

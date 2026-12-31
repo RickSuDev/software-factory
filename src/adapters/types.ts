@@ -43,6 +43,9 @@ export type FactoryWebhookEvent =
   | { kind: "review"; prNumber: number; repo: string; state: "changes_requested" | "approved" | "commented"; submittedAt: string; author: string; body: string }
   | { kind: "ignored" };
 
+/** #1548: one change of one label on an issue, as GitHub's issue events give it, who made it, or null for a deleted account, and when, an ISO time. */
+export type LabelChange = { label: string; change: "added" | "removed"; login: string | null; at: string };
+
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   /**
@@ -73,6 +76,15 @@ export interface BacklogAdapter {
    * without finding it on the board, so an item taken off the board can be asked a question (PBI 583).
    */
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>;
+  /**
+   * #1548: puts `label` on the item's issue. One already there changes nothing. Given the issue's `repo`, it goes straight
+   * to the issue, as `comment` does. On a deleted issue it does nothing, as no later try could succeed.
+   */
+  addLabel(externalId: string, label: string, repo?: string | null): Promise<void>;
+  /** #1548: takes `label` off the item's issue. One that isn't there, or a deleted issue, changes nothing. `repo` is as in `addLabel`. */
+  removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>;
+  /** #1548: every label change on the item's issue, oldest first, the factory's own included. `repo` is as in `addLabel`. */
+  labelChanges(externalId: string, repo?: string | null): Promise<LabelChange[]>;
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
@@ -86,7 +98,11 @@ export interface BacklogAdapter {
 }
 
 /** A line comment in a review thread, or a review's top-level summary, which has no path and the review's id as threadId. */
-export type ReviewComment = { threadId: string; path: string | null; line: number | null; author: string; body: string };
+export type ReviewComment = {
+  threadId: string; path: string | null; line: number | null; author: string; body: string;
+  /** #1533: the comment's own page on the repo host. Unset for a review's summary, or from a host that gives none. */
+  url?: string;
+};
 
 /**
  * A login as GitHub compares it: logins ignore case. A bot author is always named `name[bot]`, as REST names it, so a
@@ -185,7 +201,11 @@ export function standingSummaries(reviews: Review[]): ReviewComment[] {
 export type LineComment = { path: string; line: number; body: string };
 
 /** The review thread one of a posted review's line comments opened, by the id resolveThread and replyToThread take. */
-export type OpenedThread = { threadId: string; path: string; line: number; body: string };
+export type OpenedThread = {
+  threadId: string; path: string; line: number; body: string;
+  /** #1533: the page of the thread's first comment on the repo host. Unset from a host that gives none. */
+  url?: string;
+};
 
 /** A check that failed on a commit, as the cell API hands it to a cell waiting on CI (PBI 232). */
 export type FailedCheck = { name: string; url: string; log: string | null };
@@ -417,9 +437,15 @@ export interface RepoHost {
    * Posts one review on the PR at `commitSha`, with a body and line comments on the new side of the diff. It's always a
    * `COMMENT` review: nothing here can approve a PR or request changes on it, so the factory never stands in for a
    * human reviewer (PBI 129). It returns the thread each line comment opened, so the PR review stage can track its own
-   * threads apart from the ones people open (PBI 128).
+   * threads apart from the ones people open (PBI 128). The threads come in no promised order. `reviewId` is the review's
+   * id for editReview (#1533), unset from a host that can't edit one.
    */
-  postReview(p: { repo: string; prNumber: number; commitSha: string; body: string; comments: LineComment[] }): Promise<{ threads: OpenedThread[] }>;
+  postReview(p: { repo: string; prNumber: number; commitSha: string; body: string; comments: LineComment[] }): Promise<{ threads: OpenedThread[]; reviewId?: string }>;
+  /**
+   * #1533: replaces the body of a review postReview posted, by its `reviewId`. Its line comments stay as they are.
+   * Rejects when the host refuses the edit.
+   */
+  editReview?(p: { repo: string; prNumber: number; reviewId: string; body: string }): Promise<void>;
   /**
    * The new-side line ranges of the PR's diff at `commitSha`, against the PR's base, which a line comment in a review
    * at that commit must fall in (PBI 266). Null when the host can't give the whole diff, as GitHub can't past 300

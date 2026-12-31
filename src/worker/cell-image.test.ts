@@ -26,8 +26,26 @@ describe("which changes need no restart", () => {
       assert.equal(needsNoRestart(p), true, p);
     }
   });
+  // #949.
+  test("a file under the top-level .claude/ needs none, and one in a .claude folder elsewhere does", () => {
+    for (const p of [".claude/skills/watch-floor/SKILL.md", ".claude/skills/watch-floor/watch-floor.mjs", ".claude/settings.json"]) {
+      assert.equal(needsNoRestart(p), true, p);
+    }
+    for (const p of ["src/control/.claude/settings.json", ".claudette/x.json"]) assert.equal(needsNoRestart(p), false, p);
+  });
   test("a dotfile below the top level, or in another dot-directory, still needs one", () => {
     for (const p of ["src/scheduler/.eslintrc", ".factory/config.yml", "github/x.yml"]) {
+      assert.equal(needsNoRestart(p), false, p);
+    }
+  });
+  // PBI 884.
+  test("each .factory/ policy file needs none", () => {
+    for (const p of [".factory/dod.md", ".factory/dor.md", ".factory/scenarios.md", ".factory/pr-review.md", ".factory/risk.md"]) {
+      assert.equal(needsNoRestart(p), true, p);
+    }
+  });
+  test(".factory/config.yml, any other .factory/ file, and a policy file's name elsewhere still need one", () => {
+    for (const p of [".factory/config.yml", ".factory/other.md", "src/.factory/dod.md", "src/.factory/dor.md", ".factory/dod.md.bak"]) {
       assert.equal(needsNoRestart(p), false, p);
     }
   });

@@ -1,7 +1,8 @@
 // Keeps the cell image current with `main` while the factory runs (PBI 210). The worker builds `factory-cell:local` from
 // `main`'s fetched commit as it starts, unless `main` changes control plane or worker code compared with the checkout's
 // HEAD, the commit those processes run. Each poll fetches `main` again. When `main`'s new commits change only
-// cell-side files (sop/, policy/, cell/, src/cell/, but for SHARED_CELL_FILES), it rebuilds the image from `main`'s newest commit. The control
+// cell-side files (sop/, policy/, cell/, src/cell/, but for SHARED_CELL_FILES), files no process runs, or POLICY_FILES, the
+// .factory/ policy files such as dod.md and dor.md (PBI 884), it rebuilds the image from `main`'s newest commit. The control
 // plane, the worker and any running cell carry on, and the next cell started runs the new image. When they also change
 // code the control plane or the worker runs, it builds nothing, and Floor says a restart is needed and names the commit a
 // restart would pick up. It builds from the fetched commit, never from the operator's checkout's working tree, branch or
@@ -60,18 +61,27 @@ export const CELL_SIDE = ["sop/", "policy/", "cell/", "src/cell/"];
  */
 export const SHARED_CELL_FILES = ["sop/default.yml", "src/cell/sop-move.ts"];
 /**
- * Files neither the control plane nor the worker runs, nor a cell: docs, the factory's own scenarios and tests, and the
- * CI workflows and other files under .github/, which only GitHub runs.
+ * Files neither the control plane nor the worker runs: docs, the factory's own scenarios and tests, the CI workflows
+ * and other files under .github/, which only GitHub runs, and files under the top-level .claude/, such as the
+ * watch-floor skill. People's own Claude sessions load those, and a cell's agent loads them from its own clone (#949).
  */
-const INERT = ["docs/", "features/", "reports/", ".github/"];
+const INERT = ["docs/", "features/", "reports/", ".github/", ".claude/"];
+/**
+ * The factory's own policy files, the optional overrides of its defaults included. The control plane, the worker and
+ * the cells read them from a commit, through the repo host or from git, never from the working tree the worker runs
+ * from, so a merge that changes one needs no restart (PBI 884). .factory/config.yml is not one: the worker reads it
+ * from its checkout as it starts.
+ */
+export const POLICY_FILES = [".factory/dod.md", ".factory/dor.md", ".factory/scenarios.md", ".factory/pr-review.md", ".factory/risk.md"];
 
 /**
  * Whether a change to `path` leaves the control plane and the worker as they are. Cell-side files and files no process
- * runs do, top-level Markdown and top-level dotfiles such as .gitignore included. Anything else, shared code such as
+ * runs do, top-level Markdown, top-level dotfiles such as .gitignore and POLICY_FILES included. Anything else, shared code such as
  * src/core/ and a dotfile below the top level included, is code the control plane or the worker may run.
  */
 export function needsNoRestart(path: string): boolean {
   if (SHARED_CELL_FILES.includes(path)) return false;
+  if (POLICY_FILES.includes(path)) return true;
   if (CELL_SIDE.some((p) => path.startsWith(p)) || INERT.some((p) => path.startsWith(p))) return true;
   if (!path.includes("/") && (path.endsWith(".md") || path.startsWith("."))) return true;
   return path.endsWith(".test.ts");

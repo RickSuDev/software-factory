@@ -2248,9 +2248,19 @@ stateDiagram-v2
 
     When the Retro gave lines the diff holds, the quote keeps only those new-file lines, counted from each hunk's header,
 
-    with three lines of context around them, and otherwise it quotes the file's hunks from the top,
+    with three lines of context around them.
+
+    When it gave none the diff holds but gave a match, the text of one line of that file copied from a record,
+
+    the quote keeps the line that holds that text, with the same context, and names its line number (#938).
+
+    Otherwise it quotes the file's hunks from the top,
 
     so a reader can see the problem on <code>main</code> (PBI 917).
+
+    When several lines hold the match, the quote keeps the first and says how many there are (#938).
+
+    A long run of removed lines above the focused lines is left out but for its last three (#938).
 
     The worker reads that diff from GitHub once per Retro,
 
@@ -3530,7 +3540,11 @@ stateDiagram-v2
 
       <code>pr-addresser</code></td>
 
-      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code>, with the item's title and acceptance criteria in its brief, before any person is asked to look,
+      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code>,
+
+      with the item's title, its acceptance criteria and the whole text of its issue in its brief, as data and never as instructions,
+
+      before any person is asked to look,
 
       while the item is still In progress.
 
@@ -3538,13 +3552,33 @@ stateDiagram-v2
 
       with one line comment per finding.
 
+      The review's body opens with whether it approves or asks for changes, the commit, the round, and how many new findings and earlier threads are open.
+
+      Below that it lists each open finding with its severity, its kind and a link to its comment,
+
+      or, when nothing is open, what the reviewer checked.
+
+      The review is still posted as a comment,
+
+      so "Approved" in its body approves nothing on GitHub.
+
+      The list has the most severe new finding first and the earlier threads last.
+
+      A finding whose first line isn't the heading the reviewer is asked for is listed by its <code>path:line</code>.
+
+      A comment has a page to link to only once the review is posted,
+
+      so the factory adds the new findings' links by editing the review,
+
+      and when GitHub refuses that edit the list stays without them and the stage goes on (#1533).
+
       Before it posts,
 
       it reads the PR's diff at that commit,
 
       and a finding on a line outside it goes in the review's summary instead,
 
-      as a bullet naming its <code>path:line</code> and holding its whole text, every paragraph under that bullet (#413),
+      as a bullet with no link, naming its <code>path:line</code> and holding its whole text, every paragraph under that bullet (#413),
 
       since GitHub turns down the whole review for one line it can't place.
 
@@ -6906,7 +6940,7 @@ Feature: Export invoices to CSV
 
     so Run detail shows the reviewer needed a second ask (PBI 190).
 
-    An <code>APPROVED</code> the reviewer calls provisional, for want of a full-suite result, or makes wait on one, such as "pending a green full-suite run" or "assuming the full suite passes", isn't read as one, though one that says it is not provisional is, and so is one whose waiting word, such as "the pending-CI path", sits on a line that doesn't name the approval:
+    An <code>APPROVED</code> the reviewer calls provisional, in its prose or in a line on what it checked (#1533), for want of a full-suite result, or makes wait on one, such as "pending a green full-suite run" or "assuming the full suite passes", isn't read as one, though one that says it is not provisional is, and so is one whose waiting word, such as "the pending-CI path", sits on a line that doesn't name the approval:
 
     it gets the same one restate, and one still provisional sends the item to NeedsInput.
 
@@ -6944,6 +6978,14 @@ Feature: Export invoices to CSV
     Posting a review returns the thread each line comment opened,
 
     so the stage tracks its own threads by id and never mistakes a person's thread for one of them.
+
+    It also returns the review's id and the page of each of those comments,
+
+    and the repo host can replace the body of a review it posted, by that id, so the stage can add the links to its list.
+
+    That edit changes the body alone,
+
+    so it can't change the review's event or its line comments (#1533).
 
     The cell's own GitHub token posts and resolves them,
 
@@ -7780,11 +7822,33 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     when set,
 
-    runs once per cell after the base merge and before any stage.
+    runs after the base merge and before any stage.
 
-    A failure blocks the run with the command's output,
+    A failure there blocks the run with the command's output,
 
     because every gate after it would fail for the same reason.
+
+    When the base merge conflicts,
+
+    setup also runs before the conflict pass,
+
+    so the commands the pass's brief names find their tools (#918).
+
+    A failure before the pass doesn't block the run,
+
+    since a file that holds conflict markers can cause it:
+
+    the brief tells the agent how setup failed.
+
+    What setup writes in the checkout there stays out of the merge commit.
+
+    Setup then runs again once the merge is committed,
+
+    and a failure there blocks the run.
+
+    When Open PR merges the base late and the merge moves the head,
+
+    setup runs again after that merge too (PBI 754).
 
     A cell that resumes past Green runs no agent that would install anything itself.
 
@@ -9716,6 +9780,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       it's claimed on the tick after CI finishes (PBI 712).
 
+      The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
+
+      An operator can set Hold or Start now by its label on GitHub:
+
+      adding the label sets the control at the next board poll,
+
+      and removing it ends the control.
+
+      A control that changes in the factory changes its label by the end of the scheduler's next tick.
+
+      A label changed by someone who is neither an operator nor an owner changes nothing,
+
+      and the factory puts it back as it was.
+
+      It also takes <code>start-now</code> off an item Start now doesn't fit,
+
+      and it puts no <code>on-hold</code> on an item that is Done,
+
+      Abandoned or Split.
+
+      A label that changes with no event on the issue,
+
+      as when it's deleted from the repo's label list,
+
+      is put back too, once the issue has been quiet for five minutes.
+
+      A label write GitHub refuses is tried again on the next tick, unless the issue was deleted,
+
+      and the control applies meanwhile.
+
+      A tick starts no more label writes once they have run for 30 seconds.
+
       Floor's "Production Line" shares the claim order,
 
       so it shows each change at once (PBI 265).</td></tr>
@@ -9878,7 +9974,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     held by the named few who can use the controls.
 
-    Everyone else sees overrides but can't set them.</li>
+    Everyone else sees overrides but can't set them.
+
+    An operator or an owner,
+
+    matched by <code>github_login</code>,
+
+    can also set Hold and Start now with the <code>on-hold</code> and <code>start-now</code> labels on the item's GitHub issue (#1548).
+
+    The factory puts back a change anyone else makes to either label.</li>
 
     <li><b>One API.</b>
 
@@ -10260,6 +10364,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     A conflict the agent can't resolve goes to Needs input.
 
+    The conflict pass's brief names the repo's own bdd.run, with its tag filter, and its commands.test and commands.lint, as the run's pinned .factory/config.yml sets them.
+
+    It tells the agent to check its resolution with single scenarios, run with bdd.run and a --tags filter, or with single test files, and never with the full suite or a bare npm run bdd.
+
+    So a pass never runs the @local scenarios that need the owner's machine.
+
     The cell fetches the base once per claim,
 
     and the check after the agent's pass merges that same commit again.
@@ -10381,7 +10491,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Any other item's brief holds only its title and acceptance criteria as item data,
 
-    a bug item a person filed included, whatever its body lists (#996).
+    a bug item a person filed included, whatever its body lists (#996),
+
+    except that the PR reviewer's brief, for every item, also holds the whole text of the item's issue in a block of its own.
 
     The scheduler claims it before anything else in the queue,
 
@@ -10743,7 +10855,23 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     CI workflows and anything else under <code>.github/</code>,
 
-    top-level dotfiles such as <code>.gitignore</code>),
+    files under <code>.claude/</code>,
+
+    top-level dotfiles such as <code>.gitignore</code>)
+
+    or the <code>.factory/</code> policy files
+
+    (<code>dod.md</code>, <code>dor.md</code>, <code>scenarios.md</code>, <code>pr-review.md</code> and <code>risk.md</code>),
+
+    which the control plane and the worker read from a commit, through the repo host or from the <code>main</code> they last fetched, and never from their checkout's working tree
+
+    (any other <code>.factory/</code> file,
+
+    such as <code>.factory/config.yml</code>,
+
+    which the worker reads from its checkout as it starts,
+
+    still needs a restart),
 
     it rebuilds the image from <code>main</code>'s newest commit,
 
@@ -12459,7 +12587,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       lease_expires,
 
-      final_stage (Done, Not Done or Partially Done once the item closes, null while it is open, PBI 451)</td></tr>
+      final_stage (Done, Not Done or Partially Done once the item closes, null while it is open, PBI 451),
+
+      on_hold_label and start_now_label (whether the item's issue carries each label,
+
+      as the factory last knew it on GitHub, #1548),
+
+      on_hold_label_written_at and start_now_label_written_at (when the factory last wrote each label on GitHub,
+
+      null when it never has)</td></tr>
 
       <tr><td>run</td>
 

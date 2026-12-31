@@ -231,6 +231,19 @@ describe("shellGit", () => {
     assert.equal(git(work, "rev-list", "--count", "--merges", "HEAD"), "1");
   });
 
+  test("dropSkipMarkers takes the @ off each tag in a commit to push, and a second pass changes nothing (#1560)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    commit(work, "b.txt", "b\n");
+    git(work, "commit", "-q", "--amend", "-m", "green(@pbi-7): cover @ac-1 [skip ci]\n\nCo-Authored-By: Pat <pat@example.com>");
+    const tree = git(work, "rev-parse", "HEAD^{tree}");
+    const head = await g.dropSkipMarkers(null);
+    assert.equal(head, git(work, "rev-parse", "HEAD"));
+    assert.equal(git(work, "log", "-1", "--format=%B"), "green(pbi-7): cover ac-1 skip ci\n\nCo-Authored-By: Pat <pat@example.com>");
+    assert.equal(git(work, "rev-parse", "HEAD^{tree}"), tree);
+    assert.equal(await g.dropSkipMarkers(null), head);
+  });
+
   test("dropSkipMarkers leaves HEAD as it was when no commit to push holds a marker (#1132)", async () => {
     const { work } = repos();
     const g = shellGit(work, "feature");

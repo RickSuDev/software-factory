@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linkFindings, reviewBody, reviewFirstLine, roundIn, SEVERITY_ICONS } from "./review-summary.ts";
+import { linkFindings, reviewBody, reviewFirstLine, roundIn, SEVERITY_ICONS, summaryFindings } from "./review-summary.ts";
 
 const HEAD = "abcdef0123456789abcdef0123456789abcdef01";
 const COMMIT = `[abcdef0](https://github.com/o/r/commit/${HEAD})`;
@@ -63,6 +63,8 @@ describe("the review's bullets (#1533)", () => {
     const body = reviewBody({ ...base, findings: [{ ...at(`### ${Medium} Reliability · Hangs\r\n\r\nWhy.\n\n\`\`\`\na\n\n  b\n\`\`\`\n`, 90), outside: true }] });
     assert.ok(body.endsWith(`\n\n- ${Medium} **Reliability** · Hangs · \`a.ts:90\`\n\n  Why.\n\n  \`\`\`\n  a\n\n    b\n  \`\`\``), body);
     assert.match(body, /outside the PR's diff/);
+    const alone = reviewBody({ ...base, findings: [{ ...at(`### ${Low} Standards · Vague name`, 90), outside: true }] });
+    assert.deepEqual(bulletsOf(alone), [`- ${Low} **Standards** · Vague name · \`a.ts:90\` (this is its whole text)`]);
   });
 
   test("a title's brackets, code, backslashes and stray marks can't end or break its link", () => {
@@ -89,7 +91,32 @@ describe("the review's bullets (#1533)", () => {
   });
 });
 
+describe("summaryFindings (#1549)", () => {
+  const heading = `### ${High} Correctness · \`x[0]\` · No VAT`;
+  const outside = [at(`${heading}\n\nWhy.\n\n- one\n  - two\n\n\`\`\`\n- a\n\n  b\n\`\`\``, 90), at(`### ${Low} Standards · Vague name`, 91),
+    at("Plain.", 92), at("Plain.\n\n- more", 93)];
+  const placed = [at(`### ${Medium} Reliability · Hangs\n\nWhy.`), at("Line comment.", 5)];
+
+  test("reads back each finding outside the diff as it was written, and no line comment's", () => {
+    const body = reviewBody({ ...base, findings: [...placed, ...outside.map((f) => ({ ...f, outside: true }))], held: [at("Held.", 6)] });
+    for (const b of [body, body.replace(/\n/g, "\r\n")]) assert.deepEqual(summaryFindings(b, []), [outside[0], outside[1], outside[2], outside[3]]);
+    assert.deepEqual(summaryFindings(reviewBody({ ...base, findings: placed }), []), []);
+  });
+
+  test("a held finding's text comes from the newest earlier review that has it in full", () => {
+    const earlier = outside.map((f, i) => reviewBody({ ...base, why: i % 2 ? "422" : "diff", findings: [{ ...f, outside: true }] }));
+    const old = reviewBody({ ...base, findings: [{ ...at("Older.", 92), outside: true }] });
+    const body = reviewBody({ ...base, findings: placed, held: outside.map((f) => ({ ...f, inSummary: true })) });
+    assert.deepEqual(summaryFindings(body, [old, ...earlier]), outside);
+  });
+});
+
 describe("linkFindings (#1533)", () => {
+  test("a finding that names a tag is linked to the comment the adapter posted with the tag in a code span (#1560)", () => {
+    const found = linkFindings([{ path: "a.ts", line: 3, body: "This breaks @pbi-7." }], [{ path: "a.ts", line: 3, body: "This breaks `@pbi-7`.", url: "u" }]);
+    assert.deepEqual(found, [{ path: "a.ts", line: 3, body: "This breaks @pbi-7.", url: "u" }]);
+  });
+
   test("each finding gets its own thread's page, whatever order the threads come in and however GitHub kept its line ends", () => {
     const threads = [{ ...at("B", 4), url: "b" }, { ...at("Same", 7), url: "7" }, { ...at("Same", 0), url: "0" }, { ...at("A\nx", 4), url: "a" }];
     assert.deepEqual(linkFindings([at("A\r\nx\n"), at("B"), at("Same", 5), at("Same", 7)], threads).map((f) => f.url), ["a", "b", "0", "7"]);

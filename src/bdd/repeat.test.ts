@@ -261,7 +261,7 @@ test("a listed process whose start time can't be read is left running and named 
       keepProcess(child, env);
       pid = child.pid!;
       return "done";
-    }, { waitMs: 60_000, reader: unreadable, write: (t) => void (out += t) });
+    }, { waitMs: 60_000, reader: unreadable, wait: () => undefined, write: (t) => void (out += t) });
     assert.equal(value, "done");
     assert.deepEqual(left, []);
     assert.ok(running(pid), `process ${pid} was killed`);

@@ -2,6 +2,7 @@
 // first parent's, to tell a merge that broke main from one merged onto a main already red, and writes the bug item it
 // files for a break. The failing tests a failed check's log names are read with core's failingTests (PBI 321).
 import type { CheckRun } from "../adapters/types.ts";
+import { safeMentions } from "../core/mentions.ts";
 
 /** A failed check as a break records it in main_break.failed_checks: its name, its page and the tests its log names. */
 export type FailedCheck = { name: string; url: string; tests: string[] };
@@ -100,12 +101,12 @@ export function bugItem(p: { sha: string; branch: string; prNumber: number | nul
  * #1185: whether an item's body is still the one the factory filed for a red main, `filed`, so the readiness gate
  * passes it without the judge. Line endings and trailing space don't count, since GitHub may change them, nor does the
  * GitHub adapter's dedupe marker line above the body; any other edit does. Null `filed`, as for a bug item filed before
- * #1185, never holds.
+ * #1185, never holds. #1560: the adapter makes a mention in the body safe as it files it, so both are compared that way.
  */
 export function filedAsIs(filed: string | null, body: string): boolean {
   if (filed === null) return false;
   // The GitHub adapter's fileItem puts its dedupe marker on a line above the body it was given.
-  const norm = (s: string) => s.replace(/\r\n?/g, "\n").replace(/^<!-- factory:main-break:\S+ -->\n/, "").split("\n").map((l) => l.trimEnd()).join("\n").trim();
+  const norm = (s: string) => safeMentions(s.replace(/\r\n?/g, "\n").replace(/^<!-- factory:main-break:\S+ -->\n/, "").split("\n").map((l) => l.trimEnd()).join("\n").trim());
   return norm(filed) === norm(body);
 }
 

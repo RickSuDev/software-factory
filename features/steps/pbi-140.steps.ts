@@ -92,7 +92,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 export const pageText = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"')
   .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ");
 
-Before({ tags: "@pbi-140 or @pbi-302 or @pbi-301 or @pbi-316 or @pbi-379 or @pbi-393" }, function ({ pickle }) {
+Before({ tags: "@pbi-140 or @pbi-302 or @pbi-301 or @pbi-316 or @pbi-379 or @pbi-393 or (@pbi-1268 and @db)" }, function ({ pickle }) {
   const c = ctx(this);
   c.steps = pickle.steps.map((s) => s.text);
   const originals = { log: console.log, warn: console.warn, error: console.error };
@@ -111,7 +111,7 @@ Before({ tags: "@pbi-140 or @pbi-302 or @pbi-301 or @pbi-316 or @pbi-379 or @pbi
   (this as { controlStart?: () => Promise<void> }).controlStart = () => workerStarts(this);
 });
 
-Before({ tags: "(@pbi-140 or @pbi-302 or @pbi-301 or @pbi-316 or @pbi-379 or @pbi-393) and @db", ...long }, async function () {
+Before({ tags: "(@pbi-140 or @pbi-302 or @pbi-301 or @pbi-316 or @pbi-379 or @pbi-393 or @pbi-1268) and @db", ...long }, async function () {
   await testDb();
   const pool = need().pool;
   await pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -125,7 +125,7 @@ Before({ tags: "(@pbi-140 or @pbi-302 or @pbi-301 or @pbi-316 or @pbi-379 or @pb
   s.repoHost = host as never;
 });
 
-After({ tags: "@pbi-140 or @pbi-302 or @pbi-301 or @pbi-316 or @pbi-379 or @pbi-393", ...long }, async function () {
+After({ tags: "@pbi-140 or @pbi-302 or @pbi-301 or @pbi-316 or @pbi-379 or @pbi-393 or (@pbi-1268 and @db)", ...long }, async function () {
   const c = ctx(this);
   mock.timers.reset();
   for (const r of c.restore.reverse()) r();

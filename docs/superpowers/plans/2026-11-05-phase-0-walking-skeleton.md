@@ -4275,7 +4275,7 @@ export interface BacklogAdapter {
 }
 export interface RepoHost {
   cellToken(repo: string): Promise<{ token: string; expiresAt: string }>;
-  openOrUpdatePr(p: { repo: string; branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  openOrUpdatePr(p: { repo: string; branch: string; base: string; title: string; body: string; asWritten?: boolean }): Promise<{ number: number; url: string }>; // asWritten: the body holds a person's text, whose mentions stay (#1560)
   checksOnHead(repo: string, prNumber: number): Promise<Exclude<CiStatus, "none">>;
   checksOnSha(repo: string, sha: string): Promise<CiStatus>; // CiStatus is "pending" | "success" | "failure" | "cancelled" | "none"; "none": no check has reported on the sha at all; "cancelled": none failed or still runs and one was cancelled (PBI 423)
   failedChecksOnSha(repo: string, sha: string): Promise<{ name: string; url: string; log: string | null }[]>; // PBI 232: the last 100 log lines, capped as logTail does, for the first LOGGED_CHECKS checks; null after those or when the host can't give it
@@ -4461,7 +4461,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       A text that went through it once comes back unchanged.
       The adapters in `backlog.ts`, `repo-host.ts` and `retro-tracker.ts` send every request through the client in `src/adapters/github/safe-posts.ts`,
       which calls it on each `body`, and on the `body` of each of a review's `comments`, so a new kind of post is covered too.
-      Only `editBody` opts out, with `asWritten`, since an issue's body holds a person's own mentions.
+      A tab counts up to the next multiple of four columns, and each cell of a table is read on its own, as GitHub does.
+      `editBody` opts out, with `asWritten`, since an issue's body holds a person's own mentions.
+      So does `openOrUpdatePr` when its caller passes `asWritten`.
+      `writeDescription` in the cell engine does that when the PR's description holds a person's summary or sections:
+      it makes the factory's own parts safe itself and sends the person's as they wrote them.
+      A new summary the PR addresser writes from a person's keeps the names `mentionsIn` finds in the person's.
       A filed split child's rewrite is the factory's own text, so `repairChild` in `src/gate/readiness.ts` passes the whole new body through `safeMentions` before it calls `editBody`.
       `comment` takes `mentions`, the logins it leaves bare, and `applyComment` passes the login of a person who may not approve.
       Code that compares a text with the one GitHub holds compares them made safe:

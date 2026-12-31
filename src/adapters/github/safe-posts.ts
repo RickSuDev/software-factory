@@ -3,7 +3,7 @@
 import { safeMentions } from "../../core/mentions.ts";
 import type { GitHubClient } from "./repo-host.ts";
 
-/** `mentions` are logins the post mentions on purpose. `asWritten` sends a body a person wrote with its own mentions. */
+/** `mentions` are logins the post mentions on purpose. `asWritten` sends a body that holds a person's text with their own mentions. */
 export type PostOptions = { mentions?: string[] } | { asWritten: true };
 
 /** A GitHub client that makes each text it posts safe. */

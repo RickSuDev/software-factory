@@ -16,7 +16,7 @@ import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import type { BackgroundRead } from "./background-runs.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
-import type { CarriedRerun } from "../core/ci-wait.ts";
+import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
 import { stallFindings } from "../scheduler/stall.ts";
 import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
@@ -27,7 +27,7 @@ import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
 import { PushFailure } from "./push.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
-import { safeMentions } from "../core/mentions.ts";
+import { mentionsIn, safeMentions } from "../core/mentions.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const FEATURE = "features/pbi-482.feature";
@@ -1691,6 +1691,46 @@ describe("runCell", () => {
     assert.ok(pr.body.startsWith("## Problem\n\nIt meets `@ac-1`.\n\nRefs #482\n"), pr.body);
     const records = h.calls.filter((c) => c.route === "/stage" && c.body.prWrittenFrom).map((c) => c.body.prWrittenFrom);
     assert.deepEqual(records.map((r) => [r.summary, r.byPerson ?? false]), records.map(() => ["## Problem\n\nIt meets `@ac-1`.", false]));
+  });
+
+  // Posts a PR's description as the GitHub adapter does.
+  const safeHost = (h: ReturnType<typeof harness>, first: string) => {
+    const pr = liveHost(h, first);
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => write(p.asWritten ? p : { ...p, body: safeMentions(p.body) });
+    return pr;
+  };
+
+  test("a mention a person wrote in the description stays on every later write, and the factory's own parts hold none (#1560)", async () => {
+    const written = "## Problem\n\nIt meets `@ac-1`.";
+    const from: CarriedPr = { summary: written, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s for @ac-2", null, "passed"]] };
+    for (const [summary, tail] of [[`${written}\n\ncc @alice please check the migration`, ""], [written, "cc @alice please check the migration"]] as const) {
+      const h = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: from }, script: (a, stage) =>
+        stage === "open-pr" && a.mode === "cell" && !a.agent && !/criteri/i.test(a.prompt.slice(0, 400)) ? { text: "## Problem\n\nIt meets @ac-1." } : undefined });
+      const pr = safeHost(h, `${summary}\n\nRefs #482\n\nReviewed against x.\n\n<!-- factory:end -->\n\n${tail}`);
+      assert.equal(await h.run(), "done");
+      assert.ok(h.prs.length >= 2, "the PR review writes the description again");
+      for (const { body } of [...h.prs, pr]) {
+        assert.ok(body.startsWith(`${summary}\n\nRefs #482\n`), body);
+        assert.ok(body.trimEnd().endsWith(tail || "<!-- factory:end -->"), body);
+        assert.deepEqual(mentionsIn(body), ["alice"]);
+      }
+    }
+  });
+
+  test("a new summary the addresser writes from a person's keeps the person's mention, and puts its own tag in code (#1560)", async () => {
+    const edited = "## Problem\n\nItem 482 asked for it, cc @alice.";
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7,
+      prWrittenFrom: { summary: "## Problem\n\nItem 482 asked for it.", tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] },
+      trustedComments: [{ threadId: "t1", path: "app.ts", line: 1, author: "owner", body: "Say which criterion it meets." }],
+    }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
+        `${JSON.stringify({ prSummary: `${edited} It meets @ac-1.`, threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+    } });
+    const pr = safeHost(h, `${edited}\n\nRefs #482\n\nReviewed against x.`);
+    assert.equal(await h.run(), "done");
+    assert.ok(pr.body.startsWith(`${edited} It meets \`@ac-1\`.\n\nRefs #482\n`), pr.body);
   });
 
   test("the checks and the review of a commit whose message names a tag are recorded at the commit the push sends (#1560)", async () => {

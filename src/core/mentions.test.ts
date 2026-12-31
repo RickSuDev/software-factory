@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { plainMentions, safeMentions } from "./mentions.ts";
+import { mentionsIn, plainMentions, safeMentions } from "./mentions.ts";
 
 /** Asserts each text comes out as given, and that a second pass changes nothing. */
 function gives(cases: [text: string, posted: string][]): void {
@@ -58,6 +58,55 @@ describe("safeMentions (#1560)", () => {
       ["Words\n    ```\n@b", "Words\n    ```\n<code>@b</code>"],
       ["```inline``` @b", "```inline``` `@b`"],
     ]);
+  });
+
+  test("a tab counts up to the next multiple of four columns, so a fenced block in a list item ends where GitHub ends it", () => {
+    kept([
+      "1. ```\n\t@ac-1\n\t```",
+      "- ```\n\t@ac-1\n\n\t@ac-2\n\t```",
+      "-\t```\n\t@ac-1\n\t```",
+      "-\n\t```\n\t@ac-1\n\t```",
+      "- a\n\t- ```\n\t  @ac-1\n\t  ```",
+      "- a\n  - b\n    - c\n\n    ```\n    @ac-1\n\n    @ac-1\n    ```",
+      ">\t```\n>\t@ac-1\n>\t```",
+      "- > ```\n  > @ac-1\n  > ```",
+    ]);
+    gives([
+      ["-\t```\n\t@ac-1\n\t```\n\tThen @pbi-7", "-\t```\n\t@ac-1\n\t```\n\tThen `@pbi-7`"],
+      ["1. ```\n\t@ac-1\n\t```\n@pbi-7", "1. ```\n\t@ac-1\n\t```\n`@pbi-7`"],
+      ["-\t```\n  @pbi-7", "-\t```\n  `@pbi-7`"],
+      ["- ```\n\t\t```\n\t@ac-1\n\t```\n\t@pbi-7", "- ```\n\t\t```\n\t@ac-1\n\t```\n\t`@pbi-7`"],
+      ["- > ```\n  > @ac-1\n  > ```\n  > @pbi-7", "- > ```\n  > @ac-1\n  > ```\n  > `@pbi-7`"],
+      ["-\n\n    ```\n  @pbi-7", "-\n\n    ```\n  <code>@pbi-7</code>"],
+    ]);
+  });
+
+  test("no code span runs from one cell of a table to the next", () => {
+    gives([
+      ["a | b\n--|--\n`x | @b`", "a | b\n--|--\n`x | <code>@b</code>`"],
+      ["| a | b |\n|---|---|\n| `x | @pbi-7` |\n| ` | `@ac-1` |", "| a | b |\n|---|---|\n| `x | <code>@pbi-7</code>` |\n| ` | `@ac-1` |"],
+      ["| `a | @b` |\n|:-:|---|", "| `a | <code>@b</code>` |\n|:-:|---|"],
+      ["> a | b\n> --|--\n> `x | @b`\n\n`x | @c`", "> a | b\n> --|--\n> `x | <code>@b</code>`\n\n`x | @c`"],
+      ["a | b\n--|--\n@a | `@b \\| @c`", "a | b\n--|--\n`@a` | `@b \\| @c`"],
+    ]);
+    // With no row of dashes under its first line, or one with another number of cells, it's a paragraph and no table.
+    kept(["| `x | @pbi-7` |", "a | b\n--|--|--\n`x | @b`"]);
+  });
+
+  test("a code span ends with its paragraph, and a paragraph ends where GitHub ends it", () => {
+    gives([
+      ["a `b\n---\n@c`", "a `b\n---\n<code>@c</code>`"],
+      ["a `b\n***\n@c`", "a `b\n***\n<code>@c</code>`"],
+      ["a `b\n===\n@c`", "a `b\n===\n<code>@c</code>`"],
+      ["a ` b\n2. `@c`", "a ` b\n2. `<code>@c</code>`"],
+      ["> a ` b\n`@c`", "> a ` b\n`<code>@c</code>`"],
+      ["1. a ` b\n2. @c ` d", "1. a ` b\n2. <code>@c</code> ` d"],
+    ]);
+  });
+
+  test("mentionsIn gives the names a text mentions, and none in code", () => {
+    assert.deepEqual(mentionsIn("cc @alice and @acme/core-team, on `@ac-1` for pat@example.com"), ["alice", "acme/core-team"]);
+    assert.deepEqual(mentionsIn("none"), []);
   });
 
   test("a backtick that opens no code span never leaves a name bare", () => {

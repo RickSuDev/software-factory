@@ -30,11 +30,11 @@ test("a login named in mentions stays bare, and a body sent asWritten goes as gi
   assert.deepEqual(sent, [{ body: "@sam: see `@ac-1`" }, { body: "@sam: see @ac-1" }]);
 });
 
-test("each adapter that writes to GitHub takes its client from safe-posts.ts, and only editBody sends a body as written (#1560)", () => {
+test("each adapter that writes to GitHub takes its client from safe-posts.ts, and only editBody and openOrUpdatePr can send a body as written (#1560)", () => {
   const files = readdirSync(import.meta.dirname).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "safe-posts.ts")
     .map((f) => ({ f, text: readFileSync(join(import.meta.dirname, f), "utf8").replace(/^\s*\/\/.*$/gm, "") }));
   const writers = files.filter(({ text }) => /["'`](?:POST|PUT|PATCH) \/|\bmutation\b\s*[({]/.test(text));
   assert.ok(writers.length >= 3, "the check no longer finds the adapters' writes");
   assert.deepEqual(writers.filter(({ text }) => !/\bsafe(?:Posts|Request)\(|\.then\(safePosts\)/.test(text)).map(({ f }) => f), []);
-  assert.deepEqual(files.flatMap(({ f, text }) => [...text.matchAll(/asWritten/g)].map(() => f)), ["backlog.ts"]);
+  assert.deepEqual(files.flatMap(({ f, text }) => [...text.matchAll(/\{ asWritten\b/g)].map(() => f)), ["backlog.ts", "repo-host.ts"]);
 });

@@ -39,7 +39,7 @@ import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, typ
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
-import { safeMentions } from "../core/mentions.ts";
+import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
@@ -3815,6 +3815,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
 
   // #1202: `tail` is the sections a person added below the factory's own parts, kept at the end (personSections).
+  // #1560: the factory's own parts are made safe here, since the repo host posts a body with a person's text as written.
   const prBody = (summary: string, risk: { tier: Tier; reasons: string[] }, tail = "") => {
     const policyLink = policies.prReview.source === "repo"
       ? `[\`.factory/pr-review.md\`](https://github.com/${ctx.repo}/blob/${ctx.configSha}/.factory/pr-review.md)`
@@ -3833,8 +3834,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ? `## Scenario notes for the person who merges\n\nThe self-reviewer thinks these scenarios may be wrong. The feature files stay as the owner signed them off, so any change to one is for the person who merges to raise.\n\n${scenarioNotes.map((n) => `- ${n}`).join("\n")}`
       : "";
     const tier = `## Shadow risk tier\n\n**${risk.tier}**. Recorded only, so a person still approves this PR.\n\n${risk.reasons.map((r) => `- ${r}`).join("\n")}`;
-    return brief(summary.trim(), `Refs #${ctx.externalId}`, `Reviewed against ${policyLink}.`, review, notes, scenarios,
-      `## Definition of Done\n\nThe factory checked these lines at ${dodSha}.\n\n${lines.join("\n")}`, tier, FACTORY_END, tail);
+    const own = brief(`Refs #${ctx.externalId}`, `Reviewed against ${policyLink}.`, review, notes, scenarios,
+      `## Definition of Done\n\nThe factory checked these lines at ${dodSha}.\n\n${lines.join("\n")}`, tier);
+    return brief(summary.trim(), safeMentions(own), FACTORY_END, tail);
   };
 
   const resultsNow = (): CarriedResults => ({
@@ -3879,6 +3881,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const writeDescription = async (summary: string, risk: { tier: Tier; reasons: string[] }, change?: { base: string | null }) => {
     const n = opened?.number ?? ctx.prNumber;
     let tail = "";
+    // #1560: whether `summary` is a person's text as it stands, and the names a person mentioned in the summary a new one
+    // was written from. Those mentions are meant, so they stay.
+    let kept = false;
+    let mentioned: string[] = [];
     const factorySummary = lastWritten?.summary ?? opened?.summary ?? null;
     let byPerson = lastWritten?.byPerson === true;
     if (change && change.base !== null && factorySummary !== null && change.base.trim() !== factorySummary.trim()) byPerson = true;
@@ -3897,20 +3903,24 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (onHost !== null) tail = personSections(onHost);
       if (change) {
         if (part !== null && change.base !== null && part !== change.base.trim()) throw new SummaryEdited(part);
+        if (byPerson) mentioned = mentionsIn(change.base ?? "");
       } else if (part !== null && (byPerson || (factorySummary !== null && part !== factorySummary.trim()))) {
         summary = part;
-        byPerson = true;
+        byPerson = kept = true;
       } else if (part === null && byPerson && factorySummary !== null) {
         summary = factorySummary;
+        kept = true;
       } else {
         byPerson = false;
       }
     }
-    // #1560: the repo host makes a mention in the description safe as it posts it. The summary kept to compare with
-    // GitHub's is that text too, so the factory's own change never reads as a person's edit.
-    summary = safeMentions(summary);
+    // #1560: the factory's own summary is made safe here, so the one kept to compare with GitHub's is the text posted,
+    // and the factory's own change never reads as a person's edit. A body that holds a person's text is posted as
+    // written, and the repo host makes any other safe as a whole.
+    if (!kept) summary = safeMentions(summary, mentioned);
+    const asWritten = kept || mentioned.length > 0 || tail !== "";
     const what = n !== null ? `the write of PR #${n}'s description` : `the write of the PR for \`${ctx.branch}\``;
-    const pr = await withRetries(what, () => d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(summary, risk, tail) }), {
+    const pr = await withRetries(what, () => d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(summary, risk, tail), ...(asWritten ? { asWritten } : {}) }), {
       transient: transientStatus, sleep, signal: fence.signal,
     });
     lastWritten = writtenFrom(summary, risk, byPerson);

@@ -492,6 +492,20 @@ describe("githubRepoHost", () => {
     assert.deepEqual(by("PATCH /repos/{owner}/{repo}/git/refs/{ref}"), { owner: "o", repo: "r", ref: "heads/factory/x-r1", sha: "new1", force: false });
   });
 
+  test("openOrUpdatePr makes a description safe, unless the caller says it holds a person's text (#1560)", async () => {
+    for (const open of [[], [{ number: 7, html_url: "u" }]]) {
+      const { host, calls } = stubGitHub({
+        "GET /repos/{owner}/{repo}/pulls": () => open,
+        "POST /repos/{owner}/{repo}/pulls": () => ({ number: 7, html_url: "u" }),
+        "PATCH /repos/{owner}/{repo}/pulls/{pull_number}": () => ({}),
+      });
+      const pr = { repo: "o/r", branch: "b", base: "main", title: "t", body: "cc @alice" };
+      await host.openOrUpdatePr(pr);
+      await host.openOrUpdatePr({ ...pr, asWritten: true });
+      assert.deepEqual(calls.filter((c) => !c.route.startsWith("GET")).map((c) => c.params.body), ["cc `@alice`", "cc @alice"]);
+    }
+  });
+
   test("commitFiles takes the @ off a tag in the commit's message (#1560)", async () => {
     const { host, calls } = stubGitHub({
       "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "head" } }),

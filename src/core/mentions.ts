@@ -4,8 +4,8 @@
 // message has no code spans, so plainMentions takes the `@` off instead, in the commits a cell pushes (src/cell/git.ts).
 //
 // safeMentions reads just enough of GitHub's Markdown to tell where a name already stands in code, an HTML comment, a
-// URL or an email address. Where it can't be sure two parts belong to one paragraph, it takes them as two, since the
-// worst that does is show a code mark too many, while the other way round could leave a name bare.
+// URL or an email address. That takes knowing where a paragraph, a table cell and a fenced block end, since a code span
+// never runs past the first two, and a name after the third is bare again.
 
 /** A login, or an org's team or npm scope with the name after it: `ac-1`, `acme/core-team`, `types/node`. */
 const NAME = String.raw`[A-Za-z0-9](?:[\w-]*[A-Za-z0-9-])?(?:\/[A-Za-z0-9](?:[\w.-]*[A-Za-z0-9])?)?`;
@@ -44,10 +44,10 @@ function spanEnd(text: string, from: number, length: number): number {
 }
 
 /**
- * One paragraph, list item, heading or part of an HTML block, with each bare name in a code span. In an HTML block
+ * One paragraph, heading, table cell or part of an HTML block, with each bare name in a code span. In an HTML block
  * backticks and link brackets are plain characters, so neither keeps a name from being bare.
  */
-function safeParagraph(text: string, html: boolean, keep: Set<string>): string {
+function safeParagraph(text: string, html: boolean, keep: Set<string>, seen: string[]): string {
   if (!text.includes("@")) return text;
   const found: { from: number; to: number; name: string }[] = [];
   /** Lengths of runs that nothing closed, which no later run of that length can close either. */
@@ -71,6 +71,7 @@ function safeParagraph(text: string, html: boolean, keep: Set<string>): string {
   let out = "";
   let at = 0;
   for (const { from, to, name } of found) {
+    seen.push(name);
     // Backticks would pair up with a stray one or run into one beside them, and mean nothing in an HTML block.
     const element = html || open.size > 0 || text[from - 1] === "`" || text[to] === "`" || (at === from && at > 0);
     out += text.slice(at, from) + (element ? `<code>@${name}</code>` : `\`@${name}\``);
@@ -79,41 +80,124 @@ function safeParagraph(text: string, html: boolean, keep: Set<string>): string {
   return out + text.slice(at);
 }
 
+/** `line` with each tab as the spaces up to the next multiple of four columns, as Markdown counts it. */
+function expandTabs(line: string): string {
+  if (!line.includes("\t")) return line;
+  let out = "";
+  for (const part of line.split(/(\t)/)) out += part === "\t" ? " ".repeat(4 - out.length % 4) : part;
+  return out;
+}
+
 /** The quote and list marks a line opens with. */
-const MARKS = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))[ \t]?)*/;
-const QUOTE = /[ \t]*>[ \t]?/g;
+const MARKS = /^(?: *(?:>|(?:[-*+]|\d{1,9}[.)])(?= )) ?)*/;
+const MARK = / *(?:>|([-*+]|\d{1,9}[.)])(?=\s|$))/y;
 const FENCE = /^(`{3,}(?=[^`]*$)|~{3,})/;
+/** A line across the page, and the line that makes a heading of the paragraph above it. */
+const RULE = /^(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/;
+const UNDERLINE = /^(?:=+|-+)$/;
+/** The row under a table's header. Without a `|` or a `:` it would make a heading of the line above it instead. */
+const DELIMITERS = /^(?=.*[|:])\|? *:?-+:? *(?:\| *:?-+:? *)*\|?$/;
 /** A tag that opens an HTML block, which runs to the next blank line and in which GitHub reads no Markdown. */
 const HTML_BLOCK = /^<\/?(?:address|article|aside|blockquote|body|caption|center|col|colgroup|dd|details|dialog|div|dl|dt|figcaption|figure|footer|form|h[1-6]|header|hr|html|iframe|legend|li|main|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)(?:[\s/>]|$)/i;
 /** Any other tag alone on its line opens one too, where it doesn't go on with a paragraph. */
 const LONE_TAG = new RegExp(String.raw`^<(?!(?:pre|script|style|textarea)\b)(?:[a-z][a-z0-9-]*(?:${ATTRIBUTE})*\s*\/?|\/[a-z][a-z0-9-]*\s*)>$`, "i");
 
-const indentOf = (line: string) => /^[ \t]*/.exec(line)![0].length;
+const indentOf = (line: string) => /^ */.exec(line)![0].length;
+
+/** Where each `|` that splits a table row into cells stands in `row`. One after a `\` splits nothing, in code too. */
+const splitsOf = (row: string) => [...row.matchAll(/\\[!-\/:-@[-`{-~]|\|/g)].filter((m) => m[0] === "|").map((m) => m.index);
+
+/** How many cells a table row holds. The `|` it may start and end with add none. */
+function cellCount(row: string): number {
+  const splits = splitsOf(row);
+  return splits.length + 1 - (splits[0] === 0 ? 1 : 0) - (splits.length > 1 && splits.at(-1) === row.length - 1 ? 1 : 0);
+}
 
 /**
- * `text` with each name GitHub would read as a mention in a code span, as `@ac-1`. One already in a code span, a fenced
- * block or an HTML comment stays as it was, and so do email addresses and URLs, so a text that went through it once comes
- * back unchanged. A login in `mentions` is one the factory means to mention, so it stays bare.
+ * The quotes and list items that hold a line: for each quote depth from 0, the columns the text of the list items there
+ * starts at, outermost first, counted from the quote's own text.
  */
-export function safeMentions(text: string, mentions: string[] = []): string {
-  if (!text.includes("@")) return text;
-  const keep = new Set(mentions.map((l) => l.toLowerCase()));
+type Holders = number[][];
+
+/**
+ * Reads the quote and list marks of `line`, its tabs expanded, after a line in `holders`. `open` says whether a paragraph
+ * is open there, which some list marks can't interrupt.
+ */
+function readMarks(line: string, holders: Holders, open: boolean) {
+  const now = holders.map((c) => [...c]);
+  let level = 0;
+  /** Where the text of the innermost quote starts, and where the text after the marks read so far does. */
+  let start = 0;
+  let pos = 0;
+  /** Whether the line is outside a quote or list item that held the last one, and whether it opens a new one. */
+  let left = false;
+  let opened = false;
+  let listed = false;
+  let empty = false;
+  // Leaves the list items whose text starts right of `column`, and gives the column of the innermost one still open.
+  const within = (column: number): number => {
+    const items = now[level]!;
+    while (items.length && items.at(-1)! > column) { items.pop(); left = true; now.length = level + 1; }
+    return items.at(-1) ?? 0;
+  };
+  // Only the end of a line that holds nothing but one kind of mark can be a rule.
+  const last = line.trimEnd().at(-1) ?? "";
+  let ruleFrom = line.length;
+  while (ruleFrom > 0 && (line[ruleFrom - 1] === last || /\s/.test(line[ruleFrom - 1]!))) ruleFrom--;
+  while (!empty) {
+    MARK.lastIndex = pos;
+    const m = MARK.exec(line);
+    if (!m) break;
+    const lead = pos + indentOf(m[0]) - start;
+    const end = pos + m[0].length;
+    if (lead > within(lead) + 3) break;
+    if (m[1] === undefined) {
+      pos = start = end + (line[end] === " " ? 1 : 0);
+      level++;
+      if (!now[level]) { now[level] = []; opened = true; }
+      continue;
+    }
+    if (pos >= ruleFrom && RULE.test(line.slice(pos).trim())) break;
+    const rest = line.slice(end);
+    const blank = rest.trim() === "";
+    // Only an item with text, numbered 1 if it has a number, can interrupt a paragraph.
+    if (open && !left && !opened && level === holders.length - 1 && (blank || (/\d/.test(m[1]) && parseInt(m[1], 10) !== 1))) break;
+    const gap = indentOf(rest);
+    // Text five or more spaces after the mark is indented code, and the item's text starts one space after the mark.
+    const column = end - start + (blank || gap > 4 ? 1 : gap);
+    now.length = level + 1;
+    now[level]!.push(column);
+    opened = listed = true;
+    empty = blank;
+    pos = start + column;
+  }
+  const at = pos + indentOf(line.slice(pos)) - start;
+  const column = empty ? now[level]!.at(-1)! : within(at);
+  if (level < now.length - 1) { left = true; now.length = level + 1; }
+  // Four or more columns in, no block but an indented one starts.
+  return { holders: now, left, opened, listed, empty, level, column, inBlock: at <= column + 3, body: line.slice(pos).trim() };
+}
+
+/** `text` made safe as safeMentions says, with each name put in code added to `seen`. */
+function rewrite(text: string, keep: Set<string>, seen: string[]): string {
   const lines = text.split(/(?<=\n)/);
   let out = "";
   let paragraph = "";
   // The HTML block around the line: how many quotes hold it, and the column of the list item that does, 0 for none.
   let html: { quotes: number; column: number } | null = null;
-  const flush = () => { out += safeParagraph(paragraph, html !== null, keep); paragraph = ""; };
   let fence: { mark: string; quotes: number; column: number } | null = null;
   let comment = false;
-  let quotes = 0;
-  // The column the text of the list item around the line starts at, 0 outside a list.
-  let column = 0;
+  let table = false;
+  let holders: Holders = [[]];
+  /** Whether the last line was a list mark alone. A blank line after it ends its item. */
+  let emptyItem = false;
+  const flush = () => { out += safeParagraph(paragraph, html !== null, keep, seen); paragraph = ""; };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    const flat = expandTabs(line);
     if (fence) {
-      const marks = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${fence.quotes}}`).exec(line)![0];
-      const rest = line.slice(marks.length);
+      const marks = new RegExp(`^(?: *> ?){0,${fence.quotes}}`).exec(flat)![0];
+      const rest = flat.slice(marks.length);
       const blank = rest.trim() === "";
       // The block ends with the quote or the list item that holds it, even with no closing fence.
       if ((marks.match(/>/g)?.length ?? 0) >= fence.quotes && (blank || indentOf(rest) >= fence.column)) {
@@ -126,63 +210,107 @@ export function safeMentions(text: string, mentions: string[] = []): string {
     }
     let from = 0;
     if (!comment) {
-      const marks = MARKS.exec(line)![0];
-      const rest = line.slice(marks.length);
-      const body = rest.trim();
-      const depth = marks.match(/>/g)?.length ?? 0;
-      // Quote, list and fence marks are plain text in an HTML block, which else ends only with the quote or list item
-      // that holds it. A tab counts as the most columns it can take, so the block isn't ended too early.
-      if (html && (depth < html.quotes || /^[ \t]*/.exec(line)![0].replace(/\t/g, "    ").length < html.column)) { flush(); html = null; }
-      // In the block, a line of only a list mark or one more quote mark isn't blank.
-      if (body === "" && !(html && (depth > html.quotes || /[^\s>]/.test(marks)))) {
+      if (html) {
+        const marks = MARKS.exec(flat)![0];
+        const body = flat.slice(marks.length).trim();
+        const depth = marks.match(/>/g)?.length ?? 0;
+        // Quote, list and fence marks are plain text in an HTML block, which else ends only with the quote or list item
+        // that holds it. In the block, a line of only a list mark or one more quote mark isn't blank.
+        const blank = body === "" && depth <= html.quotes && !/[^\s>]/.test(marks);
+        if (blank || depth < html.quotes || indentOf(flat) < html.column) {
+          flush();
+          html = null;
+        } else if (!body.startsWith("<!--")) {
+          paragraph += line;
+          continue;
+        }
+      }
+      if (/^[\s>]*$/.test(flat)) {
         flush();
-        html = null;
+        table = false;
         out += line;
+        if (emptyItem) holders.at(-1)!.pop();
+        emptyItem = false;
+        holders.length = Math.min(holders.length, (flat.match(/>/g)?.length ?? 0) + 1);
         continue;
       }
-      if (html && !body.startsWith("<!--")) { paragraph += line; continue; }
-      const own = marks.replace(QUOTE, "");
-      const listed = own.trim() !== "";
-      const at = own.length + indentOf(rest);
-      const inBlock = at <= (listed ? own.length : column) + 3;
-      const within = listed || at >= column;
-      if (!html) {
-        column = listed ? at : Math.min(column, at);
-        if (depth !== quotes) flush();
-        quotes = depth;
-      }
-      const mark = inBlock && !html ? FENCE.exec(body)?.[1] : undefined;
-      if (mark) {
-        flush();
-        fence = { mark, quotes: depth, column };
-        out += line;
-        continue;
-      }
-      if ((inBlock || html) && body.startsWith("<!--")) {
+      if (html) {
         flush();
         comment = true;
-        from = line.indexOf("<!--") + 4;
       } else {
-        const heading = /^#{1,6}[ \t]/.test(body);
-        if (listed || heading || body.startsWith("|")) flush();
-        if (HTML_BLOCK.test(body) || (paragraph === "" && LONE_TAG.test(body))) {
-          flush();
-          // Where it isn't clear which list item or quote mark holds the block, it's taken to run to the blank line.
-          html = { quotes: depth, column: within && depth === 0 ? column : 0 };
+        const now = readMarks(flat, holders, paragraph !== "");
+        const { body, inBlock } = now;
+        const mark = inBlock ? FENCE.exec(body)?.[1] : undefined;
+        const heading = inBlock && /^#{1,6}(?:\s|$)/.test(body);
+        const rule = inBlock && RULE.test(body);
+        const block = inBlock && HTML_BLOCK.test(body);
+        comment = inBlock && body.startsWith("<!--");
+        const starts = now.opened || mark !== undefined || heading || rule || block || comment;
+        // A paragraph goes on in a line that leaves its quote or list item and starts nothing new.
+        if (paragraph !== "" && now.left && !starts) { paragraph += line; continue; }
+        if (now.left || starts) { flush(); table = false; }
+        holders = now.holders;
+        emptyItem = now.empty;
+        if (now.empty) { out += line; continue; }
+        if (mark) {
+          fence = { mark, quotes: now.level, column: now.column };
+          out += line;
+          continue;
         }
-        paragraph += line;
-        if (heading) flush();
-        continue;
+        if (!comment) {
+          if (block || (inBlock && paragraph === "" && !table && LONE_TAG.test(body))) {
+            // In a quote, where it isn't clear which list item holds the block, it's taken to run to the blank line.
+            html = { quotes: now.level, column: now.level === 0 ? now.column : 0 };
+            paragraph = line;
+            continue;
+          }
+          if (!table && inBlock && /^[\s>|:-]+$/.test(lines[i + 1] ?? "")) {
+            const next = readMarks(expandTabs(lines[i + 1]!), holders, true);
+            if (!next.left && !next.opened && next.inBlock && DELIMITERS.test(next.body) && cellCount(next.body) === cellCount(body)) {
+              flush();
+              table = true;
+            }
+          }
+          if (table) {
+            // GitHub splits a row into its cells before it reads any code span, so none runs from one cell to the next.
+            let at = 0;
+            for (const to of [...splitsOf(line), line.length]) {
+              out += safeParagraph(line.slice(at, to), false, keep, seen);
+              at = to;
+            }
+            continue;
+          }
+          paragraph += line;
+          if (heading || rule || (inBlock && UNDERLINE.test(body))) flush();
+          continue;
+        }
       }
+      from = line.indexOf("<!--") + 4;
     }
     // An HTML comment that opens a line runs to its end over blank lines, and the rest of its last line is HTML too.
     const end = line.indexOf("-->", from);
     if (end < 0) { out += line; continue; }
     comment = false;
-    out += line.slice(0, end + 3) + safeParagraph(line.slice(end + 3), true, keep);
+    out += line.slice(0, end + 3) + safeParagraph(line.slice(end + 3), true, keep, seen);
   }
   flush();
   return out;
+}
+
+/**
+ * `text` with each name GitHub would read as a mention in a code span, as `@ac-1`. One already in a code span, a fenced
+ * block or an HTML comment stays as it was, and so do email addresses and URLs, so a text that went through it once comes
+ * back unchanged. A login in `mentions` is one the factory means to mention, so it stays bare.
+ */
+export function safeMentions(text: string, mentions: string[] = []): string {
+  return text.includes("@") ? rewrite(text, new Set(mentions.map((l) => l.toLowerCase())), []) : text;
+}
+
+/** The names `text` mentions: those safeMentions would put in code. */
+export function mentionsIn(text: string): string[] {
+  const seen: string[] = [];
+  if (text.includes("@")) rewrite(text, new Set(), seen);
+  return seen;
 }
 
 const COMMIT_PART = new RegExp(`${URL_TEXT}|@+(${NAME})`, "g");

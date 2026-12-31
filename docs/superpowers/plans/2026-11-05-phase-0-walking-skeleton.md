@@ -5244,16 +5244,17 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     with the item row locked and its state and hold read again under the lock,
     so a claim or a Hold that lands first stops the merge.
     Just before the merge the poller reads the PR's commits' messages through `prCommitMessages`,
-    and sends `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker in the PR's title or a commit's message.
+    and sends `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker, or a mention outside backticks (`holdsBareMention` in `src/core/mentions.ts`, #1610), in the PR's title or a commit's message.
     They are then the message GitHub would write:
     the title with the PR's number,
     and each commit's message as a `* ` item,
     or, for a PR with one commit, that commit's subject with the PR's number and the rest of its message,
-    each with `dropSkipMarkers` applied,
+    each with `dropSkipMarkers` and `plainMentions` applied until neither changes it, since taking a marker out can make a mention and the other way round,
     and the poller logs that it sent them.
     `prCommitMessages` leaves out merge commits, as GitHub's squash message does.
-    With no marker it sends neither,
+    With no marker and no such mention it sends neither,
     so GitHub writes its own squash message.
+    The worker prints the line in `src/worker/start-lines/1610.ts` as it starts.
     A merge moves the item to Accepted through `merged`,
     records `merge_sha` and logs a system event of kind `factory_merged` with `repo`,
     `prNumber`,

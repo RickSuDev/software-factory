@@ -1058,7 +1058,8 @@ async function mergeIfReady(
   if (!checked.merge) return;
   if (blocker !== null) return;
   // #1132: a skip-CI marker in the PR's title or a commit's message would stop CI on main's squash commit, so the
-  // factory then sends that commit's subject and body itself, with no marker. The commits are read only once a merge is
+  // factory then sends that commit's subject and body itself, with no marker. #1610: a mention there would notify
+  // whoever has that login, so one makes the factory send its own too, without the @. The commits are read only once a merge is
   // about to go ahead, so a poll of a PR that isn't ready costs no extra request. They're read before the attempt is
   // logged and outside the row lock, so a failed read leaves no open attempt and holds no lock, and the next poll
   // tries again.
@@ -1084,7 +1085,7 @@ async function mergeIfReady(
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: "the item was held or moved before the merge" } });
       return false;
     }
-    if (message) console.log(`poller: merging PR #${prNumber} with a squash commit message of its own, since its title or a commit's message holds a skip-CI marker`);
+    if (message) console.log(`poller: merging PR #${prNumber} with a squash commit message of its own, since its title or a commit's message holds a skip-CI marker or a mention`);
     const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha, ...(message ?? {}) });
     if (!res.merged) {
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: res.reason } });

@@ -48,4 +48,23 @@ describe("skip-CI markers (#1132)", () => {
     }
     assert.equal(dropSkipMarkers("Quote the wiki link [[skip ci]]"), "Quote the wiki link skip ci");
   });
+
+  test("a bare mention in the title or a commit is sent without its @, and a backticked one or an email address isn't a mention (#1610)", () => {
+    assert.deepEqual(squashMessage("Orders tagged @local stay off CI", 57, ["Add order scenarios", "Cover @smoke\n\nCo-Authored-By: Pat <pat@example.com>"]),
+      { commitTitle: "Orders tagged local stay off CI (#57)", commitMessage: "* Add order scenarios\n\n* Cover smoke\n\nCo-Authored-By: Pat <pat@example.com>" });
+    assert.deepEqual(squashMessage("Add orders", 57, ["Orders tagged @local stay off CI\n\nThe body."]),
+      { commitTitle: "Orders tagged local stay off CI (#57)", commitMessage: "The body." });
+    assert.equal(squashMessage("Run `@local` orders apart", 57, ["Mail orders@example.com", "Cover ``@ac-1``"]), null);
+  });
+
+  test("a title or commit with a marker and a mention loses both, even when taking one out would make the other (#1610)", () => {
+    for (const [title, sent] of [
+      ["Say what [skip ci] does for @local orders", "Say what skip ci does for local orders"],
+      ["Quote [@skip ci]", "Quote skip ci"],
+      ["Quote @[skip ci]", "Quote skip ci"],
+    ] as const) {
+      assert.equal(squashMessage(title, 57, ["Add a", "Add b"])?.commitTitle, `${sent} (#57)`);
+      assert.equal(squashMessage("Add orders", 57, [title])?.commitTitle, `${sent} (#57)`);
+    }
+  });
 });

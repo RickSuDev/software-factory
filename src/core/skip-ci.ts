@@ -2,7 +2,8 @@
 // "[skip ci]", "[ci skip]", "[no ci]", "[skip actions]" or "[actions skip]", in any case, or a "skip-checks: true"
 // trailer. A message that only quotes one, as an agent's describing this very behaviour does, would stop CI on the
 // item's branch, and a squash merge would carry it into main's commit. The cell takes the markers out of the commits it
-// pushes, and the poller out of the squash commit it asks GitHub for.
+// pushes, and the poller out of the squash commit it asks GitHub for. #1610: that squash commit loses its mentions too.
+import { holdsBareMention, plainMentions } from "./mentions.ts";
 
 // Every pair of brackets round the words goes, so "[[skip ci]]" doesn't come out as "[skip ci]".
 const BRACKETED = /(?:\[\s*)+(skip ci|ci skip|no ci|skip actions|actions skip)(?:\s*\])+/gi;
@@ -26,21 +27,31 @@ export function dropSkipMarkers(text: string): string {
 }
 
 /**
+ * `text` with no skip-CI marker and no mention. Taking one out can make the other, as "[@skip ci]" and "@[skip ci]"
+ * show, so it goes on until nothing changes. Each pass only takes characters out, so it ends.
+ */
+function plainMessage(text: string): string {
+  const out = plainMentions(dropSkipMarkers(text));
+  return out === text ? out : plainMessage(out);
+}
+
+/**
  * The squash commit's subject and body the factory sends when it merges PR `prNumber`, or null when neither its title
- * nor any commit's message holds a marker, so GitHub's own message stands. They read as GitHub's own would, the PR's
- * title and number, then each commit's message as a `* ` item, with no marker. A PR with one commit reads as that
- * commit: its subject and the PR's number, then the rest of its message. `commits` holds no merge commit.
+ * nor any commit's message holds a marker or (#1610) a mention outside backticks, so GitHub's own message stands. They
+ * read as GitHub's own would, the PR's title and number, then each commit's message as a `* ` item, with no marker and
+ * no mention. A PR with one commit reads as that commit: its subject and the PR's number, then the rest of its message.
+ * `commits` holds no merge commit.
  */
 export function squashMessage(title: string, prNumber: number, commits: string[]): { commitTitle: string; commitMessage: string } | null {
-  if (!holdsSkipMarker(title) && !commits.some(holdsSkipMarker)) return null;
+  if (![title, ...commits].some((t) => holdsSkipMarker(t) || holdsBareMention(t))) return null;
   // GitHub's squash title for a PR with one commit is that commit's subject, and its body the rest of the message.
   if (commits.length === 1) {
-    const [subject, ...rest] = dropSkipMarkers(commits[0]).split("\n");
+    const [subject, ...rest] = plainMessage(commits[0]).split("\n");
     return { commitTitle: `${subject.trim()} (#${prNumber})`, commitMessage: rest.join("\n").trim() };
   }
   return {
-    commitTitle: `${dropSkipMarkers(title)} (#${prNumber})`,
-    commitMessage: commits.map((m) => `* ${dropSkipMarkers(m).trim()}`).join("\n\n"),
+    commitTitle: `${plainMessage(title)} (#${prNumber})`,
+    commitMessage: commits.map((m) => `* ${plainMessage(m).trim()}`).join("\n\n"),
   };
 }
 

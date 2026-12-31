@@ -4454,7 +4454,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // "back to green" checks the threads an earlier one left. A person's thread is never one of them. The first pass in
   // a claim takes up those an earlier claim left open on the PR, with their conversations, and the round its last
   // review posted, so rounds carry on across claims (PBI 318).
-  // ponytail: a finding an earlier claim put in a review's summary has no thread on the PR, so a later claim can't take it up.
+  // ponytail: a finding an earlier claim put in a review's summary has no thread on the PR, so a later claim takes it up
+  // only from a review it goes on from at the same head (#1549). At any other head the PR reviewer reads the PR afresh.
   const threads: ReviewThread[] = [];
   let prRounds = 0;
   let earlierRounds: number | null = null;
@@ -4600,6 +4601,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       unfinished = null;
       if (takenUp) {
         earlierRounds!--;
+        // A finding only that review's summary holds has no thread to take up, so it's tracked from the summary's text.
+        takenUp.inSummary.forEach((f, i) => threads.push({ threadId: `summary-${prRounds}-${i + 1}`, path: f.path, line: f.line, body: f.body,
+          inSummary: true, replies: 0, reason: null, conversation: [] }));
         note(`Round ${takenUp.round}: the factory's review at ${head} was already on the PR, posted by an earlier attempt that ended before it had the review's threads, so the factory took up its threads and posted no second review.`);
       } else {
         // PBI 838: the PR's title and body as they are now, read afresh each round so a person's edit reaches the brief.

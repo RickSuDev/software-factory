@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linkFindings, reviewBody, reviewFirstLine, roundIn, SEVERITY_ICONS } from "./review-summary.ts";
+import { linkFindings, reviewBody, reviewFirstLine, roundIn, SEVERITY_ICONS, summaryFindings } from "./review-summary.ts";
 
 const HEAD = "abcdef0123456789abcdef0123456789abcdef01";
 const COMMIT = `[abcdef0](https://github.com/o/r/commit/${HEAD})`;
@@ -86,6 +86,26 @@ describe("the review's bullets (#1533)", () => {
     assert.deepEqual(bulletsOf(approved), ["- The VAT, in `a.ts:4`", "- Two lines"]);
     assert.ok(!reviewBody({ ...base, checked: ["The VAT"], findings: [at("Plain.")] }).includes("The VAT"));
     assert.ok(!reviewBody(base).includes("\n"));
+  });
+});
+
+describe("summaryFindings (#1549)", () => {
+  const heading = `### ${High} Correctness · \`x[0]\` · No VAT`;
+  const outside = [at(`${heading}\n\nWhy.\n\n- one\n  - two\n\n\`\`\`\n- a\n\n  b\n\`\`\``, 90), at(`### ${Low} Standards · Vague name`, 91),
+    at("Plain.", 92), at("Plain.\n\n- more", 93)];
+  const placed = [at(`### ${Medium} Reliability · Hangs\n\nWhy.`), at("Line comment.", 5)];
+
+  test("reads back each finding outside the diff as it was written, and no line comment's", () => {
+    const body = reviewBody({ ...base, findings: [...placed, ...outside.map((f) => ({ ...f, outside: true }))], held: [at("Held.", 6)] });
+    for (const b of [body, body.replace(/\n/g, "\r\n")]) assert.deepEqual(summaryFindings(b, placed, []), [outside[0], outside[1], outside[2], outside[3]]);
+    assert.deepEqual(summaryFindings(reviewBody({ ...base, findings: placed }), [], []), []);
+  });
+
+  test("a held finding's text comes from the newest earlier review that has it in full", () => {
+    const earlier = outside.map((f, i) => reviewBody({ ...base, why: i % 2 ? "422" : "diff", findings: [{ ...f, outside: true }] }));
+    const old = reviewBody({ ...base, findings: [{ ...at("Older.", 92), outside: true }] });
+    const body = reviewBody({ ...base, findings: placed, held: outside.map((f) => ({ ...f, inSummary: true })) });
+    assert.deepEqual(summaryFindings(body, placed, [old, ...earlier]), outside);
   });
 });
 

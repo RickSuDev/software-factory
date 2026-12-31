@@ -1,11 +1,11 @@
 // #1549: the review an earlier attempt posted and never finished, as when GitHub accepted it and then failed every
 // lookup of its threads. The next attempt learns of it from GitHub alone, so it can go on from that review instead of
 // posting a second one with the same findings.
-import { factoryThread, type Review, type ReviewComment } from "../adapters/types.ts";
-import { roundIn } from "./review-summary.ts";
+import { factoryThread, type LineComment, type Review, type ReviewComment } from "../adapters/types.ts";
+import { roundIn, summaryFindings } from "./review-summary.ts";
 
-/** A review the factory posted at `head` and didn't finish: the round it names. */
-export type UnfinishedReview = { head: string; round: number };
+/** A review the factory posted at `head` and didn't finish: the round it names, and the findings only its summary holds. */
+export type UnfinishedReview = { head: string; round: number; inSummary: LineComment[] };
 
 /**
  * The factory's newest review on the PR when the attempt that posted it ended before it had the review's threads, or
@@ -15,7 +15,8 @@ export type UnfinishedReview = { head: string; round: number };
  * A reply is a review with no first line of the factory's, so it's never taken for one.
  */
 export function unfinishedReview(reviews: Review[], comments: ReviewComment[], trustedBot: string | null | undefined): UnfinishedReview | null {
-  const last = reviews.filter((r) => factoryThread(r.author, trustedBot) && roundIn(r.body) !== null).at(-1);
+  const posted = reviews.filter((r) => factoryThread(r.author, trustedBot) && roundIn(r.body) !== null);
+  const last = posted.at(-1);
   if (!last?.commitSha) return null;
   const byThread = new Map<string, ReviewComment[]>();
   for (const c of comments) byThread.set(c.threadId, [...(byThread.get(c.threadId) ?? []), c]);
@@ -23,5 +24,7 @@ export function unfinishedReview(reviews: Review[], comments: ReviewComment[], t
   // A thread with no page of its own can't show whether the list links it, so it counts as finished.
   const untouched = own.every(([first, ...replies]) =>
     first!.url !== undefined && !last.body.includes(`(${first!.url})`) && !replies.some((c) => factoryThread(c.author, trustedBot)));
-  return own.length && untouched ? { head: last.commitSha, round: roundIn(last.body)! } : null;
+  if (!own.length || !untouched) return null;
+  return { head: last.commitSha, round: roundIn(last.body)!,
+    inSummary: summaryFindings(last.body, own.map(([first]) => ({ path: first!.path ?? "", line: first!.line ?? 0, body: first!.body })), posted.slice(0, -1).map((r) => r.body)) };
 }

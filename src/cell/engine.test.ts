@@ -6903,11 +6903,14 @@ describe("the PR review stage", () => {
   });
 
   // #1549: the harness's PR holds an earlier claim's review of `reviewedHead`, whose list links no thread.
-  const afterUnlinkedReview = (reviewedHead: (dir: string) => string) => {
+  const afterUnlinkedReview = (reviewedHead: (dir: string) => string,
+    answers: ((p: string) => string)[] = [(p) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`]) => {
+    let fixes = 0;
+    const answer = reviewer(answers);
     const thread = { threadId: "FT-1", path: "app.txt", line: 1, author: "factory[bot]", body: "Misses the VAT.", url: "https://github.com/acme/app/pull/7#discussion_r1", review: "r3" };
     const h = harness({ nextStage: "open-pr", ctx: { trustedBot: "factory[bot]" }, script: async (a, stage) => {
-      if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "fixed\n"); return; }
-      return reviewer([(p) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`])(a, stage);
+      if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), `fixed ${++fixes}\n`); return; }
+      return answer(a, stage);
     } });
     const head = reviewedHead(h.dir);
     h.deps.repoHost.openReviewComments = async () => [thread];
@@ -6927,6 +6930,20 @@ describe("the PR review stage", () => {
     assert.match(posts[0].body, /round 4: 0 new findings/);
     assert.match(h.prs.at(-1)!.body, /PR review took 4 rounds\./);
     assert.match(h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "passed")!.body.message, /Round 3: .*already on the PR/);
+  });
+
+  test("a finding only the unfinished review's summary holds reaches both briefs, and holds the stage open until it's settled (#1549)", async () => {
+    const h = afterUnlinkedReview((dir) => git(dir, "rev-parse", "HEAD"), [
+      () => '{"thread":"FT-1","settled":true,"reason":"fixed"}\n{"thread":"summary-1-1","settled":false,"reason":"Still twice."}\nOPEN: 1',
+      () => '{"thread":"summary-1-1","settled":true,"reason":"fixed"}\nAPPROVED']);
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.repoHost.prReviews = async () => [{ id: "r3", author: "factory[bot]", state: "commented" as const, commitSha: head,
+      body: reviewBody({ repo: "acme/app", round: 3, head, held: [], checked: [], why: "diff", findings: [
+        { path: "app.txt", line: 1, body: "Misses the VAT." }, { path: "other.txt", line: 90, body: "Refunds are charged twice.", outside: true }] }) }];
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(prAgents(h), ["factory-pr-addresser", "factory-pr-reviewer", "factory-pr-addresser", "factory-pr-reviewer"]);
+    for (const a of h.agentCalls.filter((c) => c.agent?.startsWith("factory-pr-"))) assert.match(a.prompt, /Refunds are charged twice\./);
+    assert.match(h.calls.filter((c) => c.route === "/repo/postReview")[0]!.body.body, /round 4: 0 new findings, 1 earlier thread still open/);
   });
 
   test("an unfinished review at another head is left to the PR reviewer, which checks its thread at this one (#1549)", async () => {

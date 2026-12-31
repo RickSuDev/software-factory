@@ -26,6 +26,14 @@ export type ListedFinding = LineComment & { url?: string; outside?: boolean };
 /** An open thread the reviewer still holds: `inSummary` says an earlier review's body holds it, so it has no comment. */
 export type HeldFinding = LineComment & { url?: string; inSummary?: boolean };
 
+/** What ends the bullet of a held finding whose text only an earlier review's body holds. */
+const IN_EARLIER = " (still open, in full in an earlier review)";
+/** Why a review's body holds findings in full. */
+const WHY_IN_FULL = {
+  diff: "Each finding given in full below names a line outside the PR's diff, so GitHub can't place it as a line comment.",
+  "422": "GitHub turned down this review with its line comments, so every new finding is here in full instead.",
+};
+
 const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /**
@@ -106,12 +114,49 @@ export function reviewBody(p: {
   const first = reviewFirstLine({ ...p, findings: p.findings.length, held: p.held.length });
   const bullets = p.findings.length || p.held.length ? [
     ...bySeverity(p.findings).map(bullet),
-    ...bySeverity(p.held).map((t) => `${bullet(t)} (still open${t.inSummary ? ", in full in an earlier review" : ""})`),
+    ...bySeverity(p.held).map((t) => `${bullet(t)}${t.inSummary ? IN_EARLIER : " (still open)"}`),
   ] : p.checked.map((c) => `- ${c.trim().replace(/\s*\n\s*/g, " ")}`);
-  const why = !p.findings.some((f) => f.outside) ? [] : [p.why === "diff"
-    ? "Each finding given in full below names a line outside the PR's diff, so GitHub can't place it as a line comment."
-    : "GitHub turned down this review with its line comments, so every new finding is here in full instead."];
+  const why = !p.findings.some((f) => f.outside) ? [] : [WHY_IN_FULL[p.why]];
   return [first, ...why, ...(bullets.length ? [bullets.join("\n")] : [])].join("\n\n");
+}
+
+/**
+ * #1549: the findings only a review's summary holds, read back from the body reviewBody wrote: each one outside the diff,
+ * then each held one whose text an earlier review has, taken from `earlier`, those reviews' bodies, oldest first. Every
+ * line of a finding after its first is indented, so a line that starts with "- " always starts a bullet. `comments` are
+ * the review's line comments: a finding that is its heading alone has the same bullet as one of theirs with no link.
+ */
+export function summaryFindings(body: string, comments: LineComment[], earlier: string[]): LineComment[] {
+  const { whole, held } = readBullets(body);
+  const texts = earlier.map((b) => readBullets(b).whole).reverse().flat();
+  return [
+    ...whole.filter((f) => {
+      const layout = readLayout(f.body);
+      return !layout || layout.rest || !comments.some((c) => bullet({ path: c.path, line: c.line, body: c.body }) === bullet(f));
+    }),
+    ...held.flatMap((name) => texts.find((f) => bullet(f) === name) ?? []),
+  ];
+}
+
+/** A body's findings in full, and the bullet, without its ending, of each held one an earlier review has in full. */
+function readBullets(body: string): { whole: LineComment[]; held: string[] } {
+  const whole: LineComment[] = [];
+  const held: string[] = [];
+  const text = body.replace(/\r\n/g, "\n");
+  for (const item of text.split(/\n(?=- )/).slice(1)) {
+    const [first = ""] = item.split("\n", 1);
+    const rest = item.slice(first.length).replace(/\n {2}/g, "\n").trim();
+    if (first.endsWith(IN_EARLIER)) { held.push(first.slice(0, -IN_EARLIER.length)); continue; }
+    const plain = /^- `([^`]+):(\d+)`:(.*)$/.exec(first);
+    if (plain) { whole.push({ path: plain[1]!, line: Number(plain[2]), body: `${plain[3]!.trim()}\n${rest}`.trim() }); continue; }
+    const icon = ICONS.find((i) => first.startsWith(`- ${i} `));
+    const m = icon && /^ \*\*(.+?)\*\* · (.+) · `([^`]+):(\d+)`$/.exec(first.slice(2 + icon.length));
+    // A line comment's bullet reads as a heading alone, so one counts only in a review that says it has any in full.
+    if (m && (rest || Object.values(WHY_IN_FULL).some((why) => text.includes(why)))) {
+      whole.push({ path: m[3]!, line: Number(m[4]), body: `### ${icon} ${m[1]} · ${m[2]}${rest ? `\n\n${rest}` : ""}` });
+    }
+  }
+  return { whole, held };
 }
 
 /**

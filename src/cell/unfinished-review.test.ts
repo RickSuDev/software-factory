@@ -15,8 +15,17 @@ const comment = (p: Partial<ReviewComment> = {}): ReviewComment => ({ threadId: 
 
 describe("unfinishedReview (#1549)", () => {
   test("is the factory's newest review when its open threads are neither linked nor answered", () => {
-    assert.deepEqual(unfinishedReview([review()], [comment()], BOT), { head: HEAD, round: 1 });
-    assert.deepEqual(unfinishedReview([review({ id: "6" }), review({ body: body(2) })], [comment()], BOT), { head: HEAD, round: 2 });
+    assert.deepEqual(unfinishedReview([review()], [comment()], BOT), { head: HEAD, round: 1, inSummary: [] });
+    assert.deepEqual(unfinishedReview([review({ id: "6" }), review({ body: body(2) })], [comment()], BOT), { head: HEAD, round: 2, inSummary: [] });
+  });
+
+  test("it names the findings only its summary holds, and those it still holds from an earlier review's", () => {
+    const old = { path: "old.ts", line: 70, body: "Rounds twice.\n\n- once here" };
+    const outside = { path: "b.ts", line: 90, body: "Refunds twice." };
+    const base = { repo: "o/r", head: HEAD, checked: [], why: "diff" as const };
+    const first = review({ id: "6", body: reviewBody({ ...base, round: 1, held: [], findings: [{ ...old, outside: true }] }) });
+    const second = review({ body: reviewBody({ ...base, round: 2, held: [{ ...old, inSummary: true }], findings: [finding, { ...outside, outside: true }] }) });
+    assert.deepEqual(unfinishedReview([first, second], [comment()], BOT)?.inSummary, [outside, old]);
   });
 
   test("a person's reply in the thread, or a later review by a person, leaves it unfinished", () => {

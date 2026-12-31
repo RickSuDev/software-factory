@@ -5112,6 +5112,18 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>CI checks the steps of the <code>@local</code> scenarios without running them.</b>
+
+    CI runs no <code>@local</code> scenario, since the owner runs those.
+
+    So a unit test, which <code>npm test</code> runs, makes a cucumber-js dry run of them all (#1078).
+
+    It fails on a step two step files define, naming the step and both files,
+
+    and on a step no step file defines, naming the step and each scenario that uses it.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
 
     The scenarios of one cucumber worker share one test database, and the factory settings live in its one <code>wip_policy</code> row:

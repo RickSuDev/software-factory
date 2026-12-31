@@ -49,7 +49,8 @@ if (Test-InCheckout $file) { throw "the secrets file '$file' is inside the check
 function Save-Secrets([string]$text) {
   # A link stays a link: the file it points to is the one replaced.
   $link = if (Test-Path -LiteralPath $file) { [IO.File]::ResolveLinkTarget($file, $true) }
-  $target = if ($link) { $link.FullName } else { $file }
+  # GetFullPath expands a short Windows path (OCTO~1), which Remove-Item can't open, so the cleanup below works there too.
+  $target = [IO.Path]::GetFullPath($(if ($link) { $link.FullName } else { $file }))
   $exists = Test-Path -LiteralPath $target
   $tmp = "$target.$([guid]::NewGuid().ToString('N')).tmp"
   $whole = $false

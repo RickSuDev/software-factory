@@ -190,7 +190,7 @@ export async function applyComment(
     : featureChange
       ? await decideFeatureChange(deps, { itemId: item.id, userId: user.id, kind: command.kind as "approve" | "changes", text: command.text, via: "comment", askedBy: postedAt })
       : await withTx(deps.pool, (c) => decide(c, { itemId: item.id, userId: user.id, kind: command.kind, text: command.text, via: "comment", askedBy: postedAt, answer, answeredAt }));
-  if (outcome === "forbidden") await deps.adapter.comment(e.externalId, `@${e.login} ${featureChange ? featureChangeRefusal : refusal[command.kind]}`, `refused:${e.commentId}`);
+  if (outcome === "forbidden") await deps.adapter.comment(e.externalId, `@${e.login} ${featureChange ? featureChangeRefusal : refusal[command.kind]}`, `refused:${e.commentId}`, undefined, [e.login]);
   return outcome;
 }
 

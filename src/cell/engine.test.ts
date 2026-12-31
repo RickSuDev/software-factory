@@ -17,7 +17,7 @@ import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import type { BackgroundRead } from "./background-runs.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
-import type { CarriedRerun } from "../core/ci-wait.ts";
+import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
 import { stallFindings } from "../scheduler/stall.ts";
 import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, ITEM_NOTE_NOTE, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
@@ -28,6 +28,7 @@ import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
 import { PushFailure } from "./push.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
+import { mentionsIn, safeMentions } from "../core/mentions.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const FEATURE = "features/pbi-482.feature";
@@ -1694,6 +1695,74 @@ describe("runCell", () => {
     assert.equal(await again.run(), "done");
     assert.ok(again.prs.length >= 2);
     for (const { body } of [...first.prs, ...again.prs]) assert.ok(body.startsWith(`${edited}\n\nRefs #482\n`), body);
+  });
+
+  test("a summary the repo host posts with a tag in a code span isn't taken for a person's edit (#1560)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a, stage) =>
+      stage === "open-pr" && a.mode === "cell" && !a.agent && !/criteri/i.test(a.prompt.slice(0, 400)) ? { text: "## Problem\n\nIt meets @ac-1." } : undefined });
+    const pr = liveHost(h, "");
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => write({ ...p, body: safeMentions(p.body) });
+    assert.equal(await h.run(), "done");
+    assert.ok(h.prs.length >= 2, "the PR review writes the description again");
+    assert.ok(pr.body.startsWith("## Problem\n\nIt meets `@ac-1`.\n\nRefs #482\n"), pr.body);
+    const records = h.calls.filter((c) => c.route === "/stage" && c.body.prWrittenFrom).map((c) => c.body.prWrittenFrom);
+    assert.deepEqual(records.map((r) => [r.summary, r.byPerson ?? false]), records.map(() => ["## Problem\n\nIt meets `@ac-1`.", false]));
+  });
+
+  // Posts a PR's description as the GitHub adapter does.
+  const safeHost = (h: ReturnType<typeof harness>, first: string) => {
+    const pr = liveHost(h, first);
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => write(p.asWritten ? p : { ...p, body: safeMentions(p.body) });
+    return pr;
+  };
+
+  test("a mention a person wrote in the description stays on every later write, and the factory's own parts hold none (#1560)", async () => {
+    const written = "## Problem\n\nIt meets `@ac-1`.";
+    const from: CarriedPr = { summary: written, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s for @ac-2", null, "passed"]] };
+    for (const [summary, tail] of [[`${written}\n\ncc @alice please check the migration`, ""], [written, "cc @alice please check the migration"]] as const) {
+      const h = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: from }, script: (a, stage) =>
+        stage === "open-pr" && a.mode === "cell" && !a.agent && !/criteri/i.test(a.prompt.slice(0, 400)) ? { text: "## Problem\n\nIt meets @ac-1." } : undefined });
+      const pr = safeHost(h, `${summary}\n\nRefs #482\n\nReviewed against x.\n\n<!-- factory:end -->\n\n${tail}`);
+      assert.equal(await h.run(), "done");
+      assert.ok(h.prs.length >= 2, "the PR review writes the description again");
+      for (const { body } of [...h.prs, pr]) {
+        assert.ok(body.startsWith(`${summary}\n\nRefs #482\n`), body);
+        assert.ok(body.trimEnd().endsWith(tail || "<!-- factory:end -->"), body);
+        assert.deepEqual(mentionsIn(body), ["alice"]);
+      }
+    }
+  });
+
+  test("a new summary the addresser writes from a person's keeps the person's mention, and puts its own tag in code (#1560)", async () => {
+    const edited = "## Problem\n\nItem 482 asked for it, cc @alice.";
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7,
+      prWrittenFrom: { summary: "## Problem\n\nItem 482 asked for it.", tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] },
+      trustedComments: [{ threadId: "t1", path: "app.ts", line: 1, author: "owner", body: "Say which criterion it meets." }],
+    }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
+        `${JSON.stringify({ prSummary: `${edited} It meets @ac-1.`, threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+    } });
+    const pr = safeHost(h, `${edited}\n\nRefs #482\n\nReviewed against x.`);
+    assert.equal(await h.run(), "done");
+    assert.ok(pr.body.startsWith(`${edited} It meets \`@ac-1\`.\n\nRefs #482\n`), pr.body);
+  });
+
+  test("the checks and the review of a commit whose message names a tag are recorded at the commit the push sends (#1560)", async () => {
+    const h = harness({ nextStage: "green", script: (_a, stage) => {
+      if (stage !== "green" || existsSync(join(h.dir, "covered.txt"))) return;
+      writeFileSync(join(h.dir, "covered.txt"), "done\n");
+      git(h.dir, "add", "-A");
+      git(h.dir, "commit", "-q", "-am", "Cover @ac-1");
+    } });
+    await h.run();
+    const pushed = git(h.origin, "rev-list", BRANCH).split("\n");
+    assert.ok(git(h.origin, "log", "--format=%s", BRANCH).split("\n").includes("Cover ac-1"));
+    const shas = h.calls.flatMap((c) => [c.body?.checkedSha, c.body?.gateRun?.sha, c.body?.passedReview?.sha]).filter(Boolean);
+    assert.ok(shas.length > 2, "no check or review was recorded");
+    assert.deepEqual(shas.filter((s) => !pushed.includes(s)), []);
   });
 
   test("a section a person adds after the factory's end marker, with no heading, is kept (#1202)", async () => {
@@ -6848,6 +6917,57 @@ describe("the PR review stage", () => {
     assert.equal(posts.length, 1);
     assert.match(posts[0].body, /round 2:/);
     assert.match(h.prs.at(-1)!.body, /PR review took 2 rounds\./);
+  });
+
+  // #1549: the harness's PR holds an earlier claim's review of `reviewedHead`, whose list links no thread.
+  const afterUnlinkedReview = (reviewedHead: (dir: string) => string,
+    answers: ((p: string) => string)[] = [(p) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`]) => {
+    let fixes = 0;
+    const answer = reviewer(answers);
+    const thread = { threadId: "FT-1", path: "app.txt", line: 1, author: "factory[bot]", body: "Misses the VAT.", url: "https://github.com/acme/app/pull/7#discussion_r1", review: "r3" };
+    const h = harness({ nextStage: "open-pr", ctx: { trustedBot: "factory[bot]" }, script: async (a, stage) => {
+      if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), `fixed ${++fixes}\n`); return; }
+      return answer(a, stage);
+    } });
+    const head = reviewedHead(h.dir);
+    h.deps.repoHost.openReviewComments = async () => [thread];
+    h.deps.repoHost.prReviews = async () => [{ id: "r3", author: "factory[bot]", state: "commented" as const, commitSha: head,
+      body: reviewFirstLine({ repo: "acme/app", round: 3, head, findings: 1, held: 0 }) }];
+    return h;
+  };
+  const prAgents = (h: ReturnType<typeof harness>) => h.agentCalls.map((a) => a.agent).filter((a) => a?.startsWith("factory-pr-"));
+
+  test("a claim goes on from the unfinished review at its head: the addresser gets its thread first, and the next round is one more (#1549)", async () => {
+    const h = afterUnlinkedReview((dir) => git(dir, "rev-parse", "HEAD"));
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(prAgents(h), ["factory-pr-addresser", "factory-pr-reviewer"]);
+    assert.match(h.agentCalls.find((a) => a.agent === "factory-pr-addresser")!.prompt, /"threadId": "FT-1"/);
+    const posts = h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0].body, /round 4: 0 new findings/);
+    assert.match(h.prs.at(-1)!.body, /PR review took 4 rounds\./);
+    assert.match(h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "passed")!.body.message, /Round 3: .*already on the PR/);
+  });
+
+  test("a finding only the unfinished review's summary holds reaches both briefs, and holds the stage open until it's settled (#1549)", async () => {
+    const h = afterUnlinkedReview((dir) => git(dir, "rev-parse", "HEAD"), [
+      () => '{"thread":"FT-1","settled":true,"reason":"fixed"}\n{"thread":"summary-1-1","settled":false,"reason":"Still twice."}\nOPEN: 1',
+      () => '{"thread":"summary-1-1","settled":true,"reason":"fixed"}\nAPPROVED']);
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.repoHost.prReviews = async () => [{ id: "r3", author: "factory[bot]", state: "commented" as const, commitSha: head,
+      body: reviewBody({ repo: "acme/app", round: 3, head, held: [], checked: [], why: "diff", findings: [
+        { path: "app.txt", line: 1, body: "Misses the VAT." }, { path: "other.txt", line: 90, body: "Refunds are charged twice.", outside: true }] }) }];
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(prAgents(h), ["factory-pr-addresser", "factory-pr-reviewer", "factory-pr-addresser", "factory-pr-reviewer"]);
+    for (const a of h.agentCalls.filter((c) => c.agent?.startsWith("factory-pr-"))) assert.match(a.prompt, /Refunds are charged twice\./);
+    assert.match(h.calls.filter((c) => c.route === "/repo/postReview")[0]!.body.body, /round 4: 0 new findings, 1 earlier thread still open/);
+  });
+
+  test("an unfinished review at another head is left to the PR reviewer, which checks its thread at this one (#1549)", async () => {
+    const h = afterUnlinkedReview(() => "0123456789abcdef0123456789abcdef01234567");
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(prAgents(h), ["factory-pr-reviewer"]);
+    assert.match(h.calls.find((c) => c.route === "/repo/postReview")!.body.body, /round 4:/);
   });
 
   test("a held thread gets the reviewer's reason as a reply, and a reply from the addresser goes on its thread", async () => {

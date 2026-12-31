@@ -24,6 +24,7 @@ import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
+import { unfinishedReview, type UnfinishedReview } from "./unfinished-review.ts";
 import { evidenceBackNote, evidenceFinding, evidenceLineIn, needsNote, needsOf, sinceEvidenceBackNote, type CarriedEvidenceBack, type EvidenceBack } from "./live-evidence-back.ts";
 import { branchGives, checkLiveEvidenceFindable, startLineNote, startLineRule } from "./live-evidence-check.ts";
 import { describeCheck, liveEvidenceSection, parseLiveEvidence } from "../core/live-evidence-reading.ts";
@@ -39,6 +40,7 @@ import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, typ
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
+import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
@@ -2009,20 +2011,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
   });
-  // #713: puts back a locked feature file that a commit from outside the cell edited, in a commit of its own, as keepLock
-  // does. It commits nothing when the lock held. True when it restored one.
-  const restoreOutsideEdit = async (): Promise<boolean> => {
-    const restored = ctx.lockSha && ctx.lockedFiles.length ? await restoreLock(dir, ctx.lockSha, ctx.lockedFiles) : [];
-    if (!restored.length) return false;
-    await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
-    restoredNote(restored, []);
-    return true;
-  };
-  // #1132: the commits it adds lose any skip-CI marker in their messages first, so CI runs on them, and it returns the
-  // commit GitHub's branch points at afterwards, whose SHA then differs from the head the caller read before.
-  const push = async (): Promise<string> => {
-    await guard();
-    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
+  // #1132: takes any skip-CI marker, and (#1560) the @ of any tag such as `@ac-1`, out of the messages of the commits a
+  // push would add, and returns HEAD, whose SHA then differs from the one before. It runs before every push, and right
+  // after each stage's commit, so the SHAs the stage's checks and review record are the ones GitHub gets.
+  const rewordNew = async (): Promise<string> => {
     const before = await git.head();
     const head = await git.dropSkipMarkers(pushedTip);
     // The rewrite changes messages only, never a tree, so Green's gate run at the old head held at the new one. It
@@ -2035,6 +2027,28 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       gateRun = moved;
     }
+    return head;
+  };
+  // The same right after a stage's commit. One that fails there is tried again by the push, which fails with its reason.
+  const rewordEarly = () => rewordNew().catch((e: unknown) => {
+    console.error("rewording the stage's commits failed, so the push does it:", e);
+  });
+  // #713: puts back a locked feature file that a commit from outside the cell edited, in a commit of its own, as keepLock
+  // does. It commits nothing when the lock held. True when it restored one.
+  const restoreOutsideEdit = async (): Promise<boolean> => {
+    const restored = ctx.lockSha && ctx.lockedFiles.length ? await restoreLock(dir, ctx.lockSha, ctx.lockedFiles) : [];
+    if (!restored.length) return false;
+    await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+    await rewordNew();
+    restoredNote(restored, []);
+    return true;
+  };
+  // #1132, #1560: the commits it adds are reworded first, by rewordNew, so CI runs on them and they mention no one, and
+  // it returns the commit GitHub's branch points at afterwards, whose SHA may differ from the head the caller read before.
+  const push = async (): Promise<string> => {
+    await guard();
+    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
+    const head = await rewordNew();
     // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
     // would anywhere else. Only the push's own failure is a PushFailed. #1167: a token refused for GitHub's rate limit
     // isn't a failure, so its RateLimitedCall goes through as it is and the attempt stops.
@@ -2446,6 +2460,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const keepLock = async (stageId: Recorded, msg: string, report = "", hold = false): Promise<string[]> => {
     await keepPushed();
     await git.commitAll(msg);
+    await rewordEarly();
     const asks = featureChangeAsks(report);
     const proposed = new Map<string, string>();
     for (const path of asks.keys()) {
@@ -2462,6 +2477,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const restored = await restoreLock(dir, ctx.lockSha!, ctx.lockedFiles);
     if (!restored.length) return [];
     await git.commitAll(`${stageId}(${tag}): restore the locked feature files`);
+    await rewordEarly();
     const asked: FeatureChangeFile[] = [];
     for (const [path, reason] of asks) {
       if (restored.includes(path)) asked.push({ path, reason, before: await showAt(dir, ctx.lockSha!, path), after: proposed.get(path)! });
@@ -3815,6 +3831,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
 
   // #1202: `tail` is the sections a person added below the factory's own parts, kept at the end (personSections).
+  // #1560: the factory's own parts are made safe here, since the repo host posts a body with a person's text as written.
   const prBody = (summary: string, risk: { tier: Tier; reasons: string[] }, tail = "") => {
     const policyLink = policies.prReview.source === "repo"
       ? `[\`.factory/pr-review.md\`](https://github.com/${ctx.repo}/blob/${ctx.configSha}/.factory/pr-review.md)`
@@ -3833,8 +3850,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ? `## Scenario notes for the person who merges\n\nThe self-reviewer thinks these scenarios may be wrong. The feature files stay as the owner signed them off, so any change to one is for the person who merges to raise.\n\n${scenarioNotes.map((n) => `- ${n}`).join("\n")}`
       : "";
     const tier = `## Shadow risk tier\n\n**${risk.tier}**. Recorded only, so a person still approves this PR.\n\n${risk.reasons.map((r) => `- ${r}`).join("\n")}`;
-    return brief(summary.trim(), `Refs #${ctx.externalId}`, `Reviewed against ${policyLink}.`, review, notes, scenarios,
-      `## Definition of Done\n\nThe factory checked these lines at ${dodSha}.\n\n${lines.join("\n")}`, tier, FACTORY_END, tail);
+    const own = brief(`Refs #${ctx.externalId}`, `Reviewed against ${policyLink}.`, review, notes, scenarios,
+      `## Definition of Done\n\nThe factory checked these lines at ${dodSha}.\n\n${lines.join("\n")}`, tier);
+    return brief(summary.trim(), safeMentions(own), FACTORY_END, tail);
   };
 
   const resultsNow = (): CarriedResults => ({
@@ -3879,6 +3897,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const writeDescription = async (summary: string, risk: { tier: Tier; reasons: string[] }, change?: { base: string | null }) => {
     const n = opened?.number ?? ctx.prNumber;
     let tail = "";
+    // #1560: whether `summary` is a person's text as it stands, and the names a person mentioned in the summary a new one
+    // was written from. Those mentions are meant, so they stay.
+    let kept = false;
+    let mentioned: string[] = [];
     const factorySummary = lastWritten?.summary ?? opened?.summary ?? null;
     let byPerson = lastWritten?.byPerson === true;
     if (change && change.base !== null && factorySummary !== null && change.base.trim() !== factorySummary.trim()) byPerson = true;
@@ -3897,17 +3919,24 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (onHost !== null) tail = personSections(onHost);
       if (change) {
         if (part !== null && change.base !== null && part !== change.base.trim()) throw new SummaryEdited(part);
+        if (byPerson) mentioned = mentionsIn(change.base ?? "");
       } else if (part !== null && (byPerson || (factorySummary !== null && part !== factorySummary.trim()))) {
         summary = part;
-        byPerson = true;
+        byPerson = kept = true;
       } else if (part === null && byPerson && factorySummary !== null) {
         summary = factorySummary;
+        kept = true;
       } else {
         byPerson = false;
       }
     }
+    // #1560: the factory's own summary is made safe here, so the one kept to compare with GitHub's is the text posted,
+    // and the factory's own change never reads as a person's edit. A body that holds a person's text is posted as
+    // written, and the repo host makes any other safe as a whole.
+    if (!kept) summary = safeMentions(summary, mentioned);
+    const asWritten = kept || mentioned.length > 0 || tail !== "";
     const what = n !== null ? `the write of PR #${n}'s description` : `the write of the PR for \`${ctx.branch}\``;
-    const pr = await withRetries(what, () => d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(summary, risk, tail) }), {
+    const pr = await withRetries(what, () => d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(summary, risk, tail), ...(asWritten ? { asWritten } : {}) }), {
       transient: transientStatus, sleep, signal: fence.signal,
     });
     lastWritten = writtenFrom(summary, risk, byPerson);
@@ -4440,17 +4469,22 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // "back to green" checks the threads an earlier one left. A person's thread is never one of them. The first pass in
   // a claim takes up those an earlier claim left open on the PR, with their conversations, and the round its last
   // review posted, so rounds carry on across claims (PBI 318).
-  // ponytail: a finding an earlier claim put in a review's summary has no thread on the PR, so a later claim can't take it up.
+  // ponytail: a finding an earlier claim put in a review's summary has no thread on the PR, so a later claim takes it up
+  // only from a review it goes on from at the same head (#1549). At any other head the PR reviewer reads the PR afresh.
   const threads: ReviewThread[] = [];
   let prRounds = 0;
   let earlierRounds: number | null = null;
+  // #1549: the review an earlier claim posted and ended before it had its threads, for this claim's first round to go on from.
+  let unfinished: UnfinishedReview | null = null;
   // Returns true when it read the PR's comments, so the round that follows needn't read them again.
   const takeUpEarlierClaims = async (prNumber: number): Promise<boolean> => {
     if (earlierRounds !== null) return false;
     const bot = ctx.trustedBot ?? null;
     const comments = host.openReviewComments ? await host.openReviewComments(ctx.repo, prNumber) : [];
     for (const t of factoryThreadsOnPr(comments, bot, ctx.trustedLogins ?? [])) if (!threads.some((x) => x.threadId === t.threadId)) threads.push(t);
-    earlierRounds = host.prReviews ? lastFactoryRound(await host.prReviews(ctx.repo, prNumber), bot) : 0;
+    const reviewsOnPr = host.prReviews ? await host.prReviews(ctx.repo, prNumber) : [];
+    unfinished = unfinishedReview(reviewsOnPr, comments, bot);
+    earlierRounds = lastFactoryRound(reviewsOnPr, bot);
     return true;
   };
   // Before each round's reviewer call, the PR's comments are read again, so a trusted person's reply left since, in a
@@ -4575,84 +4609,97 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       prRounds++;
       if (round > first || !tookUp) await readPersonReplies(pr.number);
       const head = await git.head();
-      // PBI 838: the PR's title and body as they are now, read afresh each round so a person's edit reaches the brief.
-      // A read that fails after the client's retries fails the attempt here, before the reviewer is called.
-      const prText = prTextBrief(pr.number, await readPrText(api.prText, pr.number));
-      let r = await say("pr-review", brief(await promptOf("pr-review"), item(), issueBrief(ctx.itemBody),
-        `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
-        prText, await prSuiteNote(head),
-        lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
-        pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), reviewerNote, rewroteNote), "factory-pr-reviewer");
-      let review = readReview(r.text, threads);
-      // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new
-      // round and no new attempt. A run with no session to resume, or one that failed, blocks as before.
-      if (r.ok && "unreadable" in review && r.sessionId) {
-        const reason = review.unreadable;
-        current!.restates = [...(current!.restates ?? []), { round, reason }];
-        r = await say("pr-review", restateBrief(reason), "factory-pr-reviewer", r.sessionId);
-        review = readReview(r.text, threads);
-      }
-      if (!r.ok || "unreadable" in review) throw new Blocked(`The PR review couldn't read the PR reviewer's answer: ${"unreadable" in review ? review.unreadable : r.text.slice(0, 500)}`);
+      // #1549: an earlier claim's review at this head is on the PR, though that claim ended before it had the review's
+      // threads. They were taken up with every other open one, so the round goes straight to the addresser, and nothing
+      // is posted twice. The round is that review's own: it's counted here, no longer among the earlier claims' rounds.
+      const takenUp: UnfinishedReview | null = unfinished?.head === head ? unfinished : null;
+      unfinished = null;
+      if (takenUp) {
+        earlierRounds!--;
+        // A finding only that review's summary holds has no thread to take up, so it's tracked from the summary's text.
+        takenUp.inSummary.forEach((f, i) => threads.push({ threadId: `summary-${prRounds}-${i + 1}`, path: f.path, line: f.line, body: f.body,
+          inSummary: true, replies: 0, reason: null, conversation: [] }));
+        note(`Round ${takenUp.round}: the factory's review at ${head} was already on the PR, posted by an earlier attempt that ended before it had the review's threads, so the factory took up its threads and posted no second review.`);
+      } else {
+        // PBI 838: the PR's title and body as they are now, read afresh each round so a person's edit reaches the brief.
+        // A read that fails after the client's retries fails the attempt here, before the reviewer is called.
+        const prText = prTextBrief(pr.number, await readPrText(api.prText, pr.number));
+        let r = await say("pr-review", brief(await promptOf("pr-review"), item(), issueBrief(ctx.itemBody),
+          `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
+          prText, await prSuiteNote(head),
+          lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
+          pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), reviewerNote, rewroteNote), "factory-pr-reviewer");
+        let review = readReview(r.text, threads);
+        // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new
+        // round and no new attempt. A run with no session to resume, or one that failed, blocks as before.
+        if (r.ok && "unreadable" in review && r.sessionId) {
+          const reason = review.unreadable;
+          current!.restates = [...(current!.restates ?? []), { round, reason }];
+          r = await say("pr-review", restateBrief(reason), "factory-pr-reviewer", r.sessionId);
+          review = readReview(r.text, threads);
+        }
+        if (!r.ok || "unreadable" in review) throw new Blocked(`The PR review couldn't read the PR reviewer's answer: ${"unreadable" in review ? review.unreadable : r.text.slice(0, 500)}`);
 
-      // One review per round, at the head it reviewed. A finding on a line the PR's diff covers there goes as a line
-      // comment, and any other goes in the review's summary, since GitHub turns down the whole review with a 422 for one
-      // line it can't place (PBI 266). Then each thread the reviewer judged is resolved, or answered with what still fails.
-      await guard();
-      const { checked } = review;
-      const held = threads.filter((t) => review.verdicts.get(t.threadId)?.settled !== true);
-      // The round the review names, on from every earlier pass in this cell and every earlier claim's (PBI 318).
-      const shown = earlierRounds! + prRounds;
-      const diff = host.diffLines ? await host.diffLines(ctx.repo, pr.number, head) : null;
-      let { placed, outside } = placeFindings(review.findings, diff);
-      const bodyOf = (why: "diff" | "422", inComments: ListedFinding[]) => reviewBody({ repo: ctx.repo, round: shown, head, held, checked, why,
-        findings: [...inComments, ...outside.map((f) => ({ ...f, outside: true }))] });
-      const send = (why: "diff" | "422") => host.postReview({ repo: ctx.repo, prNumber: pr.number, commitSha: head, comments: placed, body: bodyOf(why, placed) });
-      const one = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim();
-      let posted: { threads: OpenedThread[]; reviewId?: string };
-      try {
-        posted = await send("diff");
-        if (outside.length) note(`Round ${shown}: ${outside.map((f) => `\`${f.path}:${f.line}\``).join(", ")} moved to the review's summary, because ${outside.length === 1 ? "its line isn't" : "their lines aren't"} in the PR's diff at ${head}.`);
-      } catch (e) {
-        if ((e as { status?: number })?.status !== 422) throw e;
-        // GitHub may still turn a line down that the diff seemed to cover. Once more, then, with every finding in the
-        // summary and no line comment. A second 422 would come back on every claim, so the item blocks for a person.
-        ({ placed, outside } = { placed: [], outside: review.findings });
-        posted = await send("422").catch((e2: unknown) => {
-          if ((e2 as { status?: number })?.status !== 422) throw e2;
-          throw new Blocked(`GitHub turned down the PR review on PR #${pr.number} at ${head} twice, the second time with every finding in its summary and no line comment: ${one(e)}; then ${one(e2)}\n${review.findings.map(findingLine).join("\n")}`);
-        });
-        note(`Round ${shown}: GitHub turned the review down with a 422 (${one(e)}), so the factory posted it again with every finding in the review's summary: ${review.findings.map((f) => `\`${f.path}:${f.line}\``).join(", ")}.`);
-      }
-      // #1533: a comment has a page only once it's posted, so an edit adds each new finding's link to the list. The
-      // review stands without them when GitHub refuses the edit, and posting it again would repeat it.
-      const linked = linkFindings(placed, posted.threads);
-      if (host.editReview && posted.reviewId !== undefined && linked.some((f) => f.url)) {
+        // One review per round, at the head it reviewed. A finding on a line the PR's diff covers there goes as a line
+        // comment, and any other goes in the review's summary, since GitHub turns down the whole review with a 422 for one
+        // line it can't place (PBI 266). Then each thread the reviewer judged is resolved, or answered with what still fails.
+        await guard();
+        const { checked } = review;
+        const held = threads.filter((t) => review.verdicts.get(t.threadId)?.settled !== true);
+        // The round the review names, on from every earlier pass in this cell and every earlier claim's (PBI 318).
+        const shown = earlierRounds! + prRounds;
+        const diff = host.diffLines ? await host.diffLines(ctx.repo, pr.number, head) : null;
+        let { placed, outside } = placeFindings(review.findings, diff);
+        const bodyOf = (why: "diff" | "422", inComments: ListedFinding[]) => reviewBody({ repo: ctx.repo, round: shown, head, held, checked, why,
+          findings: [...inComments, ...outside.map((f) => ({ ...f, outside: true }))] });
+        const send = (why: "diff" | "422") => host.postReview({ repo: ctx.repo, prNumber: pr.number, commitSha: head, comments: placed, body: bodyOf(why, placed) });
+        const one = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim();
+        let posted: { threads: OpenedThread[]; reviewId?: string };
         try {
-          await host.editReview({ repo: ctx.repo, prNumber: pr.number, reviewId: posted.reviewId, body: bodyOf("diff", linked) });
+          posted = await send("diff");
+          if (outside.length) note(`Round ${shown}: ${outside.map((f) => `\`${f.path}:${f.line}\``).join(", ")} moved to the review's summary, because ${outside.length === 1 ? "its line isn't" : "their lines aren't"} in the PR's diff at ${head}.`);
         } catch (e) {
-          if (e instanceof LeaseLost || e instanceof Stop || e instanceof RateLimitedCall) throw e;
-          console.error(`adding the links to the PR review of round ${shown} on PR #${pr.number} failed, so its list has none: ${one(e)}`);
+          if ((e as { status?: number })?.status !== 422) throw e;
+          // GitHub may still turn a line down that the diff seemed to cover. Once more, then, with every finding in the
+          // summary and no line comment. A second 422 would come back on every claim, so the item blocks for a person.
+          ({ placed, outside } = { placed: [], outside: review.findings });
+          posted = await send("422").catch((e2: unknown) => {
+            if ((e2 as { status?: number })?.status !== 422) throw e2;
+            throw new Blocked(`GitHub turned down the PR review on PR #${pr.number} at ${head} twice, the second time with every finding in its summary and no line comment: ${one(e)}; then ${one(e2)}\n${review.findings.map(findingLine).join("\n")}`);
+          });
+          note(`Round ${shown}: GitHub turned the review down with a 422 (${one(e)}), so the factory posted it again with every finding in the review's summary: ${review.findings.map((f) => `\`${f.path}:${f.line}\``).join(", ")}.`);
         }
-      }
-      for (const t of [...threads]) {
-        const v = review.verdicts.get(t.threadId);
-        if (v?.settled) {
-          if (!t.inSummary) await host.resolveThread(ctx.repo, t.threadId);
-          threads.splice(threads.indexOf(t), 1);
-        } else if (v) {
-          await answer(t, `Still open at ${head}: ${v.reason}`);
-          t.reason = v.reason;
-          t.conversation.push({ from: "you", body: v.reason });
+        // #1533: a comment has a page only once it's posted, so an edit adds each new finding's link to the list. The
+        // review stands without them when GitHub refuses the edit, and posting it again would repeat it.
+        const linked = linkFindings(placed, posted.threads);
+        if (host.editReview && posted.reviewId !== undefined && linked.some((f) => f.url)) {
+          try {
+            await host.editReview({ repo: ctx.repo, prNumber: pr.number, reviewId: posted.reviewId, body: bodyOf("diff", linked) });
+          } catch (e) {
+            if (e instanceof LeaseLost || e instanceof Stop || e instanceof RateLimitedCall) throw e;
+            console.error(`adding the links to the PR review of round ${shown} on PR #${pr.number} failed, so its list has none: ${one(e)}`);
+          }
         }
-      }
-      for (const t of posted.threads) threads.push({ ...t, replies: 0, reason: null, conversation: [] });
-      // A finding in the summary has no thread on GitHub, so the factory tracks it by an id of its own.
-      outside.forEach((f, i) => threads.push({ threadId: `summary-${prRounds}-${i + 1}`, path: f.path, line: f.line, body: f.body,
-        inSummary: true, replies: 0, reason: null, conversation: [] }));
+        for (const t of [...threads]) {
+          const v = review.verdicts.get(t.threadId);
+          if (v?.settled) {
+            if (!t.inSummary) await host.resolveThread(ctx.repo, t.threadId);
+            threads.splice(threads.indexOf(t), 1);
+          } else if (v) {
+            await answer(t, `Still open at ${head}: ${v.reason}`);
+            t.reason = v.reason;
+            t.conversation.push({ from: "you", body: v.reason });
+          }
+        }
+        for (const t of posted.threads) threads.push({ ...t, replies: 0, reason: null, conversation: [] });
+        // A finding in the summary has no thread on GitHub, so the factory tracks it by an id of its own.
+        outside.forEach((f, i) => threads.push({ threadId: `summary-${prRounds}-${i + 1}`, path: f.path, line: f.line, body: f.body,
+          inSummary: true, replies: 0, reason: null, conversation: [] }));
 
-      if (!review.findings.length && !threads.length) {
-        await pass();
-        return null;
+        if (!review.findings.length && !threads.length) {
+          await pass();
+          return null;
+        }
       }
       const stuck = threads.filter((t) => t.replies >= maxReplies);
       if (stuck.length) throw new Blocked(`The PR reviewer still holds ${stuck.length === 1 ? "this finding" : "these findings"} on PR #${pr.number} after the addresser replied ${maxReplies} times:\n${threadList(stuck)}`);
@@ -5257,8 +5304,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ? `The merge of ${ctx.base} asks to change ${asked.map((f) => f.path).join(", ")}. The factory restored ${restored.join(", ")} to the lock commit ${ctx.lockSha.slice(0, 7)}, pushed the rest of the merge and put the request before the owner.`
       : `The factory undid an edit to ${restored.join(", ")} and restored it to the lock commit ${ctx.lockSha.slice(0, 7)}: the feature files are locked since the owner signed off the scenarios, so any change to one is undone.`;
     if (asked.length) {
-      // The push takes skip-CI markers out of the commits it adds (#1132), so they go first: the record names the pushed commit.
-      const head = await git.dropSkipMarkers(pushedTip);
+      // The push rewords the commits it adds (#1132, #1560), so that goes first: the record names the pushed commit.
+      const head = await rewordNew();
       await sendStage({ ...startedReport!, mergeRequest: { head, files: asked } });
     }
     if (asked.length) {
@@ -5586,7 +5633,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // A retry checks the lease again, and a lease lost meanwhile ends the retries, as before the first try.
     const leased = async () => { await api.lease(); };
     await git.dropSkipMarkers(pushedTip).catch((e: unknown) => {
-      console.error("taking skip-CI markers out of the work in progress failed, so it's pushed as it is:", e);
+      console.error("rewording the commits of the work in progress failed, so it's pushed as it is:", e);
     });
     let tip: string | null = null;
     const once = () => sharedPush({ signal: fence.signal, beforeRetry: leased }).then((t) => { tip = t; });

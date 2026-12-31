@@ -43,10 +43,10 @@ export async function transitionItem(
     await c.query("update item set state = $2 where id = $1", [itemId, to]);
   }
   await clearBoardMiss(c, itemId, from, to, event);
-  // A withdrawal fences the InProgress item's cell, so its attempts still started are stopped with it (PBI 574).
-  if (from === "InProgress" && event === "withdrawn") await closeStartedAttempts(c, itemId, opts.at ?? null, null, ITEM_WITHDRAWN);
-  // Taking an InProgress item off the board fences its cell the same way, so its started attempts stop too (PBI 583).
-  if (from === "InProgress" && event === "taken_off_board") await closeStartedAttempts(c, itemId, opts.at ?? null, null, ITEM_TAKEN_OFF_BOARD);
+  // A move the cell didn't report fences it mid-attempt, so the attempts still started are stopped with a message naming
+  // the move (PBI 574, PBI 583, #1103).
+  const stopped = from === "InProgress" ? STOPPED_BY_EVENT[event] : undefined;
+  if (stopped) await closeStartedAttempts(c, itemId, opts.at ?? null, null, stopped);
   // A merge answers whatever the item waited on, so its open question closes unanswered and nobody is asked any more (PBI 194).
   // So does its open sign-off question (#1340).
   if ((from === "NeedsInput" || from === "SignOff") && to === "Accepted") {
@@ -83,6 +83,8 @@ export async function overrideItem(
     await c.query("update item set state = $2 where id = $1", [itemId, target]);
   }
   await clearBoardMiss(c, itemId, from, target, "override");
+  // #1103: an operator's stop fences the cell, so its started attempts stop too. An unlock has stopped them already, with its own message.
+  if (from === "InProgress") await closeStartedAttempts(c, itemId, detail.at ?? null, null, OPERATOR_STOPPED);
   // An operator's move closes or reopens the item as a transition does (PBI 451).
   await settleFinalStage(c, itemId, from, target, detail.at ?? null);
   // An override into a wait quotes the item's open question on the board, as a transition into one does, so the
@@ -760,8 +762,9 @@ export function cellExitDetail(exit: CellExit): string {
  * carries LEASE_RAN_OUT (PBI 239). The factory calls it whenever an InProgress item goes back to Queued because its
  * lease ran out or a cell wrapping up for a restart ended its claim, so no attempt is left started for a cell that's gone. Like any
  * stopped attempt, it uses up none of the stage's retries. Given how the item's cell exited, the message also gives
- * its exit code and last lines (PBI 719). PBI 574: transitionItem calls it with ITEM_WITHDRAWN when an InProgress item
- * is withdrawn to Abandoned, so a later claim never finds an attempt of the gone cell still started. A null `now` ends
+ * its exit code and last lines (PBI 719). transitionItem and overrideItem call it with one of LEFT_IN_PROGRESS when an
+ * InProgress item moves without a report from its cell (PBI 574, PBI 583, #1103), so a later claim never finds an
+ * attempt of the gone cell still started. A null `now` ends
  * the attempts at the database's clock, as an event with no `at` is timed.
  */
 export async function closeStartedAttempts(
@@ -782,6 +785,76 @@ export const ITEM_WITHDRAWN = "The item was withdrawn while this attempt ran, so
  * (PBI 583). Its cell was fenced mid-attempt, so a later claim starts that stage afresh, as after ITEM_WITHDRAWN.
  */
 export const ITEM_TAKEN_OFF_BOARD = "The item was taken off the board while this attempt ran, so the factory stopped it.";
+
+// #1103: the messages on an attempt that was still started when its InProgress item left another way.
+export const CRITERIA_CHANGED = "The item's acceptance criteria changed while this attempt ran, so the factory stopped it.";
+export const RULES_EDITED = "The item's rules section changed while this attempt ran, so the factory stopped it.";
+export const PR_MERGED = "The item's PR merged while this attempt ran, so the factory stopped it.";
+export const OPERATOR_STOPPED = "An operator stopped the run while this attempt ran.";
+
+/**
+ * What each event does to the started attempts of the InProgress item it moves. Every event has an entry, so a new one
+ * doesn't compile until somebody decides (#1103), and items.test.ts holds the entries to the InProgress edges.
+ * - A message: the item moves without a report from its cell, and transitionItem stops the attempts with it.
+ * - null: transitionItem leaves the attempts alone, for the reason given beside the entry.
+ * - undefined: the event has no edge out of InProgress.
+ */
+export const STOPPED_BY_EVENT: Record<ItemEvent, string | null | undefined> = {
+  withdrawn: ITEM_WITHDRAWN,
+  taken_off_board: ITEM_TAKEN_OFF_BOARD,
+  criteria_changed: CRITERIA_CHANGED,
+  rules_edited: RULES_EDITED,
+  merged: PR_MERGED,
+  // The cell sends these itself, once it has reported its attempt. The stall check also fires blocked and
+  // retries_exhausted, and the cell API retries_exhausted, after closing the attempts.
+  scenarios_written: null,
+  blocked: null,
+  pr_opened: null,
+  feature_change_requested: null,
+  retries_exhausted: null,
+  usage_limited: null,
+  // The caller closes the attempts first, with a message that says how the claim ended. A cell that failed to start
+  // fires lease_expired too, with no attempt to close.
+  lease_expired: null,
+  cell_died: null,
+  stalled: null,
+  ci_superseded: null,
+  ci_pending: null,
+  rate_limited: null,
+  attempt_failed: null,
+  // These never move an InProgress item.
+  readiness_failed: undefined,
+  item_edited: undefined,
+  ready: undefined,
+  claimed: undefined,
+  changes_requested: undefined,
+  approvals_met: undefined,
+  dod_verified: undefined,
+  dod_failed: undefined,
+  timed_out: undefined,
+  policy_changed: undefined,
+  requeued: undefined,
+  reopened_signoff: undefined,
+  reopened_question: undefined,
+  returned: undefined,
+  split_filed: undefined,
+  children_done: undefined,
+  children_not_done: undefined,
+  rechecked: undefined,
+  rule_change_approved: undefined,
+  feature_change_decided: undefined,
+  requeued_merged: undefined,
+  merged_while_queued: undefined,
+  merged_in_sign_off: undefined,
+  ci_finished: undefined,
+  back_on_board: undefined,
+};
+
+/**
+ * Every message on an attempt stopped because its item left InProgress without a report from its cell. The cell was
+ * fenced mid-attempt, so a later claim starts the stage afresh, and no agent sent the message, so Floor skips it.
+ */
+export const LEFT_IN_PROGRESS: readonly string[] = [...Object.values(STOPPED_BY_EVENT).filter((m) => typeof m === "string"), OPERATOR_STOPPED];
 
 /** PBI 549: the number of times in a row an item's cell may die at one stage. The last sends the item to Failed. */
 export const CELL_DEATHS_TO_FAIL = 3;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
 import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, notApprovedOver, standingSummaries, type Review } from "../types.ts";
-import { cellRepoHost, githubRepoHost, JOB_LOGS_KEPT, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
+import { cellRepoHost, githubRepoHost, issueQuery, JOB_LOGS_KEPT, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
 import { RateLimited } from "./rate-limit.ts";
 
@@ -32,6 +32,42 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.prText("o/r", 57), { title: "Add VAT", body: "Refs #838\r\n" });
     assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 57 });
     assert.deepEqual(await at(null).host.prText("o/r", 57), { title: "Add VAT", body: "" });
+  });
+
+  const ISSUE = "GET /repos/{owner}/{repo}/issues/{issue_number}";
+  const ghIssue = (o: object = {}) => ({ number: 12, title: "No VAT", state: "open", body: null, user: { login: "octo" }, created_at: "2026-11-20T09:00:00Z",
+    labels: [{ name: "bug" }, "factory"], repository_url: "https://api.github.com/repos/O/r", ...o });
+
+  test("issue reads an issue with its labels and an empty body, and an author whose account is gone as none (#1556)", async () => {
+    const { calls, host } = stubGitHub({ [ISSUE]: () => ghIssue({ user: null }) });
+    assert.deepEqual(await host.issue!("o/r", 12), { number: 12, title: "No VAT", state: "open", labels: ["bug", "factory"], body: "", author: "", createdAt: "2026-11-20T09:00:00Z" });
+    assert.deepEqual(calls[0].params, { owner: "o", repo: "r", issue_number: 12 });
+  });
+
+  test("issue is null for a PR, an issue moved to another repo, a deleted one and a number nothing has (#1556)", async () => {
+    const failing = (status: number) => () => { throw Object.assign(new Error("x"), { status }); };
+    for (const answer of [() => ghIssue({ pull_request: {} }), () => ghIssue({ repository_url: "https://api.github.com/repos/o/other" }), failing(410), failing(404)]) {
+      assert.equal(await stubGitHub({ [ISSUE]: answer }).host.issue!("o/r", 12), null);
+    }
+    await assert.rejects(stubGitHub({ [ISSUE]: failing(403) }).host.issue!("o/r", 12));
+  });
+
+  test("issueComments reads every page (#1556)", async () => {
+    const all = Array.from({ length: 130 }, (_, i) => ({ user: { login: "octo" }, body: `n${i}`, created_at: "2026-11-21T09:00:00Z" }));
+    const { host } = stubGitHub({ [`${ISSUE}/comments`]: (p) => all.slice((p.page - 1) * p.per_page, p.page * p.per_page) });
+    assert.deepEqual((await host.issueComments!("o/r", 12)).map((c) => c.body), all.map((c) => c.body));
+  });
+
+  test("searchIssues leaves out a PR and another repo's issue, and doesn't count them (#1556)", async () => {
+    const { host } = stubGitHub({ "GET /search/issues": () => ({ total_count: 3, incomplete_results: false,
+      items: [ghIssue(), ghIssue({ pull_request: {} }), ghIssue({ repository_url: "https://api.github.com/repos/o/other" })] }) });
+    const found = await host.searchIssues!("o/r", { text: "VAT" });
+    assert.deepEqual([found.issues.map((i) => i.number), found.total, found.incomplete], [[12], 1, false]);
+  });
+
+  test("issueQuery quotes each word and phrase, so no text or label adds a qualifier (#1556)", () => {
+    assert.equal(issueQuery("o/r", { text: 'VAT "per line" repo:x/y OR' }), '"VAT" "per line" "repo:x/y" "OR" repo:o/r is:issue');
+    assert.equal(issueQuery("o/r", { text: 'a\\" repo:x/y "', state: "open", label: "good first issue" }), '"a" "repo:x/y" repo:o/r is:issue state:open label:"good first issue"');
   });
 
   test("cellToken asks for write on contents, pull requests and issues for one repo, and nothing on statuses or checks", async () => {

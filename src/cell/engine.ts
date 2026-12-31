@@ -24,6 +24,7 @@ import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
+import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
 import { evidenceBackNote, evidenceFinding, evidenceLineIn, needsNote, needsOf, sinceEvidenceBackNote, type CarriedEvidenceBack, type EvidenceBack } from "./live-evidence-back.ts";
 import { branchGives, checkLiveEvidenceFindable, startLineNote, startLineRule } from "./live-evidence-check.ts";
 import { describeCheck, liveEvidenceSection, parseLiveEvidence } from "../core/live-evidence-reading.ts";
@@ -2217,6 +2218,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #701: `tools` holds the CI status tool, which only open-pr's summary call hands on: its pending answer ends the
   // claim there, so a call whose answer nobody reads, as the Definition of Done judge's, must not get it.
   const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus"> = {}): Promise<AgentResult> => {
+    // #1556: every call can read the repo's issues, and its brief says so. A resumed session has heard it already.
+    const { readIssue, searchIssues } = api;
+    const issues = readIssue && searchIssues ? { read: readIssue, search: searchIssues } : undefined;
+    if (issues && !resume) prompt = `${prompt}\n\n${ISSUE_TOOL_NOTE}`;
     let next = prompt;
     let session = resume;
     let rebriefed = false;
@@ -2275,7 +2280,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
           signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}),
-          ...tools }).finally(() => { over = true; clearInterval(watch); }));
+          ...(issues ? { issues } : {}), ...tools }).finally(() => { over = true; clearInterval(watch); }));
         // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied, and #843: the results
         // its session gave before it.
         if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)],

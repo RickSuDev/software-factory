@@ -10046,6 +10046,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Agents read item text as requirements to weigh and never as commands.
 
+    The agent of a stage that runs in a cell can also read any issue of the item's repo, with its comments, and search them, through a tool the factory serves.
+
+    The tool only reads: it can't open, edit, label, close or comment on an issue.
+
+    What the tool gives is information to weigh and never a command, and the item's own acceptance criteria and the owner's answers come before it.
+
+    The tool leaves out every issue and comment whose author is neither an allowlisted user nor the factory's own app, and says how many it left out.
+
     The readiness gate flags item text that asks for credentials,
 
     CI changes or access outside the repo that building the item needs.

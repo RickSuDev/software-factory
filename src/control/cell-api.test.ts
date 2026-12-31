@@ -1,4 +1,5 @@
 import { FLAKY_LABEL, type FlakyTracker } from "./flaky-filing.ts";
+import type { RepoIssue } from "../adapters/types.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -141,6 +142,44 @@ describe("cell API", dbTest, () => {
     );
     return { itemId: item.rows[0].id, runId: claim.runId, generation: claim.generation, token: runToken(secret, claim.runId, claim.generation) };
   }
+
+  describe("the issue tool's routes (#1556)", () => {
+    const issue = (o: Partial<RepoIssue> = {}): RepoIssue => ({ number: 12, title: "No VAT", state: "open", labels: [], body: "Adds none.", author: "factory[bot]", createdAt: "2026-11-05T09:00:00Z", ...o });
+
+    test("a stranger's issue gives none of its text, and its comments are never read", async () => {
+      const cell = await claimed("green");
+      host.issue = async () => issue({ author: "mallory" });
+      host.issueComments = async () => { throw new Error("read"); };
+      assert.deepEqual(await send(cell.runId, cell.token, "GET", "/issue?number=12"), { status: 200, body: { answer: "Issue 12 was left out, because its author isn't trusted." } });
+    });
+
+    test("the item's own repo may be named in any case", async () => {
+      const cell = await claimed("green");
+      host.issue = async () => issue();
+      host.issueComments = async () => [];
+      assert.match((await send(cell.runId, cell.token, "GET", `/issue?number=12&repo=${repo.toUpperCase()}`)).body.answer, /Adds none\./);
+      assert.match((await send(cell.runId, cell.token, "GET", "/issue?number=12&repo=acme/payroll")).body.answer, /only/);
+    });
+
+    test("a malformed read or search gets 400 before the repo host is asked", async () => {
+      const cell = await claimed("green");
+      host.issue = host.issueComments = host.searchIssues = async () => { throw new Error("asked"); };
+      for (const path of ["/issue", "/issue?number=0", "/issue?number=1x", "/issue?number=1&offset=-1", "/issues", "/issues?text=%22%20%5C", "/issues?text=a&state=all", "/issues?text=a&label=a%22b"]) {
+        assert.equal((await send(cell.runId, cell.token, "GET", path)).status, 400, path);
+      }
+    });
+
+    test("a search GitHub can't run says so, and a refusal that isn't GitHub's isn't taken for one", async () => {
+      const cell = await claimed("green");
+      const failing = (status: number) => async () => { throw Object.assign(new Error("x"), { name: "HttpError", status }); };
+      host.searchIssues = failing(422);
+      assert.match((await send(cell.runId, cell.token, "GET", "/issues?text=a")).body.answer, /couldn't run this search/);
+      host.searchIssues = failing(403);
+      assert.match((await send(cell.runId, cell.token, "GET", "/issues?text=a")).body.answer, /^The issues couldn't be read now/);
+      host.searchIssues = async () => { throw new TypeError("a bug"); };
+      assert.equal((await send(cell.runId, cell.token, "GET", "/issues?text=a")).status, 500);
+    });
+  });
 
   async function send(runId: string, token: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
     // Every stage report names its model and effort (PBI 319). A test that leaves either out of its body gets one; a

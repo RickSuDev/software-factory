@@ -6684,6 +6684,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     naming the run's id, and its command when this cell started the run (null for an id it never gave out, such as another cell's run),
     a denied one with its `reason` too,
     and the engine's `end` appends the attempt's lines to the transcript it uploads.
+  - Since #1556 a cell call given `AgentArgs.issues` gets the issue tool on the same `factory` server (`issueTools`):
+    `read_issue` takes `{ number, repo?, offset? }` and `search_issues` takes `{ text, state?, label? }`,
+    both marked read-only.
+    The engine's `ask` hands it to every agent call,
+    and adds `ISSUE_TOOL_NOTE` from `src/cell/issue-tool.ts` to each brief that starts a session.
+    A named agent that limits its tools gets both actions added, as it gets `background_output`.
+    The client's `readIssue` and `searchIssues` try the cell API once, one request at a time, and never throw:
+    without an answer they say that the issue couldn't be read now, so the stage goes on.
 - [ ] **Step 2:
   Run the tests.**
   Expected:
@@ -7041,6 +7049,16 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the names `RepoHost.pendingChecksOnSha` gives for the checks still pending on that commit,
     for the question a cell asks when CI stays pending past the repo's `ci_pending_minutes` (PBI 234, PBI 853).
     It takes the same sha checks as `/checks` and gets 400 for the same shas.
+  - `GET /issue?number=<n>`, with an optional `repo` and `offset`, and `GET /issues?text=<text>`, with an optional `state` and `label`, return `{ answer }`,
+    the text the issue tool gives the agent (#1556).
+    `src/control/issue-answer.ts` writes it from `RepoHost.issue`, `issueComments` and `searchIssues`, which send GitHub only GET requests.
+    An issue or a comment whose author is neither an allowlisted user nor the repo's `trusted_bot` is left out and counted.
+    What GitHub says sits in one fenced block marked as information, and what the tool says itself stands outside it.
+    An answer holds at most 20,000 characters of an issue (`ANSWER_CHARS`), then says how many are left and the `offset` of the next part.
+    A search quotes each word, so its text can't name another repo, and lists the first 100 matches.
+    A PR, an issue that moved to another repo and a number nothing has are each no issue of the repo.
+    When GitHub refuses the read, fails or is held for its rate limit, the answer says the issue couldn't be read now, with status 200.
+    Neither path has a route for another method.
   - `GET /ci-checks?sha=<sha>` returns `{ checks: { name, conclusion: "success" | "failure" | "pending", url }[] | null }`,
     each check run CI reported on that commit by name,
     through `RepoHost.ciChecksOnSha` (PBI 229).

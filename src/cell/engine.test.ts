@@ -1,5 +1,6 @@
 // Engine cases from plan Task 14 Step 3 that the PBI 14 scenarios don't already pin. Each runs in a real temporary
 // git repo cloned from a bare origin, with a scripted agent, a recording cell API and a fake repo host.
+import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
 import type { FlakyRerun } from "../control/flaky-filing.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -7612,6 +7613,24 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
     assert.equal(next.prompt, BACKGROUND_STOPPED(["tail -f build.log"]));
     assert.equal(next.resume, "s-green");
+  });
+
+  test("a call's brief names the issue tool once, and a resumed session keeps the tool without hearing of it again (#1556)", async () => {
+    let first = true;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !first) return;
+      first = false;
+      return { ok: true, text: "I'll wait for the build.", sessionId: "s-green", backgroundStopped: ["tail -f build.log"] };
+    } });
+    h.deps.api.readIssue = async (q) => `issue ${q.number}`;
+    h.deps.api.searchIssues = async (q) => `matches of ${q.text}`;
+    await h.run();
+    const [brief, next] = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    assert.equal(brief!.prompt.split(ISSUE_TOOL_NOTE).length, 2);
+    assert.equal(next!.resume, "s-green");
+    assert.ok(!next!.prompt.includes(ISSUE_TOOL_NOTE));
+    assert.equal(await next!.issues!.read({ number: 12 }), "issue 12");
+    assert.equal(await next!.issues!.search({ text: "VAT" }), "matches of VAT");
   });
 
   test("stoppedTasksNote says the cell stopped each command, in one paragraph (#1173)", () => {

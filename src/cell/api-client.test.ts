@@ -184,6 +184,32 @@ test("prText turns down an answer that holds no title and body (PBI 838)", async
   await assert.rejects(s.api.prText(57), /no title and body/);
 });
 
+test("readIssue and searchIssues give the cell API's answer, one request at a time (#1556)", async () => {
+  const urls: string[] = [];
+  let open = 0;
+  let most = 0;
+  const fetch = (async (url: string) => {
+    urls.push(url.split("/r1")[1]!);
+    most = Math.max(most, ++open);
+    await new Promise((r) => setImmediate(r));
+    open--;
+    return json(200, { answer: `answer ${urls.length}` });
+  }) as typeof globalThis.fetch;
+  const api = httpCellApi(cfg, { fetch, sleep: async () => {}, log: () => {} });
+  assert.deepEqual(await Promise.all([api.readIssue!({ number: 12, repo: "acme/app", offset: 20_000 }), api.searchIssues!({ text: "a&b", state: "open", label: "bug" })]), ["answer 1", "answer 2"]);
+  assert.deepEqual(urls, ["/issue?number=12&repo=acme%2Fapp&offset=20000", "/issues?text=a%26b&state=open&label=bug"]);
+  assert.equal(most, 1);
+});
+
+test("the issue tool says at once, and never throws, when the cell API fails or turns its request down (#1556)", async () => {
+  const s = scripted([503, 400, 409]);
+  assert.match(await s.api.readIssue!({ number: 12 }), /^Issue 12 couldn't be read now/);
+  assert.match(await s.api.searchIssues!({ text: "VAT" }), /can't take this request/);
+  assert.match(await s.api.searchIssues!({ text: "VAT" }), /^The issues couldn't be read now/);
+  assert.equal(s.tries.length, 3);
+  assert.equal(s.slept.length, 0);
+});
+
 test("#1167: the cell API's 503 for GitHub's rate limit on every try ends with RateLimitedCall naming the reset", async () => {
   const resetAt = "2026-11-14T14:30:00.000Z";
   const fetch = (async () => json(503, { error: `GitHub's rate limit was reached for installation 1; it resets at ${resetAt}`, resetAt })) as typeof globalThis.fetch;

@@ -2551,6 +2551,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The steps that take one are
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   #681 adds one shared helper that starts a nested run, `nestedRun` in `src/bdd/nested-run.ts`, which takes one of those slots itself.
+  A caller whose run's report is too large to hold gives it `readReport`, which gets the lines one at a time, as #1072's dry run of the whole suite does (#1379).
   It runs cucumber-js's bin from the directory it's given, as `npm run bdd` runs it,
   with `features/support/**/*.ts` and from `features/steps` only the files `stepFilesFor` in `src/bdd/step-files.ts` chooses,
   in one worker unless told otherwise, with `--force-exit`, and gives back the run's exit code, output and Cucumber Messages report.

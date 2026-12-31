@@ -91,6 +91,12 @@ export type AgentArgs = {
    */
   ciStatus?: (sha: string) => Promise<CiStatusAnswer>;
   /**
+   * #983: sends `text` as an item note, which the factory posts as a comment on the item's own issue. The cell hands it
+   * to each stage's agent, whose session reaches it as ITEM_NOTE_TOOL, with the input `{ text }`. It rejects when the
+   * cell API refuses the note. A call given none has no such tool.
+   */
+  itemNote?: (text: string) => Promise<void>;
+  /**
    * #1247: the clock a call waits on once its agent's turn has ended while a background command it started still runs,
    * so the cell stops a command still running BACKGROUND_WAIT_MS after the turn ended. setTimeout's when absent.
    */
@@ -133,6 +139,8 @@ const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
  */
 export const CI_STATUS_SERVER = "factory";
 export const CI_STATUS_TOOL = `mcp__${CI_STATUS_SERVER}__ci_status`;
+/** #983: the item note tool on the same `factory` server, `item_note`, as the session sees it. */
+export const ITEM_NOTE_TOOL = `mcp__${CI_STATUS_SERVER}__item_note`;
 
 /** #701: what the CI status tool tells the session. A pending answer says not to wait or ask again. */
 export function ciStatusText(a: CiStatusAnswer): string {

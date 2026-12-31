@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
 import { proposedBody } from "./propose.ts";
-import { checkRuleChanges, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
+import { checkRuleChanges, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeKeys, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
 import { codingModelOf, itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
@@ -240,7 +240,7 @@ async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict
   const changes = await checkRuleChanges(parseRuleChanges(item.body), ctx.factoryRules);
   const results = judged.map((r) => ({ ...r }));
   for (const c of changes) if (c.problem) results.push({ ...engine(c.problem), criterion: "rule change" });
-  const covered = new Set(changes.map((c) => placeKey(c.place)));
+  const covered = new Set(changes.flatMap((c) => placeKeys(c.place)));
   const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
   const sectionHolds = readable && changes.length > 0 && changes.every((c) => !c.problem);
   // PBI 687: an item with no section at all whose judge named only §7 or §8 (`outside`, read from the judge's raw list,

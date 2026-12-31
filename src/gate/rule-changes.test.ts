@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeHolds, placeName, ruleChangeAfters, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, withoutRulesSection, wordDiff,
+  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeHolds, placeKeys, placeName, ruleChangeAfters, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, withoutRulesSection, wordDiff,
 } from "./rule-changes.ts";
 
 const section = (s: string) => `Lead.\n\n## Acceptance criteria\n\n- One\n\n${s}\n`;
@@ -127,6 +127,14 @@ test("the judge's rules are read as spec sections and policy paths", () => {
   // Only a "§" or a "§§" list makes a number a section, and only a policy file's whole path or a bare Markdown name is a path (#857).
   assert.deepEqual(judgedRules(["§6 leases/claims", "§6 leases, e.g. renewal", "§6 and 10-minute leases", "docs/superpowers/specs/2026-11-05-software-factory-design.html §6", "§7, 6", "dor.md §5"]), ["§6", "§7", "§5", "dor.md"]);
   assert.equal(placeName({ kind: "spec", section: "§6" }), "spec section §6");
+});
+
+test("#1581: a policy file is matched on its path and on its name without its folder, and a spec section on its number alone", () => {
+  assert.deepEqual(placeKeys({ kind: "policy", path: "policy/pr-review.md" }), ["policy/pr-review.md", "pr-review.md"]);
+  assert.deepEqual(placeKeys({ kind: "policy", path: ".factory/dor.md" }), [".factory/dor.md", "dor.md"]);
+  assert.deepEqual(placeKeys({ kind: "spec", section: "§6" }), ["§6"]);
+  // A heading that names no policy file covers nothing by its bare name.
+  assert.deepEqual(placeKeys({ kind: "policy", path: "docs/dor.md" }), ["docs/dor.md"]);
 });
 
 test("#857: a path no rule change can name is dropped from the judge's rules", () => {

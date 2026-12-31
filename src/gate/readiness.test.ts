@@ -714,6 +714,25 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     }
   });
 
+  test("#1581: a section that covers a policy file covers it named without its folder, and no other file or folder", async () => {
+    const policyRules = async (path: string) => (["policy/pr-review.md", ".factory/dor.md"].includes(path) ? "The item fits one Sprint." : null);
+    const covering = (path: string) => `Lead.\n\n## Changes the factory's rules\n\n### ${path}\n**Before**\n> The item fits one Sprint.\n\n**After**\n> It fits half a Sprint.\n`;
+    const check = async (path: string, rule: string) => {
+      const s = await setup(DOR, { body: covering(path) });
+      const out = await gate(s.item, s.ctx(reply([rule], { index: 2, reason: "Not covered." }), { factoryRules: policyRules }));
+      return { line: out.results.find((r) => r.index === 2)!, waits: out.results.some((r) => r.criterion === APPROVAL_CRITERION) };
+    };
+    for (const [path, rule] of [["policy/pr-review.md", "pr-review.md"], [".factory/dor.md", "dor.md"], [".factory/dor.md", "the rules line of `dor.md`"]]) {
+      const { line, waits } = await check(path, rule);
+      assert.deepEqual([line.status, waits], ["passed", true], `${rule}: ${line.reason}`);
+    }
+    for (const [path, rule] of [["policy/pr-review.md", "dor.md"], ["policy/pr-review.md", "review.md"], [".factory/dor.md", "policy/dor.md"]]) {
+      const { line, waits } = await check(path, rule);
+      assert.deepEqual([line.status, waits], ["failed", false], rule);
+      assert.ok(line.reason.includes(`The item changes ${rule}, so`), line.reason);
+    }
+  });
+
   test("PBI 414: an unreadable judge reply leaves the rules line failed as unreadable, even with a valid section", async () => {
     const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
     const out = await gate(s.item, s.ctx("garbage", { factoryRules }));

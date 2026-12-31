@@ -32,6 +32,16 @@ export function placeKey(p: RulePlace): string {
 }
 
 /**
+ * #1581: every key a section entry for the place covers: its placeKey, and for a policy file its name without its folder
+ * too, such as "pr-review.md", since the judge sometimes names it so. A bare name that two folders hold, such as
+ * "dor.md", is covered by an entry for either file.
+ */
+export function placeKeys(p: RulePlace): string[] {
+  const key = placeKey(p);
+  return p.kind === "policy" && POLICY_PATH.test(key) ? [key, key.slice(key.indexOf("/") + 1)] : [key];
+}
+
+/**
  * "§N" or "§N.M", one section, or "§§N, M", a list naming more than one: each spec section a "§" names. A second number
  * after a single "§", as in "§6 and 10-minute leases", isn't a section.
  */

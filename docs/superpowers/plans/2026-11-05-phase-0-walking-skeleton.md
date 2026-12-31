@@ -5753,7 +5753,14 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     PBI 687's pass for a §7 or §8 item is one too,
     so PBI 687 raised `READINESS_VERSION` to 6.
     Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
-    so `READINESS_VERSION` is 7,
+    so PBI 857 raised `READINESS_VERSION` to 7.
+    A section entry for a policy file also covers the file's name without its folder (#1581):
+    `placeKeys` gives both, so an entry for `policy/pr-review.md` covers a judged `pr-review.md`.
+    `policy/dor.md` and `.factory/dor.md` share the name `dor.md`, so an entry for either covers it,
+    while a judged full path still needs an entry for that very path.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
+    This is an engine rule too,
+    so `READINESS_VERSION` is 8,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,

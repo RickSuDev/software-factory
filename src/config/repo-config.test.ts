@@ -21,6 +21,12 @@ describe("parseRepoConfig", () => {
     assert.throws(() => parseRepoConfig(valid.replace("lint: npm run lint", "lint: ''")), (e: unknown) => e instanceof ConfigError && e.key === "commands.lint");
   });
 
+  test("a config with no commands.lint, or a misspelled one, fails naming it, so Green's gate never runs without lint (#918)", () => {
+    for (const text of [valid.replace("  lint: npm run lint\n", ""), valid.replace("lint:", "lnt:")]) {
+      assert.throws(() => parseRepoConfig(text), (e: unknown) => e instanceof ConfigError && /missing or invalid commands\.lint/.test(e.message));
+    }
+  });
+
   test("broken YAML is a ConfigError, not a crash", () => {
     assert.throws(() => parseRepoConfig("bdd: [unclosed"), ConfigError);
   });

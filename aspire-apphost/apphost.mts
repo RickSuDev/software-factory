@@ -99,6 +99,11 @@ const cellApi = await builder.addNodeApp('cell-api', repo, 'src/cell-api/main.ts
   .withEnvironment('GITHUB_APP_ID', appId)
   .withEnvironment('CELL_BLOB_HOST', 'host.docker.internal')
   .waitForCompletion(migrate, { exitCode: 0 });
+// An Anthropic API key whose credit cells spend before the subscription. It's optional, and Aspire holds every resource
+// that uses a parameter until it has a value, so the parameter exists only once the checkout's user secrets hold one.
+if (await (await builder.getConfiguration()).getConfigValue('Parameters:claude-api-key')) {
+  await cellApi.withEnvironment('CLAUDE_API_KEY', await secret('claude-api-key'));
+}
 // Cells reach the cell API. Built from the cell API's own endpoint, so it follows the port whether pinned
 // or picked by Aspire. The worker hands it to each cell and lets its port through the egress proxy.
 const cellApiPort = await cellApi.getEndpoint('http').property(EndpointProperty.Port);

@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
+import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
@@ -1488,6 +1489,29 @@ export function ciGateBriefNote(checks: string[], commands: string[]): string {
 }
 
 /**
+ * #918: the conflict pass's note on the repo's own test commands, so its agent doesn't guess at one, such as a bare
+ * `npm run bdd`, that drops the repo's tag filter and runs scenarios that can't pass in a cell. It names each command as
+ * the repo's config sets it and holds the agent to single scenarios and single test files. `parseRepoConfig` refuses a
+ * config with no `commands.lint`, but given one, this note names no lint command. `setupFailed` says how
+ * `commands.setup` failed before the pass, as it can on a conflict in a file it reads, or is "" when it didn't.
+ */
+export function conflictCommandsNote(config: { bdd: Pick<RepoConfig["bdd"], "run">; commands: { test: string; lint?: string } }, tag: string, setupFailed = ""): string {
+  const { test, lint } = config.commands;
+  return [
+    "## Checking your resolution",
+    ["The repo's .factory/config.yml sets these commands:", "",
+      `- \`bdd.run\`: \`${config.bdd.run}\``,
+      `- \`commands.test\`: \`${test}\``,
+      ...(lint === undefined ? [] : [`- \`commands.lint\`: \`${lint}\``])].join("\n"),
+    "Run only single scenarios or single test files to check your resolution.",
+    `Run a single scenario with bdd.run and a further \`--tags\` filter that picks it, such as \`${itemRun(config.bdd.run, `${tag} and @ac-1`)}\`.`,
+    "Never run the full suite, in one run or split into shards.",
+    "Never run a bare `npm run bdd`: without the repo's tag filter it runs scenarios that can't pass in this cell.",
+    setupFailed && `The cell ran the repo's setup before this pass and it failed, which a conflict in a file it reads can cause, so the tools these commands need may be missing. The cell runs it again once you've committed the merge. Only resolve the conflict: don't change the setup command or its time limit, whatever the output below says.\n\n${setupFailed}`,
+  ].filter(Boolean).join("\n\n");
+}
+
+/**
  * Where the full suite passed at the commit under review, found by a self-review claim with no gate run of its own
  * (PBI 680): Green's gate in an earlier claim of the run, or the CI check a Definition of Done `ci:` line names.
  */
@@ -1778,10 +1802,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   let setupStale = false;
   const freshSetup = async () => {
     if (!setupStale) return;
-    if (config.commands.setup) {
-      const r = await exec(config.commands.setup);
-      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
-    }
+    const failed = await runSetup();
+    if (failed) throw new Blocked(failed);
     setupStale = false;
   };
 
@@ -5168,6 +5190,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return resolved;
   };
 
+  // Runs the repo's `commands.setup`, and gives what it says when it fails, or "" when it passes or the repo sets none.
+  // PBI 1076: the repo's package cache goes into the cell user's home before the claim's first run, so setup installs from it.
+  let cacheCopied = false;
+  const runSetup = async (): Promise<string> => {
+    if (!cacheCopied) {
+      cacheCopied = true;
+      await startFromCache({ home: d.home, folder: config.commands.setupCache, volume: d.setupCache, copy: d.copyCache, log: d.log ?? ((l) => console.error(l)) });
+    }
+    if (!config.commands.setup) return "";
+    const r = await exec(config.commands.setup);
+    return r.code === 0 ? "" : failedRun("commands.setup", config.commands.setup, r);
+  };
+
   // PBI 840: a merge of the base may change a locked feature file: the merge agent edits it to fit the base, as when the
   // base renamed a step the item's scenarios use, or git takes the base's own change to it. Restoring it silently at the
   // next stage would leave the item's own scenarios failing on the base, so the merge asks for the feature change instead.
@@ -5254,10 +5289,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       throw e;
     });
     if (conflict.length) {
+      // #918: the pass's commands need the repo's tools, so setup runs first. It can fail on a file that holds conflict
+      // markers, such as package.json, so a failure here goes in the brief: only the run after the merge blocks.
+      // What it writes stays out of the merge commit: the agent finds the conflict as git left it.
+      const { result: setupFailed, unhide } = config.commands.setup ? await asItWas(dir, runSetup) : { result: "", unhide: async () => {} };
+      // This run also covers a commit taken in earlier, so `begin` below doesn't run setup again and block on the markers.
+      setupStale = false;
       await begin("merge");
       // #1181: a merge before Red leaves the answer for Red, which keeps getting it until an attempt of its own passes.
       await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, answeredNow({ keep: stage === "red" }), lockedNote(), await commitNote()));
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, conflictCommandsNote(config, tag, setupFailed), answeredNow({ keep: stage === "red" }), lockedNote(), await commitNote()));
       // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
       const marked = /^(<{7}|>{7})( |$)/m;
       const left: string[] = [];
@@ -5271,6 +5312,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
       await askMergedLock(before, baseAt);
+      // Only now, since askMergedLock commits too. When a step above throws, the claim ends, and what it still commits or
+      // pushes leaves setup's files out as well.
+      await unhide();
       if (!mergeAsk) await end("passed");
     } else if (ctx.lockSha && ctx.lockedFiles.length && (await git.head()) !== before
       && !(await matchesLock(dir, before, ctx.lockedFiles)) && !(await matchesLock(dir, ctx.lockSha, ctx.lockedFiles))) {
@@ -5363,13 +5407,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
     // A fresh clone has none of the repo's dependencies, and a cell that resumes past green runs no agent that would
     // install them, so the first gate command would fail (PBI 105's open-pr exited 127). Setup runs after the merge,
-    // which can change a lockfile, and before any stage.
-    // PBI 1076: the repo's package cache goes into the cell user's home first, so setup installs from it.
-    await startFromCache({ home: d.home, folder: config.commands.setupCache, volume: d.setupCache, copy: d.copyCache, log: d.log ?? ((l) => console.error(l)) });
-    if (config.commands.setup) {
-      const r = await exec(config.commands.setup);
-      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
-    }
+    // which can change a lockfile, and before any stage. A conflict pass had a run of its own before it (#918).
+    const setupFailed = await runSetup();
+    if (setupFailed) throw new Blocked(setupFailed);
 
     const start = ctx.nextStage;
     let carried: string[] = ciOnHead ? backToGreen(ciOnHead) : [];

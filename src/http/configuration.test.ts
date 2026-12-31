@@ -145,14 +145,14 @@ describe("envSettings", () => {
   test("lists the non-secret settings, with an unset or empty one as null, and never a secret", () => {
     const env = {
       FACTORY_ENV: "local", FACTORY_KILL: "", GITHUB_APP_ID: "123456",
-      GITHUB_APP_KEY: "k", GITHUB_PROJECT_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "o", FACTORY_DB_URI: "u", FACTORY_BLOB: "b", CELL_SECRET: "c", GITHUB_WEBHOOK_SECRET: "w",
+      GITHUB_APP_KEY: "k", GITHUB_PROJECT_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "o", CLAUDE_API_KEY: "a", FACTORY_DB_URI: "u", FACTORY_BLOB: "b", CELL_SECRET: "c", GITHUB_WEBHOOK_SECRET: "w",
     };
     const shown = envSettings(env);
     assert.equal(shown.find((s) => s.key === "FACTORY_ENV")?.value, "local");
     assert.equal(shown.find((s) => s.key === "GITHUB_APP_ID")?.value, "123456");
     assert.equal(shown.find((s) => s.key === "FACTORY_KILL")?.value, null);
     assert.equal(shown.find((s) => s.key === "CELL_BLOB_HOST")?.value, null);
-    for (const secret of ["GITHUB_APP_KEY", "GITHUB_PROJECT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_WEBHOOK_SECRET"]) {
+    for (const secret of ["GITHUB_APP_KEY", "GITHUB_PROJECT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_API_KEY", "FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_WEBHOOK_SECRET"]) {
       assert.ok(!shown.some((s) => s.key === secret), secret);
     }
   });

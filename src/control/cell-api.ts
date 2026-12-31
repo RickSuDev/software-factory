@@ -35,7 +35,7 @@ import { parseCommand } from "./decisions.ts";
 import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import type { FailedCheck } from "../scheduler/main-break.ts";
-import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
+import { GatewayUnavailable, handleModelRequest, type ApiKeyFirst, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
 import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
@@ -54,7 +54,7 @@ export type CellApiDeps = {
   stageAfter: (sopVersion: string | null, stageId: string) => string | null;
   /** A write-only URL for a blob path, valid for 15 minutes. `blobUploadUrl` makes one from Azurite. */
   uploadUrl: (path: string) => Promise<string>;
-  gateway: { upstream: string; ownerToken: () => string };
+  gateway: { upstream: string; ownerToken: () => string; apiKey?: ApiKeyFirst };
   /** The web tools a repo config allows: `(text) => parseRepoConfig(text).webTools` from Task 9. Throws on a bad config. */
   webToolsOf: (configYaml: string | null) => WebTool[];
   /** True while the kill switch's env flag is on. Defaults to reading FACTORY_KILL=1. */
@@ -1887,7 +1887,7 @@ export function cellApi(given: CellApiDeps): Handler {
     // The run id lets the gateway's slow line name the same run as this API's own (PBI 154).
     return { ...grant, runId: m[1] };
   };
-  const gateway = { upstream: deps.gateway.upstream, ownerToken: deps.gateway.ownerToken, verify, slow: deps.slow };
+  const gateway = { ...deps.gateway, verify, slow: deps.slow };
 
   return async (req, res) => {
     const url = new URL(req.url ?? "/", "http://cell-api");

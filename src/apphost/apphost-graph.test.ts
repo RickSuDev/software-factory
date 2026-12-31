@@ -35,7 +35,7 @@ function stub(name) {
         if (prop === 'isRunMode') return process.env.FAKE_RUN_MODE === '1';
         if (prop === 'getConfigValue') return process.env.FAKE_SECRETS.split(',').includes(args[0].replace('Parameters:', '')) ? 'set' : '';
         if (prop === 'withEnvironment') {
-          (env[name] ??= {})[args[0]] = names.get(args[1]) ?? null;
+          (env[name] ??= {})[args[0]] = names.get(args[1]) ?? (typeof args[1] === 'string' ? args[1] : null);
           return p;
         }
         if (prop === 'waitFor' || prop === 'waitForCompletion') {
@@ -75,7 +75,7 @@ export async function runAppHostStart(_repo, startResources) {
 type Graph = { params: string[]; env: Record<string, Record<string, string | null>>; apps: string[]; scripts: Record<string, string>; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
 
 /** Runs the real apphost.mts against the fakes, in run mode or not, with `secrets` in its user secrets, and returns what it wired up. */
-function runAppHost(runMode: boolean, secrets: string[] = []): Graph {
+function runAppHost(runMode: boolean, secrets: string[] = [], floatPorts = ""): Graph {
   const dir = mkdtempSync(join(tmpdir(), "apphost-graph-"));
   try {
     const hostDir = join(dir, "aspire-apphost");
@@ -88,7 +88,7 @@ function runAppHost(runMode: boolean, secrets: string[] = []): Graph {
     const r = spawnSync(process.execPath, [join(hostDir, "apphost.mts")], {
       cwd: hostDir,
       encoding: "utf8",
-      env: { ...process.env, GRAPH_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FAKE_SECRETS: secrets.join(","), FACTORY_FLOAT_PORTS: "" },
+      env: { ...process.env, GRAPH_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FAKE_SECRETS: secrets.join(","), FACTORY_FLOAT_PORTS: floatPorts },
     });
     assert.equal(r.status, 0, `apphost.mts failed against the fake Aspire:\n${r.stderr}${r.stdout}`);
     return JSON.parse(readFileSync(out, "utf8")) as Graph;
@@ -172,4 +172,11 @@ test("the AppHost asks for a Claude token only when it has no API key, and gives
 
 test("aspire publish adds no spa-build resource", () => {
   assert.ok(!runAppHost(false).apps.includes("spa-build"));
+});
+
+test("the AppHost tells migrate and the worker whether this is a test run", () => {
+  for (const [set, handed] of [["1", "1"], ["", "0"]] as const) {
+    const { env } = runAppHost(true, [], set);
+    assert.deepEqual([env.migrate!.FACTORY_FLOAT_PORTS, env.worker!.FACTORY_FLOAT_PORTS], [handed, handed]);
+  }
 });

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { cellNet } from "../../src/scheduler/cell-docker.ts";
+import type { CellNet } from "../../src/scheduler/launcher.ts";
 
 // Steps record what they observe and assert only in Then, so a missing AppHost or image shows as red, not as a crash.
 // The AppHost runs with `--isolated` and FACTORY_FLOAT_PORTS=1, so Aspire picks the services' and Azurite's ports, and
@@ -67,6 +69,16 @@ export function describe(resource = ""): { status: number | null; stderr: string
   } catch {
     return { status: r.status, stderr: r.stderr, doc: null };
   }
+}
+
+/**
+ * #1597: the cell network and egress proxy the AppHost's worker set up. The AppHost is a test run, so they aren't the
+ * running factory's `factory-cells` and `factory-egress`, and their names come from the worker's CELL_CONTROL_URL.
+ */
+export function testRunNet(): CellNet {
+  const told = describe("worker").doc?.resources[0]?.environment?.CELL_CONTROL_URL;
+  assert.ok(typeof told === "string", "aspire describe gave no CELL_CONTROL_URL for the worker, so its cell network isn't known");
+  return cellNet({ FACTORY_FLOAT_PORTS: "1", CELL_CONTROL_URL: told });
 }
 
 export async function startAspire(c: Ctx): Promise<void> {

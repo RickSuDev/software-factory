@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { runToken } from "../../src/control/cell-api.ts";
+import { testRunNet } from "./pbi-6.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 600_000 };
@@ -263,7 +264,6 @@ Then("none of them carries the published development key", function () {
 // the URL to a factory-cell:local container, which sends it through the egress proxy as a cell would.
 
 const APPHOST = "--apphost . --non-interactive --nologo";
-const EGRESS_PROXY = "http://factory-egress:3128";
 
 type Local = {
   /** Control's real FACTORY_BLOB, from `aspire describe`. */
@@ -334,11 +334,11 @@ function cellBlobEndpoint(world: object): string | undefined {
   return u.toString().replace(/\/$/, "");
 }
 
-/** Waits until the worker has started the egress proxy, for up to two minutes. */
-function egressUp(): boolean {
+/** Waits until the worker has started the egress proxy `name`, for up to two minutes. */
+function egressUp(name: string): boolean {
   const end = Date.now() + 120_000;
   while (Date.now() < end) {
-    const r = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", "factory-egress"], { encoding: "utf8" });
+    const r = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", name], { encoding: "utf8" });
     if ((r.stdout ?? "").trim() === "true") return true;
     spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 2000)"]);
   }
@@ -347,10 +347,12 @@ function egressUp(): boolean {
 
 /** curl in a factory-cell:local container on the cell network, through the egress proxy. Returns status and body. */
 function curlInCell(args: string[]): { status: number | null; body: string } {
-  if (!egressUp()) return { status: null, body: "" };
+  const net = testRunNet();
+  if (!egressUp(net.proxy)) return { status: null, body: "" };
+  const proxy = `http://${net.proxy}:3128`;
   const r = spawnSync("docker", [
-    "run", "--rm", "--network", "factory-cells",
-    "-e", `http_proxy=${EGRESS_PROXY}`, "-e", `HTTP_PROXY=${EGRESS_PROXY}`, "-e", `https_proxy=${EGRESS_PROXY}`, "-e", `HTTPS_PROXY=${EGRESS_PROXY}`,
+    "run", "--rm", "--network", net.network,
+    "-e", `http_proxy=${proxy}`, "-e", `HTTP_PROXY=${proxy}`, "-e", `https_proxy=${proxy}`, "-e", `HTTPS_PROXY=${proxy}`,
     "factory-cell:local", "curl", "-s", "-w", "\n%{http_code}", ...args,
   ], { encoding: "utf8" });
   const out = (r.stdout ?? "").replace(/\r?\n$/, "");

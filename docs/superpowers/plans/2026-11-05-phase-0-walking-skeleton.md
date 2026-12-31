@@ -3078,6 +3078,9 @@ Azure comes in Task 19.
   so neither it nor control and the worker,
   which wait for migrate,
   wait on Keycloak.
+  The worker gets `FACTORY_FLOAT_PORTS` as `1` or `0` as well,
+  which tells it whether to set up an egress proxy and a cell network of its own (#1597,
+  Task 13).
 
   `control` also gets:
   - `FACTORY_BLOB` from the blob resource's `ConnectionString`.
@@ -3422,6 +3425,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   then upserts one `repo` row and one `backlog_source` row for each entry in the YAML file at `FACTORY_SOURCES`,
   default `config/sources.yml`,
   and skips that step when the file is absent.
+  A test run,
+  with `FACTORY_FLOAT_PORTS=1`,
+  skips it too,
+  so its worker never takes the real board's items (#1597).
   Each entry names `repo`,
   `installationId`,
   `owner`,
@@ -8024,6 +8031,27 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
         the running proxy stays,
         because rebuilding it would cut every live cell's open connections,
         the agent's model stream included.
+      - **Test runs (#1597).**
+        A test run,
+        with `FACTORY_FLOAT_PORTS=1`,
+        often runs beside the real factory,
+        and its ports differ,
+        so sharing `factory-egress` would replace the real proxy.
+        `cellDocker` in `src/scheduler/cell-docker.ts` gives the worker its Docker side.
+        A real start gets `factory-egress` and `factory-cells`.
+        A test run gets a proxy and an internal network named after its cell API's port,
+        such as `factory-egress-test-45871` and `factory-cells-test-45871`,
+        and its cells and cache fills run on that network and go out through that proxy.
+        The names are the same after a restart of its worker,
+        so it finds the ones it set up.
+        When the test run stops,
+        the worker removes its proxy,
+        every container still on its network and then the network,
+        since Docker refuses to remove a network a container is on.
+        `src/worker/restart.ts` removes them once more after the worker has stopped,
+        for a worker that crashed or was waiting to be started again.
+        A real start's stop removes nothing.
+        `src/scheduler/cell-docker.test.ts` and `features/pbi-1597-test-run-leaves-real-board-and-egress-proxy-alone.feature` cover it.
       - **Cell variables.**
         Cells run with `--network factory-cells`.
         Both cases of each proxy variable,

@@ -9,7 +9,8 @@ const repo = '..';
 // The factory pins its ports, the BFF on 7400 and Azurite's blobs on 7410 among them, so the egress proxy's allowlisted
 // ports and its label survive restarts (Task 13). Pinned ports are machine-wide, though, and `aspire start --isolated` doesn't move them,
 // so a test run sets FACTORY_FLOAT_PORTS=1 to let Aspire pick both, and AppHosts in different worktrees then never
-// clash. Two from the same worktree still share its named data volumes.
+// clash. Two from the same worktree still share its named data volumes. A test run's migrate seeds no board and no repo
+// from config/sources.yml (#1597).
 const floatPorts = process.env.FACTORY_FLOAT_PORTS === '1';
 
 // Postgres 17, not Aspire's default 18. On this ARM64 Docker host, 18's async-I/O read path wedges: a backend spins
@@ -222,6 +223,8 @@ if (runMode) {
   // The worker and the cell API sign no one in, so they need local mode but no dev login. In local mode the cell API
   // serves PBI 2's probes (redesign step 4b).
   for (const app of [worker, cellApi]) await app.withEnvironment('FACTORY_ENV', 'local');
+  // A test run's worker sets up an egress proxy and a cell network of its own, and removes both as it stops (#1597).
+  await worker.withEnvironment('FACTORY_FLOAT_PORTS', floatPorts ? '1' : '0');
 }
 
 // Before any resource starts, the AppHost pulls main fast-forward-only and brings Docker up (PBI 205,

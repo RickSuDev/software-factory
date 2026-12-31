@@ -11699,6 +11699,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so a suite run on <code>main</code> never moves the checkout or waits on a credential prompt.
 
     It still checks Docker.
+    It seeds no board and no repo from <code>config/sources.yml</code>,
+    so it never takes the real board's items.
+    Its worker sets up an egress proxy and a cell network under names of its own,
+    beside the running factory's <code>factory-egress</code> and <code>factory-cells</code>,
+    and removes both when the run stops,
+    with any cell of its own still running (#1597).
 
     <code>aspire publish</code> starts nothing,
 

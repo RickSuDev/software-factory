@@ -2468,9 +2468,7 @@ stateDiagram-v2
 
       <code>@ac-2</code> and so on.
 
-      Names each point of the issue's text that no acceptance criterion covers,
-
-      so Specify writes a scenario for it or says why it needs none.
+      Names each point of the issue's text that no acceptance criterion covers.
 
       Lists the files likely to change.
 
@@ -2495,6 +2493,10 @@ stateDiagram-v2
       the files parse in the runner,
 
       and the scenarios are posted on the PBI.
+
+      When the brief holds the issue's text, it asks for a scenario for each point of that text no acceptance criterion covers,
+
+      or why the point needs none.
 
       Each scenario holds on the default branch after the item merges and on any later branch,
 
@@ -2707,7 +2709,9 @@ stateDiagram-v2
 
       and no tag hides a scenario from the run.
 
-      The builder fixes or rebuts each finding and sends it back,
+      The builder gets the findings with the item and the whole text of its issue,
+
+      fixes or rebuts each finding and sends it back,
 
       the same loop your CLAUDE.md sets for every PR.
 

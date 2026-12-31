@@ -3598,6 +3598,12 @@ stateDiagram-v2
 
       since GitHub turns down the whole review for one line it can't place.
 
+      When such a finding is a heading with no text after it,
+
+      its bullet ends with "(this is its whole text)",
+
+      so the next attempt can tell it from a line comment's bullet when it reads the summary back (#1549).
+
       A summary finding is a new finding like any other:
 
       <code>pr-addresser</code> answers it in the same round,
@@ -3713,6 +3719,24 @@ stateDiagram-v2
       and counts in the review's "earlier threads still open".
 
       Round numbers carry on from the last round any earlier claim posted on the PR (PBI 318).
+
+      A review GitHub accepted is never posted again because the lookup of its threads failed (#1549).
+
+      The factory asks for the threads again,
+
+      and when the lookup still fails as the attempt ends,
+
+      the next attempt at the same head finds the review on the PR,
+
+      takes up its threads,
+
+      and the findings only its summary holds,
+
+      and hands them to <code>pr-addresser</code> without another review of that head first.
+
+      It knows such a review by its list, which links none of its threads, and by its threads, which hold no reply from the factory.
+
+      A review GitHub refused was never on the PR, so the next attempt reviews the head and posts as usual.
 
       The stage runs again in the same cell after <code>pr-addresser</code> answers a person's review,
 
@@ -7032,6 +7056,8 @@ Feature: Export invoices to CSV
     Posting a review returns the thread each line comment opened,
 
     so the stage tracks its own threads by id and never mistakes a person's thread for one of them.
+
+    GitHub gives those threads in a second call, which the repo host asks again by itself when it fails, without posting the review again (#1549).
 
     It also returns the review's id and the page of each of those comments,
 

@@ -102,6 +102,8 @@ export type ReviewComment = {
   threadId: string; path: string | null; line: number | null; author: string; body: string;
   /** #1533: the comment's own page on the repo host. Unset for a review's summary, or from a host that gives none. */
   url?: string;
+  /** #1549: the id, as `Review.id` has it, of the review the comment belongs to. Unset for a review's summary, or from a host that gives none. */
+  review?: string;
 };
 
 /**
@@ -182,7 +184,11 @@ export function notApprovedOver<T extends { author: string; submittedAt: string 
   return requests.filter((r) => Date.parse(r.submittedAt) > (approved.get(loginKey(r.author)) ?? -Infinity));
 }
 
-export type Review = { id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string };
+export type Review = {
+  id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string;
+  /** #1549: the commit the review was posted at. Only prReviews gives it, and only from a host that names one. */
+  commitSha?: string;
+};
 
 /**
  * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
@@ -439,6 +445,9 @@ export interface RepoHost {
    * human reviewer (PBI 129). It returns the thread each line comment opened, so the PR review stage can track its own
    * threads apart from the ones people open (PBI 128). The threads come in no promised order. `reviewId` is the review's
    * id for editReview (#1533), unset from a host that can't edit one.
+   *
+   * #1549: a rejection may come after the host accepted the review, when its threads couldn't be read. Such a rejection
+   * never carries a 422, which always means the host refused the review itself.
    */
   postReview(p: { repo: string; prNumber: number; commitSha: string; body: string; comments: LineComment[] }): Promise<{ threads: OpenedThread[]; reviewId?: string }>;
   /**

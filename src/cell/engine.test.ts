@@ -6833,6 +6833,40 @@ describe("the PR review stage", () => {
     assert.match(h.prs.at(-1)!.body, /PR review took 2 rounds\./);
   });
 
+  // #1549: the harness's PR holds an earlier claim's review of `reviewedHead`, whose list links no thread.
+  const afterUnlinkedReview = (reviewedHead: (dir: string) => string) => {
+    const thread = { threadId: "FT-1", path: "app.txt", line: 1, author: "factory[bot]", body: "Misses the VAT.", url: "https://github.com/acme/app/pull/7#discussion_r1", review: "r3" };
+    const h = harness({ nextStage: "open-pr", ctx: { trustedBot: "factory[bot]" }, script: async (a, stage) => {
+      if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "fixed\n"); return; }
+      return reviewer([(p) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`])(a, stage);
+    } });
+    const head = reviewedHead(h.dir);
+    h.deps.repoHost.openReviewComments = async () => [thread];
+    h.deps.repoHost.prReviews = async () => [{ id: "r3", author: "factory[bot]", state: "commented" as const, commitSha: head,
+      body: reviewFirstLine({ repo: "acme/app", round: 3, head, findings: 1, held: 0 }) }];
+    return h;
+  };
+  const prAgents = (h: ReturnType<typeof harness>) => h.agentCalls.map((a) => a.agent).filter((a) => a?.startsWith("factory-pr-"));
+
+  test("a claim goes on from the unfinished review at its head: the addresser gets its thread first, and the next round is one more (#1549)", async () => {
+    const h = afterUnlinkedReview((dir) => git(dir, "rev-parse", "HEAD"));
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(prAgents(h), ["factory-pr-addresser", "factory-pr-reviewer"]);
+    assert.match(h.agentCalls.find((a) => a.agent === "factory-pr-addresser")!.prompt, /"threadId": "FT-1"/);
+    const posts = h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0].body, /round 4: 0 new findings/);
+    assert.match(h.prs.at(-1)!.body, /PR review took 4 rounds\./);
+    assert.match(h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "passed")!.body.message, /Round 3: .*already on the PR/);
+  });
+
+  test("an unfinished review at another head is left to the PR reviewer, which checks its thread at this one (#1549)", async () => {
+    const h = afterUnlinkedReview(() => "0123456789abcdef0123456789abcdef01234567");
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(prAgents(h), ["factory-pr-reviewer"]);
+    assert.match(h.calls.find((c) => c.route === "/repo/postReview")!.body.body, /round 4:/);
+  });
+
   test("a held thread gets the reviewer's reason as a reply, and a reply from the addresser goes on its thread", async () => {
     const answers = [() => '{"finding":"Rename it.","path":"app.txt","line":1}\nOPEN: 1',
       (p: string) => `{"thread":"${threadIn(p)}","settled":false,"reason":"The name still hides the VAT."}\nOPEN: 1`,

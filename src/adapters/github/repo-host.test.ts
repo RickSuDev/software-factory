@@ -421,6 +421,14 @@ describe("githubRepoHost", () => {
     assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 3, per_page: 100 });
   });
 
+  test("prReviews names each review's commit, and openReviewComments the review each comment belongs to (#1549)", async () => {
+    const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [{ id: 42, state: "COMMENTED", body: "One", commit_id: "abc", user: { login: "factory[bot]" } }] },
+      () => ({ repository: { pullRequest: { reviewThreads: { nodes: [{ id: "t", isResolved: false, path: "a.ts", line: 1,
+        comments: { nodes: [{ author: null, body: "a", pullRequestReview: { databaseId: 42 } }] } }] }, reviews: { nodes: [] } } } }));
+    assert.equal((await host.prReviews("o/r", 3))[0]!.commitSha, "abc");
+    assert.equal((await host.openReviewComments("o/r", 3))[0]!.review, "42");
+  });
+
   test("editReview replaces a posted review's body, and a refusal rejects with GitHub's status (#1533)", async () => {
     const route = "PUT /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}";
     const { calls, host } = stubGitHub({ [route]: () => ({ id: 42 }) });

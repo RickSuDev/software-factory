@@ -175,6 +175,13 @@ Given("cell {string} ran red's first attempt, which failed", long, async functio
   await runsFailingFirst(this, cell, "red");
 });
 
+const OWN = new Set(["externalId", "title", "acceptanceCriteria", "decision", "lockSha", "lockedFiles", "prNumber", "repo", "base",
+  "branch", "configSha", "sopVersion", "dodVerdicts", "dodCheckedSha", "scenarioNotes", "trustedComments", "threadCommentCounts", "trustedBot", "nextStage"]);
+
+/** What a new claim's context carries from the control plane into PBI 18's cell: all but the fields that harness sets itself. */
+export const carriedContext = (context: Record<string, any>): Record<string, any> =>
+  Object.fromEntries(Object.entries(context).filter(([k]) => !OWN.has(k)));
+
 /**
  * Runs the cell the scheduler started for item A, once: the real engine as that cell's run, against the real cell API,
  * with the attempts, the resume and whatever else the control plane's context gives a new claim, over PBI 18's repo.
@@ -187,9 +194,7 @@ async function runNewCell(world: object): Promise<Pbi18> {
   const env = s.started.find((e: Record<string, string>) => e.ITEM_ID === s.items.A);
   assert.ok(env, "no cell started for item A");
   const context = await newCellContext(world, "A");
-  const own = new Set(["externalId", "title", "acceptanceCriteria", "decision", "lockSha", "lockedFiles", "prNumber", "repo", "base",
-    "branch", "configSha", "sopVersion", "dodVerdicts", "dodCheckedSha", "scenarioNotes", "trustedComments", "threadCommentCounts", "trustedBot", "nextStage"]);
-  const carried = Object.fromEntries(Object.entries(context).filter(([k]) => !own.has(k)));
+  const carried = carriedContext(context);
   c.briefs = [];
   await runAsRun(world, { runId: env.RUN_ID, generation: Number(env.GENERATION) }, (p) => {
     p.context = { stageAttempts: {}, resume: null, ...carried };

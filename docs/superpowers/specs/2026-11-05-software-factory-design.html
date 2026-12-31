@@ -939,7 +939,9 @@ stateDiagram-v2
 
     PBI 379).
 
-    So does a withdrawal that takes an InProgress item to Abandoned, with a message saying the item was withdrawn while the attempt ran (PBI 574).
+    So does every other move that takes an item out of InProgress without a report from its cell: a withdrawal (PBI 574), a change to its acceptance criteria, an edit to its rules section, an operator's stop, or a merge.
+
+    The attempt's message names which one it was.
 
     So does a second board miss that takes an InProgress item to NeedsInput, with a message saying the item was taken off the board while the attempt ran (PBI 583).
 
@@ -3069,6 +3071,10 @@ stateDiagram-v2
 
       Each log line is cut at 500 characters,
 
+      leaving out whole an emoji the cut would split
+
+      and putting "�" for half a character already in the log (#1268),
+
       and the oldest lines go once the log passes 20,000 characters,
 
       so a large dump can't swell the finding (PBI 232).
@@ -5062,7 +5068,7 @@ Feature: Export invoices to CSV
 
     as <code>npm run bdd</code> leaves it, since it may not be the process the run started.
 
-    The script names it on stderr, in a line starting <code>bdd:repeat: </code>.
+    The script names it on stderr, in a line starting <code>bdd:repeat: </code> that says when its start time was lost and gives the error (#1507).
 
     Each other listed process the script doesn't kill gets such a line too, saying why, as when killing it failed.
 
@@ -5649,6 +5655,14 @@ Feature: Export invoices to CSV
 
     and the run names it in its output.
 
+    A start time that can't be read, or can't be written to the run's list, is tried again first,
+
+    so a fault that passes leaves no BFF running (#1507).
+
+    When every try fails, the process's line says at which point its start time was lost,
+
+    when the process was listed or as the run ended, and gives the error.
+
     PBI 468's scenarios hold a run's end to this by asking whether any BFF the run started is still running,
 
     and the failure names each one by its process id, its port and the scenario that started it.
@@ -5727,7 +5741,7 @@ Feature: Export invoices to CSV
 
     Each listed process the run leaves alone gets a line in the run's output saying why:
 
-    its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
+    its start time couldn't be read or written to the list, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
     A guard in a session of its own, except on Windows (#1409), does the same once the pipe from the run's main process closes,
 
@@ -8790,6 +8804,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       nor its note on an attempt stopped because its item was taken off the board (PBI 583),
 
+      nor its note on one stopped by a criteria change, a rules edit, an operator's stop or a merge (#1103),
+
       so Floor skips them and Run detail shows them.
 
       An item In progress whose newest attempt is a Green attempt fixing a CI failure shows as fixing CI in place of its stage,
@@ -9804,6 +9820,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       it's claimed on the tick after CI finishes (PBI 712).
 
+      Releasing a hold ends only the holds set before the release,
+
+      so an item held again while the scheduler applies the release stays on Hold (#1562).
+
       The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
 
       An operator can set Hold or Start now by its label on GitHub:
@@ -10344,7 +10364,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Nor is one a withdrawal closed (PBI 574),
 
-    nor one closed because its item was taken off the board (PBI 583).</li>
+    nor one closed because its item was taken off the board (PBI 583),
+
+    nor one closed by a criteria change, a rules edit, an operator's stop or a merge (#1103).</li>
 
     <li><b>Stale branches.</b>
 

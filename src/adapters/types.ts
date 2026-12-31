@@ -224,14 +224,23 @@ export const FAILED_LOG_CHARS = 20_000;
 export const withoutNul = (text: string): string => text.replaceAll("\u0000", "\uFFFD");
 
 /**
+ * `line` cut to FAILED_LOG_LINE_CHARS UTF-16 units and ended in "…" when it's longer. #1268: a surrogate pair the cut
+ * would split, such as an emoji's, is left out whole, since Postgres refuses half of one.
+ */
+function cutLogLine(line: string): string {
+  if (line.length <= FAILED_LOG_LINE_CHARS) return line;
+  return `${line.slice(0, FAILED_LOG_LINE_CHARS).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+/**
  * The last FAILED_LOG_LINES lines of `log`, joined by "\n", with a trailing newline and CRLFs dropped. A line longer
- * than FAILED_LOG_LINE_CHARS is cut to that many and ends in "…", and when the tail is still longer than
+ * than FAILED_LOG_LINE_CHARS is cut by `cutLogLine` and ends in "…", and when the tail is still longer than
  * FAILED_LOG_CHARS its oldest characters go, from the start of a line, so a failing test that dumps a large blob can't
  * swell the finding.
  */
 export function logTail(log: string): string {
   const lines = log.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").slice(-FAILED_LOG_LINES)
-    .map((l) => (l.length > FAILED_LOG_LINE_CHARS ? `${l.slice(0, FAILED_LOG_LINE_CHARS)}…` : l));
+    .map(cutLogLine);
   let total = lines.reduce((n, l) => n + l.length + 1, -1);
   while (total > FAILED_LOG_CHARS && lines.length > 1) total -= lines.shift()!.length + 1;
   return lines.join("\n");

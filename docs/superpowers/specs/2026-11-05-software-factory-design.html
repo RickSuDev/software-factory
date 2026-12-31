@@ -3059,6 +3059,8 @@ stateDiagram-v2
 
       Each log line is cut at 500 characters,
 
+      leaving out whole an emoji the cut would split (#1268),
+
       and the oldest lines go once the log passes 20,000 characters,
 
       so a large dump can't swell the finding (PBI 232).

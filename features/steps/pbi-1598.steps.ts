@@ -206,6 +206,14 @@ function ranOf(world: object) {
 const isStop = (line: string): boolean => /(^|\s)STOP: /.test(line);
 const known = (name: string): string => { assert.ok(NAMES.includes(name), `the scratch repo has no commit ${name}`); return name; };
 
+/** The scenario's context, once the Background has run and while no earlier Given has set this value: a second would overwrite it unseen. */
+function unsaid(world: object, key: "worker" | "inForce" | "asks", what: string): Ctx {
+  const c = ctx(world);
+  assert.ok(c.from && c.to, "the Background names no commits to restart from and onto");
+  assert.equal(c[key], undefined, `the scenario already says ${what}`);
+  return c;
+}
+
 // --- Background -----------------------------------------------------------------------------------------------------
 
 Given("the services ran commit {string} when the Floor asked for a restart onto commit {string}", function (from: string, to: string) {
@@ -222,34 +230,34 @@ Given("the watch-floor restart has drained the factory and restarted the service
 
 Given("the worker now runs commit {string}", function (name: string) {
   known(name);
-  ctx(this).worker = () => name;
+  unsaid(this, "worker", "which commit the worker runs").worker = () => name;
 });
 
 Given("the worker still runs commit {string} the first time the restart reads the Floor, and commit {string} from the second time on", function (first: string, then: string) {
   known(first);
   known(then);
-  ctx(this).worker = (read) => (read === 1 ? first : then);
+  unsaid(this, "worker", "which commit the worker runs").worker = (read) => (read === 1 ? first : then);
 });
 
 Given("the worker still runs commit {string} however often the restart reads the Floor", function (name: string) {
   known(name);
-  ctx(this).worker = () => name;
+  unsaid(this, "worker", "which commit the worker runs").worker = () => name;
 });
 
 Given("Prepare restart is now cleared", function () {
-  ctx(this).inForce = () => false;
+  unsaid(this, "inForce", "whether Prepare restart is in force").inForce = () => false;
 });
 
 Given("Prepare restart is still in force the first time the restart reads the Floor, and cleared from the second time on", function () {
-  ctx(this).inForce = (read) => read === 1;
+  unsaid(this, "inForce", "whether Prepare restart is in force").inForce = (read) => read === 1;
 });
 
 Given("the Floor now asks for a restart onto commit {string}", function (name: string) {
-  ctx(this).asks = known(name);
+  unsaid(this, "asks", "what the Floor asks for").asks = known(name);
 });
 
 Given("the Floor now asks for no restart", function () {
-  ctx(this).asks = null;
+  unsaid(this, "asks", "what the Floor asks for").asks = null;
 });
 
 // --- The restart ----------------------------------------------------------------------------------------------------

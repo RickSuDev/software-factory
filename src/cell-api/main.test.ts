@@ -216,4 +216,39 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
       await served.stop();
     }
   });
+
+  test("#1556: with no search left, a search asks GitHub nothing and is never slept out, and other calls still go", async () => {
+    const slept: number[] = [];
+    const asked: string[] = [];
+    const limits = new GitHubRateLimits({ log: () => {}, sleep: async (ms) => { slept.push(ms); } });
+    const board = fakeBacklog();
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'search-hold') returning id")).rows[0].id;
+    await db.pool.query("insert into item (source_id, external_id, title, state) values ($1, '1556', 't', 'Queued')", [source]);
+    const run = (await withTx(db.pool, (c) => claimNext(c, "cell-s", new Date())))!;
+    await db.pool.query("insert into repo (host_adapter, url) values ('github', 'https://github.com/octo/search-hold')");
+    await db.pool.query("update run set repo_id = (select id from repo where url = 'https://github.com/octo/search-hold'), sop_version = 'default@1', config_sha = 'c1' where id = $1", [run.runId]);
+    const repoHost = Object.assign(fakeRepoHost(), {
+      issue: async () => { asked.push("issue"); return null; },
+      issueComments: async () => [],
+      searchIssues: async () => { asked.push("search"); return { issues: [], total: 0, incomplete: false }; },
+    });
+    const served = await serveCellApi({
+      pool: db.pool, sources: [{ id: source, adapter: board.adapter, installation: "826" }], repoHost, secret,
+      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, rateLimits: { limits, installation: "826" },
+    }, 0);
+    try {
+      const reset = String(Math.floor(Date.now() / 1000) + 45);
+      limits.record("826", { status: 200, headers: { "x-ratelimit-resource": "search", "x-ratelimit-limit": "30", "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset } });
+      const get = async (path: string) => {
+        const res = await fetch(`http://127.0.0.1:${(served.server.address() as AddressInfo).port}/internal/cells/${run.runId}${path}`, { headers: { authorization: `Bearer ${runToken(secret, run.runId, run.generation)}` } });
+        return (await res.json() as { answer: string }).answer;
+      };
+      assert.match(await get("/issues?text=VAT"), /couldn't be read now/);
+      assert.match(await get("/issue?number=12"), /^12 is no issue/);
+      assert.deepEqual(asked, ["issue"]);
+      assert.deepEqual(slept, []);
+    } finally {
+      await served.stop();
+    }
+  });
 });

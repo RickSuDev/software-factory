@@ -186,6 +186,77 @@ test("each resource's budget is kept apart, so a GraphQL answer doesn't lift a l
   assert.equal(limits.backgroundHold("acme"), null);
 });
 
+const search = (remaining: number, reset = at("14:11")) =>
+  ({ "x-ratelimit-limit": "30", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": epoch(reset), "x-ratelimit-resource": "search" });
+
+test("#1556: a low or used-up search budget holds searches alone, until its reset", () => {
+  const { t, limits } = tracker(at("14:10"));
+  limits.record("acme", budget(5000, 4000, at("14:30")));
+  limits.record("acme", { status: 200, headers: search(3) });
+  assert.equal(limits.backgroundHold("acme"), null);
+  assert.equal(limits.limitReached("acme", true), null);
+  limits.record("acme", { status: 200, headers: search(0) });
+  assert.equal(limits.backgroundHold("acme"), null);
+  assert.equal(limits.limitReached("acme"), null);
+  assert.deepEqual(limits.limitReached("acme", true), { installation: "acme", until: at("14:11"), remaining: 0, limit: 30 });
+  assert.deepEqual(t.logs, []);
+  t.now = at("14:11");
+  assert.equal(limits.limitReached("acme", true), null);
+});
+
+test("#1556: a search refused for its own budget holds searches alone, however GitHub names the wait, and shares no hold", () => {
+  for (const [headers, until] of [
+    [search(0), at("14:11")],
+    [search(0, at("14:10")), at("14:11")], // a reset GitHub's clock has already passed: a minute
+    [{ ...search(0, at("14:10")), "retry-after": "20" }, at("14:10", 20)],
+  ] as const) {
+    const saved: RateLimitHold[] = [];
+    const limits = new GitHubRateLimits({ now: () => at("14:10"), log: () => {}, store: { save: async (h) => void saved.push(h), load: async () => [] } });
+    limits.record("acme", { status: 403, headers, message: "API rate limit exceeded" });
+    assert.equal(limits.limitReached("acme"), null);
+    assert.equal(limits.backgroundHold("acme"), null);
+    assert.equal(limits.limitReached("acme", true)?.until.toISOString(), until.toISOString());
+    assert.deepEqual(saved, []);
+  }
+});
+
+test("#1556: a search refused for the secondary rate limit holds the whole installation, and any hold of it holds searches", () => {
+  for (const remaining of [0, 20]) {
+    const { limits } = tracker(at("14:10"));
+    limits.record("acme", { status: 403, headers: { ...search(remaining), "retry-after": "60" }, message: "You have exceeded a secondary rate limit" });
+    assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:11").toISOString());
+    assert.ok(limits.backgroundHold("acme"));
+  }
+  const { limits } = tracker(at("14:10"));
+  limits.record("acme", budget(5000, 0, at("14:30")));
+  assert.equal(limits.limitReached("acme", true)?.until.toISOString(), at("14:30").toISOString());
+});
+
+test("#1556: with no search left a core read still goes, and a search isn't sent", async () => {
+  const { sent, kit } = paced((path) => path.startsWith("/search/") ? json({ items: [] }, 200, search(0, at("14:12"))) : json({}, 200, counts(4000)));
+  await kit.request("GET /search/issues", { q: "VAT" });
+  await kit.request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" });
+  await assert.rejects(kit.request("GET /search/issues", { q: "tax" }), (e: unknown) => rateLimited(e) && e.hold.until.getTime() === at("14:12").getTime());
+  assert.deepEqual(sent, ["/search/issues", "/repos/o/r"]);
+});
+
+test("#1556: a refused search throws RateLimited itself", async () => {
+  const { limits, kit } = paced(() => json({ message: "API rate limit exceeded" }, 403, search(0)));
+  await assert.rejects(kit.request("GET /search/issues", { q: "VAT" }), rateLimited);
+  assert.equal(limits.limitReached("acme"), null);
+});
+
+test("#1556: a used-up search budget logs no stop, limit or reset line", () => {
+  const logs: string[] = [];
+  const c = { now: at("14:10") };
+  const requestCounts = new GitHubRequestCounts({ process: "cell API", now: () => c.now, log: (l) => logs.push(l) });
+  const limits = new GitHubRateLimits({ now: () => c.now, log: () => {}, counts: requestCounts });
+  for (const left of [3, 0]) limits.record("1", { status: 200, headers: search(left) });
+  c.now = at("14:12");
+  limits.record("1", { status: 200, headers: search(29, at("14:13")) });
+  assert.deepEqual(logs, []);
+});
+
 /** A paced Octokit for "acme" over a fake GitHub answering `answer`, with the paths that reached it. */
 function paced(answer: (path: string) => Response, start = at("14:10")) {
   const sent: string[] = [];

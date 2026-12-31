@@ -2025,7 +2025,7 @@ export function cellApi(given: CellApiDeps): Handler {
 /**
  * #826: `deps` whose repo host, backlogs and flaky tracker send GitHub nothing once it has said the installation's
  * limit is reached, or a board's token's, throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
- * running cell's work isn't starved by the background reads. Without a tracker, `deps` as they are.
+ * running cell's work isn't starved by the background reads. A used-up search budget stops searchIssues alone (#1556). Without a tracker, `deps` as they are.
  */
 function paced(deps: CellApiDeps): CellApiDeps {
   const scope = deps.rateLimits;
@@ -2038,7 +2038,7 @@ function paced(deps: CellApiDeps): CellApiDeps {
       if (typeof v !== "function") return v;
       return (...args: unknown[]) => {
         for (const key of keys) {
-          const hold = scope.limits.limitReached(key);
+          const hold = scope.limits.limitReached(key, k === "searchIssues");
           if (hold) throw new RateLimited(hold);
         }
         return (v as (...a: unknown[]) => unknown).apply(t, args);

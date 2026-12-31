@@ -54,7 +54,7 @@ type Ctx = {
   used?: string[];
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi1248?: Ctx };
   w.pbi1248 ??= { practices: [] };
   return w.pbi1248;
@@ -111,7 +111,7 @@ Then("the practice factory of #1248 fails", function () {
 });
 `;
 
-const NAMES = {
+export const NAMES = {
   "no free slot": "The practice factory of #1248 leaves no free WIP slot and a review capacity of 0",
   first: "The practice factory of #1248 changes its settings",
   second: "The practice factory of #1248 records the settings it starts with",
@@ -201,7 +201,7 @@ Given(
 // ---- the nested run ----
 
 /** Runs the practice scenarios, and `also` after them, in one worker in a scratch copy, and keeps what it reported. */
-async function runNested(world: object, also?: { name: string; feature: string }): Promise<void> {
+export async function runNested(world: object, also?: { name: string; feature: string }): Promise<void> {
   const c = ctx(world);
   assert.ok(c.practices.length > 0, "no practice scenario was written");
   const dir = scratchRepo(world);
@@ -253,14 +253,14 @@ When("a nested run with one worker runs the first practice scenario and then the
 
 // ---- reading the run ----
 
-function run(world: object): NestedRun {
+export function run(world: object): NestedRun {
   const r = ctx(world).run;
   assert.ok(r, "the nested run never ran");
   return r;
 }
 
 /** The scenarios the run started, by name, in the order it started them, each once. */
-function order(report: string): string[] {
+export function order(report: string): string[] {
   const pickles = new Map<string, string>();
   const cases = new Map<string, string>();
   const out: string[] = [];
@@ -284,7 +284,7 @@ function statusOf(world: object, name: string): string {
   return status;
 }
 
-function passed(world: object, name: string) {
+export function passed(world: object, name: string) {
   const status = statusOf(world, name);
   assert.equal(status, "PASSED", `"${name}" ${status}:\n${tail(run(world).out, 80)}`);
 }

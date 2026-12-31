@@ -41,20 +41,18 @@ test("a self-test ended by a signal fails the check, which names the signal", as
 test("a self-test that never ends is stopped at the limit, and fails the check with what it printed so far", { timeout: 120_000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let child: ChildProcess | undefined;
+  // Not a `finally`: when the limit is broken, `failure` never settles, and only a hook still runs after the timeout.
+  t.after(() => { child?.kill("SIGKILL"); });
   const printed = Promise.withResolvers<void>();
   const failure = failureOf(`console.log("watching Floor"); setInterval(() => {}, 1000);`, (c) => {
     child = c;
     c.stdout?.once("data", () => printed.resolve());
   });
-  try {
-    await Promise.race([printed.promise, failure]);
-    t.mock.timers.tick(SELFTEST_LIMIT_MS - 1);
-    assert.equal(child?.killed, false, "the check stopped the script before its limit");
-    t.mock.timers.tick(1);
-    const message = await failure;
-    assert.match(message ?? "passed", /didn't end within 120 seconds/);
-    assert.match(message ?? "passed", /^watching Floor$/m);
-  } finally {
-    child?.kill("SIGKILL");
-  }
+  await Promise.race([printed.promise, failure]);
+  t.mock.timers.tick(SELFTEST_LIMIT_MS - 1);
+  assert.equal(child?.killed, false, "the check stopped the script before its limit");
+  t.mock.timers.tick(1);
+  const message = await failure;
+  assert.match(message ?? "passed", /didn't end within 120 seconds/);
+  assert.match(message ?? "passed", /^watching Floor$/m);
 });

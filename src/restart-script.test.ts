@@ -35,7 +35,8 @@ test("a failed self-test fails the check with its exit code and all it printed, 
 });
 
 test("a self-test ended by a signal fails the check, which names the signal", async () => {
-  assert.match(await failureOf(`process.kill(process.pid, "SIGKILL"); setInterval(() => {}, 1000);`) ?? "passed", /SIGKILL/);
+  // The test sends it: on Windows, Node reports no signal for a process that kills itself.
+  assert.match(await failureOf(`setInterval(() => {}, 1000);`, (c) => { c.kill("SIGKILL"); }) ?? "passed", /SIGKILL/);
 });
 
 test("a self-test that never ends is stopped at the limit, and fails the check with what it printed so far", { timeout: 120_000 }, async (t) => {

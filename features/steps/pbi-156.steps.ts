@@ -704,14 +704,28 @@ const APPHOST = "--apphost . --non-interactive --nologo";
 const aspire = (args: string) =>
   spawnSync(`aspire ${args} ${APPHOST}`, { shell: true, encoding: "utf8", env: { ...process.env, FACTORY_FLOAT_PORTS: "1" } });
 
-Then("Aspire shows a worker resource started from src/worker/main.ts", function () {
+// The slashes are escaped, since a bare one means "or" in a cucumber expression, which left this step undefined (#1078).
+// Since PBI 377 the resource runs src/worker/restart.ts, which starts src/worker/main.ts as its child process. The next
+// step's console line comes from that child.
+Then("Aspire shows a worker resource started from src\\/worker\\/main.ts", function () {
   const r = aspire("describe worker --format Json");
   const out = r.stdout ?? "";
   // Asserted on, never printed: describe shows environment values such as FACTORY_DB_URI.
   assert.ok(/"name"\s*:\s*"worker/.test(out), `Aspire has no worker resource, exit status ${r.status}`);
-  assert.ok(/src[\\/]+worker[\\/]+main\.ts/.test(out), "the worker resource doesn't run src/worker/main.ts");
+  assert.ok(/src[\\/]+worker[\\/]+restart\.ts/.test(out), "the worker resource doesn't run src/worker/restart.ts, which starts src/worker/main.ts");
 });
 
 Then("the worker resource's console shows its first scheduler tick", long, async function () {
   await waitFor("the worker logs its first scheduler tick", () => /first scheduler tick/.test(aspire('logs worker --search "first scheduler tick"').stdout ?? ""), { limitMs: 120_000 });
+});
+
+// The control plane this step first read is split into services, and the BFF signs people in (PBI 283). Its console gives
+// the dashboard's address and the issuer it signs in at, and the dashboard's sign-in link is /auth/login there.
+Then("the control resource's console shows a dashboard sign-in link", long, async function () {
+  const line = /for (https?:\/\/\S+), signing in at (https?:\/\/\S+)/.exec(aspire('logs bff --search "signing in at"').stdout ?? "");
+  assert.ok(line, "the BFF's console doesn't say where the dashboard is and where it signs in");
+  const [, origin, issuer] = line;
+  const answer = await fetch(new URL("/auth/login", origin), { redirect: "manual" });
+  assert.equal(answer.status, 302, `the dashboard's sign-in link answered ${answer.status}`);
+  assert.ok(answer.headers.get("location")?.startsWith(`${issuer}/`), `the dashboard's sign-in link doesn't lead to ${issuer}`);
 });

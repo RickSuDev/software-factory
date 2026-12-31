@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { ambiguousReport, ambiguousSteps, undefinedSteps, type StepEnvelope } from "./ambiguous-steps.ts";
+import { ambiguousReport, ambiguousSteps, scenarioOf, undefinedSteps, type StepEnvelope } from "./ambiguous-steps.ts";
 
 const def = (id: string, source: string, uri: string, line = 3): StepEnvelope => ({ stepDefinition: { id, pattern: { source }, sourceReference: { uri, location: { line } } } });
 const pickle = (id: string, uri: string, steps: [string, string][]): StepEnvelope => ({ pickle: { id, uri, steps: steps.map(([sid, text]) => ({ id: sid, text })) } });
@@ -50,6 +50,15 @@ describe("undefinedSteps (#1073)", () => {
     assert.deepEqual(ambiguousSteps(envelopes), []);
   });
 
+  test("asked for scenarios, it names each scenario that uses the step, two in one feature file included (#1078)", () => {
+    const named = (id: string, name: string, stepId: string): StepEnvelope => ({ pickle: { id, name, uri: "features/a.feature", steps: [{ id: stepId, text: "the plant is watered" }] } });
+    const envelopes: StepEnvelope[] = [named("p1", "The week", "s1"), named("p2", "The month", "s2"), testCase("p1", [["s1", []]]), testCase("p2", [["s2", []]])];
+    assert.deepEqual(undefinedSteps(envelopes, scenarioOf), [{
+      text: "the plant is watered",
+      usedIn: ['the scenario "The week" (features/a.feature)', 'the scenario "The month" (features/a.feature)'],
+    }]);
+  });
+
   test("steps with one definition or more are not undefined", () => {
     assert.deepEqual(undefinedSteps([
       def("d1", "x", "features/steps/1.ts"),
@@ -78,6 +87,12 @@ describe("ambiguousReport (#1073)", () => {
     assert.equal(paragraphs.length, 2);
     assert.ok(paragraphs[0].includes('"a"') && paragraphs[0].includes("features/steps/1.ts") && paragraphs[0].includes("features/steps/2.ts"));
     assert.ok(paragraphs[1].includes('"b"') && paragraphs[1].includes("features/steps/3.ts") && paragraphs[1].includes("features/steps/4.ts"));
+  });
+
+  test("it opens with the name of the check that asks for it (#1078)", () => {
+    const out = ambiguousReport([], [{ text: "a", usedIn: ["features/a.feature"] }], "@local steps");
+    assert.match(out, /^@local steps: 1 undefined step\./);
+    assert.doesNotMatch(out, /merge-check/);
   });
 
   test("with none, it says every step has one definition and names no step ambiguous", () => {

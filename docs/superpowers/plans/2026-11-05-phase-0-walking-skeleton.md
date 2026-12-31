@@ -5280,6 +5280,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Where the tree has a `tsconfig.json` it then runs `npm run typecheck` and `npm test`,
     and it exits 1 when any of the three fails.
     The merge check's scenarios build a scratch tree with no `tsconfig.json`, so they get the dry run alone.
+    The `@local` scenarios' steps are checked by a unit test, `src/bdd/local-steps.test.ts` (#1078),
+    so `npm test` checks them in CI and in the merge check.
+    It dry-runs every `@local` scenario, running none of its steps,
+    and names each step two definitions match with the files that define it,
+    and each step no definition matches with every scenario that uses it.
     An item that lost its label,
     closed or changed criteria is left for step 3,
     which closes its PR unmerged.

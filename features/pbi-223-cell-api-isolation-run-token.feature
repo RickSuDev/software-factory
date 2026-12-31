@@ -114,7 +114,8 @@ Feature: Cells reach only the cell API, and the cell API takes only a run's toke
     Scenario: The cell API gets its connections and secrets
       Given "aspire run" is up
       When I ask the cell API for the names of its environment variables
-      Then the names include "FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_APP_ID" and "CLAUDE_CODE_OAUTH_TOKEN"
+      Then the names include "FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_APP_ID" and "GITHUB_APP_KEY"
+      And the names include "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_API_KEY" or both
 
     @ac-3 @local
     Scenario: The migrate run count read from the cell API goes up by one across a restart

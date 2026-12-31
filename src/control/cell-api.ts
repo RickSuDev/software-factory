@@ -54,7 +54,7 @@ export type CellApiDeps = {
   stageAfter: (sopVersion: string | null, stageId: string) => string | null;
   /** A write-only URL for a blob path, valid for 15 minutes. `blobUploadUrl` makes one from Azurite. */
   uploadUrl: (path: string) => Promise<string>;
-  gateway: { upstream: string; ownerToken: () => string; apiKey?: ApiKeyFirst };
+  gateway: { upstream: string; ownerToken: () => string | null; apiKey?: ApiKeyFirst };
   /** The web tools a repo config allows: `(text) => parseRepoConfig(text).webTools` from Task 9. Throws on a bad config. */
   webToolsOf: (configYaml: string | null) => WebTool[];
   /** True while the kill switch's env flag is on. Defaults to reading FACTORY_KILL=1. */

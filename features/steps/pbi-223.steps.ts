@@ -523,6 +523,13 @@ Then("the names include {string}, {string}, {string}, {string} and {string}", fu
   for (const n of [a, b, c, d, e]) assert.ok(names.includes(n), `"${n}" is missing from ${JSON.stringify(names)}`);
 });
 
+// PBI 6's scenario reads the names into its own context.
+Then("the names include {string}, {string} or both", function (a: string, b: string) {
+  const names = ctx(this).envNames ?? p6ctx(this).envNames;
+  assert.ok(names, "the cell API gave no variable names");
+  assert.ok(names.includes(a) || names.includes(b), `neither "${a}" nor "${b}" is in ${JSON.stringify(names)}`);
+});
+
 Given("{string} has run once and the cell API's migrate probe recorded its run count", long, async function (_cmd: string) {
   const c = p6ctx(this);
   await startAspire(c);

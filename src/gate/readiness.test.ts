@@ -727,6 +727,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md, read at the plan and review stages"],
       ["policy/pr-review.md", "pr-review.md and the review stage's rubric"], ["policy/pr-review.md", `pr-review.md and ${SPEC_PATH} section 7`], ["policy/pr-review.md", "pr-review.md in the Policy folder"],
       [".factory/dor.md", "dor.md's line about the state machine"], [".factory/dor.md", "the rules line of dor.md, on what a stage does"],
+      ...["pr-review.md (review stage)", "pr-review.md review stage", "pr-review.md (the review and address stages)"].map((r) => ["policy/pr-review.md", r]),
+      [".factory/dor.md", "dor.md rules line (what a stage does)"],
       ["policy/pr-review.md", "policy/pr-review.md and the review stage that reads it"]]) {
       const { line, waits } = await check(path, rule);
       assert.deepEqual([line.status, waits], ["passed", true], `${rule}: ${line.reason}`);
@@ -747,6 +749,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
         "pr-review.md, the review stage's rubric and the state machine", "pr-review.md, the review stage's rubric, and the state machine",
         ...["the length of a lease", "the way the engine counts approvals", "the rules for the scenario lock", "how leases expire", "a new row in the stage table"]
           .flatMap((words) => [`pr-review.md and ${words}`, `${words} and pr-review.md`]),
+        ...["item states", "the list of states", "how approvals are counted", "the format of a policy file", "the lock on scenarios", "the floors for paths", "the review stage"].map((words) => `pr-review.md and ${words}`),
+        "pr-review.md, the review stage",
         "pr-review.md findings and how leases expire", "pr-review.md, the length of a lease",
         "pr-review.md, its rubric and the state machine", `${SPEC_PATH} section 5 and pr-review.md`].map((r) => ["policy/pr-review.md", r, r]),
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
@@ -776,6 +780,9 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ["pr-review.md and spec section 5", "§5", "passed"], ["section 5 and pr-review.md", "§5", "passed"], ["pr-review.md and the review stage's row", "§6", "passed"],
       ["pr-review.md and the length of a lease", "§6", "passed"], ["how leases expire and pr-review.md", "§6", "passed"], ["pr-review.md and the length of a lease", "§5", "failed"],
       ["§6 leases and pr-review.md", "§6", "passed"], ["§6, pr-review.md and the state machine", "§6", "failed"], ["§6, pr-review.md and the state machine", "§5 §6", "passed"], ["pr-review.md and spec section 5", "§6", "failed"],
+      // A wording the engine doesn't know may be a rule of either section, unless a word places it in §6.
+      ["pr-review.md and item states", "§5", "passed"], ["pr-review.md and item states", "§6", "passed"],
+      ["pr-review.md and how approvals are counted", "§6", "passed"], ["pr-review.md and how approvals are counted", "§5", "failed"],
       // A section that holds another rule doesn't cover it, and neither does one that holds only the first of two.
       ["pr-review.md, the review stage's rubric and the state machine", "§5", "passed"], ["pr-review.md, the review stage's rubric and the state machine", "§6", "failed"],
       [`${SPEC_PATH} section 5 and pr-review.md`, "§5", "passed"], [`${SPEC_PATH} (the state machine) and pr-review.md`, "§5", "passed"],

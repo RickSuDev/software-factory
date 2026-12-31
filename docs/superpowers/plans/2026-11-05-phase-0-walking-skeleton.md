@@ -5786,7 +5786,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The spec's own path beside such a file, with no section named, needs cover too, and no entry gives it, since the judge didn't say which section.
     Words that only describe the file, such as `pr-review.md (the review stage's rubric)`, don't, and nor do words beside a file's full path.
     Nor do words that name a line of the file by its topic, such as `dor.md's line about the state machine`, up to the next "and", comma or the like.
-    The engine knows those describing phrases, in brackets or not, and any other wording that names a rule beside the file asks for cover.
+    Nor does a stage's name right after the file, such as `pr-review.md (review stage)`, though `pr-review.md, the review stage` does.
+    The engine knows those describing phrases, in brackets or not, and any other words beside the file ask for cover, such as `pr-review.md and item states`.
+    An entry for §5 or §6 covers words the engine doesn't know, and only §6 does when a word such as "approvals" or "lock" places them there.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
     This is an engine rule too,
     so `READINESS_VERSION` is 8,

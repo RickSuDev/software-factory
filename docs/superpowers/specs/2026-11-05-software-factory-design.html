@@ -10925,6 +10925,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     which a restart picks up.
 
+    The watch-floor skill's restart is done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+
+    When <code>main</code> has moved on by then and Floor asks for a restart onto a newer commit,
+
+    the skill names that commit too (#1598).
+
     The build reads only the fetched commit,
 
     written from the checkout's object store into a temporary directory through an index of its own,

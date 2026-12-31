@@ -188,6 +188,19 @@ export function byHandReasons(changed, before, after) {
 }
 
 /**
+ * The lines to print once a restart onto `to` is done, or null while it isn't. It is done when the worker runs `to` and
+ * Prepare restart is cleared. When the Floor by then asks for another commit, main moved on during the wait (#1598), and
+ * the second line names that commit. floor is the Floor's JSON, null when it gave no answer.
+ */
+export function restartDone(floor, to) {
+  const { started, restart: asks } = floor?.cellImage ?? {};
+  if (!started || !to.startsWith(started) || floor.restart || asks === to) return null;
+  const done = [`done: the factory runs ${to.slice(0, 7)}`];
+  if (asks) done.push(`main has moved on to ${asks.slice(0, 7)}, which still needs a restart: run --restart again`);
+  return done;
+}
+
+/**
  * Answers the Floor's "restart needed" prompt: posts Prepare restart, waits until no cell runs, fast-forwards the main
  * checkout to the origin/main it checked, restarts the services through Aspire, and waits until the worker runs it.
  * Every check runs before anything is posted, on the change from the commit the services run (cellImage.started) to
@@ -274,9 +287,8 @@ async function restart() {
 
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 15_000));
-    const f = await floor();
-    const started = f?.cellImage?.started;
-    if (f && !f.restart && !f.cellImage.restart && started && to.startsWith(started)) { say(`done: the factory runs ${to.slice(0, 7)}`); return; }
+    const done = restartDone(await floor(), to);
+    if (done) { done.forEach(say); return; }
   }
   stop(`10 minutes after the restart the Floor still shows a restart or a worker not on ${to.slice(0, 7)}; read aspire logs worker`, 6);
 }
@@ -347,6 +359,18 @@ function selftest() {
   check("scripts only with lock file", byHandReasons(["package-lock.json", "package.json"], () => pkg(was), () => pkg({ ...was, scripts: {} })).join("; "),
     "main changes package-lock.json, which needs an npm install or an AppHost restart by hand");
   check("nothing by hand", byHandReasons(["src/worker/main.ts"], () => null, () => null).length, 0);
+  const A = "a".repeat(40), B = "b".repeat(40);
+  const after = (cellImage, prepare = null) => restartDone({ ...empty, restart: prepare, cellImage }, A)?.join(" | ") ?? null;
+  const ran = "done: the factory runs aaaaaaa";
+  check("restart done", after({ started: A, built: null, restart: null }), ran);
+  check("restart done, main moved on", after({ started: A, built: null, restart: B }), `${ran} | main has moved on to bbbbbbb, which still needs a restart: run --restart again`);
+  check("worker on an older commit", after({ started: B, built: null, restart: null }), null);
+  check("worker on an older commit, Floor asks for this one", after({ started: B, built: null, restart: A }), null);
+  check("Floor still asks for the commit it runs", after({ started: A, built: null, restart: A }), null);
+  check("Prepare restart in force", after({ started: A, built: null, restart: B }, { running: 0, reason: "r" }), null);
+  check("no start commit yet", after({ started: null, built: null, restart: null }), null);
+  check("no cell image", after(null), null);
+  check("no answer from the Floor", restartDone(null, A), null);
   console.log("selftest passed");
 }
 

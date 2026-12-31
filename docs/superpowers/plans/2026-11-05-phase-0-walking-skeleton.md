@@ -7860,6 +7860,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so an image holding uncommitted edits has no label.
   Floor then says the commit is not known because the image carries no commit label.
   `src/worker/cell-image.test.ts` covers it.
+  The watch-floor skill's `watch-floor.mjs --restart` answers Floor's request for a restart.
+  It's done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+  When Floor by then asks for a restart onto a newer commit,
+  it also names that commit and still exits with code 0 (#1598).
+  A worker that isn't on the commit after 10 minutes ends it on a STOP line.
 
 **Interfaces:**
 - Consumes:

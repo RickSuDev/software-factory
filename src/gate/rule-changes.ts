@@ -120,18 +120,23 @@ const RULE_BESIDE_FILE = new RegExp(RULE_WORDS.source.replace(String.raw`|\bpoli
 const RULE_LEAD = String.raw`(?:(?!(?:at|in|on|during|for|by|when|where|how|used|read|which|that|whose|as|with)\b)[\w-]+(?:['’]s?)?\s+){0,3}`;
 /** A rule in words, but for one that only describes the file, as in "the review stage's rubric". "The review stage's row" is a rule. */
 const JOINED_RULE = String.raw`${RULE_LEAD}(?:${RULE_BESIDE_FILE.source})(?!(?:['’]s?)?\s+(?:own\s+)?(?:rubric|prompt|brief)\b)`;
+/** A phrase that only describes a policy file, as in "the review stage's rubric", with up to three words before its rule's own. */
+const FILE_DESCRIPTION = new RegExp(String.raw`(?:\b(?!(?:and|or|plus|as|with)\b)[\w-]+(?:['’]s?)?\s+){0,3}(?:${RULE_BESIDE_FILE.source})(?:['’]s?)?\s+(?:own\s+)?(?:rubric|prompt|brief)\b`, "gi");
 /** What joins a rule in words to a policy file: "and" and words like it, or a comma, ";", "&", "+" or "/". */
 const JOINER = String.raw`(?:\b(?:and|or|plus|as\s+well\s+as|along\s+with|together\s+with)\b|[,;&+/])`;
 /**
  * A rule in words joined to a policy file, each file written as "<file>": "<file> and the state machine", "<file>, the
  * rubric, leases", or "the state machine, <file>". One joined to a "§N" beside the file counts too, as in "§6 and the
  * state machine, <file>". The match runs on to the next file, so it holds each rule joined
- * there. Words that describe the file, as in "<file>, read at the review stage", don't match.
+ * there. Words that describe the file, as in "<file>, read at the review stage", don't match. An "and" after a few words
+ * on the file joins a rule too, as in "<file>, its rubric and the state machine", unless those words say how the file is
+ * used, as in "<file>, read at the plan and review stages".
  */
 const RULE_JOINED_TO_FILE = new RegExp(
   [
     String.raw`(?:<file>|§[^<]*?)\s*(?:${JOINER}\s*)+${JOINED_RULE}[^<]*`,
     String.raw`[,;+]\s*(?:${JOINER}\s*)*${JOINED_RULE}[^<]*`,
+    String.raw`(?:<file>|[,;+])(?:(?!\b(?:at|in|on|of|during|for|by|when|where|how|used|read|which|that|whose|as|with)\b)[^<,;+])*?\b(?:and|or|plus)\s+${JOINED_RULE}[^<]*`,
     String.raw`^\s*${JOINED_RULE}\w*(?:['’]s?)?(?:\s+[\w'’-]+){0,3}\s*${JOINER}[^<]*(?=<file>)`,
   ].join("|"), "gi");
 const BRACKET_OPENS_WITH_JOINER = new RegExp(String.raw`^\(\s*${JOINER}`, "i");
@@ -141,7 +146,8 @@ function rulesJoinedToFile(paths: string): string {
   const text = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "")
     // A bracket only describes what it follows, unless it holds a file or opens with a joiner, as in "(and the state machine)".
     .replace(/\([^()]*\)/g, (b) => (b.includes("<file>") || BRACKET_OPENS_WITH_JOINER.test(b) ? ` ${b.slice(1, -1)} ` : " "))
-    .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>").trim();
+    .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>")
+    .replace(FILE_DESCRIPTION, " ").trim();
   return [...text.matchAll(RULE_JOINED_TO_FILE)].map((m) => m[0]).join(" ; ");
 }
 
@@ -164,6 +170,20 @@ function homesOf(joined: string): string[][] {
   ];
 }
 
+/** The spec named by its file name, with whatever path or link is in front of it. */
+const SPEC_IN_TEXT = new RegExp(String.raw`[\w./:-]*${SPEC_FILE.replaceAll(".", String.raw`\.`)}`, "gi");
+
+/**
+ * The words of `paths`, an entry's text, that say which of the spec's rules it means where it names the spec by its path:
+ * those after the path, up to the next file, and those the entry opens with before it, as in "section 5 of <spec>".
+ * Undefined when the entry doesn't name the spec by its path.
+ */
+function wordsOnSpec(paths: string): string | undefined {
+  const [before, ...after] = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").split(SPEC_IN_TEXT);
+  if (after.length === 0) return undefined;
+  return [before.includes("<file>") ? "" : before, ...after.map((t) => t.split("<file>")[0])].join(" ; ");
+}
+
 /**
  * A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. `homes` is
  * set for rules in words joined to a policy file: for each rule, the spec sections of which one has to be covered.
@@ -181,7 +201,8 @@ type EntryPlace = { key: string; match?: string; homes?: string[][] };
  * #1581: a bare name takes the folder the entry names apart from it, as in "dor.md in policy/", so an entry for the
  * other folder's file doesn't cover it. A rule in words joined to a file named without its folder, as in "pr-review.md
  * and the state machine", gives the entry's text too, or the file's cover would hide it. An entry for the spec section
- * that holds the rule covers it (`homes`). A file named by its full path gives nothing more, as before #1581. Nor do
+ * that holds the rule covers it (`homes`). The spec's own path beside such a file, with no section by "§N" or in words,
+ * gives the spec's path, which no entry covers, since the judge didn't say which section. A file named by its full path gives nothing more, as before #1581. Nor do
  * words that only describe the file, as in "pr-review.md (the review stage's rubric)", or a rule that a "§N" in the entry
  * holds, as in "§6 leases and dor.md", since the words say which of that section's rules it is.
  */
@@ -211,9 +232,14 @@ function entryPlaces(entry: string): EntryPlace[] {
   } else {
     // The files the entry gives by their full path as written, so `policy\dor.md` and "dor.md in policy/" aren't among them.
     const full = new Set([...entry.replace(JOINING_SLASH, " ").matchAll(POLICY_IN_TEXT)].map((m) => m[1]));
-    const joined = out.slice(sections.length).some((o) => !full.has(o.key)) ? rulesJoinedToFile(paths) : "";
+    const bareFile = out.slice(sections.length).some((o) => !full.has(o.key));
+    // A "§N" already says which section, so the words beside the spec's path aren't read for one.
+    const onSpec = bareFile && sections.length === 0 ? wordsOnSpec(paths) : undefined;
+    const joined = bareFile ? [rulesJoinedToFile(paths), onSpec ?? ""].join(" ; ") : "";
     const homes = homesOf(joined).filter((h) => !h.some((key) => sections.includes(key)));
     if (homes.length > 0) add({ key: text(), homes });
+    // "Section 7" gives no home but is still a section, so the spec's path asks for nothing more.
+    else if (onSpec !== undefined && !new RegExp(WORDED_SECTION, "i").test(joined)) add({ key: SPEC_PATH });
   }
   return out;
 }

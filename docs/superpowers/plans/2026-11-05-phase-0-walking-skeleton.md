@@ -5783,6 +5783,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A rule in words joined to a file named without its folder, such as `pr-review.md and the state machine` or `pr-review.md, leases`, needs cover of its own,
     from an entry for the spec section that holds it: §5 for the state machine, §5 or §6 for a state, §N for a "section N", and §6 for the rest.
     A `§N` in the same entry answers only for the rules that section holds, so `§6, pr-review.md and the state machine` still needs §5.
+    The spec's own path beside such a file, with no section named, needs cover too, and no entry gives it, since the judge didn't say which section.
     Words that only describe the file, such as `pr-review.md (the review stage's rubric)`, don't, and nor do words beside a file's full path.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
     This is an engine rule too,

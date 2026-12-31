@@ -724,7 +724,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     };
     for (const [path, rule] of [["policy/pr-review.md", "pr-review.md"], [".factory/dor.md", "dor.md"], [".factory/dor.md", "the rules line of `dor.md`"],
       ["policy/pr-review.md", "policy/pr-review.md review stage"], ["policy/pr-review.md", "policy/pr-review.md (the review stage's rubric)"],
-      ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md in the Policy folder"],
+      ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md, read at the plan and review stages"],
+      ["policy/pr-review.md", "pr-review.md and the review stage's rubric"], ["policy/pr-review.md", `pr-review.md and ${SPEC_PATH} section 7`], ["policy/pr-review.md", "pr-review.md in the Policy folder"],
       ["policy/pr-review.md", "policy/pr-review.md and the review stage that reads it"]]) {
       const { line, waits } = await check(path, rule);
       assert.deepEqual([line.status, waits], ["passed", true], `${rule}: ${line.reason}`);
@@ -740,9 +741,13 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ...["pr-review.md, the state machine", "pr-review.md; the state machine", "pr-review.md + the state machine", "pr-review.md plus the state machine",
         "pr-review.md or the state machine", "the state machine, pr-review.md", "pr-review.md (and the state machine)",
         "pr-review.md and spec section 5", "section 5 and pr-review.md", "pr-review.md and the review stage's row",
-        "pr-review.md and the lease's length", "the state machine's transitions and pr-review.md"].map((r) => ["policy/pr-review.md", r, r]),
+        "pr-review.md and the lease's length", "the state machine's transitions and pr-review.md",
+        "pr-review.md, the review stage's rubric and the state machine", "pr-review.md, the review stage's rubric, and the state machine",
+        "pr-review.md, its rubric and the state machine", `${SPEC_PATH} section 5 and pr-review.md`].map((r) => ["policy/pr-review.md", r, r]),
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
       [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],
+      // The spec named by its path needs cover, since the judge didn't say which section.
+      ...[`pr-review.md and ${SPEC_PATH}`, `${SPEC_PATH} and pr-review.md`, `pr-review.md, read at the review stage, and ${SPEC_PATH}`].map((r) => ["policy/pr-review.md", r, SPEC_PATH]),
       // An escape the judge left in its text is no part of the path.
       ["policy/pr-review.md", '\\"policy/dor.md\\"', "policy/dor.md"],
       ["policy/pr-review.md", "\\`policy/dor.md\\`", "policy/dor.md"],
@@ -766,6 +771,9 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ["pr-review.md and spec section 5", "§5", "passed"], ["section 5 and pr-review.md", "§5", "passed"], ["pr-review.md and the review stage's row", "§6", "passed"],
       ["§6 leases and pr-review.md", "§6", "passed"], ["§6, pr-review.md and the state machine", "§6", "failed"], ["§6, pr-review.md and the state machine", "§5 §6", "passed"], ["pr-review.md and spec section 5", "§6", "failed"],
       // A section that holds another rule doesn't cover it, and neither does one that holds only the first of two.
+      ["pr-review.md, the review stage's rubric and the state machine", "§5", "passed"], ["pr-review.md, the review stage's rubric and the state machine", "§6", "failed"],
+      [`${SPEC_PATH} section 5 and pr-review.md`, "§5", "passed"], [`${SPEC_PATH} (the state machine) and pr-review.md`, "§5", "passed"],
+      [`pr-review.md and ${SPEC_PATH} §5`, "§5", "passed"], [`§5 of ${SPEC_PATH}, read at the review stage, and pr-review.md`, "§5", "passed"],
       ["pr-review.md and the state machine", "§6", "failed"], ["pr-review.md, leases", "§5", "failed"], ["pr-review.md, the state machine, leases", "§5", "failed"],
     ]) {
       const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n${[entry("policy/pr-review.md"), ...section.split(" ").map((n) => entry(`Spec ${n}`))].join("\n")}` });

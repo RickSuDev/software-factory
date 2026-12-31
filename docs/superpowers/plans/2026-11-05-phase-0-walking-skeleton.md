@@ -4105,6 +4105,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `overrideItem` does so for an InProgress item with `OPERATOR_STOPPED`,
     "An operator stopped the run while this attempt ran."
     An unlock has closed the attempts with `UNLOCK_STOPPED` by then, so they keep that message.
+    `STOPPED_BY_EVENT` has an entry for every `ItemEvent`, so a new event doesn't compile without one:
+    a message, `null` when the cell reports the move or the caller closes the attempts itself,
+    or `undefined` when the event has no edge out of InProgress.
+    A unit test holds the entries to the InProgress edges.
     `LEFT_IN_PROGRESS` lists these four messages with `ITEM_WITHDRAWN` and `ITEM_TAKEN_OFF_BOARD`,
     and the cell API's `resume` and Floor's last agent message both leave out an attempt that has one.
   - **A cell that keeps dying (PBI 549).**

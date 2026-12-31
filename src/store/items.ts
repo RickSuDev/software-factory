@@ -792,20 +792,69 @@ export const RULES_EDITED = "The item's rules section changed while this attempt
 export const PR_MERGED = "The item's PR merged while this attempt ran, so the factory stopped it.";
 export const OPERATOR_STOPPED = "An operator stopped the run while this attempt ran.";
 
-/** The message each event gives the started attempts of the InProgress item it moves without a report from its cell. */
-const STOPPED_BY_EVENT: Partial<Record<ItemEvent, string>> = {
+/**
+ * What each event does to the started attempts of the InProgress item it moves. Every event has an entry, so a new one
+ * doesn't compile until somebody decides (#1103), and items.test.ts holds the entries to the InProgress edges.
+ * - A message: the item moves without a report from its cell, and transitionItem stops the attempts with it.
+ * - null: transitionItem leaves the attempts alone, for the reason given beside the entry.
+ * - undefined: the event has no edge out of InProgress.
+ */
+export const STOPPED_BY_EVENT: Record<ItemEvent, string | null | undefined> = {
   withdrawn: ITEM_WITHDRAWN,
   taken_off_board: ITEM_TAKEN_OFF_BOARD,
   criteria_changed: CRITERIA_CHANGED,
   rules_edited: RULES_EDITED,
   merged: PR_MERGED,
+  // The cell sends these itself, once it has reported its attempt. The stall check also fires blocked and
+  // retries_exhausted, and the cell API retries_exhausted, after closing the attempts.
+  scenarios_written: null,
+  blocked: null,
+  pr_opened: null,
+  feature_change_requested: null,
+  retries_exhausted: null,
+  usage_limited: null,
+  // The caller closes the attempts first, with a message that says how the claim ended. A cell that failed to start
+  // fires lease_expired too, with no attempt to close.
+  lease_expired: null,
+  cell_died: null,
+  stalled: null,
+  ci_superseded: null,
+  ci_pending: null,
+  rate_limited: null,
+  attempt_failed: null,
+  // These never move an InProgress item.
+  readiness_failed: undefined,
+  item_edited: undefined,
+  ready: undefined,
+  claimed: undefined,
+  changes_requested: undefined,
+  approvals_met: undefined,
+  dod_verified: undefined,
+  dod_failed: undefined,
+  timed_out: undefined,
+  policy_changed: undefined,
+  requeued: undefined,
+  reopened_signoff: undefined,
+  reopened_question: undefined,
+  returned: undefined,
+  split_filed: undefined,
+  children_done: undefined,
+  children_not_done: undefined,
+  rechecked: undefined,
+  rule_change_approved: undefined,
+  feature_change_decided: undefined,
+  requeued_merged: undefined,
+  merged_while_queued: undefined,
+  merged_in_sign_off: undefined,
+  ci_finished: undefined,
+  back_on_board: undefined,
 };
 
 /**
  * Every message on an attempt stopped because its item left InProgress without a report from its cell. The cell was
  * fenced mid-attempt, so a later claim starts the stage afresh, and no agent sent the message, so Floor skips it.
  */
-export const LEFT_IN_PROGRESS: readonly string[] = [...Object.values(STOPPED_BY_EVENT), OPERATOR_STOPPED];
+export const LEFT_IN_PROGRESS: readonly string[] = [...Object.values(STOPPED_BY_EVENT).filter((m) => typeof m === "string"), OPERATOR_STOPPED];
 
 /** PBI 549: the number of times in a row an item's cell may die at one stage. The last sends the item to Failed. */
 export const CELL_DEATHS_TO_FAIL = 3;

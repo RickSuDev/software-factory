@@ -27,11 +27,9 @@
 // Each nested run is listed in the run's RUN_PROCESSES directory too, so the run kills it should the scenario not
 // (src/bdd/scenario-processes.ts).
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { NESTED_HEAP_CAP_MIB, processTree, RUN_MEMORY, type NestedRunRecord } from "./memory.ts";
-import { RUN_PROCESSES, running, startTime } from "./scenario-processes.ts";
+import { listProcess, RUN_PROCESSES, running } from "./scenario-processes.ts";
 
 const MIB = 1024 ** 2;
 
@@ -158,14 +156,8 @@ export function startNestedRun(spec: NestedRunSpec): NestedRun {
   owner?.runs.push(live);
   const stopBeat = heartbeat({ pid: child.pid, command: live.command, scenario: owner?.name ?? null }, spec.heartbeat);
   void live.exited.then(stopBeat);
-  const listed = child.pid !== undefined && process.env[RUN_PROCESSES] ? join(process.env[RUN_PROCESSES]!, String(child.pid)) : undefined;
-  if (listed) {
-    try {
-      writeFileSync(listed, startTime(child.pid!) ?? "");
-    } catch {
-      // The run's directory is gone, so the run has ended. The scenario still ends the process.
-    }
-  }
+  const runList = process.env[RUN_PROCESSES];
+  const unlist = child.pid !== undefined && runList ? listProcess(child.pid, runList) : undefined;
   const ended = new Promise<NestedRunResult>((resolve, reject) => {
     child.on("error", (e) => {
       record.exitedAt ??= Date.now();
@@ -174,7 +166,7 @@ export function startNestedRun(spec: NestedRunSpec): NestedRun {
     });
     child.on("exit", () => {
       record.exitedAt = Date.now();
-      if (listed) rmSync(listed, { force: true });
+      unlist?.();
       markExited();
     });
     child.on("close", (code, signal) => {

@@ -545,7 +545,8 @@ A task that touches one of them follows this section and does not restate it.
      whose message is `ITEM_WITHDRAWN`,
      gets no `resume` either (PBI 574),
      nor does one closed when its item was taken off the board,
-     whose message is `ITEM_TAKEN_OFF_BOARD` (PBI 583).
+     whose message is `ITEM_TAKEN_OFF_BOARD` (PBI 583),
+     nor does one closed with any other message in `LEFT_IN_PROGRESS` (#1103).
      A green attempt whose lease ran out does get one,
      with the `stop` cause `lease-lost` (#850).
      The other exception is a claim a restart ended,
@@ -2681,7 +2682,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The run's output names the processes, and the next run still starts.
   A process the run never listed is left running.
   Like `npm run bdd`, the sweep writes to stderr why it skipped a listed process, each line starting "bdd:repeat:",
-  and names one it left running because its start time couldn't be read.
+  and names one it left running because its start time couldn't be read or written to the list, with the error (#1507).
   Neither fails the run.
   While the runs go on, `holdSignals` keeps a SIGINT, as from Ctrl+C, or a SIGTERM from ending the script,
   and passes it on to cucumber-js, as `npm run bdd` does.
@@ -4097,6 +4098,19 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     "The item was taken off the board while this attempt ran, so the factory stopped it."
     Its cell was fenced mid-attempt, so the item's next claim starts that stage fresh
     instead of failing the attempt as stalled.
+  - **The other ways out of InProgress (#1103).**
+    `transitionItem` moving an InProgress item through `criteria_changed`, `rules_edited` or `merged`
+    calls `closeStartedAttempts` the same way with the message `CRITERIA_CHANGED`, `RULES_EDITED` or `PR_MERGED`,
+    before the poller ends the old run.
+    `overrideItem` does so for an InProgress item with `OPERATOR_STOPPED`,
+    "An operator stopped the run while this attempt ran."
+    An unlock has closed the attempts with `UNLOCK_STOPPED` by then, so they keep that message.
+    `STOPPED_BY_EVENT` has an entry for every `ItemEvent`, so a new event doesn't compile without one:
+    a message, `null` when the cell reports the move or the caller closes the attempts itself,
+    or `undefined` when the event has no edge out of InProgress.
+    A unit test holds the entries to the InProgress edges.
+    `LEFT_IN_PROGRESS` lists these four messages with `ITEM_WITHDRAWN` and `ITEM_TAKEN_OFF_BOARD`,
+    and the cell API's `resume` and Floor's last agent message both leave out an attempt that has one.
   - **A cell that keeps dying (PBI 549).**
     Each expiry also counts a death on the item's open run,
     in `run.cell_deaths` and `run.cell_death_stage` (migration `031_run_cell_deaths.sql`):
@@ -4565,6 +4579,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       which for GitHub Actions is its job's id,
       cut to the last 100 lines by `logTail` in `src/adapters/types.ts`.
       `logTail` cuts a line longer than 500 characters (`FAILED_LOG_LINE_CHARS`) to 500 and ends it in "…".
+      An emoji the cut would split is left out whole,
+      so the line keeps 499 characters and no half of a surrogate pair,
+      which Postgres refuses (#1268).
+      Half a pair already in the log becomes U+FFFD before the cut.
+      The worker prints the line in `src/worker/start-lines/1268.ts` as it starts,
+      as #1268's live evidence.
       When the tail is still over 20,000 characters (`FAILED_LOG_CHARS`),
       it drops whole lines from the start until it fits,
       keeping at least the last line.
@@ -7741,7 +7761,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so a BFF left running fails that step, and a run that would have passed exits 1, where before it only printed a line (#1180).
   `endRunProcesses` takes a `log` option, and `sweepRunProcesses` passes one that writes to stderr:
   each listed process it skips gets a line, "npm run bdd: skipping listed process <pid>:" and why,
-  when its list entry can't be read, it isn't running, its start time has changed, or killing it fails.
+  when it isn't running, its start time has changed, or killing it fails.
   `src/bdd/cleanup.test.ts` covers it.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
@@ -7750,6 +7770,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   Before, both times were blank on Windows, the blanks matched, and the sweep killed whatever held a listed id.
   A listed process still running whose start time can't be read, when it was listed or at the run's end,
   is left running, and `sweepRunProcesses` names its process id on stderr.
+  #1507 has `listProcess`, which `keepProcess` and `startNestedRun` use, and `endRunProcesses` try a failed read or write of a start time again:
+  up to 3 tries, 50 ms apart, or 2 for a read on Windows, where each may take PowerShell's 15 seconds.
+  Tests hand in a `RetryWait` that returns at once, so none waits on the clock for the tries.
+  When every try at listing fails, `listProcess` leaves an empty file in the run's directory whose name holds the process id,
+  whether the read or the write failed, and the first 150 bytes of the error, so it can often be made on a full disk too.
+  The process's line, "left process <pid> running, as", then says its start time was missing when it was listed,
+  or couldn't be read as the run ended, and gives the error.
+  `features/pbi-1507-run-end-retries-and-says-why-a-process-was-left.feature` covers it.
   `features/pbi-720-run-end-sweep-real-start-time-on-windows.feature` and `src/bdd/scenario-processes.test.ts` cover it.
   PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
   which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.
@@ -8110,6 +8138,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     An operator taking the `on-hold` label off sets that `unhold` (#1548).
     `stop_run`,
     `requeue` and `unhold` are used up when a tick applies them.
+    `applyRelease(c, itemId, releaseId, now)` applies an `unhold`:
+    it ends that release and every hold and release set before it,
+    and leaves the item on hold when an operator has held it again since,
+    even after the tick read the overrides (#1562).
+    The worker prints the line in `src/worker/start-lines/1562.ts` once as it starts, as its live evidence.
     `start_now`,
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
@@ -10964,6 +10997,7 @@ from spec §6 rows 1 to 7:
     The factory's `LEASE_RAN_OUT` note on an attempt it closed isn't one,
     nor is its `ITEM_WITHDRAWN` note on an attempt a withdrawal stopped (PBI 574),
     nor its `ITEM_TAKEN_OFF_BOARD` note on an attempt stopped when its item was taken off the board (PBI 583),
+    nor any other note in `LEFT_IN_PROGRESS` (#1103),
     so Floor skips them,
     and Run detail still shows each on its attempt (PBI 239).
     The Cost cell shows that sum through the same `cost()` formatter Run detail uses,

@@ -47,6 +47,7 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 | Parameter | What to enter |
 |---|---|
 | `claude-oauth-token` | The token `claude setup-token` printed |
+| `claude-api-key` | Optional, and the dashboard never asks for it. See [Spend a plan's API credit first](#spend-a-plans-api-credit-first) |
 | `github-app-key-path` | The path to the App's `.pem` file. A quoted path from Explorer's "Copy as path" works. The form's fields are one line, so it takes the path, not the key |
 | `github-project-token` | Your `gh` token. `gh auth token \| Set-Clipboard`, then paste |
 | `cell-secret` | Any random value. `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) \| Set-Clipboard`, then paste |

@@ -5344,10 +5344,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Another unit test, `src/restart-script.test.ts` (#1324), runs the restart script, `.claude/skills/watch-floor/watch-floor.mjs`, with `--selftest`.
     It fails when the self-test ends with a failure, or is still going after 120 seconds, when it stops the script,
     and it shows all the script printed.
-    `ci.yml` skips `npm test` on a branch that changes only files such as those under `.claude/`,
-    so it doesn't run that test on a branch that changes the script alone.
-    The merge check runs it before the merge when the PR is behind main,
-    and otherwise it first runs on such a change in CI's run on main.
+    No path under `.claude/` is on the list of files `ci.yml` may skip its tests for,
+    so CI runs that test on a branch that changes the script alone.
     An item that lost its label,
     closed or changed criteria is left for step 3,
     which closes its PR unmerged.

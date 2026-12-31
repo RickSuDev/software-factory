@@ -5,14 +5,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type pg from "pg";
-import type { ItemState } from "../core/states.ts";
+import { next, type ItemEvent, type ItemState } from "../core/states.ts";
 import { withTx } from "./db.ts";
-import { IllegalTransition, transitionItem, upsertItem } from "./items.ts";
+import { IllegalTransition, LEFT_IN_PROGRESS, STOPPED_BY_EVENT, transitionItem, upsertItem } from "./items.ts";
 import { PINNED_KEYCLOAK, readRealm, realmTestOwner } from "./keycloak-owner.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const KEYCLOAK_ISSUER = `${PINNED_KEYCLOAK}/realms/${readRealm().realm}`;
 const system = { actor: "system" as const, actorId: "test" };
+
+test("every event that moves an InProgress item says what becomes of its started attempts, and no other event does (#1103)", () => {
+  for (const event of Object.keys(STOPPED_BY_EVENT) as ItemEvent[]) {
+    const decided = STOPPED_BY_EVENT[event] !== undefined;
+    assert.equal(decided, next("InProgress", event) !== null, `${event}: give it a message or null in STOPPED_BY_EVENT if it leaves InProgress, else undefined`);
+  }
+  assert.equal(LEFT_IN_PROGRESS.length, 6);
+  assert.ok(LEFT_IN_PROGRESS.every((m) => typeof m === "string" && m.length > 0));
+});
 
 describe("store", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;

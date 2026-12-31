@@ -29,6 +29,7 @@ import { join } from "node:path";
 import { loadSop, stageAfter } from "../../src/config/sop.ts";
 import { cellApi, runToken } from "../../src/control/cell-api.ts";
 import { setOverride } from "../../src/store/overrides.ts";
+import { criteriaHash } from "../../src/watcher/poller.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as pollCtx, poll, polled, REPO, setup } from "./pbi-12.steps.ts";
 import { CELL_SECRET } from "./pbi-89.steps.ts";
@@ -46,10 +47,10 @@ const LEASE_RAN_OUT = /\blease\b.*\b(ran out|run out|expired)\b/i;
 /** How far an attempt the withdrawal closed may end from the logged move, both being the database's clock. */
 const SLACK_MS = 1_000;
 
-type Held = { extId: string; itemId: string; runId: string };
+export type Held = { extId: string; itemId: string; runId: string };
 type Call = { route: string; body: Record<string, unknown>; status: number; answer: Record<string, unknown> };
 
-type Ctx = {
+export type Ctx = {
   item?: Held;
   other?: Held;
   /** When the poll that withdrew the item began. */
@@ -64,7 +65,7 @@ type Ctx = {
   cell?: { context: Record<string, any>; calls: Call[]; error: unknown };
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi574?: Ctx };
   w.pbi574 ??= { started: [] };
   return w.pbi574;
@@ -93,7 +94,10 @@ After({ tags: "@pbi-574", ...long }, async function () {
 
 // ---- the item and its attempts ----
 
-/** An InProgress item on the board, leased by `cell` for five more minutes, whose open run is at pr-review on PR 57. */
+/**
+ * An InProgress item on the board, leased by `cell` for five more minutes, whose open run is at pr-review on `pr`. It
+ * holds the hash of its acceptance criteria, as a claim records it.
+ */
 async function heldItem(world: object, cell: string, pr: number): Promise<Held> {
   const c = pollCtx(world);
   assert.ok(await setup(c), "the poller's fakes or database aren't available");
@@ -105,10 +109,11 @@ async function heldItem(world: object, cell: string, pr: number): Promise<Held> 
     mergeSha: null, mergeable: true, reviewers: [], comments: [], reviews: [],
   });
   const pool = need().pool;
+  const criteria = (await c.fake!.adapter.getItem(extId))!.acceptanceCriteria;
   const item = await pool.query<{ id: string }>(
-    `insert into item (source_id, external_id, title, state, repo, lease_generation, lease_owner, lease_expires)
-     values ($1, $2, 'test item', 'InProgress', $3, 1, $4, now() + interval '5 minutes') returning id`,
-    [c.sourceId, extId, REPO, cell],
+    `insert into item (source_id, external_id, title, state, repo, lease_generation, lease_owner, lease_expires, criteria_hash)
+     values ($1, $2, 'test item', 'InProgress', $3, 1, $4, now() + interval '5 minutes', $5) returning id`,
+    [c.sourceId, extId, REPO, cell, criteriaHash(criteria)],
   );
   const run = await pool.query<{ id: string }>(
     `insert into run (item_id, run_number, next_stage, execution_name, branch, repo_id, config_sha, sop_version, pr_number, pr_url, reviews_seen_at)
@@ -125,7 +130,7 @@ async function startedAttempt(runId: string, stage: string, n: number, minutesAg
   );
 }
 
-function mainItem(world: object): Held {
+export function mainItem(world: object): Held {
   const item = ctx(world).item;
   assert.ok(item, "no item was set up");
   return item;
@@ -296,7 +301,7 @@ When("a person reopens the item on the board", async function () {
   await pollCtx(this).fake!.reopen(mainItem(this).extId);
 });
 
-async function operator(world: object): Promise<string> {
+export async function operator(world: object): Promise<string> {
   const c = ctx(world);
   c.operator ??= (await need().pool.query<{ id: string }>(
     `insert into "user" (issuer, subject, role) values ('https://unsigned.test/dev', 'operator-574', 'owner') returning id`)).rows[0].id;
@@ -312,13 +317,14 @@ When("the item is re-queued", long, async function () {
   await requeue(this);
 });
 
-async function tick(world: object): Promise<void> {
+/** One tick of the real scheduler. `stop` is how its launcher stops a cell, which does nothing unless a scenario sets it. */
+export async function tick(world: object, stop: (name: string) => Promise<void> = async () => {}): Promise<void> {
   const p = pollCtx(world);
   const c = ctx(world);
   const { tick: schedulerTick } = await import("../../src/scheduler/scheduler.ts");
   await schedulerTick({
     pool: need().pool, now: new Date(), killFlag: false, repoHost: p.host as never, backlogFor: () => p.fake!.adapter as never,
-    launcher: { async start(env: Record<string, string>) { c.started.push(env); return `exec-${c.started.length}`; }, async stop() {} },
+    launcher: { async start(env: Record<string, string>) { c.started.push(env); return `exec-${c.started.length}`; }, stop },
     secret: "scenario-secret", controlUrl: "http://control.test:7400", sopVersion: "default@1",
   } as never);
 }

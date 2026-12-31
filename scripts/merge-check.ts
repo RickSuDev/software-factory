@@ -20,7 +20,8 @@ const cwd = process.cwd();
 const failed: string[] = [];
 
 const imports = ["features/support", "features/steps"].filter((d) => existsSync(join(cwd, d))).map((d) => `${d}/**/*.ts`);
-// The scenarios CI runs: ci.yml leaves out the @local ones, which need the owner's machine and define steps only there.
+// The scenarios CI runs: ci.yml leaves out the @local ones, which need the owner's machine. The unit tests below check
+// their steps (#1078, src/bdd/local-steps.test.ts).
 const { runConfiguration } = await loadConfiguration({ file: false, provided: { paths: ["features/**/*.feature"], import: imports, tags: "not @local", dryRun: true } }, { cwd });
 const envelopes: StepEnvelope[] = [];
 // cucumber-js's own formatter is silenced: the report below is the check's output. Its errors, such as a parse error,

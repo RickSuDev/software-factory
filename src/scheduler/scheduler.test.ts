@@ -9,7 +9,7 @@ import { withTx, withTxOn } from "../store/db.ts";
 import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
 import { expireLeases, transitionItem } from "../store/items.ts";
-import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
+import { clearRestartOnStart, clearSubscriptionWaits, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { fakeLauncher } from "./launcher.ts";
@@ -2214,6 +2214,21 @@ describe("scheduler", dbTest, () => {
     await override("resume");
     const restarts = (await db.pool.query("select cleared_by from override where kind = 'restart' order by created_at")).rows;
     assert.equal(restarts.at(-1).cleared_by, operator);
+  });
+
+  test("clearSubscriptionWaits ends the usage pause and an open run's wait, and leaves an ended run's record", async () => {
+    const later = new Date(Date.now() + 86_400_000);
+    await db.pool.query("update wip_policy set usage_paused_until = $1", [later]);
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'subscription-waits') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, 'W', 'w', 'Done') returning id", [source])).rows[0].id;
+    const run = async (n: number, ended: Date | null) =>
+      (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, resume_at, ended_at) values ($1, $2, $3, $4) returning id", [item, n, later, ended])).rows[0].id;
+    const open = await run(1, null), ended = await run(2, new Date());
+    await clearSubscriptionWaits(db.pool);
+    assert.equal((await db.pool.query("select usage_paused_until from wip_policy")).rows[0].usage_paused_until, null);
+    const at = async (id: string) => (await db.pool.query("select resume_at from run where id = $1", [id])).rows[0].resume_at;
+    assert.equal(await at(open), null);
+    assert.deepEqual(await at(ended), later);
   });
 
   test("an override with a blank reason is refused", async () => {

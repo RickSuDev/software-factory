@@ -30,7 +30,16 @@ describe("the cell API service at startup", () => {
   });
 
   test("names every setting it lacks", async () => {
-    await assert.rejects(main({}), /FACTORY_DB_URI, FACTORY_BLOB, CELL_SECRET, GITHUB_APP_ID, GITHUB_APP_KEY, CLAUDE_CODE_OAUTH_TOKEN are not set/);
+    await assert.rejects(main({}), /FACTORY_DB_URI, FACTORY_BLOB, CELL_SECRET, GITHUB_APP_ID, GITHUB_APP_KEY are not set/);
+  });
+
+  test("needs a subscription token or an API key, and either one is enough", async () => {
+    // A port that isn't one is refused after the credentials are checked, and before anything connects.
+    const env = { FACTORY_DB_URI: "postgres://nobody@127.0.0.1:1/none", FACTORY_BLOB: "UseDevelopmentStorage=true", CELL_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", PORT: "none" };
+    await assert.rejects(main(env), /neither CLAUDE_CODE_OAUTH_TOKEN nor CLAUDE_API_KEY is set/);
+    await assert.rejects(main({ ...env, CLAUDE_API_KEY: " " }), /neither CLAUDE_CODE_OAUTH_TOKEN nor CLAUDE_API_KEY is set/);
+    await assert.rejects(main({ ...env, CLAUDE_API_KEY: "a" }), /PORT none isn't a port/);
+    await assert.rejects(main({ ...env, CLAUDE_CODE_OAUTH_TOKEN: "t" }), /PORT none isn't a port/);
   });
 });
 
@@ -113,6 +122,26 @@ describe("the cell API service", dbTest, () => {
       });
       assert.equal(r.status, 200);
       assert.deepEqual(seen, ["Bearer api-key"]);
+    } finally {
+      await keyed.stop();
+    }
+  });
+
+  test("with no subscription token, passes every model request on with the API key", async () => {
+    const keyed = await serveCellApi({
+      pool: db.pool, sources: [], repoHost, secret, claudeApiKey: "api-key",
+      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path,
+    }, 0);
+    try {
+      seen.length = 0;
+      for (const path of ["messages", "messages/count_tokens"]) {
+        const r = await fetch(`http://127.0.0.1:${(keyed.server.address() as AddressInfo).port}/internal/model/v1/${path}`, {
+          method: "POST", body: "{}",
+          headers: { authorization: `Bearer sk-ant-oat01-${run.runId}.${run.generation}.${runToken(secret, run.runId, run.generation)}`, "content-type": "application/json" },
+        });
+        assert.equal(r.status, 200);
+      }
+      assert.deepEqual(seen, ["Bearer api-key", "Bearer api-key"]);
     } finally {
       await keyed.stop();
     }

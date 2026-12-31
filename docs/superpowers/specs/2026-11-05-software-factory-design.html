@@ -5112,6 +5112,18 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>CI checks the steps of the <code>@local</code> scenarios without running them.</b>
+
+    CI runs no <code>@local</code> scenario, since the owner runs those.
+
+    So a unit test, which <code>npm test</code> runs, makes a cucumber-js dry run of them all (#1078).
+
+    It fails on a step two step files define, naming the step and both files,
+
+    and on a step no step file defines, naming the step and each scenario that uses it.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
 
     The scenarios of one cucumber worker share one test database, and the factory settings live in its one <code>wip_policy</code> row:
@@ -5801,13 +5813,19 @@ Feature: Export invoices to CSV
 
     the run says it was stopped because no worker produced output and no scenario finished for that long,
 
-    names each worker that was running a scenario, with the scenario, the step it was in and its thread's JavaScript stack,
+    names each worker that was running a scenario, with the scenario, the step it was in and what its thread was doing,
 
     kills cucumber-js and every process under it,
 
     and exits 124.
 
-    The stacks come from a diagnostic report Node writes when the run signals cucumber-js,
+    A worker whose thread has a JavaScript stack is reported with that stack.
+
+    A worker that awaits a promise or a timer has no JavaScript stack,
+
+    so it is reported as idle in its event loop, with the event loop's active handles, such as a timer or a child process.
+
+    The stacks and handles come from a diagnostic report Node writes when the run signals cucumber-js,
 
     which holds even a thread blocked for good.
 
@@ -12418,6 +12436,54 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     Your token lasts one year and is tied to your subscription,
 
     so the dashboard warns 30 days before it expires.</li>
+
+    <li><b>API key.</b>
+
+    The factory needs the token,
+
+    an Anthropic API key,
+
+    or both,
+
+    and the cell API and the worker refuse to start with neither.
+
+    With both,
+
+    each cell session goes out on the key while the key can pay,
+
+    and on the subscription after that,
+
+    and the worker's own calls stay on the subscription.
+
+    With the key alone,
+
+    every call goes out on the key.
+
+    The model gateway logs which account pays for each cell session,
+
+    naming its run,
+
+    and never any part of a credential.</li>
+
+    <li><b>Which limits hold the factory.</b>
+
+    With the token set,
+
+    the subscription's usage limits hold the whole factory,
+
+    sessions an API key would pay for included.
+
+    A key has no such limit,
+
+    so a worker that starts with the key alone ends any wait on one.
+
+    When the key has no credit left or is at a spend limit,
+
+    and no subscription takes over,
+
+    the factory claims nothing for an hour and the item goes on from the same stage without spending a retry.
+
+    A per-minute rate limit holds it for five minutes.</li>
 
     <li><b>No bare mode.</b>
 

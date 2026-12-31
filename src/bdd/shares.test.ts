@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { shareOf, timesFrom, type SharedScenario } from "./shares.ts";
+import { shareOf, timesFrom, unitTestsFrom, UNIT_TESTS, type SharedScenario } from "./shares.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "shares-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -29,6 +29,25 @@ test("a scenario with no measured time counts as the mean of the measured ones",
   writeFileSync(timesFile, JSON.stringify({ "features/desk.feature": { a: [10], b: [2] } }));
   // a 10 | new 6, b 2
   assert.deepEqual(shares(desk("a", "b", "new"), 2), [["a"], ["b", "new"]]);
+});
+
+test("machine 1 starts from what its unit tests cost, so it gets that much less of the suite", () => {
+  const seconds = { "features/desk.feature": { a: [4], b: [4], c: [4], d: [4] } };
+  writeFileSync(timesFile, JSON.stringify({ ...seconds, [UNIT_TESTS]: 7 }));
+  assert.deepEqual(shares(desk("a", "b", "c", "d"), 2), [["c"], ["a", "b", "d"]]);
+  writeFileSync(timesFile, JSON.stringify({ ...seconds, [UNIT_TESTS]: "soon" }));
+  assert.deepEqual(shares(desk("a", "b", "c", "d"), 2), [["a", "c"], ["b", "d"]]);
+});
+
+test("the unit tests' cost changes nothing when no scenario's time is known", () => {
+  writeFileSync(timesFile, JSON.stringify({ [UNIT_TESTS]: 500 }));
+  assert.deepEqual(shares(desk("a", "b", "c", "d"), 2), [["a", "c"], ["b", "d"]]);
+});
+
+test("CI runs the unit tests on machine 1 alone, as the sharing counts them", () => {
+  const ci = readFileSync(join(import.meta.dirname, "..", "..", ".github", "workflows", "ci.yml"), "utf8");
+  assert.equal(ci.match(/run: npm test$/gm)?.length, 1);
+  assert.match(ci, /if: [^\n]*&& matrix\.shard == 1\n\s*run: npm test$/m);
 });
 
 test("with no times file the scenarios are dealt out in turn", () => {
@@ -57,4 +76,11 @@ test("timesFrom joins every machine's report, adds up a retried scenario's attem
   const suite = [...desk("a", "row", "row", "local"), { uri: "features/door.feature", name: "a" }];
   const times = timesFrom([report("x", suite, [[0, 100, 101.5], [2, 101, 104]]), report("y", suite, [[1, 7, 9], [4, 9, 10], [4, 11, 11.25]])]);
   assert.deepEqual(times, { "features/desk.feature": { a: [1.5], row: [2, 3] }, "features/door.feature": { a: [1.25] } });
+});
+
+test("the unit tests count as the scenarios that would have kept the machine busy as long", () => {
+  const run = (from: number, to: number) => [{ testRunStarted: { timestamp: at(from) } }, { testRunFinished: { timestamp: at(to) } }].map((l) => JSON.stringify(l)).join("\n");
+  // 30 seconds of scenarios in runs that lasted 6 and 4 seconds: 3 for each second.
+  const reports = [`${report("x", desk("a", "b"), [[0, 100, 110], [1, 100, 105]])}\n${run(100, 106)}`, `${report("y", desk("a", "b", "c"), [[2, 0, 15]])}\n${run(0, 4)}`];
+  assert.equal(unitTestsFrom(reports, 20), 60);
 });

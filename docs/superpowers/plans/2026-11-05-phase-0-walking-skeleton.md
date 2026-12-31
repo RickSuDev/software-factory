@@ -2410,7 +2410,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `shareOf` in `src/bdd/shares.ts` gives the scenarios out from the longest to the shortest, each to the machine with the least time so far,
   so no machine's total is above the even share by more than the longest scenario.
   Each machine works out its own share from the same scenarios and the same times file, so each scenario goes to exactly one.
-  The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
+  The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
+  Machine 1 runs `npm test` as well, so the file also holds what those `<seconds>` count as in scenarios' time, and machine 1 starts from it and gets that much less of the suite.
   The repo doesn't hold that file yet, so CI's scenarios are still dealt out in turn, as before, until it's added.
   A scenario with no time in it counts as the mean of those that have one.
   With no times file, or one that can't be read, the scenarios are dealt out in turn.

@@ -5438,6 +5438,8 @@ Feature: Export invoices to CSV
 
     The measured times go in <code>features/scenario-times.json</code>, which <code>scripts/scenario-times.ts</code> writes from the reports of a CI run.
 
+    The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
+
     The repo doesn't hold that file yet, so CI's machines still get the scenarios dealt out in turn, as before, until it's added.
 
     A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.

@@ -11,6 +11,9 @@
 // an object that maps a scenario's name to a list of seconds, one for each scenario of that name in the file that CI
 // runs, in the order the file holds them. Rows of an outline that share a name are scenarios of one name:
 // `{ "features/desk.feature": { "The desk opens": [12.5], "A row": [3, 4] } }`
+// Its key UNIT_TESTS holds a number instead: what `npm test` costs machine 1, which CI has run it before its scenarios,
+// counted in the seconds of the scenarios that would have kept that machine busy as long. Machine 1 starts from it, so
+// it gets that much less of the suite.
 // A scenario the file gives no number for has no measured time. A file that's missing or can't be read gives none,
 // and the scenarios are then dealt out in turn. `node scripts/scenario-times.ts` writes the file from CI's reports.
 import { readFileSync } from "node:fs";
@@ -18,13 +21,16 @@ import { readFileSync } from "node:fs";
 /** The times file, relative to the directory the run starts in. */
 export const TIMES_FILE = "features/scenario-times.json";
 
+/** The times file's key for the unit tests, which machine 1 runs as well (.github/workflows/ci.yml). */
+export const UNIT_TESTS = "npm test";
+
 /** A scenario to share out, as a pickle names it. */
 export type SharedScenario = { uri: string; name: string };
 
 /** Which machine asks for its share, from 1 to `machines`, and the times file's path. */
 export type Sharing = { machine: number; machines: number; timesFile: string };
 
-/** The times file's object: feature file, then scenario name, then the seconds of each scenario of that name. */
+/** The scenarios' times in the times file: feature file, then scenario name, then the seconds of each of that name. */
 export type Times = Record<string, Record<string, number[]>>;
 
 /** What the times file at `path` holds, whatever that is, or undefined when it's missing or can't be read. */
@@ -41,6 +47,9 @@ function held(from: unknown, key: string | number): unknown {
   return typeof from === "object" && from !== null && Object.hasOwn(from, key) ? (from as Record<string | number, unknown>)[key] : undefined;
 }
 
+/** `value` when it's a number of seconds, or undefined. */
+const asSeconds = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined);
+
 /** Each scenario's measured seconds, in the order of `scenarios`, undefined for one with none. */
 function secondsOf(scenarios: readonly SharedScenario[], times: unknown): (number | undefined)[] {
   const seen = new Map<string, number>();
@@ -49,17 +58,19 @@ function secondsOf(scenarios: readonly SharedScenario[], times: unknown): (numbe
     const nth = seen.get(key) ?? 0;
     seen.set(key, nth + 1);
     const list = held(held(times, uri), name);
-    const seconds = Array.isArray(list) ? held(list, nth) : undefined;
-    return typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+    return Array.isArray(list) ? asSeconds(held(list, nth)) : undefined;
   });
 }
 
 /** The scenarios of `scenarios`, the suite's in its own order, that the machine `sharing` names runs, in that order. */
 export function shareOf<T extends SharedScenario>(scenarios: readonly T[], { machine, machines, timesFile }: Sharing): T[] {
-  const measured = secondsOf(scenarios, readTimes(timesFile));
+  const times = readTimes(timesFile);
+  const measured = secondsOf(scenarios, times);
   const known = measured.filter((s) => s !== undefined);
   const mean = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 1;
   const totals = Array.from({ length: machines }, () => ({ seconds: 0, scenarios: 0 }));
+  // With no scenario's time known, there's nothing to weigh the unit tests against.
+  if (known.length) totals[0]!.seconds = asSeconds(held(times, UNIT_TESTS)) ?? 0;
   const mine = new Set<number>();
   measured
     .map((s, i) => ({ i, seconds: s ?? mean }))
@@ -81,6 +92,8 @@ export function shareOf<T extends SharedScenario>(scenarios: readonly T[], { mac
 const inSeconds = (t: { seconds: number; nanos: number }) => t.seconds + t.nanos / 1e9;
 
 type Message = {
+  testRunStarted?: { timestamp: { seconds: number; nanos: number } };
+  testRunFinished?: { timestamp: { seconds: number; nanos: number } };
   pickle?: { id: string; uri: string; name: string };
   testCase?: { id: string; pickleId: string };
   testCaseStarted?: { id: string; testCaseId: string; timestamp: { seconds: number; nanos: number } };
@@ -125,4 +138,23 @@ export function timesFrom(reports: readonly string[]): Times {
     if (seconds !== undefined) ((times[uri] ??= {})[name] ??= []).push(Math.round(seconds * 100) / 100);
   }
   return times;
+}
+
+/**
+ * What `npm test` counts as in the times file, when it took `seconds` on a machine like those of `reports`. Several
+ * scenarios run at once, so a machine gets through more than a second of scenarios each second: `seconds` times the
+ * scenarios' seconds the reports hold for each second their runs lasted.
+ */
+export function unitTestsFrom(reports: readonly string[], seconds: number): number {
+  let lasted = 0;
+  for (const report of reports) {
+    for (const line of report.split("\n")) {
+      if (!line.trim()) continue;
+      const m = JSON.parse(line) as Message;
+      if (m.testRunStarted) lasted -= inSeconds(m.testRunStarted.timestamp);
+      if (m.testRunFinished) lasted += inSeconds(m.testRunFinished.timestamp);
+    }
+  }
+  const ran = Object.values(timesFrom(reports)).flatMap((names) => Object.values(names).flat()).reduce((a, b) => a + b, 0);
+  return Math.round((seconds * ran) / lasted);
 }

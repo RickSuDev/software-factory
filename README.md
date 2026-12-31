@@ -46,7 +46,8 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 
 | Parameter | What to enter |
 |---|---|
-| `claude-oauth-token` | The token `claude setup-token` printed |
+| `claude-oauth-token` | The token `claude setup-token` printed. Not asked for once `claude-api-key` is set. The factory needs one of the two |
+| `claude-api-key` | An Anthropic API key, to use before the subscription or instead of it. The dashboard never asks for it. See [Spend a plan's API credit first](#spend-a-plans-api-credit-first) |
 | `github-app-key-path` | The path to the App's `.pem` file. A quoted path from Explorer's "Copy as path" works. The form's fields are one line, so it takes the path, not the key |
 | `github-project-token` | Your `gh` token. `gh auth token \| Set-Clipboard`, then paste |
 | `cell-secret` | Any random value. `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) \| Set-Clipboard`, then paste |
@@ -54,7 +55,27 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 | `bff-session-key` | 32 random bytes in base64. They encrypt the BFF's refresh tokens at rest. `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) \| Set-Clipboard`, then paste |
 | `dev-login` | Your GitHub login. Migrate gives it to the factory's local owner, so your `/approve` comments and PR reviews count as the owner's |
 | `github-app-id` | `5636555` |
-| `claude-token-created-at` | The date you ran `claude setup-token`, as `yyyy-mm-dd`. It drives the token-expiry banner |
+| `claude-token-created-at` | The date you ran `claude setup-token`, as `yyyy-mm-dd`. It drives the token-expiry banner, and is asked for only with the token |
+
+### Spend a plan's API credit first
+
+This is optional. Max, Ultra and Team plans include [API credit each month](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), and what you don't use expires. With an API key set, cells spend that credit first. When it runs out, they move to your subscription. New agent sessions try the key again each hour, so they pick up the next month's credit within an hour of it arriving.
+
+An agent session stays on the account it started on, because Anthropic can refuse one that moves. So a session that is running when the credit runs out may fail. The factory then claims nothing for an hour, and the item goes on from the same stage without spending a retry.
+
+1. On claude.ai, open **Settings > Billing**, and link a Claude Console organization under **API credits**. Only support can change the link later.
+2. In that organization, create a key at [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys), scoped to one workspace.
+3. Run `pwsh scripts/set-local-secrets.ps1`, paste the key at `claude-api-key`, and press Enter at the others. Then start the factory again.
+
+Leave auto-reload off in the Console, and buy no credit there you want to keep. The factory can't tell credit you bought from the credit in your plan, so it spends both. The readiness judge, Retros and splits run in the worker and stay on the subscription while there is one.
+
+The cell API's log says at start which credentials are set. With a key, it also says which account pays for each cell session, and why when the key can't pay. To stop using the key, run `aspire secret delete Parameters:claude-api-key` and start the factory again.
+
+#### Run on the API key alone
+
+With `claude-api-key` set, run `aspire secret delete Parameters:claude-oauth-token` and start the factory again. Cells and the worker then use only the key. The factory stops waiting on your subscription's usage limit, one it was already waiting on included, because the key has no such limit.
+
+When the key runs out of credit or reaches a spend limit, no subscription takes over. The factory claims nothing for an hour, then tries again, and spends no retry on the wait. Floor shows nothing while it waits, and the cell API's log says why. A key that Anthropic refuses, such as a revoked one, fails the attempts that use it, so replace it before you start the factory again. If auto-reload is on in the Console, the factory goes on spending your money instead.
 
 ### Sign in
 

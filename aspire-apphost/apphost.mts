@@ -68,7 +68,12 @@ const keycloak = runMode
 // "Save to user secrets" keeps it in this checkout's user secrets, so the next start asks nothing (issue #207). Each
 // resource that uses a parameter waits until it has a value.
 const secret = (name: string) => builder.addParameter(name, { secret: true });
-const claudeToken = await secret('claude-oauth-token');
+// The factory needs one Claude credential: a subscription's token, an API key, or both, when cells spend the key's credit
+// first. A parameter exists only once it's needed, since Aspire holds every resource that uses one until it has a value.
+// So a checkout whose user secrets hold neither is asked for the token, and one that holds the key alone is asked nothing.
+const configured = async (name: string) => Boolean(await (await builder.getConfiguration()).getConfigValue(`Parameters:${name}`));
+const claudeApiKey = await configured('claude-api-key') ? await secret('claude-api-key') : null;
+const claudeToken = !claudeApiKey || await configured('claude-oauth-token') ? await secret('claude-oauth-token') : null;
 // The App's key goes in as the path to its .pem. The form's inputs are one line, so a pasted key would lose its line
 // breaks. The apps read the file (src/adapters/github/app-key.ts). A path isn't secret, so the form shows it.
 const appKeyFile = await builder.addParameter('github-app-key-path')
@@ -78,7 +83,8 @@ const cellSecret = await secret('cell-secret');
 const webhookSecret = await secret('github-webhook-secret');
 const devLogin = await builder.addParameter('dev-login');
 const appId = await builder.addParameter('github-app-id');
-const tokenCreatedAt = await builder.addParameter('claude-token-created-at');
+// It drives the token's expiry banner, so there's none to ask for without the token.
+const tokenCreatedAt = claudeToken ? await builder.addParameter('claude-token-created-at') : null;
 
 // migrate-cli adds a probe_runs row locally, for PBI 2's restart scenario.
 const migrate = await builder.addNodeApp('migrate', repo, 'src/store/migrate-cli.ts')
@@ -92,13 +98,14 @@ const cellApi = await builder.addNodeApp('cell-api', repo, 'src/cell-api/main.ts
   .withNpm({ install: false })
   .withHttpEndpoint(floatPorts ? { env: 'PORT' } : { port: 7401, env: 'PORT' })
   .withEnvironment('FACTORY_DB_URI', dbUri)
-  .withEnvironment('CLAUDE_CODE_OAUTH_TOKEN', claudeToken)
   .withEnvironment('GITHUB_APP_KEY_FILE', appKeyFile)
   .withEnvironment('GITHUB_PROJECT_TOKEN', projectToken)
   .withEnvironment('CELL_SECRET', cellSecret)
   .withEnvironment('GITHUB_APP_ID', appId)
   .withEnvironment('CELL_BLOB_HOST', 'host.docker.internal')
   .waitForCompletion(migrate, { exitCode: 0 });
+if (claudeToken) await cellApi.withEnvironment('CLAUDE_CODE_OAUTH_TOKEN', claudeToken);
+if (claudeApiKey) await cellApi.withEnvironment('CLAUDE_API_KEY', claudeApiKey);
 // Cells reach the cell API. Built from the cell API's own endpoint, so it follows the port whether pinned
 // or picked by Aspire. The worker hands it to each cell and lets its port through the egress proxy.
 const cellApiPort = await cellApi.getEndpoint('http').property(EndpointProperty.Port);
@@ -124,7 +131,6 @@ const cellImage = runMode
 const worker = await builder.addNodeApp('worker', repo, runMode ? 'src/worker/restart.ts' : 'src/worker/main.ts')
   .withNpm({ install: false })
   .withEnvironment('FACTORY_DB_URI', dbUri)
-  .withEnvironment('CLAUDE_CODE_OAUTH_TOKEN', claudeToken)
   .withEnvironment('GITHUB_APP_KEY_FILE', appKeyFile)
   .withEnvironment('GITHUB_PROJECT_TOKEN', projectToken)
   .withEnvironment('CELL_SECRET', cellSecret)
@@ -133,6 +139,9 @@ const worker = await builder.addNodeApp('worker', repo, runMode ? 'src/worker/re
   .withEnvironment('CELL_IMAGE', 'factory-cell:local')
   .withEnvironment('CELL_CONTROL_URL', cellControlUrl)
   .waitForCompletion(migrate, { exitCode: 0 });
+// The worker's own agent calls stay on the subscription when there is one. The Agent SDK would pick the key over the token.
+if (claudeToken) await worker.withEnvironment('CLAUDE_CODE_OAUTH_TOKEN', claudeToken);
+else if (claudeApiKey) await worker.withEnvironment('ANTHROPIC_API_KEY', claudeApiKey);
 if (cellImage) await worker.waitForCompletion(cellImage, { exitCode: 0 });
 // FACTORY_BLOB: Azurite's own key under `aspire run`, as above, and Aspire's blobs connection once published.
 const runBlob = azuriteKey ? await blobConnection(azuriteKey) : null;
@@ -164,8 +173,8 @@ const api = await builder.addNodeApp('api', repo, 'src/api/main.ts')
   .withEnvironment('GITHUB_APP_KEY_FILE', appKeyFile)
   .withEnvironment('GITHUB_APP_ID', appId)
   .withEnvironment('GITHUB_PROJECT_TOKEN', projectToken)
-  .withEnvironment('CLAUDE_TOKEN_CREATED_AT', tokenCreatedAt)
   .waitForCompletion(migrate, { exitCode: 0 });
+if (tokenCreatedAt) await api.withEnvironment('CLAUDE_TOKEN_CREATED_AT', tokenCreatedAt);
 if (runBlob) await api.withEnvironment('FACTORY_BLOB', runBlob);
 else await api.withEnvironment('FACTORY_BLOB', blobs);
 if (keycloak) await api.waitFor(keycloak);

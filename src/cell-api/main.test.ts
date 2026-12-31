@@ -21,8 +21,25 @@ describe("the cell API service at startup", () => {
     await assert.rejects(main(env), /CELL_SECRET is not set/);
   });
 
+  test("refuses an API key no header can hold, without printing it", async () => {
+    const env = {
+      FACTORY_DB_URI: "postgres://nobody@127.0.0.1:1/none", FACTORY_BLOB: "UseDevelopmentStorage=true", CELL_SECRET: "s",
+      GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_API_KEY: "sk-ant-\u200bcanary",
+    };
+    await assert.rejects(main(env), (e: Error) => /CLAUDE_API_KEY holds a character/.test(e.message) && !e.message.includes("canary"));
+  });
+
   test("names every setting it lacks", async () => {
-    await assert.rejects(main({}), /FACTORY_DB_URI, FACTORY_BLOB, CELL_SECRET, GITHUB_APP_ID, GITHUB_APP_KEY, CLAUDE_CODE_OAUTH_TOKEN are not set/);
+    await assert.rejects(main({}), /FACTORY_DB_URI, FACTORY_BLOB, CELL_SECRET, GITHUB_APP_ID, GITHUB_APP_KEY are not set/);
+  });
+
+  test("needs a subscription token or an API key, and either one is enough", async () => {
+    // A port that isn't one is refused after the credentials are checked, and before anything connects.
+    const env = { FACTORY_DB_URI: "postgres://nobody@127.0.0.1:1/none", FACTORY_BLOB: "UseDevelopmentStorage=true", CELL_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", PORT: "none" };
+    await assert.rejects(main(env), /neither CLAUDE_CODE_OAUTH_TOKEN nor CLAUDE_API_KEY is set/);
+    await assert.rejects(main({ ...env, CLAUDE_API_KEY: " " }), /neither CLAUDE_CODE_OAUTH_TOKEN nor CLAUDE_API_KEY is set/);
+    await assert.rejects(main({ ...env, CLAUDE_API_KEY: "a" }), /PORT none isn't a port/);
+    await assert.rejects(main({ ...env, CLAUDE_CODE_OAUTH_TOKEN: "t" }), /PORT none isn't a port/);
   });
 });
 
@@ -32,6 +49,7 @@ describe("the cell API service", dbTest, () => {
   let seen: string[];
   let served: Awaited<ReturnType<typeof serveCellApi>>;
   let base: string;
+  let repoHost: ReturnType<typeof fakeRepoHost>;
   let run: { runId: string; generation: number };
 
   before(async () => {
@@ -53,7 +71,7 @@ describe("the cell API service", dbTest, () => {
     // The gateway reads the run's repo config for its web tools, so the run has a repo and a config sha.
     await db.pool.query("insert into repo (host_adapter, url, trusted_bot) values ('github', 'https://github.com/octo/repo', 'factory[bot]')");
     await db.pool.query("update run set repo_id = (select id from repo where url = 'https://github.com/octo/repo'), sop_version = 'default@1', config_sha = 'cfg1234' where id = $1", [run.runId]);
-    const repoHost = fakeRepoHost();
+    repoHost = fakeRepoHost();
     repoHost.files.set("octo/repo@cfg1234:.factory/config.yml", "bdd:\n  parse: p\n  run: r\n  report: out.ndjson\ncommands:\n  test: t\n  lint: l\n");
     served = await serveCellApi({
       pool: db.pool, sources: [{ id: sourceId, adapter: board.adapter }], repoHost, secret,
@@ -89,6 +107,44 @@ describe("the cell API service", dbTest, () => {
     assert.equal(r.status, 200);
     assert.deepEqual(await r.json(), { ok: true });
     assert.deepEqual(seen, ["Bearer owner-secret"]);
+  });
+
+  test("with an API key set, passes a model request on with that key", async () => {
+    const keyed = await serveCellApi({
+      pool: db.pool, sources: [], repoHost, secret, claudeToken: "owner-secret", claudeApiKey: "api-key",
+      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path,
+    }, 0);
+    try {
+      seen.length = 0;
+      const r = await fetch(`http://127.0.0.1:${(keyed.server.address() as AddressInfo).port}/internal/model/v1/messages`, {
+        method: "POST", body: "{}",
+        headers: { "x-claude-code-session-id": "s1", authorization: `Bearer sk-ant-oat01-${run.runId}.${run.generation}.${runToken(secret, run.runId, run.generation)}`, "content-type": "application/json" },
+      });
+      assert.equal(r.status, 200);
+      assert.deepEqual(seen, ["Bearer api-key"]);
+    } finally {
+      await keyed.stop();
+    }
+  });
+
+  test("with no subscription token, passes every model request on with the API key", async () => {
+    const keyed = await serveCellApi({
+      pool: db.pool, sources: [], repoHost, secret, claudeApiKey: "api-key",
+      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path,
+    }, 0);
+    try {
+      seen.length = 0;
+      for (const path of ["messages", "messages/count_tokens"]) {
+        const r = await fetch(`http://127.0.0.1:${(keyed.server.address() as AddressInfo).port}/internal/model/v1/${path}`, {
+          method: "POST", body: "{}",
+          headers: { authorization: `Bearer sk-ant-oat01-${run.runId}.${run.generation}.${runToken(secret, run.runId, run.generation)}`, "content-type": "application/json" },
+        });
+        assert.equal(r.status, 200);
+      }
+      assert.deepEqual(seen, ["Bearer api-key", "Bearer api-key"]);
+    } finally {
+      await keyed.stop();
+    }
   });
 
   test("serves PBI 2's probes on the local platform, without a token, and only there", async () => {

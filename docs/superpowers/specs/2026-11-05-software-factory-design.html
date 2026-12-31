@@ -2248,9 +2248,19 @@ stateDiagram-v2
 
     When the Retro gave lines the diff holds, the quote keeps only those new-file lines, counted from each hunk's header,
 
-    with three lines of context around them, and otherwise it quotes the file's hunks from the top,
+    with three lines of context around them.
+
+    When it gave none the diff holds but gave a match, the text of one line of that file copied from a record,
+
+    the quote keeps the line that holds that text, with the same context, and names its line number (#938).
+
+    Otherwise it quotes the file's hunks from the top,
 
     so a reader can see the problem on <code>main</code> (PBI 917).
+
+    When several lines hold the match, the quote keeps the first and says how many there are (#938).
+
+    A long run of removed lines above the focused lines is left out but for its last three (#938).
 
     The worker reads that diff from GitHub once per Retro,
 
@@ -5104,6 +5114,18 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>CI checks the steps of the <code>@local</code> scenarios without running them.</b>
+
+    CI runs no <code>@local</code> scenario, since the owner runs those.
+
+    So a unit test, which <code>npm test</code> runs, makes a cucumber-js dry run of them all (#1078).
+
+    It fails on a step two step files define, naming the step and both files,
+
+    and on a step no step file defines, naming the step and each scenario that uses it.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
 
     The scenarios of one cucumber worker share one test database, and the factory settings live in its one <code>wip_policy</code> row:
@@ -5785,13 +5807,19 @@ Feature: Export invoices to CSV
 
     the run says it was stopped because no worker produced output and no scenario finished for that long,
 
-    names each worker that was running a scenario, with the scenario, the step it was in and its thread's JavaScript stack,
+    names each worker that was running a scenario, with the scenario, the step it was in and what its thread was doing,
 
     kills cucumber-js and every process under it,
 
     and exits 124.
 
-    The stacks come from a diagnostic report Node writes when the run signals cucumber-js,
+    A worker whose thread has a JavaScript stack is reported with that stack.
+
+    A worker that awaits a promise or a timer has no JavaScript stack,
+
+    so it is reported as idle in its event loop, with the event loop's active handles, such as a timer or a child process.
+
+    The stacks and handles come from a diagnostic report Node writes when the run signals cucumber-js,
 
     which holds even a thread blocked for good.
 
@@ -7802,11 +7830,33 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     when set,
 
-    runs once per cell after the base merge and before any stage.
+    runs after the base merge and before any stage.
 
-    A failure blocks the run with the command's output,
+    A failure there blocks the run with the command's output,
 
     because every gate after it would fail for the same reason.
+
+    When the base merge conflicts,
+
+    setup also runs before the conflict pass,
+
+    so the commands the pass's brief names find their tools (#918).
+
+    A failure before the pass doesn't block the run,
+
+    since a file that holds conflict markers can cause it:
+
+    the brief tells the agent how setup failed.
+
+    What setup writes in the checkout there stays out of the merge commit.
+
+    Setup then runs again once the merge is committed,
+
+    and a failure there blocks the run.
+
+    When Open PR merges the base late and the merge moves the head,
+
+    setup runs again after that merge too (PBI 754).
 
     A cell that resumes past Green runs no agent that would install anything itself.
 
@@ -9738,6 +9788,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       it's claimed on the tick after CI finishes (PBI 712).
 
+      The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
+
+      An operator can set Hold or Start now by its label on GitHub:
+
+      adding the label sets the control at the next board poll,
+
+      and removing it ends the control.
+
+      A control that changes in the factory changes its label by the end of the scheduler's next tick.
+
+      A label changed by someone who is neither an operator nor an owner changes nothing,
+
+      and the factory puts it back as it was.
+
+      It also takes <code>start-now</code> off an item Start now doesn't fit,
+
+      and it puts no <code>on-hold</code> on an item that is Done,
+
+      Abandoned or Split.
+
+      A label that changes with no event on the issue,
+
+      as when it's deleted from the repo's label list,
+
+      is put back too, once the issue has been quiet for five minutes.
+
+      A label write GitHub refuses is tried again on the next tick, unless the issue was deleted,
+
+      and the control applies meanwhile.
+
+      A tick starts no more label writes once they have run for 30 seconds.
+
       Floor's "Production Line" shares the claim order,
 
       so it shows each change at once (PBI 265).</td></tr>
@@ -9900,7 +9982,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     held by the named few who can use the controls.
 
-    Everyone else sees overrides but can't set them.</li>
+    Everyone else sees overrides but can't set them.
+
+    An operator or an owner,
+
+    matched by <code>github_login</code>,
+
+    can also set Hold and Start now with the <code>on-hold</code> and <code>start-now</code> labels on the item's GitHub issue (#1548).
+
+    The factory puts back a change anyone else makes to either label.</li>
 
     <li><b>One API.</b>
 
@@ -10281,6 +10371,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A claim at Open PR with no PR yet that resumes a wait on CI skips it when git finds that the base merges cleanly into the branch (PBI 928).
 
     A conflict the agent can't resolve goes to Needs input.
+
+    The conflict pass's brief names the repo's own bdd.run, with its tag filter, and its commands.test and commands.lint, as the run's pinned .factory/config.yml sets them.
+
+    It tells the agent to check its resolution with single scenarios, run with bdd.run and a --tags filter, or with single test files, and never with the full suite or a bare npm run bdd.
+
+    So a pass never runs the @local scenarios that need the owner's machine.
 
     The cell fetches the base once per claim,
 
@@ -10766,6 +10862,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     top-level Markdown,
 
     CI workflows and anything else under <code>.github/</code>,
+
+    files under <code>.claude/</code>,
 
     top-level dotfiles such as <code>.gitignore</code>)
 
@@ -12333,6 +12431,54 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the dashboard warns 30 days before it expires.</li>
 
+    <li><b>API key.</b>
+
+    The factory needs the token,
+
+    an Anthropic API key,
+
+    or both,
+
+    and the cell API and the worker refuse to start with neither.
+
+    With both,
+
+    each cell session goes out on the key while the key can pay,
+
+    and on the subscription after that,
+
+    and the worker's own calls stay on the subscription.
+
+    With the key alone,
+
+    every call goes out on the key.
+
+    The model gateway logs which account pays for each cell session,
+
+    naming its run,
+
+    and never any part of a credential.</li>
+
+    <li><b>Which limits hold the factory.</b>
+
+    With the token set,
+
+    the subscription's usage limits hold the whole factory,
+
+    sessions an API key would pay for included.
+
+    A key has no such limit,
+
+    so a worker that starts with the key alone ends any wait on one.
+
+    When the key has no credit left or is at a spend limit,
+
+    and no subscription takes over,
+
+    the factory claims nothing for an hour and the item goes on from the same stage without spending a retry.
+
+    A per-minute rate limit holds it for five minutes.</li>
+
     <li><b>No bare mode.</b>
 
     Bare mode "does not read <code>CLAUDE_CODE_OAUTH_TOKEN</code>" (<a href="https://code.claude.com/docs/en/github-actions" target="_blank" rel="noopener">GitHub Actions doc</a>),
@@ -12497,7 +12643,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       lease_expires,
 
-      final_stage (Done, Not Done or Partially Done once the item closes, null while it is open, PBI 451)</td></tr>
+      final_stage (Done, Not Done or Partially Done once the item closes, null while it is open, PBI 451),
+
+      on_hold_label and start_now_label (whether the item's issue carries each label,
+
+      as the factory last knew it on GitHub, #1548),
+
+      on_hold_label_written_at and start_now_label_written_at (when the factory last wrote each label on GitHub,
+
+      null when it never has)</td></tr>
 
       <tr><td>run</td>
 

@@ -1,10 +1,14 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
 export type { CellPacing } from "./rate-limit.ts";
-import { cellClient, rateLimited, type CellPacing } from "./rate-limit.ts";
+import { cellClient, RateLimited, rateLimited, type CellPacing } from "./rate-limit.ts";
+import { LeaseLost } from "../../cell/api-client.ts";
+import { RateLimitedCall, realSleep, Stop, withRetries } from "../../cell/retry.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
+import { plainMentions } from "../../core/mentions.ts";
+import { type PostClient, type PostOptions, safePosts } from "./safe-posts.ts";
 import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type IssueComment, type MergeState, type RepoIssue, type RepoHost, type ReportedCheck, RerunRefused, type RefusedCheck, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
@@ -137,7 +141,15 @@ function githubIncomplete(message: string): Error {
   return Object.assign(new Error(message), { name: "HttpError", status: 502 });
 }
 
-function prMethods(client: () => Promise<GitHubClient>): PrMethods {
+/** What ends the wait for an accepted review's threads at once: a rate limit's long hold, a lost lease or a stop (#1549). */
+const endsLookup = (e: unknown) => e instanceof RateLimitedCall || e instanceof RateLimited || e instanceof LeaseLost || e instanceof Stop;
+
+/**
+ * #1560: the client makes each text these methods post safe, so a tag in one mentions no one.
+ * `sleep` waits between the tries of an accepted review's thread lookup, and `beforeRetry` runs before each try after
+ * the first and ends them by throwing (#1549).
+ */
+function prMethods(client: () => Promise<PostClient>, { sleep = realSleep, beforeRetry }: { sleep?: (ms: number) => Promise<void>; beforeRetry?: () => Promise<void> } = {}): PrMethods {
   return {
     async replyToThread(_repo, threadId, body) {
       await (await client()).graphql(REPLY, { thread: threadId, body });
@@ -150,9 +162,10 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
     async openReviewComments(repo, prNumber) {
       const r = split(repo);
       const res = await (await client()).graphql<any>(THREADS, { owner: r.owner, repo: r.repo, number: prNumber });
-      const threads = res.repository.pullRequest.reviewThreads.nodes as { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: { author: Author; body: string; url?: string }[] } }[];
+      const threads = res.repository.pullRequest.reviewThreads.nodes as { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: { author: Author; body: string; url?: string; pullRequestReview?: { databaseId: number | null } | null }[] } }[];
       const comments = threads.filter((t) => !t.isResolved).flatMap((t) =>
-        t.comments.nodes.map((c): ReviewComment => ({ threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}) })),
+        t.comments.nodes.map((c): ReviewComment => ({ threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}),
+          ...(c.pullRequestReview?.databaseId ? { review: String(c.pullRequestReview.databaseId) } : {}) })),
       );
       // ponytail: one page of 100 reviews, oldest first, as in prState; a PR with more would miss the newest summaries.
       const reviews = (res.repository.pullRequest.reviews.nodes as { id: string; state: string; body: string; author: Author }[])
@@ -164,9 +177,10 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
     async prReviews(repo, prNumber) {
       // ponytail: one page of 100 reviews, oldest first, as in prState; past that the newest rounds go uncounted.
       const reviews = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews", { ...split(repo), pull_number: prNumber, per_page: 100 }))
-        .data as { id: number; state: string; body: string | null; user: { login: string } | null }[];
+        .data as { id: number; state: string; body: string | null; commit_id?: string | null; user: { login: string } | null }[];
       return reviews.filter((v) => v.state !== "PENDING")
-        .map((v): Review => ({ id: String(v.id), author: v.user?.login ?? "", state: v.state.toLowerCase() as Review["state"], body: v.body ?? "" }));
+        .map((v): Review => ({ id: String(v.id), author: v.user?.login ?? "", state: v.state.toLowerCase() as Review["state"], body: v.body ?? "",
+          ...(v.commit_id ? { commitSha: v.commit_id } : {}) }));
     },
 
     async postReview({ repo, prNumber, commitSha, body, comments }) {
@@ -181,7 +195,11 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       if (!comments.length) return { threads: [], reviewId };
       // REST answers with the review, not its threads, so the threads whose first comment belongs to it are looked up.
       // ponytail: the PR's first 100 threads; on a PR with more, a new thread past them goes untracked.
-      const res = await gh.graphql<any>(OWN_THREADS, { owner: r.owner, repo: r.repo, number: prNumber });
+      // #1549: the review is on the PR now, so a failed lookup is asked again alone, whatever failed it. One that still
+      // fails throws NetworkError, which has no status, so the caller never reads it as GitHub refusing the review.
+      const res = await withRetries(`the lookup of the threads of review ${reviewId}, which GitHub accepted on PR ${repo}#${prNumber},`,
+        () => gh.graphql<any>(OWN_THREADS, { owner: r.owner, repo: r.repo, number: prNumber }),
+        { transient: (e) => !endsLookup(e), sleep, beforeRetry });
       const nodes = res.repository.pullRequest.reviewThreads.nodes as { id: string; path: string; line: number | null; comments: { nodes: { body: string; url?: string; pullRequestReview: { databaseId: number | null } | null }[] } }[];
       return { reviewId, threads: nodes.filter((t) => t.comments.nodes[0]?.pullRequestReview?.databaseId === review.id)
         .map((t) => {
@@ -260,15 +278,16 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       };
     },
 
-    async openOrUpdatePr({ repo, branch, base, title, body }) {
+    async openOrUpdatePr({ repo, branch, base, title, body, asWritten }) {
       const gh = await client();
+      const post: PostOptions = asWritten ? { asWritten } : {};
       const r = split(repo);
       const open = (await gh.request("GET /repos/{owner}/{repo}/pulls", { ...r, head: `${r.owner}:${branch}`, state: "open" })).data as { number: number; html_url: string }[];
       if (open[0]) {
-        await gh.request("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", { ...r, pull_number: open[0].number, base, title, body });
+        await gh.request("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", { ...r, pull_number: open[0].number, base, title, body }, post);
         return { number: open[0].number, url: open[0].html_url };
       }
-      const created = (await gh.request("POST /repos/{owner}/{repo}/pulls", { ...r, head: branch, base, title, body })).data;
+      const created = (await gh.request("POST /repos/{owner}/{repo}/pulls", { ...r, head: branch, base, title, body }, post)).data;
       return { number: created.number, url: created.html_url };
     },
 
@@ -656,8 +675,8 @@ const RESOLVE = `mutation($thread: ID!) {
 
 /** RepoHost on the App's installation token. The control plane alone holds the App key. */
 export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
-  let cached: Promise<GitHubClient> | undefined;
-  const client = () => (cached ??= app.getInstallationOctokit(installationId) as Promise<GitHubClient>);
+  let cached: Promise<PostClient> | undefined;
+  const client = () => (cached ??= (app.getInstallationOctokit(installationId) as Promise<GitHubClient>).then(safePosts));
   const logs: JobLogs = new Map();
   return {
     ...prMethods(client),
@@ -853,7 +872,7 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       // No commit is made and the head is the commit the files are at, as when a decision is handled again after its
       // transaction rolled back.
       if (tree === baseTree) return head;
-      const sha = (await gh.request("POST /repos/{owner}/{repo}/git/commits", { ...r, message, tree, parents: [head] })).data.sha as string;
+      const sha = (await gh.request("POST /repos/{owner}/{repo}/git/commits", { ...r, message: plainMentions(message), tree, parents: [head] })).data.sha as string;
       await gh.request("PATCH /repos/{owner}/{repo}/git/refs/{ref}", { ...r, ref: `heads/${branch}`, sha, force: false });
       return sha;
     },
@@ -1041,5 +1060,10 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
  */
 export function cellRepoHost(getToken: () => Promise<string>, pacing?: CellPacing): PrMethods {
   const client = cellClient(getToken, pacing);
-  return prMethods(async () => (await client()) as unknown as GitHubClient);
+  // #1549: the lookup's waits are long, so each later try checks the lease first. A stopped run, or one whose lease is
+  // lost (LeaseLost), asks no more and never goes on to write to the PR.
+  const beforeRetry = pacing && (async () => {
+    if ((await pacing.api.lease()).stop) throw new Stop("stopped by the control plane while it waited to look up an accepted review's threads again");
+  });
+  return prMethods(async () => safePosts((await client()) as unknown as GitHubClient), { sleep: pacing?.sleep, beforeRetry });
 }

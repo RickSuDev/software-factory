@@ -836,6 +836,16 @@ flowchart LR
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Mentions only on purpose (#1560).</b>
+
+    The GitHub adapters make every text they post safe at one shared point,
+
+    so a new kind of post is covered too.
+
+    §9 holds the rule.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Next in line.</b>
 
     Azure DevOps Boards and Azure DevOps Repos in Phase 3.
@@ -3071,6 +3081,10 @@ stateDiagram-v2
 
       Each log line is cut at 500 characters,
 
+      leaving out whole an emoji the cut would split
+
+      and putting "�" for half a character already in the log (#1268),
+
       and the oldest lines go once the log passes 20,000 characters,
 
       so a large dump can't swell the finding (PBI 232).
@@ -3584,6 +3598,12 @@ stateDiagram-v2
 
       since GitHub turns down the whole review for one line it can't place.
 
+      When such a finding is a heading with no text after it,
+
+      its bullet ends with "(this is its whole text)",
+
+      so the next attempt can tell it from a line comment's bullet when it reads the summary back (#1549).
+
       A summary finding is a new finding like any other:
 
       <code>pr-addresser</code> answers it in the same round,
@@ -3699,6 +3719,24 @@ stateDiagram-v2
       and counts in the review's "earlier threads still open".
 
       Round numbers carry on from the last round any earlier claim posted on the PR (PBI 318).
+
+      A review GitHub accepted is never posted again because the lookup of its threads failed (#1549).
+
+      The factory asks for the threads again,
+
+      and when the lookup still fails as the attempt ends,
+
+      the next attempt at the same head finds the review on the PR,
+
+      takes up its threads,
+
+      and the findings only its summary holds,
+
+      and hands them to <code>pr-addresser</code> without another review of that head first.
+
+      It knows such a review by its list, which links none of its threads, and by its threads, which hold no reply from the factory.
+
+      A review GitHub refused was never on the PR, so the next attempt reviews the head and posts as usual.
 
       The stage runs again in the same cell after <code>pr-addresser</code> answers a person's review,
 
@@ -4486,6 +4524,12 @@ Feature: Export invoices to CSV
 
     so a message that only quotes a marker doesn't stop CI on the branch.
 
+    They also lose the <code>@</code> of each tag such as <code>@ac-1</code> (#1560),
+
+    since GitHub reads one in a commit message as a mention.
+
+    Email addresses, URLs and <code>Co-Authored-By</code> lines stay as they were.
+
     Each such commit keeps its files, its authors and the rest of its message.
 
     Commits already on GitHub, the branch's tip or any commit of main a base merge took in, keep their SHAs,
@@ -5064,7 +5108,7 @@ Feature: Export invoices to CSV
 
     as <code>npm run bdd</code> leaves it, since it may not be the process the run started.
 
-    The script names it on stderr, in a line starting <code>bdd:repeat: </code>.
+    The script names it on stderr, in a line starting <code>bdd:repeat: </code> that says when its start time was lost and gives the error (#1507).
 
     Each other listed process the script doesn't kill gets such a line too, saying why, as when killing it failed.
 
@@ -5123,6 +5167,22 @@ Feature: Export invoices to CSV
     It fails on a step two step files define, naming the step and both files,
 
     and on a step no step file defines, naming the step and each scenario that uses it.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b><code>npm test</code> runs the restart script's self-test.</b>
+
+    The restart script, <code>.claude/skills/watch-floor/watch-floor.mjs</code>, watches Floor and restarts the factory when Floor asks.
+
+    A unit test runs it with <code>--selftest</code> (#1324), and fails when the self-test does, or when it hasn't ended after 120 seconds, showing all the script printed.
+
+    CI skips the tests on a branch that changes only files such as those under <code>.claude/</code>,
+
+    so it doesn't run this test on a branch that changes the script alone.
+
+    The merge check runs it before the merge when the PR is behind main.
+
+    Otherwise the test first runs on such a change in CI's run on main.
 
     <span class="tag call">My call</span></li>
 
@@ -5633,6 +5693,14 @@ Feature: Export invoices to CSV
 
     and the run names it in its output.
 
+    A start time that can't be read, or can't be written to the run's list, is tried again first,
+
+    so a fault that passes leaves no BFF running (#1507).
+
+    When every try fails, the process's line says at which point its start time was lost,
+
+    when the process was listed or as the run ended, and gives the error.
+
     PBI 468's scenarios hold a run's end to this by asking whether any BFF the run started is still running,
 
     and the failure names each one by its process id, its port and the scenario that started it.
@@ -5711,7 +5779,7 @@ Feature: Export invoices to CSV
 
     Each listed process the run leaves alone gets a line in the run's output saying why:
 
-    its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
+    its start time couldn't be read or written to the list, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
     A guard in a session of its own, except on Windows (#1409), does the same once the pipe from the run's main process closes,
 
@@ -6987,6 +7055,8 @@ Feature: Export invoices to CSV
 
     so the stage tracks its own threads by id and never mistakes a person's thread for one of them.
 
+    GitHub gives those threads in a second call, which the repo host asks again by itself when it fails, without posting the review again (#1549).
+
     It also returns the review's id and the page of each of those comments,
 
     and the repo host can replace the body of a review it posted, by that id, so the stage can add the links to its list.
@@ -7411,6 +7481,8 @@ Feature: Export invoices to CSV
 
     The factory keeps the body's acceptance criteria section and the line naming the parent word for word,
 
+    apart from putting a bare <code>@name</code> in a code span (#1560, §9),
+
     edits the issue and gates it again at once,
 
     and that result stands.
@@ -7459,7 +7531,13 @@ Feature: Export invoices to CSV
 
     except a criterion the judge found untestable,
 
-    which moves to the Notes with a line saying why.
+    which moves to the Notes with a line saying why,
+
+    and a name in a criterion that the next rule puts in code.
+
+    Anywhere in the proposal, an <code>@name</code> the person's body doesn't mention goes in a code span (#1560, §9),
+
+    and a name it does mention stays as the person wrote it.
 
     The factory proposes at most one rewrite per version of the item's text,
 
@@ -9790,6 +9868,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       it's claimed on the tick after CI finishes (PBI 712).
 
+      Releasing a hold ends only the holds set before the release,
+
+      so an item held again while the scheduler applies the release stays on Hold (#1562).
+
       The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
 
       An operator can set Hold or Start now by its label on GitHub:
@@ -10163,6 +10245,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and a cell steered by planted item text could post a green <code>risk-approval</code> on its own PR.
 
     Only the control plane posts that check.</li>
+
+    <li><b>Mentions only on purpose (#1560).</b>
+
+    GitHub reads a tag such as <code>@ac-1</code> as a mention and notifies whoever has that login.
+
+    So the GitHub adapters put each such name in a code span in every review, comment, reply, PR description and new issue the factory posts,
+
+    a person's words it quotes among them.
+
+    Names already in code or in an HTML comment,
+
+    email addresses and URLs stay as they were.
+
+    The answer to a person who may not approve still mentions that person,
+
+    and an edit to an issue's body keeps the mentions a person wrote there.
+
+    So does a later write of a PR's description, in the summary a person edited and the sections they added.
+
+    A filed split child's rewrite is the factory's own text,
+
+    so its whole new body is made safe before the edit posts it.
+
+    A rewrite proposed for an item a person wrote is made safe before the owner sees it,
+
+    except the names the person's own body mentions,
+
+    so accepting it notifies nobody new.
+
+    A pushed commit message has no code spans,
+
+    so there the name loses its <code>@</code> instead (§6).
+
+    <span class="tag call">My call</span></li>
 
     <li><b>Platform-enforced protection.</b>
 
@@ -10732,6 +10848,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The "Live evidence" section names a worker log line in backticks, or a route as <code>GET /route</code> in backticks followed by what its answer holds in backticks.
 
     A backtick span on a line of its own is the log line, ahead of code the section's prose names, such as a function; otherwise the first backtick span is.
+
+    A backtick span that holds only an <code>@name</code> is never read as evidence, since the factory puts a bare one in a code span as it posts the body (#1560, §9).
 
     The trailer the factory adds after the cell's summary, a line <code>Refs #N</code> followed by "Reviewed against" the review policy, ends the section, so the policy file it names is never read as the log line.
 

@@ -1,6 +1,8 @@
 // PBI 960, #1012: how the factory reads a PR body's "Live evidence" section, and the check it names in Floor's words.
 // Pure, so the cell's Open PR check (#1139) reads a section as the scheduler will after merge without loading the store.
 
+import { isOnlyName } from "./mentions.ts";
+
 /** What a PR body's "Live evidence" section names. */
 export type LiveEvidence = { kind: "log"; line: string } | { kind: "route"; route: string; holds: string };
 
@@ -39,22 +41,23 @@ function withoutTrailer(section: string): string {
 /**
  * What the PR body's "Live evidence" section names. A route is written `GET /route` in backticks, followed by what its
  * answer holds in backticks. A log line is the text in backticks on a line of its own, ahead of code the section's prose
- * names (PBI 1012), or else the first text in backticks. The factory's trailer is never read. Null when there's no
- * section, or it names neither, as a section saying the change touches no file the factory runs does: such an item is
- * Done when CI passes on main.
+ * names (PBI 1012), or else the first text in backticks. The factory's trailer is never read, nor is a span that
+ * holds only an `@name`, since safeMentions puts a bare one in code as the factory posts the body (#1560). Null when
+ * there's no section, or it names neither, as a section saying the change touches no file the factory runs does: such an
+ * item is Done when CI passes on main.
  */
 export function parseLiveEvidence(body: string): LiveEvidence | null {
   const found = liveEvidenceSection(body);
   if (found === null) return null;
   const section = withoutTrailer(found);
-  const quoted = [...section.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.trim()).filter((q) => q !== "");
+  const quoted = [...section.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.trim()).filter((q) => q !== "" && !isOnlyName(q));
   const at = quoted.findIndex((q) => /^GET\s+\/\S*$/i.test(q));
   if (at >= 0) {
     const route = quoted[at]!.replace(/^GET\s+/i, "");
     const holds = quoted[at + 1];
     return holds === undefined ? null : { kind: "route", route, holds };
   }
-  const own = section.split("\n").map((l) => /^`([^`\n]+)`$/.exec(l.trim())?.[1]?.trim()).find((q) => q);
+  const own = section.split("\n").map((l) => /^`([^`\n]+)`$/.exec(l.trim())?.[1]?.trim()).find((q) => q && !isOnlyName(q));
   if (own) return { kind: "log", line: own };
   return quoted.length ? { kind: "log", line: quoted[0]! } : null;
 }

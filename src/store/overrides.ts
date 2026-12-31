@@ -69,6 +69,32 @@ export async function clearItemOverrides(c: pg.Pool | pg.PoolClient, itemId: str
 }
 
 /**
+ * Applies the item's release `releaseId` (an `unhold`): it and every hold and release set before it are used up, and the
+ * item is on hold only when an operator has held it again since (#1562). The rows are read here rather than taken from
+ * the tick's own read, since a hold may have been set after it. They're compared in the database, to the microsecond,
+ * in activeOverrides' order. Run it in a transaction: the item's row is locked first, so a label's hold, which sets
+ * `held` and its override under that lock, comes wholly before or wholly after.
+ */
+export async function applyRelease(c: pg.PoolClient, itemId: string, releaseId: string, now: Date): Promise<void> {
+  await c.query("select 1 from item where id = $1 for update", [itemId]);
+  await c.query(
+    `update override o set cleared_at = now() from override released
+     where released.id = $2 and o.cleared_at is null and o.scope = 'item' and o.target_id = $1 and o.kind in ('hold', 'unhold')
+       and (o.created_at, o.id) <= (released.created_at, released.id)`,
+    [itemId, releaseId],
+  );
+  await c.query(
+    `update item set held = coalesce((
+       select o.kind = 'hold' from override o
+       where o.cleared_at is null and (o.expires_at is null or o.expires_at > $2)
+         and o.scope = 'item' and o.target_id = $1 and o.kind in ('hold', 'unhold')
+       order by o.created_at desc, o.id desc limit 1), false)
+     where id = $1`,
+    [itemId, now],
+  );
+}
+
+/**
  * Ends every wait on the subscription's usage limit: the pause, and each run's resume time. The worker calls it as it
  * starts with no subscription token, since an API key has no such limit and a weekly one could hold the factory for days.
  */

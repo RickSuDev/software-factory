@@ -343,6 +343,11 @@ export function mentionsIn(text: string): string[] {
   return seen;
 }
 
+const ONLY_NAME = new RegExp(`^@${NAME}$`);
+
+/** Whether `text` is an `@name` and nothing else, as the text of a code span that safeMentions adds is. */
+export const isOnlyName = (text: string): boolean => ONLY_NAME.test(text);
+
 const COMMIT_PART = new RegExp(`${URL_TEXT}|@+(${NAME})`, "g");
 
 /**

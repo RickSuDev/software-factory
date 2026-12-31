@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import type pg from "pg";
 import { RateLimited } from "../adapters/github/rate-limit.ts";
 import type { RepoHost } from "../adapters/types.ts";
+import { safeMentions } from "../core/mentions.ts";
 import {
   checkLiveEvidence, describeCheck, evidenceOfPr, isFactoryRepo, LIVE_EVIDENCE_REREAD_MS, liveEvidenceMemo, liveEvidenceSection, parseLiveEvidence,
   type LiveEvidenceMemo, type RunningFactory,
@@ -51,6 +52,28 @@ describe("parseLiveEvidence", () => {
 
   test("a span on a line of its own is the log line, ahead of code the prose names", () => {
     assert.deepEqual(parseLiveEvidence(body("The `check` pass logs. It prints:\n\n`checked 3 items`")), { kind: "log", line: "checked 3 items" });
+  });
+
+  test("a bare tag the factory puts in code as it posts the body changes nothing the section names (#1560)", () => {
+    const route = { kind: "route", route: "/api/floor", holds: "liveEvidence" };
+    const log = { kind: "log", line: "checked 3 items" };
+    for (const [section, named] of [
+      ["This changes only the @local scenarios.", null],
+      ["This changes only the scenarios tagged:\n\n@local", null],
+      ["`GET /api/floor`, which @db scenarios cover, answers with a body that holds `liveEvidence`.", route],
+      ["`GET /api/floor` answers the @db scenarios.", null],
+      ["For @acme/core-team, the worker prints `checked 3 items`.", log],
+      ["@regression\n\nThe worker prints:\n\n`checked 3 items`", log],
+    ] as const) {
+      const posted = safeMentions(body(section));
+      assert.notEqual(posted, body(section));
+      assert.deepEqual(parseLiveEvidence(body(section)), named, section);
+      assert.deepEqual(parseLiveEvidence(posted), named, section);
+    }
+  });
+
+  test("a log line that holds a tag among other words is still read", () => {
+    assert.deepEqual(parseLiveEvidence(body("The worker prints `ran the @local scenarios`.")), { kind: "log", line: "ran the @local scenarios" });
   });
 
   test("no section names no evidence", () => {

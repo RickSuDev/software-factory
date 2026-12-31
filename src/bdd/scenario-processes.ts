@@ -40,7 +40,7 @@ const kept = new Set<ChildProcess>();
 /**
  * How the run reads a process's details (PBI 720). On Linux they come from /proc. On Windows there's no /proc, and the
  * start time comes from Windows' own record of the process. Tests hand in a reader of their own to read them the way
- * either platform does.
+ * either platform does. A read that goes wrong may throw, and its error says why (#1507).
  */
 export interface ProcessReader {
   /** The platform whose way of reading process details this reader follows. */
@@ -49,7 +49,12 @@ export interface ProcessReader {
   procStat(pid: number): string | undefined;
   /** The time Windows gives as `pid`'s start, as it reports it, or undefined where it can't be read. */
   windowsStartTime(pid: number): string | undefined;
+  /** Whether `pid` is running. Unset, `running` works it out from procStat, so reading a start time isn't told apart. */
+  running?(pid: number): boolean;
 }
+
+/** Writes `text` to `path` in the run's list, or throws. Tests hand in one of their own, to make a write fail (#1507). */
+export type ListWriter = (path: string, text: string) => void;
 
 function readProcStat(pid: number): string | undefined {
   try {
@@ -96,14 +101,19 @@ export const systemReader: ProcessReader = {
  * FILETIME. Undefined where it can't be read.
  */
 export function startTime(pid: number, reader: ProcessReader = systemReader): string | undefined {
-  if (reader.platform === "win32") return reader.windowsStartTime(pid) || undefined;
-  const stat = reader.procStat(pid);
-  if (stat === undefined) return undefined;
-  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || undefined;
+  try {
+    if (reader.platform === "win32") return reader.windowsStartTime(pid) || undefined;
+    const stat = reader.procStat(pid);
+    if (stat === undefined) return undefined;
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether a process with `pid` is running: it exists and isn't a zombie waiting to be reaped. */
 export function running(pid: number, reader: ProcessReader = systemReader): boolean {
+  if (reader.running) return reader.running(pid);
   const stat = reader.procStat(pid);
   if (stat !== undefined) {
     const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
@@ -123,7 +133,12 @@ const exited = (child: ChildProcess) => child.exitCode !== null || child.signalC
  * Keeps `child`, a process the running scenario started, so it's ended with the scenario, and lists it in the run's
  * directory when `env` names one, so the run ends it should the scenario not.
  */
-export function keepProcess(child: ChildProcess, env: NodeJS.ProcessEnv = process.env, reader: ProcessReader = systemReader): void {
+export function keepProcess(
+  child: ChildProcess,
+  env: NodeJS.ProcessEnv = process.env,
+  reader: ProcessReader = systemReader,
+  write: ListWriter = writeFileSync,
+): void {
   const pid = child.pid;
   if (pid === undefined || exited(child)) return;
   kept.add(child);
@@ -131,7 +146,7 @@ export function keepProcess(child: ChildProcess, env: NodeJS.ProcessEnv = proces
   const listed = dir ? join(dir, String(pid)) : undefined;
   if (listed) {
     try {
-      writeFileSync(listed, startTime(pid, reader) ?? "");
+      write(listed, startTime(pid, reader) ?? "");
     } catch {
       // The run's directory is gone, so the run has ended. The scenario still ends the process.
     }

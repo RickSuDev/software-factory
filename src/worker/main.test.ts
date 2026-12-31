@@ -974,6 +974,18 @@ describe("the worker's default policies", dbTest, () => {
 });
 
 describe("the worker's start", () => {
+  test("needs a subscription token or an API key for its agent calls", async (t) => {
+    t.mock.method(console, "log", () => {});
+    const env = { FACTORY_ENV: "local", FACTORY_DB_URI: "postgres://nobody@127.0.0.1:1/none", FACTORY_BLOB: "b", CELL_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", CELL_IMAGE: "i", CELL_CONTROL_URL: "http://127.0.0.1:1" };
+    await assert.rejects(main(env), /neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set/);
+    // Either one gets past the check, to the database that isn't there.
+    for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]) await assert.rejects(main({ ...env, [name]: "x" }), (e: Error) => !/neither/.test(e.message));
+    const pasted: NodeJS.ProcessEnv = { ...env, ANTHROPIC_API_KEY: "x\r\n" };
+    await assert.rejects(main(pasted));
+    assert.equal(pasted.ANTHROPIC_API_KEY, "x");
+    await assert.rejects(main({ ...env, ANTHROPIC_API_KEY: " " }), /neither/);
+  });
+
   test("prints each startup line once, in file order, as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });

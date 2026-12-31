@@ -20,7 +20,8 @@ Feature: Local platform on Aspire
   Scenario: The control resource gets its connections and secrets
     Given "aspire run" is up
     When I ask the control resource for the names of its environment variables
-    Then the names include "FACTORY_DB_URI", "FACTORY_BLOB", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_APP_KEY", "GITHUB_PROJECT_TOKEN" and "CELL_SECRET"
+    Then the names include "FACTORY_DB_URI", "FACTORY_BLOB", "GITHUB_APP_ID", "GITHUB_APP_KEY", "GITHUB_PROJECT_TOKEN" and "CELL_SECRET"
+    And the names include "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_API_KEY" or both
     And the spike record names the variables Aspire injected for the database and the blobs
 
   @ac-4 @local @serial

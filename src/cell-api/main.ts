@@ -32,8 +32,8 @@ export type CellApiDeps = {
   repoHost: RepoHost;
   /** Signs each cell's run token (CELL_SECRET). */
   secret: string;
-  /** The owner's Claude token, which only the model gateway sends upstream. */
-  claudeToken: string;
+  /** The subscription's token, which only the model gateway sends upstream. Without it, `claudeApiKey` pays for everything. */
+  claudeToken?: string;
   /** An Anthropic API key the model gateway spends before the owner's subscription. Without one, the subscription pays for everything. */
   claudeApiKey?: string;
   /** Where the model gateway sends a cell's model request: https://api.anthropic.com outside a test. */
@@ -55,7 +55,7 @@ export function cellApiHandler(d: CellApiDeps): Handler {
     boardOf: (id) => d.sources.find((s) => s.id === id)?.board,
     stageAfter: (_version, stageId) => stageAfter(sop, stageId),
     uploadUrl: d.uploadUrl,
-    gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken, ...(d.claudeApiKey ? { apiKey: apiKeyFirst(d.claudeApiKey) } : {}) },
+    gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken || null, ...(d.claudeApiKey ? { apiKey: apiKeyFirst(d.claudeApiKey, {}, !d.claudeToken) } : {}) },
     webToolsOf: (text) => parseRepoConfig(text).webTools,
     ...(d.rateLimits ? { rateLimits: d.rateLimits } : {}),
     ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
@@ -83,12 +83,14 @@ export async function serveCellApi(d: CellApiDeps, port: number): Promise<{ serv
  */
 export async function main(env: Record<string, string | undefined>): Promise<{ stop(): Promise<void> }> {
   loadAppKey(env);
-  const names = ["FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_APP_ID", "GITHUB_APP_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
+  const names = ["FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_APP_ID", "GITHUB_APP_KEY"];
   const unset = names.filter((name) => !env[name]);
   if (unset.length) throw new Error(`refusing to start the cell API: ${unset.join(", ")} ${unset.length === 1 ? "is" : "are"} not set`);
-  const [dbUri, blob, secret, appId, appKey, claudeToken] = names.map((name) => env[name]!);
+  const [dbUri, blob, secret, appId, appKey] = names.map((name) => env[name]!);
   // Trimmed for a pasted line ending. Anything else a header can't hold would fail every message sent on the key.
   const claudeApiKey = env.CLAUDE_API_KEY?.trim();
+  const claudeToken = env.CLAUDE_CODE_OAUTH_TOKEN;
+  if (!claudeToken && !claudeApiKey) throw new Error("refusing to start the cell API: neither CLAUDE_CODE_OAUTH_TOKEN nor CLAUDE_API_KEY is set, and it needs one of them");
   if (claudeApiKey && !/^[\x21-\x7e]+$/.test(claudeApiKey)) throw new Error("refusing to start the cell API: CLAUDE_API_KEY holds a character an API key can't have. Paste the key again");
   const port = env.PORT ? Number(env.PORT) : CELL_API_PORT;
   if (!Number.isInteger(port) || port <= 0) throw new Error(`refusing to start the cell API: PORT ${env.PORT} isn't a port`);
@@ -116,7 +118,8 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);
     console.log(`The cell API answers on port ${port}.`);
-    console.log(claudeApiKey ? "Cells spend the API key's credit first, then the subscription." : "Cells run on the subscription. No CLAUDE_API_KEY is set.");
+    console.log(!claudeApiKey ? "Cells run on the subscription. No CLAUDE_API_KEY is set."
+      : claudeToken ? "Cells spend the API key's credit first, then the subscription." : "Cells run on the API key alone. No CLAUDE_CODE_OAUTH_TOKEN is set.");
     return {
       async stop() {
         stopCounting();

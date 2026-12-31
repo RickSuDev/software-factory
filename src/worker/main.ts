@@ -35,7 +35,7 @@ import { repoName } from "../store/runs.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
-import { clearRestartOnStart } from "../store/overrides.ts";
+import { clearRestartOnStart, clearSubscriptionWaits } from "../store/overrides.ts";
 import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { printStartLines } from "./start-lines.ts";
@@ -766,11 +766,15 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     if (!v) throw new Error(`${name} is not set`);
     return v;
   };
-  // The readiness judge's Agent SDK reads CLAUDE_CODE_OAUTH_TOKEN from the environment, so it's checked here too.
-  const [dbUri, blob, secret, appId, appKey, , image, controlUrl] =
-    ["FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_APP_ID", "GITHUB_APP_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CELL_IMAGE", "CELL_CONTROL_URL"].map(need);
+  const [dbUri, blob, secret, appId, appKey, image, controlUrl] =
+    ["FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_APP_ID", "GITHUB_APP_KEY", "CELL_IMAGE", "CELL_CONTROL_URL"].map(need);
+  // The Agent SDK behind the readiness judge, Retros and splits reads either one from the environment. The key is trimmed
+  // for a pasted line ending, as the cell API does.
+  if (env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY.trim();
+  if (!env.CLAUDE_CODE_OAUTH_TOKEN && !env.ANTHROPIC_API_KEY) throw new Error("neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set, and the worker needs one of them");
 
   const pool = createPool(dbUri);
+  if (!env.CLAUDE_CODE_OAUTH_TOKEN) await clearSubscriptionWaits(pool);
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
   // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.

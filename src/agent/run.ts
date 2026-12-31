@@ -350,6 +350,13 @@ function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => st
 
 // Unix seconds, as the SDK reports resetsAt. A rejection with no reset time waits 5 hours, as Task 12 does for usage.
 const FALLBACK_WAIT_S = 5 * 3600;
+// The SDK reports a per-minute rate limit as a rejection too, and only its message says that it isn't the plan's usage
+// limit. It has already retried, so the wait is short.
+const RATE_LIMITED = /\(not your usage limit\)/;
+const RATE_LIMITED_WAIT_S = 5 * 60;
+// An API key with no credit left, or at a spend limit. Nothing says when it can pay again, and asking costs nothing.
+const NO_CREDIT = /^Credit balance is too low|^API Error: 402\b|You have reached your (specified )?(workspace )?API usage limits/;
+const NO_CREDIT_WAIT_S = 3600;
 
 // The factory's own agents, read from the files the repo ships for the cell image. A cell run that names one gets its
 // definition through `agents`, which outranks a checkout's .claude/agents/ file of the same name (PBI 96, spec §6).
@@ -484,6 +491,8 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   if (!gotResult && streamed.length) r.deniedTools = streamed;
   // A clean success means the run got past any rejection, such as on overage, so it isn't parked until the reset.
   if (r.ok) r.limit = null;
+  else if (gotResult && NO_CREDIT.test(r.text)) r.limit = { resetsAt: Math.floor(Date.now() / 1000) + NO_CREDIT_WAIT_S };
+  else if (r.limit && RATE_LIMITED.test(r.text)) r.limit = { resetsAt: Math.floor(Date.now() / 1000) + RATE_LIMITED_WAIT_S };
   r.transcript = lines.map((l) => l + "\n").join("");
   return r;
 }

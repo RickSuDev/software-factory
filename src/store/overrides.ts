@@ -69,6 +69,16 @@ export async function clearItemOverrides(c: pg.Pool | pg.PoolClient, itemId: str
 }
 
 /**
+ * Ends every wait on the subscription's usage limit: the pause, and each run's resume time. The worker calls it as it
+ * starts with no subscription token, since an API key has no such limit and a weekly one could hold the factory for days.
+ */
+export async function clearSubscriptionWaits(c: pg.Pool | pg.PoolClient): Promise<void> {
+  const pause = await c.query("update wip_policy set usage_paused_until = null where usage_paused_until > now()");
+  const runs = await c.query("update run set resume_at = null where ended_at is null and resume_at > now()");
+  if (pause.rowCount || runs.rowCount) console.log("usage: no subscription token is set, so the factory stops waiting on the subscription's usage limit");
+}
+
+/**
  * Clears a restart override left from before this process started, so the restarted factory runs (PBI 140). The
  * control plane and the worker each call it, since either can restart on its own. A pause, drain or kill stays: only
  * the restart was meant to end with the restart.

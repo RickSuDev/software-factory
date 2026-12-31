@@ -575,6 +575,20 @@ describe("model gateway with an API key", () => {
     });
   });
 
+  test("keeps the last 1,000 sessions used, and never one whose id isn't a session's", async () => {
+    const key = apiKeyFirst("api-key", { clock: fakeClock(), log: () => {} });
+    assert.equal(key.forSession("x".repeat(65)), null);
+    key.forSession("busy");
+    key.forSession("idle");
+    key.rest("it has no credit left");
+    // From here a session it has forgotten starts on the subscription, and one it remembers stays on the key.
+    for (let i = 0; i < 999; i++) {
+      key.forSession(`s${i}`);
+      assert.equal(key.forSession("busy"), "api-key");
+    }
+    assert.equal(key.forSession("idle"), null);
+  });
+
   test("refusals that arrive moments apart log one line", async () => {
     const clock = fakeClock();
     const lines: string[] = [];

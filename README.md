@@ -60,7 +60,7 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 
 This is optional. Max, Ultra and Team plans include [API credit each month](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), and what you don't use expires. With an API key set, cells spend that credit first. When it runs out, they move to your subscription. New agent sessions try the key again each hour, so they pick up the next month's credit within an hour of it arriving.
 
-An agent session stays on the account it started on, because Anthropic can refuse one that moves. So a session that is running when the credit runs out may fail, and its stage then uses one of its retries.
+An agent session stays on the account it started on, because Anthropic can refuse one that moves. So a session that is running when the credit runs out may fail. Most stages then use one of their retries. Understand and PR review have none, so the item waits on you, and self-review uses up one of its rounds.
 
 1. On claude.ai, open **Settings > Billing**, and link a Claude Console organization under **API credits**. Only support can change the link later.
 2. In that organization, create a key at [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys), scoped to one workspace.

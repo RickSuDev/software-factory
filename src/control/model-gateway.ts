@@ -51,19 +51,27 @@ export type ApiKeyFirst = {
 // Credit comes back on a billing date the gateway doesn't know, and a refused request costs nothing, so a new session
 // tries the key again each hour.
 const REST_MS = 3_600_000;
+// Far more sessions than run at once.
+const SESSIONS = 1000;
+const SESSION_ID = /^[\w-]{1,64}$/;
 
 export function apiKeyFirst(key: string, slow: Slow = {}): ApiKeyFirst {
   const now = () => (slow.clock ?? realClock).now().getTime();
   let restsUntil = -Infinity;
-  // ponytail: one small entry per session until the cell API restarts. Drop the oldest if it ever runs for months.
+  // A cell names its own sessions, so only the last SESSIONS used are kept, and one cell can't fill the memory all share.
   const onKey = new Map<string, boolean>();
+  const keep = (session: string, pays: boolean) => {
+    onKey.delete(session);
+    onKey.set(session, pays);
+    if (onKey.size > SESSIONS) onKey.delete(onKey.keys().next().value!);
+    return pays;
+  };
   return {
     forSession(session) {
-      let pays = onKey.get(session);
-      if (pays === undefined) onKey.set(session, (pays = now() >= restsUntil));
-      return pays ? key : null;
+      if (!SESSION_ID.test(session)) return null;
+      return keep(session, onKey.get(session) ?? now() >= restsUntil) ? key : null;
     },
-    handOver: (session) => void onKey.set(session, false),
+    handOver: (session) => void keep(session, false),
     rest(why) {
       // Requests in flight together all come back refused, and only the first of them has news.
       if (now() < restsUntil) return;
@@ -310,7 +318,7 @@ export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessag
       w?.end();
       if (!res.writableFinished) up?.destroy();
     });
-    forward(session && target.pathname === "/v1/messages" ? cfg.apiKey?.forSession(session) ?? null : null);
+    forward(target.pathname === "/v1/messages" ? cfg.apiKey?.forSession(session) ?? null : null);
   } catch {
     // http.request throws synchronously on a header it can't send (an owner token ending in a newline, say). That
     // request never reached the upstream and is answered here, so its watch ends rather than blaming the upstream.

@@ -8459,6 +8459,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
     Its log line is a backtick span on a line of its own when the section has one, ahead of code the prose names, and the first backtick span otherwise.
+    A backtick span that holds only an `@name` is never read as evidence, a log line or what a route's answer holds, since `safeMentions` puts a bare one in a code span as the factory posts the body (#1560).
     The worker's `main` prints `LIVE_EVIDENCE_READING_LINE` once as it starts, as #1012's live evidence.
     For each Accepted item whose run has `live_evidence`, the check first reads the run's merged PR body (`mergeView` on `pr_number`) with the current `parseLiveEvidence` (#1034).
     A reading that differs replaces `run.live_evidence` and is what the check looks for; one that names no evidence moves the item to Done through `dod_verified`.

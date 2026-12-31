@@ -1,22 +1,23 @@
 // #1324: `npm test` runs the restart script's own self-test, so a change that breaks the script fails CI.
 import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { checkRestartScript, RESTART_SCRIPT } from "./restart-script.ts";
+import { checkRestartScript, RESTART_SCRIPT, SELFTEST_LIMIT_MS } from "./restart-script.ts";
 
 test("the restart script passes its self-test", async () => {
   await checkRestartScript(RESTART_SCRIPT);
 });
 
 /** Runs the check on a script that holds `text`, and returns its failure's message, or null when it passes. */
-async function failureOf(text: string): Promise<string | null> {
+async function failureOf(text: string, started?: (child: ChildProcess) => void): Promise<string | null> {
   const dir = mkdtempSync(join(tmpdir(), "restart-script-"));
   try {
     const script = join(dir, "script.mjs");
     writeFileSync(script, text);
-    return await checkRestartScript(script).then(() => null, (e: Error) => e.message);
+    return await checkRestartScript(script, started).then(() => null, (e: Error) => e.message);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -35,4 +36,25 @@ test("a failed self-test fails the check with its exit code and all it printed, 
 
 test("a self-test ended by a signal fails the check, which names the signal", async () => {
   assert.match(await failureOf(`process.kill(process.pid, "SIGKILL"); setInterval(() => {}, 1000);`) ?? "passed", /SIGKILL/);
+});
+
+test("a self-test that never ends is stopped at the limit, and fails the check with what it printed so far", { timeout: 120_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let child: ChildProcess | undefined;
+  const printed = Promise.withResolvers<void>();
+  const failure = failureOf(`console.log("watching Floor"); setInterval(() => {}, 1000);`, (c) => {
+    child = c;
+    c.stdout?.once("data", () => printed.resolve());
+  });
+  try {
+    await Promise.race([printed.promise, failure]);
+    t.mock.timers.tick(SELFTEST_LIMIT_MS - 1);
+    assert.equal(child?.killed, false, "the check stopped the script before its limit");
+    t.mock.timers.tick(1);
+    const message = await failure;
+    assert.match(message ?? "passed", /didn't end within 120 seconds/);
+    assert.match(message ?? "passed", /^watching Floor$/m);
+  } finally {
+    child?.kill("SIGKILL");
+  }
 });

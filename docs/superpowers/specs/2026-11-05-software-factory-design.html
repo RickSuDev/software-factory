@@ -5128,11 +5128,15 @@ Feature: Export invoices to CSV
 
     The restart script, <code>.claude/skills/watch-floor/watch-floor.mjs</code>, watches Floor and restarts the factory when Floor asks.
 
-    A unit test runs it with <code>--selftest</code> (#1324), and fails when the self-test does, showing all the script printed.
+    A unit test runs it with <code>--selftest</code> (#1324), and fails when the self-test does, or when it hasn't ended after 120 seconds, showing all the script printed.
 
     CI skips the tests on a branch that changes only files such as those under <code>.claude/</code>,
 
-    so a change to the script alone is first tested by CI's run on main.
+    so it doesn't run this test on a branch that changes the script alone.
+
+    The merge check runs it before the merge when the PR is behind main.
+
+    Otherwise the test first runs on such a change in CI's run on main.
 
     <span class="tag call">My call</span></li>
 

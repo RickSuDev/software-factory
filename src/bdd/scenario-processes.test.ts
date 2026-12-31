@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,8 +10,11 @@ import {
   GONE_POLL_MS,
   keepProcess,
   keptCount,
+  listProcess,
+  type ListWriter,
   parseWindowsStartTime,
   type ProcessReader,
+  type RetryWait,
   RUN_PROCESSES,
   running,
   sweepRunProcesses,
@@ -28,6 +31,9 @@ async function start(code: string): Promise<ChildProcess> {
   await new Promise<void>((resolve) => child.stdout!.once("data", () => resolve()));
   return child;
 }
+
+/** A wait between two tries that returns at once, so no test waits on the clock for them (#1507). */
+const noWait: RetryWait = () => undefined;
 
 const scratch = () => mkdtempSync(join(tmpdir(), "scenario-processes-test-"));
 
@@ -161,7 +167,7 @@ test("a listed process whose start time can't be read now is left running and gi
   const other = await start(PLAIN);
   try {
     writeFileSync(join(dir, String(other.pid)), "134116128000000000");
-    assert.deepEqual(await endRunProcesses(dir, { waitMs: 1_000, reader: windows(new Map()) }), { left: [], unread: [other.pid] });
+    assert.deepEqual(await endRunProcesses(dir, { waitMs: 1_000, reader: windows(new Map()), wait: noWait }), { left: [], unread: [other.pid] });
     assert.ok(running(other.pid!));
   } finally {
     other.kill("SIGKILL");
@@ -186,7 +192,7 @@ test("a listed process with no start time that has exited is passed over without
   child.kill("SIGKILL");
   await new Promise((r) => child.once("exit", r));
   writeFileSync(join(dir, String(child.pid)), "");
-  assert.deepEqual(await endRunProcesses(dir, { waitMs: 50, reader: windows(new Map()) }), { left: [], unread: [] });
+  assert.deepEqual(await endRunProcesses(dir, { waitMs: 50, reader: windows(new Map()), wait: noWait }), { left: [], unread: [] });
 });
 
 test("the sweep names each process it left running because its start time couldn't be read", async () => {
@@ -195,11 +201,218 @@ test("the sweep names each process it left running because its start time couldn
   try {
     writeFileSync(join(dir, String(other.pid)), "");
     let out = "";
-    await sweepRunProcesses(dir, { waitMs: 50, reader: windows(new Map()), write: (t) => void (out += t) });
-    assert.match(out, new RegExp(`\\b${other.pid}\\b.*start time couldn't be read`));
+    await sweepRunProcesses(dir, { waitMs: 50, reader: windows(new Map()), wait: noWait, write: (t) => void (out += t) });
+    assert.equal(out, `npm run bdd: left process ${other.pid} running, as its start time was missing when it was listed, and no error was noted\n`);
   } finally {
     other.kill("SIGKILL");
   }
+});
+
+// #1507: a failed read or write of a start time is tried again, and one that never works is named with its error.
+
+/** A Windows reader whose first `times` reads of a start time fail with `error`, and that counts its reads. */
+function failing(error: string, times = Infinity) {
+  const r = {
+    reads: 0,
+    platform: "win32" as const,
+    procStat: () => undefined,
+    windowsStartTime: () => {
+      r.reads += 1;
+      if (r.reads <= times) throw new Error(error);
+      return "134116128000000000";
+    },
+  };
+  return r;
+}
+const good = () => failing("", 0);
+
+/** Lists a running process with `reader` and `write`, ends the run with `atEnd`, and gives what came of it. */
+async function listAndSweep(o: { reader?: ProcessReader; write?: ListWriter; atEnd?: ProcessReader; wait?: RetryWait }) {
+  const dir = scratch();
+  const child = await start(PLAIN);
+  try {
+    listProcess(child.pid!, dir, o.reader ?? good(), o.write, o.wait ?? noWait);
+    let out = "";
+    const { unread } = await sweepRunProcesses(dir, { waitMs: 60_000, reader: o.atEnd ?? good(), wait: o.wait ?? noWait, write: (t) => void (out += t) });
+    return { pid: child.pid!, running: running(child.pid!), unread, out };
+  } finally {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a start time read or written on the second try leaves the process to be killed at the run's end, with nothing said", async () => {
+  let writes = 0;
+  const write: ListWriter = (path, text) => {
+    writes += 1;
+    writeFileSync(path, writes === 1 ? "" : text);
+    if (writes === 1) throw new Error("ENOSPC: once");
+  };
+  for (const o of [{ reader: failing("EIO: once", 1) }, { atEnd: failing("EIO: once", 1) }, { write }]) {
+    const r = await listAndSweep(o);
+    assert.deepEqual({ running: r.running, unread: r.unread, out: r.out }, { running: false, unread: [], out: "" });
+  }
+  assert.equal(writes, 2);
+});
+
+test("it waits once between two tries, through the wait it's handed, and not after the last", async () => {
+  const linux = (error: string): ProcessReader => ({
+    platform: "linux",
+    procStat: () => {
+      throw new Error(error);
+    },
+    windowsStartTime: () => undefined,
+  });
+  const noEntry: ListWriter = (path, text) => {
+    if (text !== "") throw new Error("ENOSPC: always");
+    writeFileSync(path, text);
+  };
+  for (const [name, o, waits] of [
+    ["nothing fails", {}, 0],
+    ["the first read at listing fails", { reader: failing("EIO: once", 1) }, 1],
+    ["every read at listing fails on Windows", { reader: failing("EIO: always") }, 1],
+    ["every read at listing fails on Linux", { reader: linux("EIO: always") }, 2],
+    ["every write fails", { write: noEntry }, 2],
+    ["every read as the run ends fails on Windows", { atEnd: failing("EIO: always") }, 1],
+    ["every read as the run ends fails on Linux", { atEnd: linux("EIO: always") }, 2],
+  ] as const) {
+    const waited: number[] = [];
+    await listAndSweep({ ...o, wait: (ms) => void waited.push(ms) });
+    assert.deepEqual(waited, Array(waits).fill(50), name);
+  }
+});
+
+test("a start time never read at listing is given on one line with its error, though it can be read at the run's end", async () => {
+  const r = await listAndSweep({ reader: failing("EIO: line one\r\n  line two") });
+  assert.ok(r.running);
+  assert.deepEqual(r.unread, [r.pid]);
+  assert.equal(r.out, `npm run bdd: left process ${r.pid} running, as its start time was missing when it was listed, as it couldn't be read: Error: EIO: line one line two\n`);
+});
+
+test("a start time never read as the run ends is given with that error", async () => {
+  const r = await listAndSweep({ atEnd: failing("EACCES: at the end") });
+  assert.ok(r.running);
+  assert.equal(r.out, `npm run bdd: left process ${r.pid} running, as its start time couldn't be read as the run ended: Error: EACCES: at the end\n`);
+});
+
+test("on a full disk, where files can be made but not written in, the process's line gives the write's error, whatever part was written", async () => {
+  const write: ListWriter = (path, text) => {
+    writeFileSync(path, text.slice(0, 4));
+    if (text !== "") throw new Error("ENOSPC: no space left on device, write");
+  };
+  const r = await listAndSweep({ write });
+  assert.ok(r.running);
+  assert.equal(r.out, `npm run bdd: left process ${r.pid} running, as its start time was missing when it was listed, as it couldn't be written to the run's list: Error: ENOSPC: no space left on device, write\n`);
+});
+
+test("a listed process whose entry can't be read as the run ends is left running, and given as unread with that error", async () => {
+  const dir = scratch();
+  const other = await start(PLAIN);
+  try {
+    // Reading a directory as a file fails on every try.
+    mkdirSync(join(dir, String(other.pid)));
+    let out = "";
+    const end = await sweepRunProcesses(dir, { waitMs: 50, reader: good(), wait: noWait, write: (t) => void (out += t) });
+    assert.deepEqual(end, { left: [], unread: [other.pid] });
+    assert.ok(running(other.pid!));
+    const said = `npm run bdd: left process ${other.pid} running, as its start time couldn't be read from the run's list as the run ended: Error: EISDIR`;
+    assert.equal(out.slice(0, said.length), said);
+    assert.equal(out.indexOf("\n"), out.length - 1, "the process wasn't given on one line");
+  } finally {
+    other.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an entry read on the second try as the run ends leaves the process to be killed, with nothing said", async () => {
+  const dir = scratch();
+  const child = await start(PLAIN);
+  try {
+    const entry = join(dir, String(child.pid));
+    mkdirSync(entry);
+    let asks = 0;
+    const reader: ProcessReader = {
+      ...good(),
+      running: (pid) => {
+        asks += 1;
+        // The sweep asks once before it reads the entry, and again once a read has failed. The entry is readable from then.
+        if (asks === 2) {
+          rmSync(entry, { recursive: true });
+          writeFileSync(entry, "134116128000000000");
+        }
+        return running(pid);
+      },
+    };
+    let out = "";
+    const end = await sweepRunProcesses(dir, { waitMs: 60_000, reader, wait: noWait, write: (t) => void (out += t) });
+    assert.deepEqual({ end, out, running: running(child.pid!) }, { end: { left: [], unread: [] }, out: "", running: false });
+  } finally {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("when the note can't be written either, the process and both errors are given at once", (t) => {
+  const dir = scratch();
+  const said = t.mock.method(console, "error", () => {});
+  try {
+    const entry = join(dir, String(process.pid));
+    listProcess(process.pid, dir, good(), (path) => {
+      throw new Error(path === entry ? "EACCES: the entry" : "EROFS: the note");
+    }, noWait);
+    assert.deepEqual(
+      said.mock.calls.map((c) => c.arguments),
+      [[`[scenario processes] couldn't list process ${process.pid}, so the run may leave it running: Error: EACCES: the entry. Noting that failed too: Error: EROFS: the note`]],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an error too long for a file name is noted by its beginning", async () => {
+  const r = await listAndSweep({ reader: failing(`EIO: ${"x".repeat(1_000)}`) });
+  assert.match(r.out, /couldn't be read: Error: EIO: x{100,}\n$/);
+});
+
+test("taking a process off the list removes its note too", () => {
+  const dir = scratch();
+  try {
+    const unlist = listProcess(process.pid, dir, failing("EIO: broke"), undefined, noWait);
+    assert.equal(readdirSync(dir).length, 1);
+    unlist();
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a process that has gone, or a run's directory that has, isn't tried again", async () => {
+  const child = await start(PLAIN);
+  child.kill("SIGKILL");
+  await new Promise((r) => child.once("exit", r));
+  const dir = scratch();
+  const reader = failing("no such process");
+  let waits = 0;
+  const wait = () => void (waits += 1);
+  listProcess(child.pid!, dir, reader, undefined, wait);
+  assert.equal(reader.reads, 1);
+  rmSync(dir, { recursive: true, force: true });
+  const paths: string[] = [];
+  listProcess(process.pid, dir, good(), (path) => {
+    paths.push(path);
+    throw new Error("ENOENT");
+  }, wait);
+  assert.equal(new Set(paths).size, paths.length, "a write was tried again");
+  assert.equal(waits, 0, "it waited to try again");
+});
+
+test("a process whose details can't be read is still told as running or not", async () => {
+  const reader: ProcessReader = { platform: "linux", windowsStartTime: () => undefined, procStat: () => { throw new Error("EMFILE"); } };
+  assert.ok(running(process.pid, reader));
+  const child = await start(PLAIN);
+  child.kill("SIGKILL");
+  await new Promise((r) => child.once("exit", r));
+  assert.ok(!running(child.pid!, reader));
 });
 
 test("a listed process that exits while its start time is read isn't named as left running", async () => {
@@ -220,7 +433,7 @@ test("a listed process that exits while its start time is read isn't named as le
     },
   };
   let out = "";
-  const end = await sweepRunProcesses(dir, { waitMs: 50, reader, write: (t) => void (out += t) });
+  const end = await sweepRunProcesses(dir, { waitMs: 50, reader, wait: noWait, write: (t) => void (out += t) });
   assert.ok(read, "the sweep never read the start time");
   assert.deepEqual(end, { left: [], unread: [] });
   assert.equal(out, `npm run bdd: skipping listed process ${child.pid}: it isn't running\n`);

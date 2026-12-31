@@ -2907,6 +2907,8 @@ Azure comes in Task 19.
     Aspire CLI 17 answers `aspire secret path` with `<profile>\.aspire\secrets\aspire-<hash>\Development.json`,
     so the script saves to `<appdata>\Microsoft\UserSecrets\aspire-<hash>\secrets.json`,
     the file the AppHost reads, and keeps the file's other keys (issue #483).
+    With `-Remove <name>` it asks nothing and takes that one parameter out of the same file,
+    because CLI 17's `aspire secret delete` changes only its own `Development.json` (issue #1588).
     It refuses a path inside the checkout and writes nothing then.
   - A `migrate` Node resource,
     `addNodeApp("migrate", "..", "spike/db-probe.ts")`,

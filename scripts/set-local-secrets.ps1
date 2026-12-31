@@ -1,11 +1,13 @@
 # Changes the parameters the local AppHost declares (aspire-apphost/apphost.mts) in that checkout's Aspire user
 # secrets. A missing parameter needs no script, because the Aspire dashboard asks for it on `aspire run` (issue #207).
 # Aspire keys user secrets by checkout path, so each checkout or worktree has its own.
-# Usage: pwsh scripts/set-local-secrets.ps1 [-AppHost <checkout path>]
+# Usage: pwsh scripts/set-local-secrets.ps1 [-AppHost <checkout path>] [-Remove <parameter name>]
+# -Remove asks nothing. It takes that one parameter out, declared or not, and leaves every other key as it is. Aspire
+# CLI 17's own delete command changes a file the AppHost doesn't read (issue #1588).
 # Secret values are typed hidden. Enter alone keeps the current value.
 # Values go straight into secrets.json, never onto a command line, where other processes could read them.
 # A secrets path inside the checkout is refused before anything is asked or written.
-param([string]$AppHost = (Split-Path $PSScriptRoot -Parent))
+param([string]$AppHost = (Split-Path $PSScriptRoot -Parent), [string]$Remove)
 $ErrorActionPreference = 'Stop'
 
 $src = Get-Content (Join-Path $AppHost 'aspire-apphost/apphost.mts') -Raw
@@ -40,6 +42,24 @@ if ((Split-Path $answer -Leaf) -eq 'secrets.json') {
   throw "aspire secret path gave '$answer', neither a secrets.json path nor CLI 17's .aspire/secrets/aspire-<hash>/<name>.json"
 }
 if (Test-InCheckout $file) { throw "the secrets file '$file' is inside the checkout $AppHost" }
+
+if ($PSBoundParameters.ContainsKey('Remove')) {
+  if ($Remove -notmatch '^[\w-]+$') { throw "'$Remove' is not a parameter name, such as claude-api-key" }
+  "Secrets file: $file"
+  $text = if (Test-Path $file) { Get-Content $file -Raw }
+  # JsonNode, because ConvertFrom-Json turns date-like strings into dates and could write another tool's value back changed.
+  $json = [Text.Json.JsonDocumentOptions]@{ CommentHandling = 'Skip'; AllowTrailingCommas = $true }
+  $held = if ("$text".Trim()) { , [Text.Json.Nodes.JsonNode]::Parse($text, $null, $json) }
+  # -eq ignores case, as .NET configuration does when it reads the keys.
+  $keys = @(if ($held) { $held.GetEnumerator() | ForEach-Object Key | Where-Object { $_ -eq "Parameters:$Remove" } })
+  if (-not $keys) { "${Remove}: not set"; return }
+  foreach ($key in $keys) { [void]$held.Remove($key) }
+  $format = [Text.Json.JsonSerializerOptions]@{ WriteIndented = $true; Encoder = [Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping }
+  $held.ToJsonString($format) | Set-Content $file -Encoding utf8NoBOM
+  "${Remove}: removed"
+  return
+}
+
 $store = if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
 if (-not $store) { $store = @{} }
 

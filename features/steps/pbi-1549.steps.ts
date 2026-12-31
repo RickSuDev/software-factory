@@ -206,10 +206,10 @@ function graphRoots(s: Ctx) {
 }
 
 function fakeGitHub(world: object, s: Ctx): typeof fetch {
-  const budget = (remaining: number, minutes: number) => ({
+  const rateLimitHeaders = (remaining: number, minutes: number) => ({
     "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": String(Math.floor(s.now.getTime() / 1000) + minutes * 60),
   });
-  const answer = (status: number, body: unknown, headers: Record<string, string> = budget(4000, 60)) =>
+  const answer = (status: number, body: unknown, headers: Record<string, string> = rateLimitHeaders(4000, 60)) =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
   const restReview = (r: Review) => ({
     id: r.id, node_id: `PRR_${r.id}`, user: { login: r.author, type: r.author === BOT ? "Bot" : "User" }, body: r.body, state: "COMMENTED", commit_id: r.commitSha,
@@ -228,7 +228,7 @@ function fakeGitHub(world: object, s: Ctx): typeof fetch {
     if (failure === "a dropped connection") throw new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) });
     if (failure === "a timeout") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
     if (failure === "a refusal because its rate limit was reached") {
-      return answer(200, { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded for installation ID 1549." }] }, { ...budget(0, 20), "x-ratelimit-resource": "graphql" });
+      return answer(200, { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded for installation ID 1549." }] }, { ...rateLimitHeaders(0, 20), "x-ratelimit-resource": "graphql" });
     }
     assert.equal(failure, "a 502", `not a failure of the thread lookup: ${failure}`);
     return answer(502, { message: "Server Error" });

@@ -74,8 +74,9 @@ export interface BacklogAdapter {
   /**
    * Posts `body` on the item's issue once per `dedupeKey`. Given the issue's `repo`, it goes straight to the issue
    * without finding it on the board, so an item taken off the board can be asked a question (PBI 583).
+   * #1560: a name in `body` mentions no one, except a login in `mentions`, which the factory means to notify.
    */
-  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>;
+  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null, mentions?: string[]): Promise<void>;
   /**
    * #1548: puts `label` on the item's issue. One already there changes nothing. Given the issue's `repo`, it goes straight
    * to the issue, as `comment` does. On a deleted issue it does nothing, as no later try could succeed.
@@ -348,7 +349,11 @@ export interface RepoHost {
    * such as "issues: write" (PBI 264). Empty when every one is granted. Only the owner can grant one.
    */
   missingPermissions?(repo: string): Promise<string[]>;
-  openOrUpdatePr(p: { repo: string; branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /**
+   * #1560: a name in `body` mentions no one, unless `asWritten` says the caller made its own text safe already and what's
+   * left is a person's, whose mentions stay.
+   */
+  openOrUpdatePr(p: { repo: string; branch: string; base: string; title: string; body: string; asWritten?: boolean }): Promise<{ number: number; url: string }>;
   checksOnHead(repo: string, prNumber: number): Promise<Exclude<CiStatus, "none">>;
   /**
    * "none" means no check has reported on the sha at all, which the cell API turns into `none` after 10 minutes (Run

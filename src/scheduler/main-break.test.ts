@@ -140,6 +140,11 @@ describe("filedAsIs (#1185)", () => {
     assert.equal(filedAsIs(null, body), false);
   });
 
+  test("holds for a body whose failing test names someone, which the GitHub adapter filed in a code span (#1560)", () => {
+    assert.equal(filedAsIs("- renders @octo's page", "- renders `@octo`'s page"), true);
+    assert.equal(filedAsIs("- renders @octo's page", "- renders `@pat`'s page"), false);
+  });
+
   test("holds for the body with the GitHub adapter's dedupe marker line above it", () => {
     const body = "Line one\n\n## Acceptance criteria\n\n- Given a, when b, then c.";
     assert.equal(filedAsIs(body, `<!-- factory:main-break:m3rg001 -->\n${body}`), true);

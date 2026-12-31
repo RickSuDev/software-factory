@@ -38,6 +38,7 @@ import type {
 } from "../../web/src/api.ts";
 import { startShell, type ShellPage } from "../../web/src/shell.ts";
 import { transcriptPath } from "../../web/src/routes.ts";
+import { renderHeader } from "../support/split-services.ts";
 import { long } from "./pbi-8.steps.ts";
 
 const REPO = "acme/shop";
@@ -242,7 +243,7 @@ async function stubFetch(c: Ctx, input: RequestInfo | URL, init?: RequestInit): 
   return json(404, { error: "not found" });
 }
 
-async function shell(c: Ctx): Promise<Call> {
+export async function shell(c: Ctx): Promise<Call> {
   if (c.call) return c.call;
   const root = { classList: { add() {}, remove() {}, toggle: () => false, contains: () => false } };
   const s = await startShell({
@@ -788,7 +789,7 @@ function blankItem(n: Named, state: string): ItemData {
 }
 
 /** The item named, which the steps after this one mean by "it" and "its". */
-function itemOf(c: Ctx, label: string, state = "InProgress"): ItemData {
+export function itemOf(c: Ctx, label: string, state = "InProgress"): ItemData {
   const n = named(c, label);
   let d = c.items.get(n.external_id);
   if (!d) {
@@ -933,7 +934,7 @@ Given("transcripts can't be served", function () {
   (this as { pbi279linkBlobs?: boolean }).pbi279linkBlobs = false;
 });
 
-function addStage(world: object, label: string, s: Partial<ItemData["stages"][number]>): ItemData["stages"][number] {
+export function addStage(world: object, label: string, s: Partial<ItemData["stages"][number]>): ItemData["stages"][number] {
   const c = ctx(world);
   const d = itemOf(c, label);
   const linkBlobs = (world as { pbi279linkBlobs?: boolean }).pbi279linkBlobs;
@@ -1564,10 +1565,11 @@ Then("the banner names {string} {string} with the tests {string} and {string}", 
   assert.ok(tests.includes(a) && tests.includes(b), `"${item}" doesn't list the tests "${a}" and "${b}": ${JSON.stringify(tests)}`);
 });
 
-Then("Floor links to Activity and to the Phase {int} report in the SPA", function (_n: number) {
-  const ls = links(floorRoot(this));
+// #722: the header's menu is part of the Floor the owner sees, so a link there counts, and names the report "Phase 0 Report".
+Then("Floor links to Activity and to the Phase {int} report in the SPA", long, async function (_n: number) {
+  const ls = [...links(parse(await renderHeader("/"))), ...links(floorRoot(this))];
   assert.ok(ls.some((l) => l.text === "Activity" && l.href === "/activity"), `Floor has no link "Activity" to /activity: ${JSON.stringify(ls)}`);
-  assert.ok(ls.some((l) => l.text === "Phase 0 report" && l.href === "/phase0"), `Floor has no link "Phase 0 report" to /phase0: ${JSON.stringify(ls)}`);
+  assert.ok(ls.some((l) => /^Phase 0 report$/i.test(l.text) && l.href === "/phase0"), `Floor has no link "Phase 0 report" to /phase0: ${JSON.stringify(ls)}`);
 });
 
 const FLOOR_BUTTONS = ["Pause", "Drain", "Resume", "Kill switch", "Prepare restart"];

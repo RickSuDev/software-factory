@@ -9786,6 +9786,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       it's claimed on the tick after CI finishes (PBI 712).
 
+      Releasing a hold ends only the holds set before the release,
+
+      so an item held again while the scheduler applies the release stays on Hold (#1562).
+
       The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
 
       An operator can set Hold or Start now by its label on GitHub:

@@ -8103,6 +8103,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     An operator taking the `on-hold` label off sets that `unhold` (#1548).
     `stop_run`,
     `requeue` and `unhold` are used up when a tick applies them.
+    `applyRelease(c, itemId, releaseId, now)` applies an `unhold`:
+    it ends that release and every hold and release set before it,
+    and leaves the item on hold when an operator has held it again since,
+    even after the tick read the overrides (#1562).
+    The worker prints the line in `src/worker/start-lines/1562.ts` once as it starts, as its live evidence.
     `start_now`,
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,

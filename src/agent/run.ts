@@ -168,6 +168,24 @@ function ciStatusTool(ciStatus: (sha: string) => Promise<CiStatusAnswer>, cwd: s
     {}, ciStatusHandler(ciStatus, gitHead(cwd)));
 }
 
+/**
+ * #983: the tool a stage's agent records something on its item with. A note the cell couldn't hand over comes back as an
+ * error result holding the reason, so the agent can say so or send a shorter one.
+ */
+function itemNoteTool(itemNote: (text: string) => Promise<void>) {
+  return tool("item_note",
+    "Records a note on the item you're working on: the factory posts its text as a comment on the item's issue, naming your stage and attempt. The same text sent again in one attempt is posted once.",
+    { text: z.string().describe("The note, in Markdown, as it should read on the issue") },
+    async ({ text }) => {
+      try {
+        await itemNote(text);
+      } catch (e) {
+        return { content: [{ type: "text" as const, text: `The note wasn't taken: ${e instanceof Error ? e.message : String(e)}` }], isError: true };
+      }
+      return { content: [{ type: "text" as const, text: "The factory has the note and posts it on the item's issue." }] };
+    }, { alwaysLoad: true });
+}
+
 /** A script, make target or tool subcommand named for a test suite (PBI 437). */
 const TEST_NAME = /(^|[^a-z0-9])(test|tests|bdd|spec|specs|e2e|cucumber)([^a-z0-9]|$)/i;
 /** A program that runs a test suite whatever its arguments. */
@@ -397,15 +415,15 @@ function factoryAgent(name: string | undefined): Record<string, AgentDefinition>
 }
 
 /**
- * PBI 636: the named agent's definition with the background_output tool added to its `tools`, when the call can read
- * its background runs and the definition limits its tools. Claude Code holds the main conversation to a named agent's
+ * PBI 636, #983: the named agent's definition with `added`, the factory's own tools the call was given, added to its
+ * `tools` when the definition limits them. Claude Code holds the main conversation to a named agent's
  * tools, so without this the self-reviewer, addresser and PR reviewer would be told to call a tool they lack. A copy,
  * since factoryAgent caches the definitions.
  */
-function withBackgroundOutput(agents: Record<string, AgentDefinition> | undefined, reads: boolean): Record<string, AgentDefinition> | undefined {
-  if (!agents || !reads) return agents;
+function withTools(agents: Record<string, AgentDefinition> | undefined, added: string[]): Record<string, AgentDefinition> | undefined {
+  if (!agents || !added.length) return agents;
   return Object.fromEntries(Object.entries(agents).map(([n, d]) =>
-    [n, d.tools && !d.tools.includes(BACKGROUND_OUTPUT_TOOL) ? { ...d, tools: [...d.tools, BACKGROUND_OUTPUT_TOOL] } : d]));
+    [n, d.tools ? { ...d, tools: [...new Set([...d.tools, ...added])] } : d]));
 }
 
 export function agentOptions(a: AgentArgs): Options {
@@ -422,9 +440,10 @@ export function agentOptions(a: AgentArgs): Options {
   // Safe only because a cell is a throwaway container holding a one-repo token. No sandbox: bubblewrap can't
   // start under Docker Desktop, so the egress proxy enforces the allowlist locally. Azure's probe is Task 19 Step 9.
   // The deny list only stops the model being offered a web tool. The model gateway is the fence (spec §6 "Web tools").
-  const agents = withBackgroundOutput(factoryAgent(a.agent), a.readBackground !== undefined);
-  // #701 and PBI 636: the call's in-process tools, on one `factory` server, so their answers come from the cell.
-  const factoryTools = [...(a.ciStatus ? [ciStatusTool(a.ciStatus, a.cwd)] : []), ...(a.readBackground ? [backgroundOutputTool(a.readBackground)] : [])];
+  const agents = withTools(factoryAgent(a.agent), [...(a.readBackground ? [BACKGROUND_OUTPUT_TOOL] : []), ...(a.itemNote ? [ITEM_NOTE_TOOL] : [])]);
+  // #701, PBI 636 and #983: the call's in-process tools, on one `factory` server, so their answers come from the cell.
+  const factoryTools = [...(a.ciStatus ? [ciStatusTool(a.ciStatus, a.cwd)] : []), ...(a.readBackground ? [backgroundOutputTool(a.readBackground)] : []),
+    ...(a.itemNote ? [itemNoteTool(a.itemNote)] : [])];
   // #842: the CLI's `idle`, which tells runAgent when a cell's session is done, reaches the caller only with this set.
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
     env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },

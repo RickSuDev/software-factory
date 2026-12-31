@@ -3,6 +3,7 @@
 import type { EvidenceBack } from "./live-evidence-back.ts";
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
+import type { ItemNote } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
 import type { Verdict } from "../policy/policy.ts";
@@ -289,9 +290,6 @@ export type CellApi = {
   prText(prNumber: number): Promise<PrText>;
 };
 
-/** #983: a short text a stage's agent records on its item, with the stage and attempt it came from. */
-export type ItemNote = { stageId: string; attempt: number; text: string };
-
 /** PBI 838: a PR's title and body, word for word. */
 export type PrText = { title: string; body: string };
 
@@ -414,8 +412,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     transition: async (b) => void (await call("POST", "/transition", b)),
     policyResults: async (b) => void (await call("POST", "/policy-results", b)),
     pr: async (b) => void (await call("POST", "/pr", b)),
-    // #983: a stub, which sends nothing yet. Green sends the note to POST /item-note.
-    itemNote: async () => {},
+    itemNote: async (b) => void (await call("POST", "/item-note", b)),
     release: async () => void (await call("POST", "/release", {})),
     handBack: async (b) => void (await call("POST", "/hand-back", b)),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),

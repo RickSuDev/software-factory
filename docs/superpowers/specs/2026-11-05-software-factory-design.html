@@ -10138,13 +10138,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The control plane mints the cell's GitHub token with an explicit <code>permissions</code> set:
 
-    write on <code>contents</code>,
+    write on <code>contents</code> and <code>pull_requests</code>,
 
-    <code>pull_requests</code> and <code>issues</code>,
+    and nothing on <code>issues</code>, <code>statuses</code> or <code>checks</code>.
 
-    for item comments,
+    A cell hands a comment for its item to the control plane,
 
-    and nothing on <code>statuses</code> or <code>checks</code>.
+    which posts it on the item's issue.
 
     Without that set the token gets "all of the permissions that were granted to the app" (<a href="https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app" target="_blank" rel="noopener">GitHub</a>),
 

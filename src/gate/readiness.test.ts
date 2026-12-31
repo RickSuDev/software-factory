@@ -724,7 +724,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     };
     for (const [path, rule] of [["policy/pr-review.md", "pr-review.md"], [".factory/dor.md", "dor.md"], [".factory/dor.md", "the rules line of `dor.md`"],
       ["policy/pr-review.md", "policy/pr-review.md review stage"], ["policy/pr-review.md", "policy/pr-review.md (the review stage's rubric)"],
-      ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md in the Policy folder"]]) {
+      ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md in the Policy folder"],
+      ["policy/pr-review.md", "policy/pr-review.md and the review stage that reads it"]]) {
       const { line, waits } = await check(path, rule);
       assert.deepEqual([line.status, waits], ["passed", true], `${rule}: ${line.reason}`);
     }
@@ -736,7 +737,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     // A rule in words beside the file, or the other folder's file however its folder is given, isn't covered.
     for (const [path, rule, named] of [
       ["policy/pr-review.md", "pr-review.md and the state machine", "pr-review.md and the state machine"],
-      ["policy/pr-review.md", "policy/pr-review.md and the state machine", "policy/pr-review.md and the state machine"],
+      ...["pr-review.md, the state machine", "pr-review.md; the state machine", "pr-review.md + the state machine", "pr-review.md plus the state machine",
+        "pr-review.md or the state machine", "the state machine, pr-review.md", "pr-review.md (and the state machine)"].map((r) => ["policy/pr-review.md", r, r]),
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
       [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],
       // An escape the judge left in its text is no part of the path.
@@ -749,6 +751,24 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       const { line, waits } = await check(path, rule);
       assert.deepEqual([line.status, waits], ["failed", false], rule);
       assert.ok(line.reason.includes(`The item changes ${named}, so`), line.reason);
+    }
+  });
+
+  test("#1581: a rule in words joined to a bare file name is covered by an entry for the spec section that holds it", async () => {
+    const spec = ["05", "06"].map((n) => `<section id="s${n}">\n<h2><span class="n">${n}</span>Rules</h2>\n<p>The item fits one Sprint.</p>\n</section>`).join("\n");
+    const rules = async (path: string) => (path === SPEC_PATH ? spec : path === "policy/pr-review.md" ? "The item fits one Sprint." : null);
+    const entry = (heading: string) => `### ${heading}\n**Before**\n> The item fits one Sprint.\n\n**After**\n> It fits half a Sprint.\n`;
+    for (const [rule, section, status] of [
+      ["pr-review.md and the state machine", "§5", "passed"], ["policy/pr-review.md and the state machine", "§5", "passed"],
+      ["the state machine, pr-review.md", "§5", "passed"], ["pr-review.md, leases", "§6", "passed"], ["pr-review.md and the NotReady state", "§6", "passed"],
+      // A section that holds another rule doesn't cover it, and neither does one that holds only the first of two.
+      ["pr-review.md and the state machine", "§6", "failed"], ["pr-review.md, leases", "§5", "failed"], ["pr-review.md, the state machine, leases", "§5", "failed"],
+    ]) {
+      const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n${entry("policy/pr-review.md")}\n${entry(`Spec ${section}`)}` });
+      const out = await gate(s.item, s.ctx(reply([rule], { index: 2, reason: "Not covered." }), { factoryRules: rules }));
+      const line = out.results.find((r) => r.index === 2)!;
+      assert.equal(line.status, status, `${rule} with ${section}: ${line.reason}`);
+      assert.equal(line.reason.includes(`The item changes ${rule}, so`), status === "failed", line.reason);
     }
   });
 

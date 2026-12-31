@@ -137,19 +137,41 @@ test("#1581: a policy file is matched on its path and on its name without its fo
   assert.deepEqual(placeKeys({ kind: "policy", path: "docs/dor.md" }), ["docs/dor.md"]);
 });
 
-test("#1581: a rule in words beside a policy file needs cover of its own", () => {
+test("#1581: a rule in words joined to a policy file named without its folder needs cover of its own", () => {
   for (const [named, ...files] of [
     ["pr-review.md and the state machine", "pr-review.md"],
-    ["policy/pr-review.md and the state machine", "policy/pr-review.md"],
+    ["pr-review.md, the state machine", "pr-review.md"],
+    ["pr-review.md; the state machine", "pr-review.md"],
+    ["pr-review.md + the state machine", "pr-review.md"],
+    ["pr-review.md / the state machine", "pr-review.md"],
+    ["pr-review.md plus the state machine", "pr-review.md"],
+    ["pr-review.md or the state machine", "pr-review.md"],
+    ["pr-review.md, and the state machine", "pr-review.md"],
+    ["pr-review.md (and the state machine)", "pr-review.md"],
+    ["(pr-review.md, the state machine)", "pr-review.md"],
+    ["pr-review.md, its rubric, leases", "pr-review.md"],
+    ["the state machine, pr-review.md", "pr-review.md"],
+    ["the state machine; pr-review.md", "pr-review.md"],
+    ["the state machine plus pr-review.md", "pr-review.md"],
+    ["the state machine (and pr-review.md)", "pr-review.md"],
+    ["policy\\pr-review.md and the state machine", "policy/pr-review.md"],
+    ["policy/pr-review.md, dor.md and the state machine", "policy/pr-review.md", "dor.md"],
     ["pr-review.md and the policy file format", "pr-review.md"],
     ["§7, pr-review.md and the state machine", "§7", "pr-review.md"],
-    ["the `policy/pr-review.md` (the rubric), and ten-minute leases", "policy/pr-review.md"],
+    ["the `pr-review.md` (the rubric), and ten-minute leases", "pr-review.md"],
     ["pr-review.md in policy/ and the state machine", "policy/pr-review.md"],
     ["the NotReady state and pr-review.md", "pr-review.md"],
     ["pr-review.md, approval counting and dor.md", "pr-review.md", "dor.md"],
   ]) assert.deepEqual(judgedRules([named]), [...files, named], named);
-  // Words that describe the file name no other rule, and no entry could cover them.
+  // Words that describe the file name no other rule. A file named by its full path is read as it was before #1581.
   for (const [named, ...files] of [
+    ["policy/pr-review.md and the state machine", "policy/pr-review.md"],
+    ["policy/pr-review.md and the review stage that reads it", "policy/pr-review.md"],
+    ["pr-review.md (the review stage's rubric)", "pr-review.md"],
+    ["pr-review.md, the review stage's rubric", "pr-review.md"],
+    ["pr-review.md, the review stage rubric", "pr-review.md"],
+    ["pr-review.md, which the review stage reads", "pr-review.md"],
+    ["pr-review.md for the review and address stages, dor.md", "pr-review.md", "dor.md"],
     ["policy/pr-review.md review stage", "policy/pr-review.md"],
     ["policy/pr-review.md (the review stage's rubric)", "policy/pr-review.md"],
     ["policy/pr-review.md (the review and address stages)", "policy/pr-review.md"],

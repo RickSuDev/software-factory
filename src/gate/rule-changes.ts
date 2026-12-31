@@ -112,24 +112,48 @@ const RULE_WORDS = /\bstages?\b|\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|eac
 /** RULE_WORDS without a plain "policy" or ".factory", which beside a policy file only say where it is, as in "policy file policy/dor.md". */
 const RULE_BESIDE_FILE = new RegExp(RULE_WORDS.source.replace(String.raw`|\bpolicy\b|\.factory\b`, String.raw`|\bpolicy[\s-]+files?[\s-]+format\b`), "i");
 /** Up to three words before a rule's own, as in "the ten-minute leases". A word such as "at" or "read" says how the file is used instead. */
-const RULE_LEAD = String.raw`(?:(?!(?:at|in|on|during|for|by|when|where|how|used|read)\b)[\w-]+\s+){0,3}`;
+const RULE_LEAD = String.raw`(?:(?!(?:at|in|on|during|for|by|when|where|how|used|read|which|that|whose|as|with)\b)[\w-]+\s+){0,3}`;
 /** A rule in words, but for one that only describes something else, as in "the review stage's rubric". */
-const JOINED_RULE = String.raw`${RULE_LEAD}(?:${RULE_BESIDE_FILE.source})(?!['’]s)`;
+const JOINED_RULE = String.raw`${RULE_LEAD}(?:${RULE_BESIDE_FILE.source})(?!['’]|\s+(?:rubric|prompt|brief)\b)`;
+/** What joins a rule in words to a policy file: "and" and words like it, or a comma, ";", "&", "+" or "/". */
+const JOINER = String.raw`(?:\b(?:and|or|plus|as\s+well\s+as|along\s+with|together\s+with)\b|[,;&+/])`;
 /**
- * A rule in words that "and" joins to a policy file, each file written as "<file>": "<file> and the state machine", or
- * "leases and <file>" as a part of its own. Words that describe the file, as in "<file>, read at the review stage", don't match.
+ * A rule in words joined to a policy file, each file written as "<file>": "<file> and the state machine", "<file>, the
+ * rubric, leases", or "the state machine, <file>". The match runs on to the next file, so it holds each rule joined
+ * there. Words that describe the file, as in "<file>, read at the review stage", don't match.
  */
-const RULE_JOINED_TO_FILE = new RegExp(String.raw`<file>[\s,]*(?:\band\b|&)\s*${JOINED_RULE}|(?:^|[,;])\s*${JOINED_RULE}\w*(?:\s+states?)?[\s,]*(?:\band\b|&)\s*(?:the\s+)?<file>`, "i");
+const RULE_JOINED_TO_FILE = new RegExp(
+  [
+    String.raw`<file>\s*(?:${JOINER}\s*)+${JOINED_RULE}[^<]*`,
+    String.raw`[,;+]\s*(?:${JOINER}\s*)*${JOINED_RULE}[^<]*`,
+    String.raw`^\s*${JOINED_RULE}\w*(?:\s+[\w-]+){0,3}\s*${JOINER}[^<]*(?=<file>)`,
+  ].join("|"), "gi");
+const BRACKET_OPENS_WITH_JOINER = new RegExp(String.raw`^\(\s*${JOINER}`, "i");
 
-/** True when `paths`, an entry's text, joins a rule in words to a policy file it names, whatever quotes, brackets or folder stand beside the file. */
-function joinsRuleToFile(paths: string): boolean {
-  const text = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "").replace(/\([^()]*\)/g, " ")
-    .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>");
-  return RULE_JOINED_TO_FILE.test(text);
+/** The words of `paths`, an entry's text, that join a rule to a policy file it names, whatever quotes, brackets or folder stand beside the file, or "" when none do. */
+function rulesJoinedToFile(paths: string): string {
+  const text = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "")
+    // A bracket only describes what it follows, unless it holds a file or opens with a joiner, as in "(and the state machine)".
+    .replace(/\([^()]*\)/g, (b) => (b.includes("<file>") || BRACKET_OPENS_WITH_JOINER.test(b) ? ` ${b.slice(1, -1)} ` : " "))
+    .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>").trim();
+  return [...text.matchAll(RULE_JOINED_TO_FILE)].map((m) => m[0]).join(" ; ");
 }
 
-/** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
-type EntryPlace = { key: string; match?: string };
+/**
+ * The spec sections that hold each rule RULE_BESIDE_FILE names in words, as dor.md's rules line places them: the state
+ * machine in §5, a state in §5 or in §6's engine mechanics, and every other rule, the policy file format too, in §6.
+ */
+const RULE_HOMES: [RegExp, string[]][] = [
+  [/\bstate[\s-]+machine\b/i, ["§5"]],
+  [/\bstates?\b(?![\s-]+machine\b)|\b(?:NotReady|InProgress|SignOff|NeedsInput|InReview|FeatureChangeRequest)\b/i, ["§5", "§6"]],
+  [/\bstages?\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy[\s-]+files?[\s-]+format\b/i, ["§6"]],
+];
+
+/**
+ * A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. `homes` is
+ * set for rules in words joined to a policy file: for each rule, the spec sections of which one has to be covered.
+ */
+type EntryPlace = { key: string; match?: string; homes?: string[][] };
 
 /**
  * PBI 687: every place one entry of the judge's `rules` list names, each its own rule: each spec section any "§" in it
@@ -140,10 +164,11 @@ type EntryPlace = { key: string; match?: string };
  * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
  * own path with no "§N": it names a rule change without saying which section.
  * #1581: a bare name takes the folder the entry names apart from it, as in "dor.md in policy/", so an entry for the
- * other folder's file doesn't cover it. A policy file that "and" joins to a rule in words, as in "pr-review.md and the
- * state machine", gives the entry's text too, so the words need cover of their own. Words that only describe the file,
- * as in "policy/pr-review.md (the review stage's rubric)", give nothing more, since no entry could cover them. Beside a "§N" that is a rule, such as
- * "§6", the words say which of that section's rules it is, so they give nothing more.
+ * other folder's file doesn't cover it. A rule in words joined to a file named without its folder, as in "pr-review.md
+ * and the state machine", gives the entry's text too, or the file's cover would hide it. An entry for the spec section
+ * that holds the rule covers it (`homes`). A file named by its full path gives nothing more, as before #1581. Nor do
+ * words that only describe the file, as in "pr-review.md (the review stage's rubric)", or words beside a "§N" that is a
+ * rule, such as "§6", since they say which of that section's rules it is.
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];
@@ -169,7 +194,12 @@ function entryPlaces(entry: string): EntryPlace[] {
   if (out.length === 0) {
     const words = withoutPaths(entry);
     if (words === entry || !onlyFiller(words)) add({ key: text() });
-  } else if (out.length > sections && !inRuleSection && joinsRuleToFile(paths)) add({ key: text() });
+  } else if (!inRuleSection) {
+    // The files the entry gives by their full path as written, so `policy\dor.md` and "dor.md in policy/" aren't among them.
+    const full = new Set([...entry.replace(JOINING_SLASH, " ").matchAll(POLICY_IN_TEXT)].map((m) => m[1]));
+    const joined = out.slice(sections).some((o) => !full.has(o.key)) ? rulesJoinedToFile(paths) : "";
+    if (joined) add({ key: text(), homes: RULE_HOMES.filter(([words]) => words.test(joined)).map(([, homes]) => homes) });
+  }
   return out;
 }
 
@@ -232,8 +262,15 @@ export function namesOtherRule(text: string): boolean {
  * cover it: any place but §7 or §8, and §7 or §8 too when its entry says more than §7 or §8 alone, such as
  * "§7 and the state machine", and names no other place the engine can read (PBI 687). Such an entry may hide another
  * rule in words, so its key is held to the section like any rule, whatever else the judge named.
+ * `homes` is set for rules in words joined to a policy file named without its folder (#1581): for each such rule, the
+ * spec sections that may hold it.
  */
-export type JudgedRule = { key: string; name: string; rule: boolean };
+export type JudgedRule = { key: string; name: string; rule: boolean; homes?: string[][] };
+
+/** True when a section that covers the keys `covered` covers the judged rule: by its key, or for rules in words joined to a file, by a spec section that holds each (#1581). */
+export function coversRule(covered: Set<string>, r: JudgedRule): boolean {
+  return covered.has(r.key) || (!!r.homes?.length && r.homes.every((homes) => homes.some((h) => covered.has(h))));
+}
 
 const STAGE = /\b([A-Za-z][\w-]*)\s+stage\b/i;
 const NOT_STAGE = new Set(["the", "a", "an", "each", "every", "any", "one"]);
@@ -261,7 +298,7 @@ export function judgedRuleNames(raw: unknown): JudgedRule[] {
     for (const p of places) {
       const rule = isFactoryRule(p.key) || hidden;
       if (!p.key.startsWith("§")) {
-        add({ key: p.key, name: p.key, rule });
+        add({ key: p.key, name: p.key, rule, ...(p.homes && { homes: p.homes }) });
         continue;
       }
       const place = `spec section ${p.key}`;

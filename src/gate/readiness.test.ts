@@ -737,6 +737,12 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ["policy/pr-review.md", "policy/pr-review.md and the state machine", "policy/pr-review.md and the state machine"],
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
       [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],
+      // An escape the judge left in its text is no part of the path.
+      ["policy/pr-review.md", '\\"policy/dor.md\\"', "policy/dor.md"],
+      ["policy/pr-review.md", "\\`policy/dor.md\\`", "policy/dor.md"],
+      ["policy/pr-review.md", "\\`dor.md\\`", "dor.md"],
+      ["policy/pr-review.md", "policy/dor.md\\n", "policy/dor.md"],
+      [".factory/dor.md", "policy\\/dor.md", "policy/dor.md"],
     ]) {
       const { line, waits } = await check(path, rule);
       assert.deepEqual([line.status, waits], ["failed", false], rule);

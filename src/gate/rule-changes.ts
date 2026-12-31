@@ -60,6 +60,11 @@ const ROOT = String.raw`(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\
  * Any letter case counts, and the name keeps the judge's spelling, so `Policy/dor.md` needs cover rather than being dropped.
  */
 const POLICY_IN_TEXT = new RegExp(String.raw`(?:(?<![\w./-])(?:${ROOT}|\.?\/)?(?=policy\/)|(?<![\w.-])(?=\.factory\/))((?:policy|\.factory)\/[A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)`, "gi");
+/**
+ * A "\" between two parts of a path, as in `policy\dor.md` or `policy\/dor.md`. One beside a quote or backtick, or after
+ * a ".md", escapes what follows it, as in `\"policy/dor.md\"` or `policy/dor.md\n`, and is no part of the path.
+ */
+const PATH_BACKSLASH = /(?<=[\w.-])(?<!\.md)\\+\/?(?=[\w.-])/gi;
 /** The "/" that joins a file or a "§N" to a rule named after it, as in `.factory/dor.md/.factory/dod.md`, `dor.md/dod.md` or `§6/policy/dor.md`. */
 const JOINING_SLASH = /(?<=\.(?:md|[cm]?[jt]sx?|ya?ml|json|html?)|§\s*\d+(?:\.\d+)*)\/(?=§|\.?\/?(?:policy|\.factory)\/|[\w-]+\.md(?![\w/-]|\.\w))/gi;
 /**
@@ -134,7 +139,7 @@ function entryPlaces(entry: string): EntryPlace[] {
   const text = () => entry.trim().replace(/^`|`$/g, "");
   const inRuleSection = out.some((o) => isFactoryRule(o.key));
   const sections = out.length;
-  const paths = entry.replace(/\\+/g, "/").replace(JOINING_SLASH, " ");
+  const paths = entry.replace(PATH_BACKSLASH, "/").replace(JOINING_SLASH, " ");
   for (const m of paths.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
   const folders = [...new Set([...paths.matchAll(FOLDER_IN_TEXT)].map((m) => m[1] ?? m[2] ?? m[3]))];
   const bare = [...new Set([...paths.matchAll(BARE_MD_IN_TEXT)].map((m) => m[1]))];

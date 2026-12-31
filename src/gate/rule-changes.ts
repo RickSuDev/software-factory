@@ -137,6 +137,22 @@ const FILE_USE = new RegExp(
 const USE_BEFORE_FILE = new RegExp(String.raw`^\s*(?:(?:(?:read|used)\s+)?(?:at|in|on|during|for|by)\s+${NAMED_STAGES}\s*[,:]?|${NAMED_STAGES}(?:['’]s?|\s+(?:reads?|uses?)))\s*(?:the\s+)?(?=<file>)`, "gi");
 /** A section of the policy file itself, as in "section 2 of <file>" or "<file> section 2". */
 const FILE_SECTION = new RegExp(String.raw`(?:${WORDED_SECTION})\s+(?:of|in)\s+(?:the\s+)?(?=<file>)|(?<=<file>(?:['’]s?)?\s+)(?:${WORDED_SECTION})`, "gi");
+/** What a line or rule of a file is about: "about", "on" or "for" and the words after it, up to the next joiner, file, dash or stop. */
+const TOPIC = String.raw`(?:about|on|for)\s+(?:(?!${JOINER}|<file>|\s-\s)[^.:()–—])+`;
+/** Up to four words that say which line or rule it is, as in "the state machine line". A joiner or a preposition ends them. */
+const LINE_WORDS = String.raw`(?:\b(?!(?:and|or|plus|as|with|along|together|to|in|of|on|for|from|about|that|which)\b)[\w-]+(?:['’]s?)?\s+){0,4}`;
+/**
+ * A line or rule of the policy file itself, named by its topic: "<file>'s line about the state machine", "<file>, the
+ * line on leases", "the rules line of <file>, on what a stage does" or "the line about leases in <file>". A rule joined
+ * to it, as in "<file>'s findings line and the state machine", stays.
+ */
+const FILE_LINE = new RegExp([
+  String.raw`<file>['’]s?\s+${LINE_WORDS}(?:lines?|rules?)\b(?:\s*,?\s*${TOPIC})?`,
+  String.raw`<file>\s+(?:(?:findings?|rules?)\s+)?(?:lines?|rules?)\s*,?\s*${TOPIC}`,
+  String.raw`<file>\s*,\s*(?:the|its)\s+(?:(?:findings?|rules?)\s+)?lines?\s+(?!for\b)${TOPIC}`,
+  String.raw`${LINE_WORDS}\b(?:lines?|rules?)\s+(?:of|in)\s+(?:the\s+)?<file>(?:\s*,?\s*${TOPIC})?`,
+  String.raw`\b(?:lines?|rules?)\s+${TOPIC}(?<=\s(?:of|in)\s+(?:the\s+)?)<file>`,
+].join("|"), "gi");
 const STATE_MACHINE = /\bstate[\s-]+machine\b/gi;
 
 /**
@@ -146,11 +162,15 @@ const STATE_MACHINE = /\bstate[\s-]+machine\b/gi;
  */
 function rulesBesideFile(paths: string): string {
   const files = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "")
-    // A bracket only describes what it follows, unless it holds a file or opens with a joiner, as in "(and the state machine)".
-    .replace(/\([^()]*\)/g, (b) => (b.includes("<file>") || BRACKET_OPENS_WITH_JOINER.test(b) ? ` ${b.slice(1, -1)} ` : " "))
+    // A bracket that names a rule is read like words between commas, so "(leases)" asks for cover and "(the review stage's rubric)" doesn't.
+    .replace(/\([^()]*\)/g, (b) => {
+      if (b.includes("<file>") || BRACKET_OPENS_WITH_JOINER.test(b)) return ` ${b.slice(1, -1)} `;
+      return RULE_BESIDE_FILE.test(b) ? ` , ${b.slice(1, -1)} , ` : " ";
+    })
+    .replace(/,(?:\s*,)+/g, ",")
     .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>");
   // Another file's path, such as `src/gate/lease.ts`, names no rule.
-  const text = withoutPaths(files).replace(FILE_USE, "$1").replace(USE_BEFORE_FILE, " ").replace(FILE_SECTION, " ").replace(FILE_DESCRIPTION, " ");
+  const text = withoutPaths(files).replace(FILE_USE, "$1").replace(FILE_LINE, "<file>").replace(USE_BEFORE_FILE, " ").replace(FILE_SECTION, " ").replace(FILE_DESCRIPTION, " ");
   // The state machine is read first, or "the state" in it would read as a state.
   return [...text.matchAll(STATE_MACHINE), ...text.replace(STATE_MACHINE, " ; ").matchAll(new RegExp(RULE_BESIDE_FILE.source, "gi"))].map((m) => m[0]).join(" ; ");
 }
@@ -207,7 +227,8 @@ type EntryPlace = { key: string; match?: string; homes?: string[][] };
  * "pr-review.md and the state machine", gives the entry's text too, or the file's cover would hide it. An entry for the spec section
  * that holds the rule covers it (`homes`). The spec's own path beside such a file, with no section by "§N" or in words,
  * gives the spec's path, which no entry covers, since the judge didn't say which section. A file named by its full path gives nothing more, as before #1581. Nor do
- * words that only describe the file, as in "pr-review.md (the review stage's rubric)", or a rule that a "§N" in the entry
+ * words that only describe the file or a line of it, as in "pr-review.md (the review stage's rubric)" or "dor.md's line
+ * about the state machine", or a rule that a "§N" in the entry
  * holds, as in "§6 leases and dor.md", since the words say which of that section's rules it is.
  */
 function entryPlaces(entry: string): EntryPlace[] {

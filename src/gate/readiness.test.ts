@@ -726,6 +726,7 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ["policy/pr-review.md", "policy/pr-review.md review stage"], ["policy/pr-review.md", "policy/pr-review.md (the review stage's rubric)"],
       ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md, read at the plan and review stages"],
       ["policy/pr-review.md", "pr-review.md and the review stage's rubric"], ["policy/pr-review.md", `pr-review.md and ${SPEC_PATH} section 7`], ["policy/pr-review.md", "pr-review.md in the Policy folder"],
+      [".factory/dor.md", "dor.md's line about the state machine"], [".factory/dor.md", "the rules line of dor.md, on what a stage does"],
       ["policy/pr-review.md", "policy/pr-review.md and the review stage that reads it"]]) {
       const { line, waits } = await check(path, rule);
       assert.deepEqual([line.status, waits], ["passed", true], `${rule}: ${line.reason}`);
@@ -740,6 +741,7 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ["policy/pr-review.md", "pr-review.md and the state machine", "pr-review.md and the state machine"],
       ...["pr-review.md, the state machine", "pr-review.md; the state machine", "pr-review.md + the state machine", "pr-review.md plus the state machine",
         "pr-review.md or the state machine", "the state machine, pr-review.md", "pr-review.md (and the state machine)",
+        "pr-review.md (leases, the state machine)", "pr-review.md (section 5)", "pr-review.md's findings line and the state machine",
         "pr-review.md and spec section 5", "section 5 and pr-review.md", "pr-review.md and the review stage's row",
         "pr-review.md and the lease's length", "the state machine's transitions and pr-review.md",
         "pr-review.md, the review stage's rubric and the state machine", "pr-review.md, the review stage's rubric, and the state machine",

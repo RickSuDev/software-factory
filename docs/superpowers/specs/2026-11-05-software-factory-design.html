@@ -5124,6 +5124,18 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b><code>npm test</code> runs the restart script's self-test.</b>
+
+    The restart script, <code>.claude/skills/watch-floor/watch-floor.mjs</code>, watches Floor and restarts the factory when Floor asks.
+
+    A unit test runs it with <code>--selftest</code> (#1324), and fails when the self-test does, showing all the script printed.
+
+    CI skips the tests on a branch that changes only files such as those under <code>.claude/</code>,
+
+    so a change to the script alone is first tested by CI's run on main.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
 
     The scenarios of one cucumber worker share one test database, and the factory settings live in its one <code>wip_policy</code> row:

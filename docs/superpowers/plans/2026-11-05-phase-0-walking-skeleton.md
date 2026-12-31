@@ -5275,6 +5275,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     It dry-runs every `@local` scenario, running none of its steps,
     and names each step two definitions match with the files that define it,
     and each step no definition matches with every scenario that uses it.
+    Another unit test, `src/restart-script.test.ts` (#1324), runs the restart script, `.claude/skills/watch-floor/watch-floor.mjs`, with `--selftest`.
+    It fails when the self-test ends with a failure, and shows all the script printed.
+    `ci.yml` skips `npm test` on a branch that changes only files such as those under `.claude/`,
+    so CI first runs that test on such a change once it's on main.
     An item that lost its label,
     closed or changed criteria is left for step 3,
     which closes its PR unmerged.

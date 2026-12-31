@@ -8,13 +8,16 @@
 //                                                                                          (set an issue's board Priority)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --selftest       (check the digest)
 // FLOOR_URL names the BFF, http://localhost:7400 unless set. FLOOR_USER and FLOOR_PASSWORD name who signs in, the
-// realm's test owner in aspire-apphost/keycloak/factory-realm.json unless set.
+// realm's test owner in aspire-apphost/keycloak/factory-realm.json unless set. GH_TIMEOUT_MS is how long --priority waits for each gh call, two minutes
+// unless set.
 import { execFileSync, execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const BASE = new URL(process.env.FLOOR_URL ?? "http://localhost:7400").origin;
 const POLL_MS = 30_000;
+// Two minutes leaves room for the board's listing, which gh reads page by page. 0 would mean no limit, so it's unset too.
+const GH_TIMEOUT_MS = Number(process.env.GH_TIMEOUT_MS) || 120_000;
 
 /** The digest's view of the Floor's JSON, FloorData in web/src/api.ts, and of the Configuration's, ConfigurationData. */
 export function digest(floor, config = { runtime: [] }, now = Date.now()) {
@@ -160,12 +163,15 @@ export function boardEntry(items, issue) {
   return items.find((i) => i.content?.type === "Issue" && i.content.number === issue && i.content.repository === REPO);
 }
 
-/** Runs gh and answers the JSON it prints. An error holds what gh said, not the whole call. */
+/** Runs gh and answers the JSON it prints. An error holds what gh said, or that it ran out of time, not the whole call. */
 function gh(...args) {
   try {
     // The board's listing holds every issue's body, more than execFileSync's 1 MB default.
-    return JSON.parse(execFileSync("gh", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }));
+    return JSON.parse(execFileSync("gh", args, {
+      encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: GH_TIMEOUT_MS, killSignal: "SIGKILL",
+    }));
   } catch (e) {
+    if (e.code === "ETIMEDOUT") throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: no answer within ${GH_TIMEOUT_MS} ms`);
     throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${e.stderr?.trim() || e.message}`);
   }
 }

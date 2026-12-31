@@ -44,8 +44,10 @@ export type ApiKeyFirst = {
   forSession(session: string): string | null;
   /** The subscription pays for this session from now on. */
   handOver(session: string): void;
-  /** Starts no session on the key for an hour. */
+  /** Starts no session on the key for an hour. Without a subscription there's nothing else to start one on, so it only says why. */
   rest(why: string): void;
+  /** Logs which account pays for a session, once Anthropic has accepted a message of it, and again when that changes (#1585). */
+  paid(session: string, by: "key" | "subscription", runId?: string): void;
 };
 
 // Credit comes back on a billing date the gateway doesn't know, and a refused request costs nothing, so a new session
@@ -54,20 +56,28 @@ const REST_MS = 3_600_000;
 // Far more sessions than run at once.
 const SESSIONS = 1000;
 const SESSION_ID = /^[\w-]{1,64}$/;
+// The shape of Claude Code's own ids, and the only one a log line quotes. A cell writes the id, and SESSION_ID also fits
+// the secret part of its run token.
+const QUOTABLE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-export function apiKeyFirst(key: string, slow: Slow = {}): ApiKeyFirst {
+/** With `alone`, there's no subscription, so the key pays for every session. */
+export function apiKeyFirst(key: string, slow: Slow = {}, alone = false): ApiKeyFirst {
   const now = () => (slow.clock ?? realClock).now().getTime();
+  const log = slow.log ?? ((line: string) => console.warn(line));
   let restsUntil = -Infinity;
   // A cell names its own sessions, so only the last SESSIONS used are kept, and one cell can't fill the memory all share.
   const onKey = new Map<string, boolean>();
-  const keep = (session: string, pays: boolean) => {
-    onKey.delete(session);
-    onKey.set(session, pays);
-    if (onKey.size > SESSIONS) onKey.delete(onKey.keys().next().value!);
-    return pays;
+  const said = new Map<string, string>();
+  const remember = <V>(kept: Map<string, V>, name: string, value: V): V => {
+    kept.delete(name);
+    kept.set(name, value);
+    if (kept.size > SESSIONS) kept.delete(kept.keys().next().value!);
+    return value;
   };
+  const keep = (session: string, pays: boolean) => remember(onKey, session, pays);
   return {
     forSession(session) {
+      if (alone) return key;
       if (!SESSION_ID.test(session)) return null;
       return keep(session, onKey.get(session) ?? now() >= restsUntil) ? key : null;
     },
@@ -76,7 +86,21 @@ export function apiKeyFirst(key: string, slow: Slow = {}): ApiKeyFirst {
       // Requests in flight together all come back refused, and only the first of them has news.
       if (now() < restsUntil) return;
       restsUntil = now() + REST_MS;
-      (slow.log ?? ((line: string) => console.warn(line)))(`The model gateway starts sessions on the subscription until ${new Date(restsUntil).toISOString()}, because the API key can't pay: ${why}.`);
+      log(alone
+        ? `The API key can't pay: ${why}. No subscription token is set, so nothing else can.`
+        : `The model gateway starts sessions on the subscription until ${new Date(restsUntil).toISOString()}, because the API key can't pay: ${why}.`);
+    },
+    paid(session, by, runId = "unknown") {
+      const named = QUOTABLE_ID.test(session);
+      // The run is part of the name, since a cell picks its own session ids.
+      const name = `${runId} ${named ? session : by}`;
+      const before = said.get(name);
+      remember(said, name, by);
+      if (before === by) return;
+      const account = by === "key" ? "the API key" : "the subscription";
+      if (!named) log(`The model gateway: ${account} pays for messages of run ${runId} that name no session it can quote.`);
+      else if (before) log(`The model gateway: session ${session} of run ${runId} moved to ${account}.`);
+      else log(`The model gateway: ${account} pays for session ${session} of run ${runId}.`);
     },
   };
 }
@@ -114,7 +138,8 @@ const withoutOauthBeta = (beta: string) => beta.split(",").map((b) => b.trim()).
 
 export type GatewayConfig = {
   upstream: string;
-  ownerToken: () => string;
+  /** The subscription's token, or null when the factory has none and `apiKey`, made with `alone`, pays for everything. */
+  ownerToken: () => string | null;
   /** Pays for the sessions it takes. The subscription pays for the others, and for every request that isn't a message. */
   apiKey?: ApiKeyFirst;
   /** The run's grant for a stand-in credential, or null to refuse it. */
@@ -215,6 +240,7 @@ function refuse(req: IncomingMessage, res: ServerResponse, status: number): void
  * With `cfg.apiKey`, a session's messages go out on that key, less the subscription's beta. When the key can't pay, the
  * same request goes out again on the owner's token, and the session stays there. If the subscription won't take over a
  * conversation the key began, the cell gets the key's own answer, and that call fails. The next one is a new session.
+ * With no owner's token, every request goes out on the key, and the cell gets the key's own answer.
  * It never throws: a malformed request gets 400, so one cell can't crash the process that hosts it.
  */
 export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessage, res: ServerResponse, path = req.url ?? "/"): Promise<void> {
@@ -262,6 +288,7 @@ export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessag
       else res.writeHead(502).end();
     };
     const session = String(req.headers["x-claude-code-session-id"] ?? "");
+    const isMessage = target.pathname === "/v1/messages";
     // `refused` is the answer the key got, when this is the same request again on the subscription.
     const forward = (key: string | null, refused?: { status: number; headers: IncomingHttpHeaders; answer: Buffer }) => {
       const sent: OutgoingHttpHeaders = { ...headers, authorization: `Bearer ${key ?? cfg.ownerToken()}` };
@@ -281,6 +308,7 @@ export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessag
           return void res.writeHead(refused.status, refused.headers).end(refused.answer);
         }
         if (refused) cfg.apiKey?.handOver(session);
+        if (isMessage && (upRes.statusCode ?? 502) < 400) cfg.apiKey?.paid(session, key ? "key" : "subscription", grant.runId);
         res.writeHead(upRes.statusCode ?? 502, upRes.headers);
         // pipeline, not pipe: an upstream reset mid-stream errors upRes, not `up`, and pipeline then destroys res, so
         // a cut-off stream never ends cleanly for the cell.
@@ -304,7 +332,7 @@ export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessag
       // A 403 for a conversation under way may only mean the subscription began it, before the cell API restarted.
       if (why && (first || status !== 403)) cfg.apiKey?.rest(why);
       if (res.destroyed) return;
-      if (!why) return void res.writeHead(status, upRes.headers).end(answer);
+      if (!why || cfg.ownerToken() === null) return void res.writeHead(status, upRes.headers).end(answer);
       try {
         forward(null, { status, headers: upRes.headers, answer });
       } catch {
@@ -318,7 +346,7 @@ export async function handleModelRequest(cfg: GatewayConfig, req: IncomingMessag
       w?.end();
       if (!res.writableFinished) up?.destroy();
     });
-    forward(target.pathname === "/v1/messages" ? cfg.apiKey?.forSession(session) ?? null : null);
+    forward(isMessage || cfg.ownerToken() === null ? cfg.apiKey?.forSession(session) ?? null : null);
   } catch {
     // http.request throws synchronously on a header it can't send (an owner token ending in a newline, say). That
     // request never reached the upstream and is answered here, so its watch ends rather than blaming the upstream.

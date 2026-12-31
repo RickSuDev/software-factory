@@ -448,9 +448,10 @@ describe("model gateway with an API key", () => {
   const HOUR = 3_600_000;
   const underWay = '{"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"},{"role":"user","content":"c"}]}';
 
-  type Ctx = { clock: FakeClock; lines: string[]; seen: Seen[]; answers: { key: Reply; subscription: Reply }; call: (session?: string, body?: string, path?: string) => Promise<{ status: number; body: unknown }> };
+  /** `lines` are the ones about a key that can't pay, and `paid` the rest, about who pays for a session. */
+  type Ctx = { clock: FakeClock; lines: string[]; paid: string[]; seen: Seen[]; answers: { key: Reply; subscription: Reply }; call: (session?: string, body?: string, path?: string) => Promise<{ status: number; body: unknown }> };
   /** A gateway holding the key `api-key`, in front of an upstream that answers each account as `answers` says. */
-  async function withKey(fn: (ctx: Ctx) => Promise<void>, ownerToken = "owner") {
+  async function withKey(fn: (ctx: Ctx) => Promise<void>, ownerToken: string | null = "owner") {
     const seen: Seen[] = [];
     const answers = { key: byKey, subscription: bySubscription };
     const up = createServer((req, res) => {
@@ -466,9 +467,10 @@ describe("model gateway with an API key", () => {
     await listen(up);
     const clock = fakeClock();
     const lines: string[] = [];
+    const paid: string[] = [];
     const g = await startModelGateway({
-      port: 0, upstream: `http://127.0.0.1:${port(up)}`, ownerToken: () => ownerToken, verify: () => ({ webTools: [] }),
-      apiKey: apiKeyFirst("api-key", { clock, log: (l) => lines.push(l) }),
+      port: 0, upstream: `http://127.0.0.1:${port(up)}`, ownerToken: () => ownerToken, verify: () => ({ webTools: [], runId: "run-1" }),
+      apiKey: apiKeyFirst("api-key", { clock, log: (l) => (l.includes("can't pay") ? lines : paid).push(l) }, ownerToken === null),
     });
     const call = async (session = "s1", body = '{"messages":[{"role":"user","content":"a"}]}', path = "/v1/messages") => {
       const r = await fetch(`http://127.0.0.1:${port(g)}${path}`, {
@@ -482,7 +484,7 @@ describe("model gateway with an API key", () => {
       return { status: r.status, body: text ? JSON.parse(text) : null };
     };
     try {
-      await fn({ clock, lines, seen, answers, call });
+      await fn({ clock, lines, paid, seen, answers, call });
     } finally {
       g.closeAllConnections();
       up.closeAllConnections();
@@ -609,6 +611,68 @@ describe("model gateway with an API key", () => {
         assert.deepEqual(lines, []);
       });
     }
+  });
+
+  test("logs once which account pays for each session, and once when a session moves (#1585)", async () => {
+    await withKey(async ({ answers, call, paid }) => {
+      const [first, second] = ["0c4b3d11-76e0-4e69-8efb-772aa94ea451", "0c4b3d11-76e0-4e69-8efb-772aa94ea452"];
+      for (let i = 0; i < 11; i++) await call(first, i ? underWay : undefined);
+      await call(first, "{}", "/v1/messages/count_tokens");
+      assert.deepEqual(paid, [`The model gateway: the API key pays for session ${first} of run run-1.`]);
+      answers.key = noCredit;
+      await call(first, underWay);
+      await call(first, underWay);
+      await call(second);
+      assert.deepEqual(paid.slice(1), [
+        `The model gateway: session ${first} of run run-1 moved to the subscription.`,
+        `The model gateway: the subscription pays for session ${second} of run run-1.`,
+      ]);
+    });
+  });
+
+  test("logs once per run and account for messages that name no session it can quote, and never the id (#1585)", async () => {
+    await withKey(async ({ call, paid, seen }) => {
+      // The last is the shape of a run token's secret part, which is fit to route a session by.
+      for (const session of ["", "not a session", "sk-ant-oat01-ok.1.2", "a".repeat(64), "", "a".repeat(64)]) await call(session);
+      assert.deepEqual(seen.map((s) => s.auth), ["owner", "owner", "owner", "api-key", "owner", "api-key"]);
+      assert.deepEqual(paid, [
+        "The model gateway: the subscription pays for messages of run run-1 that name no session it can quote.",
+        "The model gateway: the API key pays for messages of run run-1 that name no session it can quote.",
+      ]);
+    });
+  });
+
+  test("a message Anthropic refuses says nothing about who pays (#1585)", async () => {
+    await withKey(async ({ answers, call, paid }) => {
+      answers.key = error(400, "invalid_request_error", "messages: field required");
+      await call();
+      assert.deepEqual(paid, []);
+    });
+  });
+
+  test("with no subscription token, every request goes out on the key, without the subscription's beta", async () => {
+    await withKey(async ({ call, seen, paid }) => {
+      const session = "0c4b3d11-76e0-4e69-8efb-772aa94ea451";
+      assert.deepEqual(await call(session), byKey);
+      await call(session, "{}", "/v1/messages/count_tokens");
+      await call(session, "{}", "/api/hello");
+      await call("");
+      assert.deepEqual(seen.map((s) => s.auth), ["api-key", "api-key", "api-key", "api-key"]);
+      for (const s of seen) assert.doesNotMatch(String(s.headers["anthropic-beta"]), /oauth/);
+      assert.equal(paid[0], `The model gateway: the API key pays for session ${session} of run run-1.`);
+    }, null);
+  });
+
+  test("with no subscription token, a key that can't pay is asked once a call, and the cell gets its answer", async () => {
+    await withKey(async ({ answers, call, seen, lines }) => {
+      answers.key = noCredit;
+      assert.deepEqual(await call("s1"), noCredit);
+      assert.deepEqual(await call("s2"), noCredit);
+      assert.deepEqual(seen.map((s) => s.auth), ["api-key", "api-key"]);
+      assert.deepEqual(lines, ["The API key can't pay: its organization has no credit left. No subscription token is set, so nothing else can."]);
+      answers.key = byKey;
+      assert.deepEqual(await call("s3"), byKey);
+    }, null);
   });
 
   test("an owner token that can't be sent gets 400 after the hand-over, and the gateway keeps answering", async () => {

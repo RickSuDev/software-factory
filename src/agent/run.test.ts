@@ -55,10 +55,32 @@ test("a rejection with no result keeps its reset time", async () => {
   assert.deepEqual(r.limit, { resetsAt: 1762400000 });
 });
 
+/** Asserts that `r` waits `seconds` from now. */
+const waits = (r: { limit: { resetsAt: number } | null }, seconds: number) => {
+  const left = (r.limit?.resetsAt ?? 0) - Math.floor(Date.now() / 1000);
+  assert.ok(left > seconds - 5 && left <= seconds, `waits ${left} s, not ${seconds}`);
+};
+
 test("a rejected usage limit with no reset time waits 5 hours", async () => {
-  const before = Math.floor(Date.now() / 1000);
-  const r = await fold(rateLimit({ status: "rejected" }), result("success", true, {}));
-  assert.ok(r.limit && r.limit.resetsAt >= before + 5 * 3600 && r.limit.resetsAt <= before + 5 * 3600 + 5);
+  waits(await fold(rateLimit({ status: "rejected", isUsingOverage: false }), result("success", true, {})), 5 * 3600);
+});
+
+// The two messages below are what the pinned SDK gave for a fake API's answers.
+test("a per-minute rate limit isn't the plan's usage limit, and waits 5 minutes", async () => {
+  const text = "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your organization's rate limit";
+  waits(await fold(rateLimit({ status: "rejected", isUsingOverage: false }), { ...result("success", true, {}), result: text }), 5 * 60);
+});
+
+test("an API key that can't pay waits an hour, whatever the SDK reported before", async () => {
+  for (const text of ["Credit balance is too low", "API Error: 402 There is an issue with your billing",
+    "API Error: 400 You have reached your specified workspace API usage limits. You will regain access on 2027-02-01 at 00:00 UTC."]) {
+    waits(await fold(rateLimit({ status: "rejected" }), { ...result("success", true, {}), result: text }), 3600);
+  }
+});
+
+test("an answer that only mentions credit, and any other error, sets no limit", async () => {
+  assert.equal((await fold({ ...result("success", false, {}), result: "Credit balance is too low" })).limit, null);
+  assert.equal((await fold({ ...result("success", true, {}), result: "API Error: 400 messages: field required" })).limit, null);
 });
 
 test("a usage warning reports utilization, leaves limit null and keeps ok, and the last one wins", async () => {

@@ -12429,6 +12429,54 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the dashboard warns 30 days before it expires.</li>
 
+    <li><b>API key.</b>
+
+    The factory needs the token,
+
+    an Anthropic API key,
+
+    or both,
+
+    and the cell API and the worker refuse to start with neither.
+
+    With both,
+
+    each cell session goes out on the key while the key can pay,
+
+    and on the subscription after that,
+
+    and the worker's own calls stay on the subscription.
+
+    With the key alone,
+
+    every call goes out on the key.
+
+    The model gateway logs which account pays for each cell session,
+
+    naming its run,
+
+    and never any part of a credential.</li>
+
+    <li><b>Which limits hold the factory.</b>
+
+    With the token set,
+
+    the subscription's usage limits hold the whole factory,
+
+    sessions an API key would pay for included.
+
+    A key has no such limit,
+
+    so a worker that starts with the key alone ends any wait on one.
+
+    When the key has no credit left or is at a spend limit,
+
+    and no subscription takes over,
+
+    the factory claims nothing for an hour and the item goes on from the same stage without spending a retry.
+
+    A per-minute rate limit holds it for five minutes.</li>
+
     <li><b>No bare mode.</b>
 
     Bare mode "does not read <code>CLAUDE_CODE_OAUTH_TOKEN</code>" (<a href="https://code.claude.com/docs/en/github-actions" target="_blank" rel="noopener">GitHub Actions doc</a>),

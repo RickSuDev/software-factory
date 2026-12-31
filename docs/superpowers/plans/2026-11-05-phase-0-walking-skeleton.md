@@ -3939,6 +3939,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.board_missed_at` and `item.off_board_from`,
     added by `033_item_board_miss.sql`,
     hold an item's first board miss and the state a second miss moved it to NeedsInput from (PBI 583).
+    `item.on_hold_label` and `item.start_now_label`,
+    added by `043_item_control_labels.sql`,
+    hold whether the item's issue carries each label as the factory last knew it,
+    and `on_hold_label_written_at` and `start_now_label_written_at` when the factory last wrote each (#1548).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -4261,6 +4265,8 @@ export interface BacklogAdapter {
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
+  addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
+  labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
@@ -4426,6 +4432,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       or a 410 or 404 in a repo with Issues turned off,
       since GitHub answers 410 for every issue in such a repo.
       With no repo given or known from the last read, it throws rather than read the board again.
+      `labelChanges` pages through `GET /repos/{owner}/{repo}/issues/{issue_number}/events`,
+      keeping the `labeled` and `unlabeled` ones (#1548).
+      `removeLabel` counts a 404 as done only when GitHub says the label doesn't exist,
+      since it answers 404 for an issue the App can't see too.
+      A 404 or 410 also counts as done, for `addLabel` as well, when `readIssue`'s check says the issue was deleted.
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
@@ -4716,7 +4727,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   which it also passes to `gate` as `ctx.readinessSha`.
   The optional `deps.logic: ReadinessLogic` names that logic and defaults to `readinessLogic()` from `src/agent/run.ts` (PBI 149).
   Also `POLL_INTERVAL_MS = 300_000`.
-- Each `pollOnce` does seven things,
+- Each `pollOnce` does eight things,
   in this order:
   - moves each Abandoned parent split before PBI 225 to Split through `split_filed` (PBI 228):
     one withdrawn from Eligible or NotReady,
@@ -4762,6 +4773,21 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     as does a read within 10% of the last read's count.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
+  - takes in the `on-hold` and `start-now` labels of each item the read holds,
+    through `takeInLabels` in `src/store/control-labels.ts` (#1548).
+    A label that is as the item row last knew it costs no request.
+    One that differs from the row but matches the item's hold or Start now is only recorded.
+    One that differs from both has the issue's `labelChanges` read once.
+    When an operator or an owner made the label's last change,
+    `on-hold` sets a `hold` or `unhold` override and `item.held`,
+    and `start-now` sets a `start_now` override on an item it fits or clears the active one.
+    Anyone else's change sets nothing.
+    Either way the row records the label as it was read, so the next tick writes back one that doesn't match its control.
+    A label whose last change isn't the one the read shows waits for the next poll,
+    and so does one the factory wrote after the poll began.
+    Once both that change and the issue's `updatedAt` are over five minutes older than the poll,
+    the label changed with no event, as when it's deleted from the repo's label list,
+    so it counts as a change by nobody the factory can name;
   - reads `prState` for every InReview item,
     before any withdrawal,
     so a PR merged just before its item closed still counts as a merge;
@@ -8079,15 +8105,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so the restarted factory runs and starts cells again up to current WIP (PBI 140,
     PBI 300).
   - `activeOverrides(c, now: Date): Promise<Override[]>`,
-    and `clearItemOverrides(c, itemId, kinds?)`.
+    and `clearItemOverrides(c, itemId, kinds?, by?, cause?)`.
     `hold` stays active until `unhold`,
     `requeue` or the item's end.
+    An operator taking the `on-hold` label off sets that `unhold` (#1548).
     `stop_run`,
     `requeue` and `unhold` are used up when a tick applies them.
     `start_now`,
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
     so no tick has to apply them (PBI 265).
+    An operator taking the `start-now` label off clears `start_now` too, with `cleared_by` naming them
+    and `cleared_cause` saying "start-now label removed on GitHub" (#1548).
   - `unlockScenarios(c, { itemId, userId, reason, at })` in `src/control/unlock.ts` applies an `unlock_scenarios` override as the API takes it,
     in one transaction (PBI 358).
     It needs the item's open run to have a `features_lock_sha`,
@@ -8379,6 +8408,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so it's safe to restart the factory or stop Docker."
   - **Hold.**
     A `hold` item override keeps that item out of `claimNext`.
+  - **Labels for Hold and Start now (#1548).**
+    Once a tick has applied the item overrides,
+    `writeLabels` in `src/store/control-labels.ts` adds or removes `on-hold` and `start-now` on each issue whose label,
+    as the item row knows it,
+    doesn't match the item's hold or its active `start_now`.
+    A Done, Abandoned or Split item gets no `on-hold`.
+    A refused write is logged and stops neither the other writes nor the tick,
+    and the next tick tries it again.
+    A tick starts no more label writes once they have run for 30 seconds, and the next tick sends the rest.
+    A write to a deleted issue counts as done, so it isn't tried again.
+    While GitHub's rate limit holds the installation back, no label is written.
+    A tick the kill switch stops writes none either.
+    The worker prints the line in `src/worker/start-lines/1548.ts` once as it starts, as its live evidence.
   - **Cell env.**
     The env passed to `start` holds exactly the six variables in Run contract 5,
     so a cell learns its base,
@@ -11654,22 +11696,31 @@ A claim, one entry under "What can be improved", that no issue covers is checked
 **The Retro skips problems a later stage fixed (PBI 917).**
 A later stage can change what an earlier one made, so the Retro is asked only for problems the merged result still has, and a code problem's retro PBI quotes the merged diff.
 - `stageRecords` lists each self-review or pr-review attempt's message as `<stage> round <attempt> findings`, right after its transcript.
-  It lists each `feature_change_requested` transition as `Feature change request <n>` under the stage "Feature change", with each file's path, reason, before and after.
+  It lists each `feature_change_requested` transition as `Feature change request <n>` under the stage "Feature change", with each file's path, its reason and the lines it changes, from `lineDiff`, up to `FEATURE_CHANGE_LIMIT` (4,000) characters a file (#938).
+  The record given whole holds each file's before and after instead.
   Its detail ends with the owner's answer, the first `decision` event with `about: "feature_change"` after it and before the next request: approved or turned down at its time, with the owner's text, or not decided yet.
   Each request goes among the stage attempts by its time, after every attempt that started before it.
 - `retroPrompt` asks the Retro to list only problems in the item's feature files and code that the run's merged result still has, and to leave out any a later record shows fixed.
   It asks it to still list a process problem, such as a stage that cost a retry, even when a later record shows the item's code fixed.
   A code problem gives a `part`, the path it is about as the merged diff names it, and `parseRetro` keeps a non-blank one on a code problem only.
   It may also give `lines`, the new-file line or range of that part, such as `"138-146"` or `140`, which `lineRange` reads as `{ from, to }` and `parseRetro` keeps beside a part only.
+  When it can't give `lines`, it gives a `match`, the text of one line of that file, copied word for word from a record that shows it, and `parseRetro` keeps a non-blank one beside a part only (#938).
+  For a problem in a feature file, the prompt asks for the scenario's title line as the match, since a step often stands in several scenarios (#938).
 - `RetroFilingDeps.mergedDiff` gives the item's merged diff, read once per Retro and only when a code problem names a part.
   `main` builds it from `mergedPullOf`, the PR of the item's latest run with a `merge_sha`, in the run's repo or else the item's, and `githubPullDiff`, which reads the PR in GitHub's diff format and gives null for a 404, 406 or 422.
   A diff that can't be read for another reason fails that improvement, so it is tried again.
 - `diffPart` finds that file's hunks, and when the improvement has `lines`, `focusPart` keeps only the hunk lines whose new-file numbers, counted from each `@@` header, fall in that range with `QUOTE_CONTEXT` (3) lines around it; a range outside the diff quotes from the top.
+  When the improvement has no `lines` the diff holds, `matchLine` finds its `match` in the file's hunks, and `focusPart` focuses the quote on that one line the same way (#938).
+  It takes the first line that is the match, without regard to the space around it, or else the first that contains it, and never a removed line.
+  When several lines match the same way, the quote says it shows the first of them, and how many there are.
+  `focusPart` keeps only the last `QUOTE_CONTEXT` of a run of removed lines at or above the range's first line, with `…` for the rest, so the cut below can't leave the range out (#938).
+  A match those hunks don't hold quotes from the top.
+  The worker prints the start line in `src/worker/start-lines/938.ts` as its live evidence.
   Then `retroPbiBody` and `retroComment` quote them under the occurrence in a fenced `diff` block, longer than any run of backticks inside it.
   A quote is cut at `QUOTE_MAX_LINES` (60) lines and `QUOTE_MAX_CHARS` (8,000) characters, and each line in it at `QUOTE_MAX_LINE_CHARS` (300) characters.
   A note under it says how many lines were cut short and how many more aren't shown.
   A part the diff doesn't change is named as such, and a process problem, or an item with no merged PR, quotes nothing.
-- Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature`.
+- Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature` and `features/pbi-938-retro-quote-focuses-on-matched-text.feature`.
 
 **The Retro reads how its item closed (#879).**
 An item the owner closed by hand looked to its Retro like one the factory stalled on, so the records now end with how it closed.

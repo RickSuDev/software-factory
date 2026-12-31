@@ -197,6 +197,8 @@ export async function startControlPlane(world: object): Promise<void> {
   const c = ctx(world);
   await testDb();
   c.fake = fakeBacklog();
+  // A feature whose board does more than the fake's own (#1548's labels) adds to it here, before anything reads it.
+  (world as { onFakeBoard?: (fake: ReturnType<typeof fakeBacklog>) => void }).onFakeBoard?.(c.fake);
   c.host = fakeRepoHost();
   c.blobs = new Map();
   c.sourceId = (await pool().query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'pbi-89') returning id")).rows[0].id;

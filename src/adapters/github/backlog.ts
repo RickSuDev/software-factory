@@ -6,7 +6,7 @@ import { safeMentions } from "../../core/mentions.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
-import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding } from "../types.ts";
+import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding, LabelChange } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
 
 export type FieldMap = {
@@ -145,6 +145,37 @@ const deleted = (): IssueStanding => ({ closed: true, labels: [], deleted: true 
 
 type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string;
   state?: string; state_reason?: string | null; closed_by?: { login?: string } | null; closed_at?: string | null; labels?: (string | { name?: string })[] };
+
+/** Reads the issue over REST, or answers null for one that was deleted. Any other failed read throws. */
+async function issueOrDeleted(gh: GitHubClient, at: { owner: string; repo: string; issue_number: number }): Promise<RestIssue | null> {
+  try {
+    return (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}", at)).data as RestIssue;
+  } catch (e) {
+    // A deleted issue counts as closed (#579). GitHub answers 410 Gone for one, or sometimes 404. It also answers
+    // 404 for an issue in a repo the App can't see, and 410 for every issue in a repo with Issues turned off, so
+    // either means deleted only when the repo itself reads and has Issues turned on.
+    const status = (e as { status?: number })?.status;
+    if (status !== 404 && status !== 410) throw e;
+    let hasIssues: unknown;
+    try {
+      hasIssues = ((await gh.request("GET /repos/{owner}/{repo}", { owner: at.owner, repo: at.repo })).data as { has_issues?: boolean }).has_issues;
+    } catch {
+      throw e;
+    }
+    if (hasIssues !== true) throw e;
+    return null;
+  }
+}
+
+/**
+ * #1548: whether a label write failed with `e` because its issue was deleted. No later write to it can succeed, so the
+ * caller counts it as done. A read that fails says nothing, so the write's own error stands and is tried again.
+ */
+async function refusedAsDeleted(gh: GitHubClient, at: { owner: string; repo: string; issue_number: number }, e: unknown): Promise<boolean> {
+  const status = (e as { status?: number })?.status;
+  if (status !== 404 && status !== 410) return false;
+  return issueOrDeleted(gh, at).then((found) => found === null, () => false);
+}
 
 /**
  * #879: who closed the issue and when, from its own read, and with `withComments` the comments posted around the close,
@@ -388,24 +419,8 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       if (!known) throw new Error(`no repo known for issue ${externalId}`);
       const [o, r] = known.split("/");
       const gh = await app();
-      let found: RestIssue;
-      try {
-        found = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner: o, repo: r, issue_number: Number(externalId) })).data as RestIssue;
-      } catch (e) {
-        // A deleted issue counts as closed (#579). GitHub answers 410 Gone for one, or sometimes 404. It also answers
-        // 404 for an issue in a repo the App can't see, and 410 for every issue in a repo with Issues turned off, so
-        // either means deleted only when the repo itself reads and has Issues turned on.
-        const status = (e as { status?: number })?.status;
-        if (status !== 404 && status !== 410) throw e;
-        let hasIssues: unknown;
-        try {
-          hasIssues = ((await gh.request("GET /repos/{owner}/{repo}", { owner: o, repo: r })).data as { has_issues?: boolean }).has_issues;
-        } catch {
-          throw e;
-        }
-        if (hasIssues !== true) throw e;
-        return deleted();
-      }
+      const found = await issueOrDeleted(gh, { owner: o, repo: r, issue_number: Number(externalId) });
+      if (!found) return deleted();
       const closed = found.state !== "open";
       const labels = (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? ""));
       // How a closed issue was closed (PBI 426). An issue closed before GitHub kept a reason has none, and says nothing.
@@ -429,6 +444,46 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
         await (await app()).request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", { ...(await issueIn(externalId, repo)), name: CLAIM_MARKER });
       } catch (e) {
         if ((e as { status?: number }).status !== 404) throw e;
+      }
+    },
+
+    async addLabel(externalId, label, repo) {
+      const gh = await app();
+      const at = await issueIn(externalId, repo);
+      try {
+        await gh.request("POST /repos/{owner}/{repo}/issues/{issue_number}/labels", { ...at, labels: [label] });
+      } catch (e) {
+        if (!(await refusedAsDeleted(gh, at, e))) throw e;
+      }
+    },
+
+    async removeLabel(externalId, label, repo) {
+      const gh = await app();
+      const at = await issueIn(externalId, repo);
+      try {
+        await gh.request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", { ...at, name: label });
+      } catch (e) {
+        // GitHub also answers 404 for an issue the App can't see, where the label may still be on. Only its answer that
+        // the issue doesn't carry the label, or a deleted issue, counts as off, or the next poll would take the label for a person's.
+        const { status, message } = e as { status?: number; message?: string };
+        if (status === 404 && /label does not exist/i.test(message ?? "")) return;
+        if (!(await refusedAsDeleted(gh, at, e))) throw e;
+      }
+    },
+
+    async labelChanges(externalId, repo) {
+      const gh = await app();
+      const at = await issueIn(externalId, repo);
+      const out: LabelChange[] = [];
+      // GitHub lists an issue's events oldest first, so its latest change is on the last page.
+      for (let page = 1; ; page++) {
+        const events = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/events", { ...at, per_page: 100, page })).data as
+          { event?: string; label?: { name?: string }; actor?: { login?: string } | null; created_at: string }[];
+        for (const e of events) {
+          if ((e.event !== "labeled" && e.event !== "unlabeled") || !e.label?.name) continue;
+          out.push({ label: e.label.name, change: e.event === "labeled" ? "added" : "removed", login: e.actor?.login ?? null, at: e.created_at });
+        }
+        if (events.length < 100) return out;
       }
     },
 

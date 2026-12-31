@@ -60,11 +60,11 @@ export async function activeOverrides(c: pg.Pool | pg.PoolClient, now: Date): Pr
   }));
 }
 
-/** Clears the item's active overrides of the given kinds, or all of them when `kinds` is omitted. */
-export async function clearItemOverrides(c: pg.Pool | pg.PoolClient, itemId: string, kinds?: OverrideKind[]): Promise<void> {
+/** Clears the item's active overrides of the given kinds, or all of them when `kinds` is omitted. `by` is the user who cleared them, if one did, and `cause` why they ended. */
+export async function clearItemOverrides(c: pg.Pool | pg.PoolClient, itemId: string, kinds?: OverrideKind[], by?: string, cause?: string): Promise<void> {
   await c.query(
-    "update override set cleared_at = now() where cleared_at is null and scope = 'item' and target_id = $1 and ($2::text[] is null or kind = any($2))",
-    [itemId, kinds ?? null],
+    "update override set cleared_at = now(), cleared_by = coalesce($3::uuid, cleared_by), cleared_cause = coalesce($4, cleared_cause) where cleared_at is null and scope = 'item' and target_id = $1 and ($2::text[] is null or kind = any($2))",
+    [itemId, kinds ?? null, by ?? null, cause ?? null],
   );
 }
 

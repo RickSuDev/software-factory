@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -272,6 +272,70 @@ test("on a full disk, where files can be made but not written in, the process's 
   const r = await listAndSweep({ write });
   assert.ok(r.running);
   assert.equal(r.out, `npm run bdd: left process ${r.pid} running, as its start time was missing when it was listed, as it couldn't be written to the run's list: Error: ENOSPC: no space left on device, write\n`);
+});
+
+test("a listed process whose entry can't be read as the run ends is left running, and given as unread with that error", async () => {
+  const dir = scratch();
+  const other = await start(PLAIN);
+  try {
+    // Reading a directory as a file fails on every try.
+    mkdirSync(join(dir, String(other.pid)));
+    let out = "";
+    const end = await sweepRunProcesses(dir, { waitMs: 50, reader: good(), write: (t) => void (out += t) });
+    assert.deepEqual(end, { left: [], unread: [other.pid] });
+    assert.ok(running(other.pid!));
+    const said = `npm run bdd: left process ${other.pid} running, as its start time couldn't be read from the run's list as the run ended: Error: EISDIR`;
+    assert.equal(out.slice(0, said.length), said);
+    assert.equal(out.indexOf("\n"), out.length - 1, "the process wasn't given on one line");
+  } finally {
+    other.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an entry read on the second try as the run ends leaves the process to be killed, with nothing said", async () => {
+  const dir = scratch();
+  const child = await start(PLAIN);
+  try {
+    const entry = join(dir, String(child.pid));
+    mkdirSync(entry);
+    let asks = 0;
+    const reader: ProcessReader = {
+      ...good(),
+      running: (pid) => {
+        asks += 1;
+        // The sweep asks once before it reads the entry, and again once a read has failed. The entry is readable from then.
+        if (asks === 2) {
+          rmSync(entry, { recursive: true });
+          writeFileSync(entry, "134116128000000000");
+        }
+        return running(pid);
+      },
+    };
+    let out = "";
+    const end = await sweepRunProcesses(dir, { waitMs: 60_000, reader, write: (t) => void (out += t) });
+    assert.deepEqual({ end, out, running: running(child.pid!) }, { end: { left: [], unread: [] }, out: "", running: false });
+  } finally {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("when the note can't be written either, the process and both errors are given at once", (t) => {
+  const dir = scratch();
+  const said = t.mock.method(console, "error", () => {});
+  try {
+    const entry = join(dir, String(process.pid));
+    listProcess(process.pid, dir, good(), (path) => {
+      throw new Error(path === entry ? "EACCES: the entry" : "EROFS: the note");
+    });
+    assert.deepEqual(
+      said.mock.calls.map((c) => c.arguments),
+      [[`[scenario processes] couldn't list process ${process.pid}, so the run may leave it running: Error: EACCES: the entry. Noting that failed too: Error: EROFS: the note`]],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("an error too long for a file name is noted by its beginning", async () => {

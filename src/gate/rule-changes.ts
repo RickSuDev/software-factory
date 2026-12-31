@@ -111,6 +111,22 @@ function onlyFiller(words: string): boolean {
 const RULE_WORDS = /\bstages?\b|\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|each|every|which|what|another|one)\s+states?\b|\bstates?\s+(?:transitions?|changes?)\b|\b(?:NotReady|InProgress|SignOff|NeedsInput|InReview|FeatureChangeRequest)\b|\b(?:Eligible|Queued|Accepted|Done|Failed|Abandoned|Split)\s+states?\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy\b|\.factory\b/i;
 /** RULE_WORDS without a plain "policy" or ".factory", which beside a policy file only say where it is, as in "policy file policy/dor.md". */
 const RULE_BESIDE_FILE = new RegExp(RULE_WORDS.source.replace(String.raw`|\bpolicy\b|\.factory\b`, String.raw`|\bpolicy[\s-]+files?[\s-]+format\b`), "i");
+/** Up to three words before a rule's own, as in "the ten-minute leases". A word such as "at" or "read" says how the file is used instead. */
+const RULE_LEAD = String.raw`(?:(?!(?:at|in|on|during|for|by|when|where|how|used|read)\b)[\w-]+\s+){0,3}`;
+/** A rule in words, but for one that only describes something else, as in "the review stage's rubric". */
+const JOINED_RULE = String.raw`${RULE_LEAD}(?:${RULE_BESIDE_FILE.source})(?!['’]s)`;
+/**
+ * A rule in words that "and" joins to a policy file, each file written as "<file>": "<file> and the state machine", or
+ * "leases and <file>" as a part of its own. Words that describe the file, as in "<file>, read at the review stage", don't match.
+ */
+const RULE_JOINED_TO_FILE = new RegExp(String.raw`<file>[\s,]*(?:\band\b|&)\s*${JOINED_RULE}|(?:^|[,;])\s*${JOINED_RULE}\w*(?:\s+states?)?[\s,]*(?:\band\b|&)\s*(?:the\s+)?<file>`, "i");
+
+/** True when `paths`, an entry's text, joins a rule in words to a policy file it names, whatever quotes, brackets or folder stand beside the file. */
+function joinsRuleToFile(paths: string): boolean {
+  const text = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "").replace(/\([^()]*\)/g, " ")
+    .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>");
+  return RULE_JOINED_TO_FILE.test(text);
+}
 
 /** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
 type EntryPlace = { key: string; match?: string };
@@ -124,8 +140,9 @@ type EntryPlace = { key: string; match?: string };
  * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
  * own path with no "§N": it names a rule change without saying which section.
  * #1581: a bare name takes the folder the entry names apart from it, as in "dor.md in policy/", so an entry for the
- * other folder's file doesn't cover it. A policy file with a rule in words beside it, as in "pr-review.md and the state
- * machine", gives the entry's text too, so the words need cover of their own. Beside a "§N" that is a rule, such as
+ * other folder's file doesn't cover it. A policy file that "and" joins to a rule in words, as in "pr-review.md and the
+ * state machine", gives the entry's text too, so the words need cover of their own. Words that only describe the file,
+ * as in "policy/pr-review.md (the review stage's rubric)", give nothing more, since no entry could cover them. Beside a "§N" that is a rule, such as
  * "§6", the words say which of that section's rules it is, so they give nothing more.
  */
 function entryPlaces(entry: string): EntryPlace[] {
@@ -141,10 +158,10 @@ function entryPlaces(entry: string): EntryPlace[] {
   const sections = out.length;
   const paths = entry.replace(PATH_BACKSLASH, "/").replace(JOINING_SLASH, " ");
   for (const m of paths.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
-  const folders = [...new Set([...paths.matchAll(FOLDER_IN_TEXT)].map((m) => m[1] ?? m[2] ?? m[3]))];
+  const folders = [...new Set([...paths.matchAll(FOLDER_IN_TEXT)].map((m) => (m[1] ?? m[2] ?? m[3]).toLowerCase()))];
   const bare = [...new Set([...paths.matchAll(BARE_MD_IN_TEXT)].map((m) => m[1]))];
-  // With both folders and several names, which name goes with which folder can't be told, so the names stay bare.
-  const placed = folders.length === 1 || (folders.length > 1 && bare.length === 1);
+  // With several names, which of them a folder goes with can't be told, so the names stay bare.
+  const placed = folders.length > 0 && bare.length === 1;
   for (const name of bare) {
     if (placed) for (const folder of folders) add({ key: `${folder}/${name}` });
     else if (!out.some((o) => o.key.endsWith(`/${name}`))) add({ key: name });
@@ -152,7 +169,7 @@ function entryPlaces(entry: string): EntryPlace[] {
   if (out.length === 0) {
     const words = withoutPaths(entry);
     if (words === entry || !onlyFiller(words)) add({ key: text() });
-  } else if (out.length > sections && !inRuleSection && RULE_BESIDE_FILE.test(withoutPaths(paths))) add({ key: text() });
+  } else if (out.length > sections && !inRuleSection && joinsRuleToFile(paths)) add({ key: text() });
   return out;
 }
 

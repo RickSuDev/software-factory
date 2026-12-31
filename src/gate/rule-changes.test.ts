@@ -143,19 +143,35 @@ test("#1581: a rule in words beside a policy file needs cover of its own", () =>
     ["policy/pr-review.md and the state machine", "policy/pr-review.md"],
     ["pr-review.md and the policy file format", "pr-review.md"],
     ["§7, pr-review.md and the state machine", "§7", "pr-review.md"],
+    ["the `policy/pr-review.md` (the rubric), and ten-minute leases", "policy/pr-review.md"],
+    ["pr-review.md in policy/ and the state machine", "policy/pr-review.md"],
+    ["the NotReady state and pr-review.md", "pr-review.md"],
+    ["pr-review.md, approval counting and dor.md", "pr-review.md", "dor.md"],
   ]) assert.deepEqual(judgedRules([named]), [...files, named], named);
+  // Words that describe the file name no other rule, and no entry could cover them.
+  for (const [named, ...files] of [
+    ["policy/pr-review.md review stage", "policy/pr-review.md"],
+    ["policy/pr-review.md (the review stage's rubric)", "policy/pr-review.md"],
+    ["policy/pr-review.md (the review and address stages)", "policy/pr-review.md"],
+    ["policy/pr-review.md for the review and address stages", "policy/pr-review.md"],
+    ["pr-review.md, read at the review stage", "pr-review.md"],
+    ["pr-review.md at the review stage and dor.md", "pr-review.md", "dor.md"],
+    ["pr-review.md and dor.md at the review stage", "pr-review.md", "dor.md"],
+  ]) assert.deepEqual(judgedRules([named]), files, named);
   // Words that only say where the file is, or which of a section's rules is meant, name no other rule.
   assert.deepEqual(judgedRules(["policy file pr-review.md"]), ["pr-review.md"]);
   assert.deepEqual(judgedRules(["§6 leases and dor.md"]), ["§6", "dor.md"]);
 });
 
 test("#1581: a bare name takes the folder the judge names apart from it", () => {
-  for (const named of ["policy\\dor.md", "policy\\\\dor.md", "dor.md in policy/", "dor.md in `policy/`.", "the dor.md in the policy folder"])
+  for (const named of ["policy\\dor.md", "policy\\\\dor.md", "dor.md in policy/", "dor.md in `policy/`.", "the dor.md in the policy folder", "dor.md in the Policy folder", "dor.md in Policy/"])
     assert.deepEqual(judgedRules([named]), ["policy/dor.md"], named);
   for (const named of [".factory\\dor.md", "dor.md in .factory/", "the .factory dor.md"])
     assert.deepEqual(judgedRules([named]), [".factory/dor.md"], named);
   assert.deepEqual(judgedRules(["dor.md in policy/ and .factory/"]), ["policy/dor.md", ".factory/dor.md"]);
   assert.deepEqual(judgedRules(["policy/dor.md and the dor.md in .factory/"]), ["policy/dor.md", ".factory/dor.md"]);
+  // With several names, the folder may go with only one of them, so each stays bare.
+  assert.deepEqual(judgedRules(["pr-review.md in policy/ and dor.md"]), ["pr-review.md", "dor.md"]);
   // Another file's own path, or the word "policy", says nothing of the bare name's folder.
   assert.deepEqual(judgedRules(["policy/pr-review.md and dor.md"]), ["policy/pr-review.md", "dor.md"]);
   assert.deepEqual(judgedRules(["policy file dor.md"]), ["dor.md"]);

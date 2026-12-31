@@ -722,7 +722,9 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       const out = await gate(s.item, s.ctx(reply([rule], { index: 2, reason: "Not covered." }), { factoryRules: policyRules }));
       return { line: out.results.find((r) => r.index === 2)!, waits: out.results.some((r) => r.criterion === APPROVAL_CRITERION) };
     };
-    for (const [path, rule] of [["policy/pr-review.md", "pr-review.md"], [".factory/dor.md", "dor.md"], [".factory/dor.md", "the rules line of `dor.md`"]]) {
+    for (const [path, rule] of [["policy/pr-review.md", "pr-review.md"], [".factory/dor.md", "dor.md"], [".factory/dor.md", "the rules line of `dor.md`"],
+      ["policy/pr-review.md", "policy/pr-review.md review stage"], ["policy/pr-review.md", "policy/pr-review.md (the review stage's rubric)"],
+      ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md in the Policy folder"]]) {
       const { line, waits } = await check(path, rule);
       assert.deepEqual([line.status, waits], ["passed", true], `${rule}: ${line.reason}`);
     }

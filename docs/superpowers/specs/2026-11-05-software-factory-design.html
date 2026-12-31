@@ -5793,13 +5793,19 @@ Feature: Export invoices to CSV
 
     the run says it was stopped because no worker produced output and no scenario finished for that long,
 
-    names each worker that was running a scenario, with the scenario, the step it was in and its thread's JavaScript stack,
+    names each worker that was running a scenario, with the scenario, the step it was in and what its thread was doing,
 
     kills cucumber-js and every process under it,
 
     and exits 124.
 
-    The stacks come from a diagnostic report Node writes when the run signals cucumber-js,
+    A worker whose thread has a JavaScript stack is reported with that stack.
+
+    A worker that awaits a promise or a timer has no JavaScript stack,
+
+    so it is reported as idle in its event loop, with the event loop's active handles, such as a timer or a child process.
+
+    The stacks and handles come from a diagnostic report Node writes when the run signals cucumber-js,
 
     which holds even a thread blocked for good.
 

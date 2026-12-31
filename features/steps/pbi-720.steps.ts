@@ -111,7 +111,7 @@ function startBffs(world: unknown, platform: Platform, n: number, program = KEEP
   for (let i = 0; i < n; i++) {
     const bff = start(c, program);
     if (unreadableAtListing) c.unreadable.add(bff.pid!);
-    keepProcess(bff, { [RUN_PROCESSES]: c.dir }, reader(c));
+    keepProcess(bff, { [RUN_PROCESSES]: c.dir }, reader(c), undefined, () => undefined);
     if (unreadableAtListing) c.unreadable.delete(bff.pid!);
     c.bffs.push(bff);
   }
@@ -240,7 +240,7 @@ When("the run-end sweep runs", { timeout: 120_000 }, async function () {
       .map((f) => [Number(f), readFileSync(join(c.dir, f), "utf8")]),
   );
   let output = "";
-  await sweepRunProcesses(c.dir, { waitMs: 60_000, reader: reader(c), write: (text) => void (output += text) });
+  await sweepRunProcesses(c.dir, { waitMs: 60_000, reader: reader(c), wait: () => undefined, write: (text) => void (output += text) });
   c.output = output;
 });
 

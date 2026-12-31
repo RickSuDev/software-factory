@@ -73,7 +73,7 @@ Before({ tags: "(@pbi-301 or @pbi-379 or @pbi-393) and not @db" }, function () {
   });
 });
 
-After({ tags: "@pbi-301 or @pbi-379 or @pbi-393" }, function () {
+After({ tags: "@pbi-301 or @pbi-379 or @pbi-393 or (@pbi-1268 and @db)" }, function () {
   mock.timers.reset();
   const c = ctx(this);
   const last = (this as { pbi18?: Pbi18 }).pbi18?.root;

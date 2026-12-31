@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
+import type { PoolClient } from "pg";
 import { withTx } from "./db.ts";
-import { claimNext, closeStartedAttempts, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease, reviewsSeenAtClaim, transitionItem } from "./items.ts";
+import { claimNext, closeStartedAttempts, CRITERIA_CHANGED, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_EXPIRY_MS, LEASE_RAN_OUT, OPERATOR_STOPPED, overrideItem, PR_MERGED, releaseLease, renewLease, reviewsSeenAtClaim, RULES_EDITED, transitionItem } from "./items.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const t0 = new Date("2026-11-06T10:00:00Z");
@@ -254,4 +255,31 @@ describe("leases", dbTest, () => {
     assert.notEqual(ITEM_WITHDRAWN, LEASE_RAN_OUT);
     assert.match(ITEM_WITHDRAWN, /\bwithdrawn\b/i);
   });
+
+  const poller = { actor: "system", actorId: "poller" } as const;
+  for (const [how, message, leave] of [
+    ["a criteria change", CRITERIA_CHANGED, (c, id) => transitionItem(c, id, "criteria_changed", poller, {}, { at: t0 })],
+    ["a rules edit", RULES_EDITED, (c, id) => transitionItem(c, id, "rules_edited", poller, {}, { at: t0 })],
+    ["a merge", PR_MERGED, (c, id) => transitionItem(c, id, "merged", poller, {}, { at: t0 })],
+    ["an operator's stop", OPERATOR_STOPPED, (c, id) => overrideItem(c, id, "Failed", poller, "wrong approach", { at: t0 })],
+  ] as [string, string, (c: PoolClient, id: string) => Promise<unknown>][]) {
+    test(`${how} closes an InProgress item's started attempts as stopped, naming it, and leaves ended ones alone (#1103)`, async () => {
+      const id = await item("InProgress", "lease_owner = 'cell-a', lease_expires = now() + interval '1 hour'");
+      const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'pr-review') returning id", [id])).rows[0].id;
+      await db.pool.query(
+        `insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at, message) values
+         ($1, 'pr-review', 1, 'failed', '2026-11-06T08:00:00Z', '2026-11-06T08:05:00Z', '2 findings'),
+         ($1, 'address', 1, 'started', '2026-11-06T09:00:00Z', null, null),
+         ($1, 'pr-review', 2, 'started', '2026-11-06T09:30:00Z', null, null)`,
+        [run],
+      );
+      await withTx(db.pool, (c) => leave(c, id));
+      const rows = (await db.pool.query("select stage_id, status, ended_at, message from stage_run where run_id = $1 order by started_at", [run])).rows;
+      assert.deepEqual(rows.map((r) => [r.stage_id, r.status, r.ended_at?.toISOString(), r.message]), [
+        ["pr-review", "failed", "2026-11-06T08:05:00.000Z", "2 findings"],
+        ["address", "stopped", t0.toISOString(), message],
+        ["pr-review", "stopped", t0.toISOString(), message],
+      ]);
+    });
+  }
 });

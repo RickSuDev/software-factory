@@ -1222,6 +1222,26 @@ describe("logTail", () => {
     assert.deepEqual(tail.split("\n"), ["ok", `${"x".repeat(FAILED_LOG_LINE_CHARS)}…`, "end"]);
   });
 
+  test("leaves out whole an emoji the cut would split, and keeps one that fits (#1268)", () => {
+    const x = (n: number) => "x".repeat(n);
+    const cut = [
+      [`${x(499)}\u{1F916}${x(20)}`, `${x(499)}…`],
+      [`${x(499)}\u{1F916}`, `${x(499)}…`],
+      [`x${"\u{1F916}".repeat(300)}`, `x${"\u{1F916}".repeat(249)}…`],
+      [`${x(498)}\u{1F916}${x(20)}`, `${x(498)}\u{1F916}…`],
+      [`${x(498)}\u{1F916}`, `${x(498)}\u{1F916}`],
+    ];
+    assert.deepEqual(logTail(cut.map(([line]) => line).join("\n")).split("\n"), cut.map(([, kept]) => kept));
+  });
+
+  test("repairs half a character the log already holds, in a short line and in a long one (#1268)", () => {
+    const x = (n: number) => "x".repeat(n);
+    assert.equal(logTail("a\ud83d b\n\udd16c"), "a\uFFFD b\n\uFFFDc");
+    assert.equal(logTail(`a\ud83d ${x(600)}`), `a\uFFFD ${x(497)}…`);
+    // A lone half as the 500th character is no pair the cut splits, so it's repaired and kept.
+    assert.equal(logTail(`${x(499)}\ud83d${x(20)}`), `${x(499)}\uFFFD…`);
+  });
+
   test("drops the oldest lines when 100 long lines outgrow the whole-tail cap", () => {
     const log = Array.from({ length: 100 }, (_, i) => `${i + 1} ${"y".repeat(1000)}`).join("\n");
     const tail = logTail(log);

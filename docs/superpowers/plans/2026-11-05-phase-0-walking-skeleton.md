@@ -2876,6 +2876,8 @@ Azure comes in Task 19.
     The tag comes before `withDataVolume()`,
     which picks the data path from it,
     and the volume is new because 17 can't open an 18 data directory ([aspire.dev](https://aspire.dev/integrations/databases/postgres/postgres-host/)).
+    A test run's volume name ends in `-test-data` instead,
+    so it never opens the database a real start seeded with the real board (#1597).
     The volume is what keeps items,
     runs and events across restarts,
     because a container with the default session lifetime is disposed of when the AppHost stops ([aspire.dev](https://aspire.dev/app-host/resource-lifetimes/)).
@@ -3428,6 +3430,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   A test run,
   with `FACTORY_FLOAT_PORTS=1`,
   skips it too,
+  and its Postgres has a data volume of its own,
   so its worker never takes the real board's items (#1597).
   Each entry names `repo`,
   `installationId`,
@@ -8051,7 +8054,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
         `src/worker/restart.ts` removes them once more after the worker has stopped,
         for a worker that crashed or was waiting to be started again.
         A real start's stop removes nothing.
-        `src/scheduler/cell-docker.test.ts` and `features/pbi-1597-test-run-leaves-real-board-and-egress-proxy-alone.feature` cover it.
+        `src/scheduler/cell-docker.test.ts` and `features/pbi-1597-test-run-leaves-real-board-and-egress-proxy-alone.feature` cover it,
+        and `src/worker/docker-wiring.test.ts` runs the worker's and the supervisor's own processes against a stand-in `docker`.
       - **Cell variables.**
         Cells run with `--network factory-cells`.
         Both cases of each proxy variable,

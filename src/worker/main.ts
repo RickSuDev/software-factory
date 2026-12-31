@@ -894,10 +894,10 @@ export function runProcess(start: () => Promise<Worker>, stopWaitMs = STOP_WAIT_
   process.once("SIGTERM", end);
   process.once("SIGINT", end);
   if (process.send) process.once("disconnect", end);
-  started.then((w) => w.done).then(() => {
-    if (ending) process.exit(0);
-  }, (e) => {
-    if (ending) return process.exit(0);
+  // An ending worker's `done` settles before its stop() has: a test run's proxy and network are still to be removed
+  // (#1597). So end() alone exits an ending process.
+  started.then((w) => w.done).catch((e) => {
+    if (ending) return;
     console.error(e instanceof Error ? e.message : e);
     process.exit(1);
   });

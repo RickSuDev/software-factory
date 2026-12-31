@@ -110,7 +110,8 @@ export async function main(args: string[], env: NodeJS.ProcessEnv): Promise<numb
     // Migration 025 moves the dev owner of earlier versions onto this owner, in the transaction that drops provider.
     await migrate(pool, local ? { "factory.owner_issuer": local.issuer, "factory.owner_subject": local.subject } : {});
     for (const g of principalGrants(env)) await ensurePrincipal(pool, g);
-    // #1597: a test run seeds no board and no repo, so its worker never takes the real board's items.
+    // #1597: a test run seeds no board and no repo, so its worker never takes the real board's items. The AppHost gives it
+    // a Postgres volume of its own, so none that a real start seeded is there either.
     const sources = env.FACTORY_SOURCES ?? "config/sources.yml";
     if (!isTestRun({ env }) && existsSync(sources)) await upsertSources(pool, sources);
     if (local) {

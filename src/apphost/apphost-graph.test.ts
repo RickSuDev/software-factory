@@ -23,6 +23,7 @@ const scripts = {};
 const waits = [];
 const params = [];
 const env = {};
+const volumes = {};
 const names = new WeakMap();
 function stub(name) {
   const target = function () {};
@@ -31,9 +32,10 @@ function stub(name) {
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return undefined;
       return (...args) => {
-        if (prop === 'build') return { run: async () => writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits, params, env })) };
+        if (prop === 'build') return { run: async () => writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits, params, env, volumes })) };
         if (prop === 'isRunMode') return process.env.FAKE_RUN_MODE === '1';
         if (prop === 'getConfigValue') return process.env.FAKE_SECRETS.split(',').includes(args[0].replace('Parameters:', '')) ? 'set' : '';
+        if (prop === 'withDataVolume') volumes[name] = args[0]?.name ?? null;
         if (prop === 'withEnvironment') {
           (env[name] ??= {})[args[0]] = names.get(args[1]) ?? (typeof args[1] === 'string' ? args[1] : null);
           return p;
@@ -72,11 +74,10 @@ export async function runAppHostStart(_repo, startResources) {
 }
 `;
 
-type Graph = { params: string[]; env: Record<string, Record<string, string | null>>; apps: string[]; scripts: Record<string, string>; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
+type Graph = { volumes: Record<string, string | null>; params: string[]; env: Record<string, Record<string, string | null>>; apps: string[]; scripts: Record<string, string>; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
 
 /** Runs the real apphost.mts against the fakes, in run mode or not, with `secrets` in its user secrets, and returns what it wired up. */
-function runAppHost(runMode: boolean, secrets: string[] = [], floatPorts = ""): Graph {
-  const dir = mkdtempSync(join(tmpdir(), "apphost-graph-"));
+function runAppHost(runMode: boolean, secrets: string[] = [], floatPorts = "", dir = mkdtempSync(join(tmpdir(), "apphost-graph-"))): Graph {
   try {
     const hostDir = join(dir, "aspire-apphost");
     mkdirSync(join(hostDir, ".aspire", "modules"), { recursive: true });
@@ -179,4 +180,14 @@ test("the AppHost tells migrate and the worker whether this is a test run", () =
     const { env } = runAppHost(true, [], set);
     assert.deepEqual([env.migrate!.FACTORY_FLOAT_PORTS, env.worker!.FACTORY_FLOAT_PORTS], [handed, handed]);
   }
+});
+
+// The volume's name comes from the checkout's path, so each start here runs from the same one.
+test("a test run's Postgres has a data volume apart from the real factory's, so it never reads a board a real start seeded (#1597)", () => {
+  const dir = join(tmpdir(), `apphost-volume-${process.pid}`);
+  const volume = (floatPorts: string) => runAppHost(true, [], floatPorts, dir).volumes.pg;
+  const real = volume("");
+  assert.match(real ?? "", /^pg17-[0-9a-f]{10}-data$/);
+  assert.equal(volume("0"), real);
+  assert.equal(volume("1"), real!.replace(/-data$/, "-test-data"));
 });

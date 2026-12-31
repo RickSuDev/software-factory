@@ -12,7 +12,7 @@
 //   GITHUB_REQUEST_TIMEOUT_MS, which starts once the request goes to GitHub.
 // The search budget, some 30 requests a minute under the resource "search", is apart from all this (#1556): with it used
 // up only searches are held, and the installation's other requests, its background reads and the hold store go on as if
-// nothing happened.
+// nothing happened. A search refused for the secondary rate limit still holds them all.
 // A refusal that names no time to wait, a 429 or the secondary rate limit's message without a retry-after, holds for a
 // minute, as GitHub's docs ask. hold waits out a hold of a minute or less. A longer one throws RateLimited and sends
 // nothing, since a request parked for an hour helps nobody and GitHub may ban an integration that keeps asking.
@@ -245,8 +245,9 @@ export class GitHubRateLimits {
     }
     if (retryAfter !== null) {
       b.retryUntil = later(b.retryUntil, new Date(now.getTime() + retryAfter * 1000));
-    } else if (!(count?.remaining === 0 && count.reset && count.reset > now)) {
-      // A refusal that names no time to wait, nor a reset still to come, waits a minute.
+    } else if (resource === SEARCH || !(count?.remaining === 0 && count.reset && count.reset > now)) {
+      // A refusal that names no time to wait, nor a reset still to come, waits a minute. So does a search's that gets
+      // here, even with a reset to come: its empty count holds searches alone, and this refusal holds every request.
       b.retryUntil = later(b.retryUntil, new Date(now.getTime() + DEFAULT_RETRY_MS));
     }
     const hold = this.store ? this.reached(installation, b, now) : null;

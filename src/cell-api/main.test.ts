@@ -220,7 +220,8 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
   test("#1556: with no search left, a search asks GitHub nothing and is never slept out, and other calls still go", async () => {
     const slept: number[] = [];
     const asked: string[] = [];
-    const limits = new GitHubRateLimits({ log: () => {}, sleep: async (ms) => { slept.push(ms); } });
+    const now = new Date("2026-12-24T14:10:00Z");
+    const limits = new GitHubRateLimits({ now: () => now, log: () => {}, sleep: async (ms) => { slept.push(ms); } });
     const board = fakeBacklog();
     const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'search-hold') returning id")).rows[0].id;
     await db.pool.query("insert into item (source_id, external_id, title, state) values ($1, '1556', 't', 'Queued')", [source]);
@@ -237,7 +238,7 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
       claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, rateLimits: { limits, installation: "826" },
     }, 0);
     try {
-      const reset = String(Math.floor(Date.now() / 1000) + 45);
+      const reset = String(now.getTime() / 1000 + 45);
       limits.record("826", { status: 200, headers: { "x-ratelimit-resource": "search", "x-ratelimit-limit": "30", "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset } });
       const get = async (path: string) => {
         const res = await fetch(`http://127.0.0.1:${(served.server.address() as AddressInfo).port}/internal/cells/${run.runId}${path}`, { headers: { authorization: `Bearer ${runToken(secret, run.runId, run.generation)}` } });

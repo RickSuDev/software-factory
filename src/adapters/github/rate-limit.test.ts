@@ -222,10 +222,16 @@ test("#1556: a search refused for its own budget holds searches alone, however G
 
 test("#1556: a search refused for the secondary rate limit holds the whole installation, and any hold of it holds searches", () => {
   for (const remaining of [0, 20]) {
-    const { limits } = tracker(at("14:10"));
-    limits.record("acme", { status: 403, headers: { ...search(remaining), "retry-after": "60" }, message: "You have exceeded a secondary rate limit" });
-    assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:11").toISOString());
-    assert.ok(limits.backgroundHold("acme"));
+    // Without a retry-after the hold is a minute, not the search budget's reset, which comes sooner here.
+    for (const [wait, until] of [[{ "retry-after": "45" }, at("14:10", 45)], [{}, at("14:11")]] as const) {
+      const saved: RateLimitHold[] = [];
+      const limits = new GitHubRateLimits({ now: () => at("14:10"), log: () => {}, store: { save: async (h) => void saved.push(h), load: async () => [] } });
+      limits.record("acme", { status: 403, headers: { ...search(remaining, at("14:10", 30)), ...wait }, message: "You have exceeded a secondary rate limit" });
+      for (const hold of [limits.limitReached("acme"), limits.limitReached("acme", true), limits.backgroundHold("acme"), saved[0]]) {
+        assert.equal(hold?.until.toISOString(), until.toISOString());
+      }
+      assert.equal(saved.length, 1);
+    }
   }
   const { limits } = tracker(at("14:10"));
   limits.record("acme", budget(5000, 0, at("14:30")));

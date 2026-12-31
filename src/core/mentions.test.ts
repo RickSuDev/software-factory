@@ -25,6 +25,15 @@ describe("safeMentions (#1560)", () => {
     ]);
   });
 
+  test("a name right after another goes in a code element on the first pass", () => {
+    gives([
+      ["This pins @types/node@22.1.0.", "This pins `@types/node`<code>@22</code>.1.0."],
+      ["@a\\@b", "`@a`<code>@b</code>"],
+      ["@a@b@c", "`@a`<code>@b</code><code>@c</code>"],
+      ["@a_@example.com", "`@a`_`@example`.com"],
+    ]);
+  });
+
   test("code and HTML comments stay as they were", () => {
     kept([
       "`@ac-1` and ``a ` @ac-1`` and `over\ntwo @lines`",

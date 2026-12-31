@@ -25,9 +25,12 @@ const PART = new RegExp([
   String.raw`\\?@(?<name>${NAME})`,
 ].join("|"), "g");
 
-/** Whether the `@` at `at` in `text` belongs to a word or an email address, so GitHub reads no mention there. */
-function inWord(text: string, at: number, sign = at): boolean {
-  const before = text.slice(Math.max(0, at - 8), at);
+/**
+ * Whether the `@` at `at` in `text` belongs to a word or an email address, so GitHub reads no mention there. `since` is
+ * where the last name put in a code span ends. That name is no part of the word, since a code mark will stand after it.
+ */
+function inWord(text: string, at: number, sign = at, since = 0): boolean {
+  const before = text.slice(Math.max(since, at - 8), at);
   return /[\p{L}\p{N}]$/u.test(before)
     || (/[\p{L}\p{N}][_%+-]+$/u.test(before) && /^@[\w-]+(?:\.[\w-]+)+/.test(text.slice(sign, sign + 260)));
 }
@@ -56,7 +59,7 @@ function safeParagraph(text: string, html: boolean, keep: Set<string>): string {
     } else if (target) {
       // Without a `[` before it, it's no link, so what's in the brackets is text.
       if (!text.slice(0, m.index).includes("[")) PART.lastIndex = m.index + 2;
-    } else if (name && !inWord(text, m.index, PART.lastIndex - name.length - 1) && !keep.has(name.toLowerCase())) {
+    } else if (name && !inWord(text, m.index, PART.lastIndex - name.length - 1, found.at(-1)?.to) && !keep.has(name.toLowerCase())) {
       found.push({ from: m.index, to: PART.lastIndex, name });
     }
   }

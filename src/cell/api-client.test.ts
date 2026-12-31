@@ -85,7 +85,7 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
 ];
 
 // The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.
-const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky", "rateLimitHold", "prText"]);
+const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky", "rateLimitHold", "prText", "readIssue", "searchIssues"]);
 test("every report method of the client has a 4xx test through the shared rejected-report handler (#806)", () => {
   const methods = Object.keys(httpCellApi(cfg)).filter((m) => !NOT_REPORTS.has(m)).sort();
   assert.deepEqual(methods, REPORTS.map((r) => r.method).sort(), "a report method of the client has no entry in REPORTS");

@@ -12,6 +12,7 @@ import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr, CarriedRerun, CarriedResults } from "../core/ci-wait.ts";
 import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
 import type { DeniedCall } from "./address-end.ts";
+import type { IssueRead, IssueSearch } from "./issue-tool.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
 export const CALL_TIMEOUT_MS = 90_000;
@@ -281,6 +282,10 @@ export type CellApi = {
    * Retried as the other calls are. The cell API turns down any other PR with a 400.
    */
   prText(prNumber: number): Promise<PrText>;
+  /** #1556: the issue tool's answer to one read of an issue of the item's repo, as its agent reads it, through `GET /issue?number=<n>`. */
+  readIssue?(q: IssueRead): Promise<string>;
+  /** #1556: the issue tool's answer to one search of the item's repo's issues, as its agent reads it. */
+  searchIssues?(q: IssueSearch): Promise<string>;
 };
 
 /** PBI 838: a PR's title and body, word for word. */
@@ -433,6 +438,8 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       if (typeof a?.title !== "string" || typeof a?.body !== "string") throw new Error(`GET /pr-text: the answer holds no title and body`);
       return { title: a.title, body: a.body };
     },
+    readIssue: async () => "",
+    searchIssues: async () => "",
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });
       const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body });

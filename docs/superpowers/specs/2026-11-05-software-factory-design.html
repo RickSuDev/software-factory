@@ -836,6 +836,16 @@ flowchart LR
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Mentions only on purpose (#1560).</b>
+
+    The GitHub adapters make every text they post safe at one shared point,
+
+    so a new kind of post is covered too.
+
+    §9 holds the rule.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Next in line.</b>
 
     Azure DevOps Boards and Azure DevOps Repos in Phase 3.
@@ -4506,6 +4516,12 @@ Feature: Export invoices to CSV
 
     so a message that only quotes a marker doesn't stop CI on the branch.
 
+    They also lose the <code>@</code> of each tag such as <code>@ac-1</code> (#1560),
+
+    since GitHub reads one in a commit message as a mention.
+
+    Email addresses, URLs and <code>Co-Authored-By</code> lines stay as they were.
+
     Each such commit keeps its files, its authors and the rest of its message.
 
     Commits already on GitHub, the branch's tip or any commit of main a base merge took in, keep their SHAs,
@@ -5143,6 +5159,22 @@ Feature: Export invoices to CSV
     It fails on a step two step files define, naming the step and both files,
 
     and on a step no step file defines, naming the step and each scenario that uses it.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b><code>npm test</code> runs the restart script's self-test.</b>
+
+    The restart script, <code>.claude/skills/watch-floor/watch-floor.mjs</code>, watches Floor and restarts the factory when Floor asks.
+
+    A unit test runs it with <code>--selftest</code> (#1324), and fails when the self-test does, or when it hasn't ended after 120 seconds, showing all the script printed.
+
+    CI skips the tests on a branch that changes only files such as those under <code>.claude/</code>,
+
+    so it doesn't run this test on a branch that changes the script alone.
+
+    The merge check runs it before the merge when the PR is behind main.
+
+    Otherwise the test first runs on such a change in CI's run on main.
 
     <span class="tag call">My call</span></li>
 
@@ -7441,6 +7473,8 @@ Feature: Export invoices to CSV
 
     The factory keeps the body's acceptance criteria section and the line naming the parent word for word,
 
+    apart from putting a bare <code>@name</code> in a code span (#1560, §9),
+
     edits the issue and gates it again at once,
 
     and that result stands.
@@ -7489,7 +7523,13 @@ Feature: Export invoices to CSV
 
     except a criterion the judge found untestable,
 
-    which moves to the Notes with a line saying why.
+    which moves to the Notes with a line saying why,
+
+    and a name in a criterion that the next rule puts in code.
+
+    Anywhere in the proposal, an <code>@name</code> the person's body doesn't mention goes in a code span (#1560, §9),
+
+    and a name it does mention stays as the person wrote it.
 
     The factory proposes at most one rewrite per version of the item's text,
 
@@ -10190,6 +10230,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Only the control plane posts that check.</li>
 
+    <li><b>Mentions only on purpose (#1560).</b>
+
+    GitHub reads a tag such as <code>@ac-1</code> as a mention and notifies whoever has that login.
+
+    So the GitHub adapters put each such name in a code span in every review, comment, reply, PR description and new issue the factory posts,
+
+    a person's words it quotes among them.
+
+    Names already in code or in an HTML comment,
+
+    email addresses and URLs stay as they were.
+
+    The answer to a person who may not approve still mentions that person,
+
+    and an edit to an issue's body keeps the mentions a person wrote there.
+
+    So does a later write of a PR's description, in the summary a person edited and the sections they added.
+
+    A filed split child's rewrite is the factory's own text,
+
+    so its whole new body is made safe before the edit posts it.
+
+    A rewrite proposed for an item a person wrote is made safe before the owner sees it,
+
+    except the names the person's own body mentions,
+
+    so accepting it notifies nobody new.
+
+    A pushed commit message has no code spans,
+
+    so there the name loses its <code>@</code> instead (§6).
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Platform-enforced protection.</b>
 
     Branch protection and required reviews live in the git host's settings.
@@ -10758,6 +10832,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The "Live evidence" section names a worker log line in backticks, or a route as <code>GET /route</code> in backticks followed by what its answer holds in backticks.
 
     A backtick span on a line of its own is the log line, ahead of code the section's prose names, such as a function; otherwise the first backtick span is.
+
+    A backtick span that holds only an <code>@name</code> is never read as evidence, since the factory puts a bare one in a code span as it posts the body (#1560, §9).
 
     The trailer the factory adds after the cell's summary, a line <code>Refs #N</code> followed by "Reviewed against" the review policy, ends the section, so the policy file it names is never read as the log line.
 

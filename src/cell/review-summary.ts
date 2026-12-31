@@ -7,6 +7,7 @@
 // - A comment's page is known only once the review is posted, so the engine posts the body without the new findings'
 //   links and then edits it to add them.
 import type { LineComment, OpenedThread } from "../adapters/types.ts";
+import { safeMentions } from "../core/mentions.ts";
 
 /** How bad a finding is, the worst first. */
 export type Severity = "High" | "Medium" | "Low";
@@ -116,10 +117,11 @@ export function reviewBody(p: {
 /**
  * Each finding with the page of the comment that holds it, from the threads the posted review opened, which come in no
  * promised order. A thread is one finding's only. One GitHub gives no line for, or another line, still matches by its text.
+ * #1560: the comment on GitHub holds the finding with its mentions made safe, so both texts are compared that way.
  */
 export function linkFindings(findings: LineComment[], threads: Omit<OpenedThread, "threadId">[]): ListedFinding[] {
   const left = [...threads];
-  const text = (s: string) => s.replace(/\r\n/g, "\n").trim();
+  const text = (s: string) => safeMentions(s.replace(/\r\n/g, "\n").trim());
   const take = (f: LineComment, sameLine: boolean) => {
     const i = left.findIndex((t) => t.path === f.path && (!sameLine || t.line === f.line) && text(t.body) === text(f.body));
     return i < 0 ? undefined : left.splice(i, 1)[0];

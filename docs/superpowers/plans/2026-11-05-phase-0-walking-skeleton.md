@@ -4282,7 +4282,7 @@ export interface BacklogAdapter {
   readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true; closedBy?: string; closedAt?: string; comments?: { login: string; body: string; postedAt: string }[] }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), whether it was deleted (PBI 579), and who closed it and when, with the comments around the close when closeComments asks (#879)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
-  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
+  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null, mentions?: string[]): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583); mentions: the logins the text mentions on purpose (#1560)
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
   labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
@@ -4293,7 +4293,7 @@ export interface BacklogAdapter {
 }
 export interface RepoHost {
   cellToken(repo: string): Promise<{ token: string; expiresAt: string }>;
-  openOrUpdatePr(p: { repo: string; branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  openOrUpdatePr(p: { repo: string; branch: string; base: string; title: string; body: string; asWritten?: boolean }): Promise<{ number: number; url: string }>; // asWritten: the body holds a person's text, whose mentions stay (#1560)
   checksOnHead(repo: string, prNumber: number): Promise<Exclude<CiStatus, "none">>;
   checksOnSha(repo: string, sha: string): Promise<CiStatus>; // CiStatus is "pending" | "success" | "failure" | "cancelled" | "none"; "none": no check has reported on the sha at all; "cancelled": none failed or still runs and one was cancelled (PBI 423)
   failedChecksOnSha(repo: string, sha: string): Promise<{ name: string; url: string; log: string | null }[]>; // PBI 232: the last 100 log lines, capped as logTail does, for the first LOGGED_CHECKS checks; null after those or when the host can't give it
@@ -4470,6 +4470,32 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       and says GitHub's answer had no project,
       never a `TypeError`.
       The poll fails and the next one tries again.
+    - **Mentions only on purpose (#1560).**
+      GitHub reads an `@name` outside code as a mention, and the factory's texts are full of tags such as `@ac-1`.
+      `safeMentions(text, mentions?)` in `src/core/mentions.ts` puts each such name in a code span,
+      and leaves names already in a code span, a fenced block or an HTML comment, email addresses and URLs as they were.
+      In an HTML block, or beside a stray backtick, where backticks would make no code span, the name goes in a `<code>` element.
+      Backticks and a fence inside an HTML block are plain text, so names in them get one too.
+      An HTML block runs to the next blank line,
+      but one that a `<pre>`, `<script>`, `<style>` or `<textarea>` tag opens runs over blank lines, to the line that holds a closing tag of one of those four.
+      Either kind also ends with the quote or list item that holds it.
+      A text that went through it once comes back unchanged.
+      The adapters in `backlog.ts`, `repo-host.ts` and `retro-tracker.ts` send every request through the client in `src/adapters/github/safe-posts.ts`,
+      which calls it on each `body`, and on the `body` of each of a review's `comments`, so a new kind of post is covered too.
+      A tab counts up to the next multiple of four columns, and each cell of a table is read on its own, as GitHub does.
+      `editBody` opts out, with `asWritten`, since an issue's body holds a person's own mentions.
+      So does `openOrUpdatePr` when its caller passes `asWritten`.
+      `writeDescription` in the cell engine does that when the PR's description holds a person's summary or sections:
+      it makes the factory's own parts safe itself and sends the person's as they wrote them.
+      A new summary the PR addresser writes from a person's keeps the names `mentionsIn` finds in the person's.
+      A filed split child's rewrite is the factory's own text, so `repairChild` in `src/gate/readiness.ts` passes the whole new body through `safeMentions` before it calls `editBody`.
+      `proposeRewrite` there does the same to the rewrite it proposes for an item a person wrote, but keeps the names `mentionsIn` finds in the person's body.
+      `comment` takes `mentions`, the logins it leaves bare, and `applyComment` passes the login of a person who may not approve.
+      Code that compares a text with the one GitHub holds compares them made safe:
+      `linkFindings`, `filedAsIs`, and `writeDescription` in the cell engine, which keeps the summary as it was posted.
+      `commitFiles` takes the `@` off with `plainMentions`, as the cell does.
+      The worker prints the line in `src/worker/start-lines/1560.ts` as it starts.
+      Tests: `src/core/mentions.test.ts`, `src/adapters/github/safe-posts.test.ts` and `features/pbi-1560-posts-mention-only-on-purpose.feature`.
     - **Tokens.**
       Board reads and writes use `projectToken` when `owner.type` is `user`,
       and the App's installation token when it's `org`.
@@ -5295,6 +5321,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     It dry-runs every `@local` scenario, running none of its steps,
     and names each step two definitions match with the files that define it,
     and each step no definition matches with every scenario that uses it.
+    Another unit test, `src/restart-script.test.ts` (#1324), runs the restart script, `.claude/skills/watch-floor/watch-floor.mjs`, with `--selftest`.
+    It fails when the self-test ends with a failure, or is still going after 120 seconds, when it stops the script,
+    and it shows all the script printed.
+    `ci.yml` skips `npm test` on a branch that changes only files such as those under `.claude/`,
+    so it doesn't run that test on a branch that changes the script alone.
+    The merge check runs it before the merge when the PR is behind main,
+    and otherwise it first runs on such a change in CI's run on main.
     An item that lost its label,
     closed or changed criteria is left for step 3,
     which closes its PR unmerged.
@@ -6035,6 +6068,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     word for word,
     after the new text,
     dropping any criteria section the model wrote.
+    `safeMentions` then puts each bare `@name` in the whole body in a code span (#1560),
+    the kept section's included,
+    since `editBody` posts a body as given.
     The gate calls `editBody`,
     reads the item back and gates it once more without repair,
     and returns that result with `item`,
@@ -6066,6 +6102,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     the clause doesn't find it testable,
     and the criterion isn't only part of a longer criterion the clause names,
     then `## Notes` with the model's own notes and a line for each criterion moved there with the judge's reason.
+    `safeMentions` then puts each `@name` the item's body doesn't mention in a code span, in the criteria too (#1560),
+    so the owner reads the text that accepting it posts.
     PBI 880: `rulesHold` runs `checkRuleChanges` over the proposal's "Changes the factory's rules" section with `ctx.factoryRules`,
     as `ruleVerdicts` does for the item's own section,
     and a proposal with any entry that has a problem is dropped,
@@ -8470,6 +8508,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
     Its log line is a backtick span on a line of its own when the section has one, ahead of code the prose names, and the first backtick span otherwise.
+    A backtick span that holds only an `@name` is never read as evidence, a log line or what a route's answer holds, since `safeMentions` puts a bare one in a code span as the factory posts the body (#1560).
     The worker's `main` prints `LIVE_EVIDENCE_READING_LINE` once as it starts, as #1012's live evidence.
     For each Accepted item whose run has `live_evidence`, the check first reads the run's merged PR body (`mergeView` on `pr_number`) with the current `parseLiveEvidence` (#1034).
     A reading that differs replaces `run.live_evidence` and is what the check looks for; one that names no evidence moves the item to Done through `dod_verified`.
@@ -8991,7 +9030,7 @@ type Git = { fetchBase(base: string): Promise<string>;   // fetches the base onc
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
   commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string>;
   historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites">;   // how HEAD's history stands to the pushed tip (PBI 741)
-  dropSkipMarkers(keep: string | null): Promise<string> };   // rewords the commits to push that hold a skip-CI marker, returns HEAD (#1132)
+  dropSkipMarkers(keep: string | null): Promise<string> };   // rewords the commits to push that hold a skip-CI marker (#1132) or a mention (#1560), returns HEAD
 function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent; git: Git; dir: string;
   repoHost: ReturnType<typeof cellRepoHost>; sop: Sop; config: RepoConfig;
   policies: { scenarios: Policy; prReview: Policy; risk: Policy; dod: Policy }; now: () => Date;
@@ -9230,10 +9269,12 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   On "amends" `keepPushed` puts the work back on top, as for the other stages.
   The engine's `push` makes the same check first, and throws `HistoryRewritten` unless the answer is "adds".
   Then it calls `git.dropSkipMarkers(pushedTip)` (#1132), and returns the commit it pushed, which callers read CI on.
-  `dropSkipMarkers` makes again each commit in HEAD's history that neither `pushedTip` nor a remote-tracking ref holds, when any of them holds a skip-CI marker.
+  `dropSkipMarkers` makes again each commit in HEAD's history that neither `pushedTip` nor a remote-tracking ref holds, when any of them holds a skip-CI marker or a mention.
   It keeps the commit's tree, authors and dates, drops a signature, and writes the message through `dropSkipMarkers` from `src/core/skip-ci.ts`, so a bracketed marker loses its brackets and a `skip-checks: true` line goes.
+  It then writes it through `plainMentions` from `src/core/mentions.ts` (#1560), so a tag such as `@ac-1` loses its `@`, while email addresses, URLs and `Co-Authored-By` lines stay as they were.
+  `keepLock` rewords right after a stage's commit too, so the SHAs the stage's checks and review record are the ones GitHub gets.
   The branch then moves to the new HEAD with `update-ref`, so the working tree and the index stay as they were, and main's commits a base merge took in keep their SHAs.
-  It runs before every push, so in the usual case it starts few git processes (PBI 1136): none when HEAD, read from the checkout's files, is `pushedTip`, and else one `rev-list --format=%B` over the commits to push, unless that finds a marker.
+  It runs before every push, so in the usual case it starts few git processes (PBI 1136): none when HEAD, read from the checkout's files, is `pushedTip`, and else one `rev-list --format=%B` over the commits to push, unless that finds a marker or a mention.
   The push of a stopped run's work in progress takes the same step, and pushes as it is when the step fails.
   The worker prints `SKIP_MARKERS_LINE` as it starts (`src/worker/start-lines/1132.ts`).
   Each brief that carries the note on commits already on GitHub gets it from `commitNote()`,

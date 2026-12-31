@@ -90,6 +90,11 @@ describe("the review's bullets (#1533)", () => {
 });
 
 describe("linkFindings (#1533)", () => {
+  test("a finding that names a tag is linked to the comment the adapter posted with the tag in a code span (#1560)", () => {
+    const found = linkFindings([{ path: "a.ts", line: 3, body: "This breaks @pbi-7." }], [{ path: "a.ts", line: 3, body: "This breaks `@pbi-7`.", url: "u" }]);
+    assert.deepEqual(found, [{ path: "a.ts", line: 3, body: "This breaks @pbi-7.", url: "u" }]);
+  });
+
   test("each finding gets its own thread's page, whatever order the threads come in and however GitHub kept its line ends", () => {
     const threads = [{ ...at("B", 4), url: "b" }, { ...at("Same", 7), url: "7" }, { ...at("Same", 0), url: "0" }, { ...at("A\nx", 4), url: "a" }];
     assert.deepEqual(linkFindings([at("A\r\nx\n"), at("B"), at("Same", 5), at("Same", 7)], threads).map((f) => f.url), ["a", "b", "0", "7"]);

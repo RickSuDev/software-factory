@@ -87,6 +87,9 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
   const unset = names.filter((name) => !env[name]);
   if (unset.length) throw new Error(`refusing to start the cell API: ${unset.join(", ")} ${unset.length === 1 ? "is" : "are"} not set`);
   const [dbUri, blob, secret, appId, appKey, claudeToken] = names.map((name) => env[name]!);
+  // Trimmed for a pasted line ending. Anything else a header can't hold would fail every message sent on the key.
+  const claudeApiKey = env.CLAUDE_API_KEY?.trim();
+  if (claudeApiKey && !/^[\x21-\x7e]+$/.test(claudeApiKey)) throw new Error("refusing to start the cell API: CLAUDE_API_KEY holds a character an API key can't have. Paste the key again");
   const port = env.PORT ? Number(env.PORT) : CELL_API_PORT;
   if (!Number.isInteger(port) || port <= 0) throw new Error(`refusing to start the cell API: PORT ${env.PORT} isn't a port`);
 
@@ -108,13 +111,12 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
     const served = await serveCellApi({
       pool, sources, repoHost, flakyTracker, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
-      // Trimmed, because a pasted line ending would make every request on it fail.
-      claudeApiKey: env.CLAUDE_API_KEY?.trim(),
+      claudeApiKey,
       ...(installationId === null ? {} : { rateLimits: { limits, installation: String(installationId) } }),
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);
     console.log(`The cell API answers on port ${port}.`);
-    console.log(env.CLAUDE_API_KEY?.trim() ? "Cells spend the API key's credit first, then the subscription." : "Cells run on the subscription. No CLAUDE_API_KEY is set.");
+    console.log(claudeApiKey ? "Cells spend the API key's credit first, then the subscription." : "Cells run on the subscription. No CLAUDE_API_KEY is set.");
     return {
       async stop() {
         stopCounting();

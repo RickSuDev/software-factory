@@ -21,6 +21,14 @@ describe("the cell API service at startup", () => {
     await assert.rejects(main(env), /CELL_SECRET is not set/);
   });
 
+  test("refuses an API key no header can hold, without printing it", async () => {
+    const env = {
+      FACTORY_DB_URI: "postgres://nobody@127.0.0.1:1/none", FACTORY_BLOB: "UseDevelopmentStorage=true", CELL_SECRET: "s",
+      GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_API_KEY: "sk-ant-\u200bcanary",
+    };
+    await assert.rejects(main(env), (e: Error) => /CLAUDE_API_KEY holds a character/.test(e.message) && !e.message.includes("canary"));
+  });
+
   test("names every setting it lacks", async () => {
     await assert.rejects(main({}), /FACTORY_DB_URI, FACTORY_BLOB, CELL_SECRET, GITHUB_APP_ID, GITHUB_APP_KEY, CLAUDE_CODE_OAUTH_TOKEN are not set/);
   });
@@ -101,7 +109,7 @@ describe("the cell API service", dbTest, () => {
       seen.length = 0;
       const r = await fetch(`http://127.0.0.1:${(keyed.server.address() as AddressInfo).port}/internal/model/v1/messages`, {
         method: "POST", body: "{}",
-        headers: { authorization: `Bearer sk-ant-oat01-${run.runId}.${run.generation}.${runToken(secret, run.runId, run.generation)}`, "content-type": "application/json" },
+        headers: { "x-claude-code-session-id": "s1", authorization: `Bearer sk-ant-oat01-${run.runId}.${run.generation}.${runToken(secret, run.runId, run.generation)}`, "content-type": "application/json" },
       });
       assert.equal(r.status, 200);
       assert.deepEqual(seen, ["Bearer api-key"]);

@@ -58,7 +58,9 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 
 ### Spend a plan's API credit first
 
-This is optional. Max, Ultra and Team plans include [API credit each month](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), and what you don't use expires. With an API key set, cells spend that credit first. When it runs out, they carry on with your subscription, and the cell API tries the key again each hour, so the next month's credit is used as soon as it arrives.
+This is optional. Max, Ultra and Team plans include [API credit each month](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), and what you don't use expires. With an API key set, cells spend that credit first. When it runs out, they move to your subscription. New agent sessions try the key again each hour, so they pick up the next month's credit within an hour of it arriving.
+
+An agent session stays on the account it started on, because Anthropic can refuse one that moves. So a session that is running when the credit runs out may fail, and its stage then uses one of its retries.
 
 1. On claude.ai, open **Settings > Billing**, and link a Claude Console organization under **API credits**. Only support can change the link later.
 2. In that organization, create a key at [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys), scoped to one workspace.
@@ -66,7 +68,7 @@ This is optional. Max, Ultra and Team plans include [API credit each month](http
 
 Leave auto-reload off in the Console, and buy no credit there you want to keep. The factory can't tell credit you bought from the credit in your plan, so it spends both. The readiness judge, Retros and splits run in the worker and stay on the subscription.
 
-The cell API's log says at start whether a key is set, and says so each time cells move to the subscription. To stop using the key, run `aspire secret delete Parameters:claude-api-key` and start the factory again.
+The cell API's log says at start whether a key is set, and says so when the key can't pay. To stop using the key, run `aspire secret delete Parameters:claude-api-key` and start the factory again.
 
 ### Sign in
 

@@ -29,10 +29,13 @@ const repo = process.cwd();
 const IMAGE = "factory-cell:local";
 /** Azurite's connection string as the AppHost gives it, on `port`. */
 const blobOn = (port: number) => `DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=KEY;BlobEndpoint=http://127.0.0.1:${port}/devstoreaccount1;`;
-const REAL = { controlUrl: "http://host.docker.internal:7401", blob: blobOn(7410) };
+/** The cell API's address as a cell is given it, on `port`. */
+const cellApiOn = (port: number) => `http://host.docker.internal:${port}`;
+/** The real factory's pinned ports. Nothing connects to them here: only the stand-in's commands name them. */
+const REAL = { controlUrl: cellApiOn(7401), blob: blobOn(7410) };
 /** Where Aspire put the test run's cell API and blob storage. Nothing listens there: only the commands name them. */
 const TEST_PORTS = { cellApi: 45871, blob: 45872 };
-const TEST = { controlUrl: `http://host.docker.internal:${TEST_PORTS.cellApi}`, blob: blobOn(TEST_PORTS.blob) };
+const TEST = { controlUrl: cellApiOn(TEST_PORTS.cellApi), blob: blobOn(TEST_PORTS.blob) };
 
 type Ctx = {
   migrate?: { status: number | null; stderr: string };

@@ -26,14 +26,16 @@ const PART = new RegExp([
 ].join("|"), "g");
 
 /**
- * Whether the `@` at `at` in `text` belongs to a word or an email address, so GitHub reads no mention there. An App's
- * address has `[bot]` before its `@`, as in `1+dependabot[bot]@users.noreply.github.com`. `since` is
- * where the last name put in a code span ends. That name is no part of the word, since a code mark will stand after it.
+ * Whether the `@` at `at` in `text` belongs to a word or an email address, so GitHub reads no mention there. Only an
+ * ASCII letter or digit makes a word of it by itself. After any other letter, as in `请问@octo`, a name is a mention
+ * unless a dotted domain follows, as in `josé@example.com`. An App's address has `[bot]` before its `@`, as in
+ * `1+dependabot[bot]@users.noreply.github.com`. `since` is where the last name put in a code span ends. That name is no
+ * part of the word, since a code mark will stand after it.
  */
 function inWord(text: string, at: number, sign = at, since = 0): boolean {
   const before = text.slice(Math.max(since, at - 8), at);
-  return /[\p{L}\p{N}]$/u.test(before)
-    || (/(?:[\p{L}\p{N}][_%+-]+|\[bot\])$/u.test(before) && /^@[\w-]+(?:\.[\w-]+)+/.test(text.slice(sign, sign + 260)));
+  return /[A-Za-z0-9]$/.test(before)
+    || (/(?:[\p{L}\p{M}\p{N}][_%+-]*|\[bot\])$/u.test(before) && /^@[\w-]+(?:\.[\w-]+)+/.test(text.slice(sign, sign + 260)));
 }
 
 /** Where the code span that a run of `length` backticks opens ends, `from` the run's end, or -1 when none closes it. */

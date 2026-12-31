@@ -25,6 +25,16 @@ describe("safeMentions (#1560)", () => {
     ]);
   });
 
+  test("a name right after a letter that isn't ASCII goes in a code span, and an email address there stays whole", () => {
+    gives([
+      ["> 请问@someone 吗", "> 请问`@someone` 吗"],
+      ["感谢@octo", "感谢`@octo`"],
+      ["café@octo, cafe\u0301@octo", "café`@octo`, cafe\u0301`@octo`"],
+      ["用@types/node吧", "用`@types/node`吧"],
+    ]);
+    kept(["josé@example.com, jose\u0301@example.com, 用户@example.com", "word@octo and 7@octo"]);
+  });
+
   test("a name right after another goes in a code element on the first pass", () => {
     gives([
       ["This pins @types/node@22.1.0.", "This pins `@types/node`<code>@22</code>.1.0."],
@@ -200,6 +210,11 @@ describe("safeMentions (#1560)", () => {
 describe("plainMentions (#1560)", () => {
   test("each name loses its @, in code marks too, since a commit message has no code spans", () => {
     assert.equal(plainMentions("specify(@pbi-7): cover @ac-1\n\nIt runs `@ac-2` and @@ac-3."), "specify(pbi-7): cover ac-1\n\nIt runs `ac-2` and ac-3.");
+  });
+
+  test("a name right after a letter that isn't ASCII loses its @, and an email address there stays whole", () => {
+    assert.equal(plainMentions("请问@someone 吗, 感谢@octo, café@octo"), "请问someone 吗, 感谢octo, caféocto");
+    assert.equal(plainMentions("josé@example.com, 用户@example.com, word@octo"), "josé@example.com, 用户@example.com, word@octo");
   });
 
   test("email addresses, URLs and Co-Authored-By lines stay as they were", () => {

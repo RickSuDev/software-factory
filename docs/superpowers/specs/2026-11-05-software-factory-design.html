@@ -3598,6 +3598,12 @@ stateDiagram-v2
 
       since GitHub turns down the whole review for one line it can't place.
 
+      When such a finding is a heading with no text after it,
+
+      its bullet ends with "(this is its whole text)",
+
+      so the next attempt can tell it from a line comment's bullet when it reads the summary back (#1549).
+
       A summary finding is a new finding like any other:
 
       <code>pr-addresser</code> answers it in the same round,

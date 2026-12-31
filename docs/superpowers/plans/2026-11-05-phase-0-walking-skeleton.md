@@ -4457,7 +4457,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `safeMentions(text, mentions?)` in `src/core/mentions.ts` puts each such name in a code span,
       and leaves names already in a code span, a fenced block or an HTML comment, email addresses and URLs as they were.
       In an HTML block, or beside a stray backtick, where backticks would make no code span, the name goes in a `<code>` element.
-      Backticks and a fence inside an HTML block, which runs to the next blank line, are plain text, so names in them get one too.
+      Backticks and a fence inside an HTML block are plain text, so names in them get one too.
+      An HTML block runs to the next blank line,
+      but one that a `<pre>`, `<script>`, `<style>` or `<textarea>` tag opens runs over blank lines, to the line that holds a closing tag of one of those four.
+      Either kind also ends with the quote or list item that holds it.
       A text that went through it once comes back unchanged.
       The adapters in `backlog.ts`, `repo-host.ts` and `retro-tracker.ts` send every request through the client in `src/adapters/github/safe-posts.ts`,
       which calls it on each `body`, and on the `body` of each of a review's `comments`, so a new kind of post is covered too.
@@ -6063,7 +6066,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     the clause doesn't find it testable,
     and the criterion isn't only part of a longer criterion the clause names,
     then `## Notes` with the model's own notes and a line for each criterion moved there with the judge's reason.
-    `safeMentions` then puts each `@name` the item's body doesn't mention in a code span (#1560),
+    `safeMentions` then puts each `@name` the item's body doesn't mention in a code span, in the criteria too (#1560),
     so the owner reads the text that accepting it posts.
     PBI 880: `rulesHold` runs `checkRuleChanges` over the proposal's "Changes the factory's rules" section with `ctx.factoryRules`,
     as `ruleVerdicts` does for the item's own section,

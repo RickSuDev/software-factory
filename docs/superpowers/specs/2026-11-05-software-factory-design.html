@@ -7457,7 +7457,13 @@ Feature: Export invoices to CSV
 
     except a criterion the judge found untestable,
 
-    which moves to the Notes with a line saying why.
+    which moves to the Notes with a line saying why,
+
+    and a name in a criterion that the next rule puts in code.
+
+    Anywhere in the proposal, an <code>@name</code> the person's body doesn't mention goes in a code span (#1560, §9),
+
+    and a name it does mention stays as the person wrote it.
 
     The factory proposes at most one rewrite per version of the item's text,
 
@@ -10173,6 +10179,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A filed split child's rewrite is the factory's own text,
 
     so its whole new body is made safe before the edit posts it.
+
+    A rewrite proposed for an item a person wrote is made safe before the owner sees it,
+
+    except the names the person's own body mentions,
+
+    so accepting it notifies nobody new.
 
     A pushed commit message has no code spans,
 

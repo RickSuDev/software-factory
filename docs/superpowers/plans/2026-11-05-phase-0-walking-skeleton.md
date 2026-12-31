@@ -545,7 +545,8 @@ A task that touches one of them follows this section and does not restate it.
      whose message is `ITEM_WITHDRAWN`,
      gets no `resume` either (PBI 574),
      nor does one closed when its item was taken off the board,
-     whose message is `ITEM_TAKEN_OFF_BOARD` (PBI 583).
+     whose message is `ITEM_TAKEN_OFF_BOARD` (PBI 583),
+     nor does one closed with any other message in `LEFT_IN_PROGRESS` (#1103).
      A green attempt whose lease ran out does get one,
      with the `stop` cause `lease-lost` (#850).
      The other exception is a claim a restart ended,
@@ -4097,6 +4098,19 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     "The item was taken off the board while this attempt ran, so the factory stopped it."
     Its cell was fenced mid-attempt, so the item's next claim starts that stage fresh
     instead of failing the attempt as stalled.
+  - **The other ways out of InProgress (#1103).**
+    `transitionItem` moving an InProgress item through `criteria_changed`, `rules_edited` or `merged`
+    calls `closeStartedAttempts` the same way with the message `CRITERIA_CHANGED`, `RULES_EDITED` or `PR_MERGED`,
+    before the poller ends the old run.
+    `overrideItem` does so for an InProgress item with `OPERATOR_STOPPED`,
+    "An operator stopped the run while this attempt ran."
+    An unlock has closed the attempts with `UNLOCK_STOPPED` by then, so they keep that message.
+    `STOPPED_BY_EVENT` has an entry for every `ItemEvent`, so a new event doesn't compile without one:
+    a message, `null` when the cell reports the move or the caller closes the attempts itself,
+    or `undefined` when the event has no edge out of InProgress.
+    A unit test holds the entries to the InProgress edges.
+    `LEFT_IN_PROGRESS` lists these four messages with `ITEM_WITHDRAWN` and `ITEM_TAKEN_OFF_BOARD`,
+    and the cell API's `resume` and Floor's last agent message both leave out an attempt that has one.
   - **A cell that keeps dying (PBI 549).**
     Each expiry also counts a death on the item's open run,
     in `run.cell_deaths` and `run.cell_death_stage` (migration `031_run_cell_deaths.sql`):
@@ -10962,6 +10976,7 @@ from spec §6 rows 1 to 7:
     The factory's `LEASE_RAN_OUT` note on an attempt it closed isn't one,
     nor is its `ITEM_WITHDRAWN` note on an attempt a withdrawal stopped (PBI 574),
     nor its `ITEM_TAKEN_OFF_BOARD` note on an attempt stopped when its item was taken off the board (PBI 583),
+    nor any other note in `LEFT_IN_PROGRESS` (#1103),
     so Floor skips them,
     and Run detail still shows each on its attempt (PBI 239).
     The Cost cell shows that sum through the same `cost()` formatter Run detail uses,

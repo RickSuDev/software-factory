@@ -77,7 +77,7 @@ describe("safeMentions (#1560)", () => {
       ["-\t```\n  @pbi-7", "-\t```\n  `@pbi-7`"],
       ["- ```\n\t\t```\n\t@ac-1\n\t```\n\t@pbi-7", "- ```\n\t\t```\n\t@ac-1\n\t```\n\t`@pbi-7`"],
       ["- > ```\n  > @ac-1\n  > ```\n  > @pbi-7", "- > ```\n  > @ac-1\n  > ```\n  > `@pbi-7`"],
-      ["-\n\n    ```\n  @pbi-7", "-\n\n    ```\n  <code>@pbi-7</code>"],
+      ["-\n\n    ```\n  @pbi-7", "-\n\n    ```\n  `@pbi-7`"],
     ]);
   });
 
@@ -138,6 +138,29 @@ describe("safeMentions (#1560)", () => {
       ["- a\n <div>\n```\n@a", "- a\n <div>\n```\n<code>@a</code>"],
       ["> <div>\n> ```\n> @a\n\n`@b` @c", "> <div>\n> ```\n> <code>@a</code>\n\n`@b` `@c`"],
     ]);
+  });
+
+  test("a <pre> block runs over fence marks and blank lines to its closing tag, and what follows is Markdown again", () => {
+    gives([
+      ["<pre>\n$ npm test\n```\n1 failed\n</pre>\n\n@ac-1: the total is wrong. cc @pbi-7", "<pre>\n$ npm test\n```\n1 failed\n</pre>\n\n`@ac-1`: the total is wrong. cc `@pbi-7`"],
+      ["<pre>\n@ac-1\n\n@ac-2\n</pre>\n@pbi-7", "<pre>\n@ac-1\n\n@ac-2\n</pre>\n`@pbi-7`"],
+      ["Words `\n<pre>\n~~~\n<!-- @a\n</pre> @b\n@c", "Words `\n<pre>\n~~~\n<!-- @a\n</pre> <code>@b</code>\n`@c`"],
+      ["<pre>@a</pre> @b\n@c", "<pre>@a</pre> <code>@b</code>\n`@c`"],
+      ["<style>\n\n`@a`\n</style>\n`@b`", "<style>\n\n`<code>@a</code>`\n</style>\n`@b`"],
+      // The quote or the list item that holds the block ends it too.
+      ["> <pre>\n> ```\n>\n> x\n\n@a", "> <pre>\n> ```\n>\n> x\n\n`@a`"],
+      ["- <pre>\n  ```\n\n  x\n\n@a", "- <pre>\n  ```\n\n  x\n\n`@a`"],
+    ]);
+    kept(["<pre>\nx\n</pre>\n```\n@a\n```", "```\n<pre>\n```\n`@a`"]);
+  });
+
+  test("no code span runs from an indented code line into the next line", () => {
+    gives([
+      ["The template:\n\n    echo `date\n@ac-1: covers `date` too.", "The template:\n\n    echo `date\n`@ac-1`: covers `date` too."],
+      ["- a\n\n      echo `date\n  @ac-1: covers `date` too.", "- a\n\n      echo `date\n  `@ac-1`: covers `date` too."],
+    ]);
+    // Under a paragraph's line, it's no code but more of the paragraph.
+    kept(["Words `over\n    two @lines`"]);
   });
 
   test("after an HTML block, a fence and a code span hold their names again", () => {

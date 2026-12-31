@@ -102,6 +102,10 @@ const HTML_BLOCK = /^<\/?(?:address|article|aside|blockquote|body|caption|center
 /** Any other tag alone on its line opens one too, where it doesn't go on with a paragraph. */
 const LONE_TAG = new RegExp(String.raw`^<(?!(?:pre|script|style|textarea)\b)(?:[a-z][a-z0-9-]*(?:${ATTRIBUTE})*\s*\/?|\/[a-z][a-z0-9-]*\s*)>$`, "i");
 
+/** A tag that opens an HTML block which runs over blank lines, to the line that holds one of the tags in RAW_END. */
+const RAW_BLOCK = /^<(?:pre|script|style|textarea)(?:[\s>]|$)/i;
+const RAW_END = /<\/(?:pre|script|style|textarea)>/i;
+
 const indentOf = (line: string) => /^ */.exec(line)![0].length;
 
 /** Where each `|` that splits a table row into cells stands in `row`. One after a `\` splits nothing, in code too. */
@@ -178,35 +182,51 @@ function readMarks(line: string, holders: Holders, open: boolean) {
   return { holders: now, left, opened, listed, empty, level, column, inBlock: at <= column + 3, body: line.slice(pos).trim() };
 }
 
+/** The quotes and the list item that hold a block: how many quotes, and the column of the item's text, 0 for none. */
+type Holder = { quotes: number; column: number };
+
+/** `line`, its tabs expanded, without the quote marks of `holder`, or null when it's outside the quotes or list item. */
+function restIn(line: string, holder: Holder): string | null {
+  const marks = new RegExp(`^(?: *> ?){0,${holder.quotes}}`).exec(line)![0];
+  const rest = line.slice(marks.length);
+  const inside = (marks.match(/>/g)?.length ?? 0) >= holder.quotes && (rest.trim() === "" || indentOf(rest) >= holder.column);
+  return inside ? rest : null;
+}
+
 /** `text` made safe as safeMentions says, with each name put in code added to `seen`. */
 function rewrite(text: string, keep: Set<string>, seen: string[]): string {
   const lines = text.split(/(?<=\n)/);
   let out = "";
   let paragraph = "";
-  // The HTML block around the line: how many quotes hold it, and the column of the list item that does, 0 for none.
-  let html: { quotes: number; column: number } | null = null;
-  let fence: { mark: string; quotes: number; column: number } | null = null;
+  // The block around the line: an HTML one that ends at a blank line, one that a RAW_BLOCK tag opened, or a fenced one.
+  let html: Holder | null = null;
+  let raw: Holder | null = null;
+  let fence: Holder & { mark: string } | null = null;
   let comment = false;
   let table = false;
   let holders: Holders = [[]];
   /** Whether the last line was a list mark alone. A blank line after it ends its item. */
   let emptyItem = false;
-  const flush = () => { out += safeParagraph(paragraph, html !== null, keep, seen); paragraph = ""; };
+  const flush = () => { out += safeParagraph(paragraph, html !== null || raw !== null, keep, seen); paragraph = ""; };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const flat = expandTabs(line);
     if (fence) {
-      const marks = new RegExp(`^(?: *> ?){0,${fence.quotes}}`).exec(flat)![0];
-      const rest = flat.slice(marks.length);
-      const blank = rest.trim() === "";
+      const rest = restIn(flat, fence);
       // The block ends with the quote or the list item that holds it, even with no closing fence.
-      if ((marks.match(/>/g)?.length ?? 0) >= fence.quotes && (blank || indentOf(rest) >= fence.column)) {
+      if (rest !== null) {
         out += line;
         const end = rest.trim();
         if (indentOf(rest) <= fence.column + 3 && end.length >= fence.mark.length && end === fence.mark[0]!.repeat(end.length)) fence = null;
         continue;
       }
       fence = null;
+    }
+    if (raw) {
+      const rest = restIn(flat, raw);
+      if (rest !== null) paragraph += line;
+      if (rest === null || RAW_END.test(rest)) { flush(); raw = null; }
+      if (rest !== null) continue;
     }
     let from = 0;
     if (!comment) {
@@ -244,8 +264,9 @@ function rewrite(text: string, keep: Set<string>, seen: string[]): string {
         const heading = inBlock && /^#{1,6}(?:\s|$)/.test(body);
         const rule = inBlock && RULE.test(body);
         const block = inBlock && HTML_BLOCK.test(body);
+        const rawBlock = inBlock && RAW_BLOCK.test(body);
         comment = inBlock && body.startsWith("<!--");
-        const starts = now.opened || mark !== undefined || heading || rule || block || comment;
+        const starts = now.opened || mark !== undefined || heading || rule || block || rawBlock || comment;
         // A paragraph goes on in a line that leaves its quote or list item and starts nothing new.
         if (paragraph !== "" && now.left && !starts) { paragraph += line; continue; }
         if (now.left || starts) { flush(); table = false; }
@@ -255,6 +276,12 @@ function rewrite(text: string, keep: Set<string>, seen: string[]): string {
         if (mark) {
           fence = { mark, quotes: now.level, column: now.column };
           out += line;
+          continue;
+        }
+        if (rawBlock) {
+          raw = { quotes: now.level, column: now.column };
+          paragraph = line;
+          if (RAW_END.test(body)) { flush(); raw = null; }
           continue;
         }
         if (!comment) {
@@ -280,8 +307,10 @@ function rewrite(text: string, keep: Set<string>, seen: string[]): string {
             }
             continue;
           }
+          // With no paragraph to go on with, a line this far in is indented code, and no code span runs out of it.
+          const indented = paragraph === "" && !inBlock;
           paragraph += line;
-          if (heading || rule || (inBlock && UNDERLINE.test(body))) flush();
+          if (indented || heading || rule || (inBlock && UNDERLINE.test(body))) flush();
           continue;
         }
       }

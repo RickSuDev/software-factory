@@ -3,6 +3,7 @@ import type { BacklogAdapter, FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult, JudgeSpend } from "../agent/run.ts";
 import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind } from "../store/readiness-checks.ts";
 import { jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
+import { safeMentions } from "../core/mentions.ts";
 import { tmpdir } from "node:os";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
@@ -372,8 +373,10 @@ async function repairChild(item: FactoryItem, failed: Verdict[], ctx: GateContex
   if (!mayRewrite(item, await board.authorship(item.externalId))) return null;
   const heading = deps.file!.criteriaHeading;
   const text = await rewrite({ ...item, body: leadOf(item.body, heading) }, item, failed, ctx.dor, ctx, deps, "child", item.body);
-  const body = text === null ? null : keepingCriteria(item.body, text, heading);
-  if (body === null) return null;
+  const kept = text === null ? null : keepingCriteria(item.body, text, heading);
+  if (kept === null) return null;
+  // #1560: editBody posts a body as given, and this one is the factory's own text, so it's made safe as createIssue did.
+  const body = safeMentions(kept);
   await board.editBody(item.externalId, body);
   const fresh = await ctx.adapter.getItem(item.externalId);
   return fresh && fresh.body === body ? fresh : { ...item, body };

@@ -2516,7 +2516,17 @@ stateDiagram-v2
 
       For a criterion that can only be read that way, the stage asks for the criterion to change (PBI 1091).
 
-      A short plan names the unit tests expected under each scenario.</td>
+      A short plan names the unit tests expected under each scenario.
+
+      Before it hands off, Specify runs each new scenario against the current code with no change applied.
+
+      It runs a <code>bdd:repeat</code> scenario for every repetition Red would run.
+
+      A scenario that passes is tagged <code>@regression</code>, and Specify's output records that it passed before any change.
+
+      A scenario Specify can't run yet, such as one whose steps aren't defined, gets a stated reason why it fails before the change, or the <code>@regression</code> tag when Specify judges that it would pass.
+
+      A scenario that fails stays untagged.</td>
       
       <td>Retry once,
 
@@ -5035,6 +5045,44 @@ Feature: Export invoices to CSV
     so the agent can move a check the cell can make out of <code>@local</code>.
 
     Green treats <code>@regression</code> like any other scenario.</li>
+
+    <li><b>Specify's check against the unchanged code.</b>
+
+    Once Specify's agent ends, the cell runs the item's scenarios with the command Red runs (#541).
+
+    It runs them in a temporary worktree at the newest commit of the default branch that the item's branch holds,
+
+    with the item's feature files added and none of its own change,
+
+    so after an unlock a scenario that passes only because of the item's change isn't counted as passing.
+
+    It checks only the scenarios <code>bdd.run</code> selects, since Red runs no other.
+
+    The cell then sets the tags itself, in a commit of its own:
+
+    a scenario that passes gets <code>@regression</code>, and one that fails on a Then loses it if the agent had added it.
+
+    A scenario that crashes, stops before a Then or has no result counts as one that can't be run.
+
+    Specify's agent gives its word on it in its last message,
+
+    on a line <code>FAILS BEFORE: "&lt;scenario&gt;": &lt;why&gt;</code> or <code>PASSES BEFORE: "&lt;scenario&gt;": &lt;why&gt;</code>.
+
+    What a run showed comes before the agent's word.
+
+    The attempt fails when a scenario that can't be run has no such line,
+
+    when some rows of an outline pass and others don't, since one tag can't fit both,
+
+    or when every scenario of the item already passes, since Red would prove nothing.
+
+    The retry's brief holds these findings.
+
+    A passed attempt's message names each scenario that passed before any change, and gives the reason for each one that couldn't be run.
+
+    The cell API keeps that message whole, up to 60,000 characters, so Run detail shows all of it, and Floor shows its first 500.
+
+    The worker prints a line about the check as it starts, as its live evidence.</li>
 
     <li><b>Scenarios hold after the merge.</b>
 

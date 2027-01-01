@@ -1700,8 +1700,12 @@ const routes: Record<string, Route> = {
     // #1292: read before anything is written, so a malformed list changes nothing.
     const briefed = briefedFindingsOf(status, body.briefedFindings);
     const unreadNote = unreadNoteOf(status, stageId, body.unreadNote);
+    // #541: a passed Specify's message is its record of each scenario it saw pass and why each other one fails, so it's
+    // kept whole for Run detail. Floor cuts it as it reads it.
+    const said = text(body.message);
+    const message = said !== null && stageId === "specify" && status === "passed" ? storable(said) : cut(said);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
-      text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
+      text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, message, restates, ciFailure, retryCarry,
       body.effort, gateRun,
       // #756: a failed attempt is never stored without a reason. A failed report that gives none gets the fallback.
       storedFailureReason(status, body.failureReason),

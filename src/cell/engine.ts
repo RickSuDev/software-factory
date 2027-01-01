@@ -3,13 +3,14 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
+import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
@@ -39,7 +40,7 @@ import { NetworkError } from "./retry.ts";
 import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
 import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "./review-verdicts.ts";
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
-import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
+import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
@@ -3301,6 +3302,66 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await end("passed");
   };
 
+  // #541: the item's scenarios run against the unchanged code, by the command Red runs, so every repetition Red would
+  // make runs here too. That code is the newest base commit the branch holds, which Red builds on, in a worktree of its
+  // own, with each feature file the branch adds, changes or deletes as the branch has it. `why` says what kept the run
+  // from giving every scenario a result, when something did.
+  const runUnchanged = async (after: Map<string, string>): Promise<{ sha: string; results: Results; why?: string }> => {
+    const paths = (await changedFiles(dir, `origin/${ctx.base}...HEAD`)).filter((p) => p.endsWith(".feature"));
+    return inBaseTree(dir, ctx.base, true, async (tree, sha) => {
+      const none = (why: string) => ({ sha, results: new Map() as Results, why });
+      if (config.commands.setup) {
+        const r = await exec(config.commands.setup, tree);
+        if (r.code !== 0) return none(`commands.setup exited ${r.code} on the unchanged code: ${lastLine(r.all)}`);
+      }
+      for (const p of paths) {
+        const text = after.get(p);
+        await rm(join(tree, p), { force: true });
+        if (text === undefined) continue;
+        await mkdir(dirname(join(tree, p)), { recursive: true });
+        await writeFile(join(tree, p), text);
+      }
+      const reportPath = join(tree, config.bdd.report);
+      await rm(reportPath, { force: true });
+      const r = await exec(itemRun(config.bdd.run, tag), tree);
+      const why = r.stopped ? `the cell stopped the test run at its time limit of ${limitMinutes} minutes` : undefined;
+      if (!existsSync(reportPath)) return none(why ?? `the test run ended without writing a report, exit ${r.code}: ${lastLine(r.all)}`);
+      const results = new Map([...classify(await readFile(reportPath, "utf8"))].filter(([, x]) => x.tags.includes(tag)));
+      return { sha, results, why: why ?? "the test run ended without a result for it" };
+    }).catch((e: unknown) => {
+      console.error("running the item's scenarios on the unchanged code failed, so none of them has a result:", e);
+      return { sha: "", results: new Map() as Results, why: "the unchanged code couldn't be checked out and run" };
+    });
+  };
+
+  // #541: checks each new scenario bdd.run selects against the unchanged code before sign-off. Returns its findings.
+  // With none, and `otherwise` true, each scenario's @regression tag is made to say what the run showed, in a commit of
+  // its own, and the attempt's message says which ones passed and why each one that couldn't run fails or is tagged.
+  const checkUnchanged = async (after: Map<string, string>, chosen: Results, words: Map<string, Word>, message: string, otherwise: boolean): Promise<string[]> => {
+    const mine = [...after].filter(([, text]) => featureTags(text).includes(tag));
+    const scenarios = mine.flatMap(([path, text]) => itemScenarios(path, text));
+    const selected = new Map([...chosen].filter(([, r]) => r.tags.includes(tag)));
+    const names = new Set([...selected.values()].map((r) => r.name));
+    if (!scenarios.some((s) => s.names.some((n) => names.has(n)))) return [];
+    for (const [title, word] of wordsIn(message, scenarios.map((s) => s.title))) words.set(title, word);
+    const seen = await runUnchanged(after);
+    const { findings, want, notes } = judgeUnchanged({ scenarios, selected, ran: seen.results, words, why: seen.why });
+    if (findings.length || !otherwise) return findings;
+    const changed: string[] = [];
+    for (const [path, tags] of want) {
+      const text = retag(after.get(path)!, tags);
+      if (text === after.get(path)) continue;
+      await writeFile(join(dir, path), text);
+      changed.push(path);
+    }
+    // Only the feature files are committed: a report bdd.parse left in a repo that doesn't ignore it stays out.
+    if (changed.length) await run("git", ["commit", "-q", "-m", `specify(${tag}): tag each scenario by how it ran on the unchanged code`, "--", ...changed], { cwd: dir });
+    if (current) current.notes = [...(current.notes ?? []), [
+      `Specify ran the item's scenarios against the unchanged code${seen.sha ? `, ${seen.sha.slice(0, 7)}` : ""}.${notes.length ? "" : " Each one fails on a Then."}`,
+      ...notes.map((n) => `- ${n}`)].join("\n")];
+    return [];
+  };
+
   const specify = async () => {
     let locked: string[] = [];
     const note = ctx.decision?.kind === "changes" ? `## The owner asked for changes at sign-off\n\n${fenced(ctx.decision.text)}`
@@ -3317,6 +3378,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // Taken once for the stage, not per attempt, so a retry is judged against the stage's start, which an earlier
     // attempt's commit already moved past.
     const stageStart = await features(dir);
+    // #541: the agent's word on each scenario that can't be run, kept across the stage's attempts.
+    const words = new Map<string, Word>();
     const findings = await attempts("specify", retriesOf("specify") + 1, async (_attempt, last) => {
       const r = await say("specify", brief(await promptOf("specify"), item(), uncoveredPoints(ctx.itemBody, SPECIFY_POINTS_ASK), note, answered, guide, await commitNote(), resumed("specify"), retryNote(last)));
       // PBI 1091: a criterion only the item's own branch, diff, PR or merge base can show goes back to the Product
@@ -3325,7 +3388,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (change) throw new Blocked(change);
       await keepPushed();
       await git.commitAll(`specify(${tag}): scenarios`);
-      const after = await features(dir);
+      let after = await features(dir);
       const out: string[] = r.ok ? [] : [`the agent didn't finish: ${r.text.slice(0, 500)}`];
       // Written means different from the base, not changed in this attempt. A retry whose parse check failed for a
       // reason outside the file finds the file an earlier attempt committed, and rightly leaves it alone (PBI 95).
@@ -3339,7 +3402,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         out.push(ctx.decision?.kind === "unlocked" ? "an operator unlocked the scenarios, and no feature file changed"
           : "the owner asked for changes, and no feature file changed");
       for (const p of written) if (!featureTags(after.get(p)!).includes(tag)) out.push(`${p} doesn't carry ${tag} at Feature level`);
-      const parse = await bdd("parse");
+      let parse = await bdd("parse");
       if (parse.code !== 0) out.push(failedRun("bdd.parse", config.bdd.parse, parse));
       else {
         const listed = classify(parse.report);
@@ -3348,6 +3411,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // such a feature now, while the agent can still move a check out of the filter, not after sign-off locks it.
         const dry = await selected("Specify");
         out.push(...("findings" in dry ? dry.findings : cellSelection(listed, dry.results, ctx.acceptanceCriteria.length, tag)));
+        // #541: an agent that didn't finish gave no word on its scenarios, so its attempt isn't charged for one.
+        if (r.ok && !("findings" in dry)) {
+          const head = await git.head();
+          out.push(...await checkUnchanged(after, dry.results, words, sessionReport(r), out.length === 0));
+          // The attempt's report lists the scenarios as they go to sign-off, with the tags the check gave them.
+          if ((await git.head()) !== head) {
+            after = await features(dir);
+            parse = await bdd("parse");
+            if (parse.code !== 0) out.push(failedRun("bdd.parse", config.bdd.parse, parse));
+          }
+        }
       }
       locked = [...after.entries()].filter(([, text]) => featureTags(text).includes(tag)).map(([p]) => p).sort();
       if (current) current.report = parse.report;

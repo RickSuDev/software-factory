@@ -122,7 +122,7 @@ Feature: The PR addresser reviews the new code in its own fix before it goes bac
       And the PR reviewer finds nothing on its first review
       And "octo"'s unresolved thread "A total of -0.5 is shown as 0." on line 12 of "src/totals.ts" on PR 57 sent the item back to address
 
-    @ac-5 @ac-8 @regression
+    @ac-5 @ac-8
     Scenario: Self-review lines followed by the completion line are recorded, and the attempt is read as finished
       Given the PR addresser fixes that thread with a new commit, and its last message is:
         """
@@ -142,7 +142,7 @@ Feature: The PR addresser reviews the new code in its own fix before it goes bac
       And address's first attempt is recorded as passed
       And the item moves to InReview
 
-    @ac-5 @ac-8 @regression
+    @ac-5 @ac-8
     Scenario: A report that the diff altered no behaviour is recorded, and isn't taken for a missing one
       Given the PR addresser fixes that thread with a new commit, and its last message is:
         """
@@ -167,7 +167,7 @@ Feature: The PR addresser reviews the new code in its own fix before it goes bac
         | SELF-REVIEW: a negative total keeps its sign: src/totals.test.ts keeps the sign |
         | SELF-REVIEW: an empty list totals 0: src/totals.test.ts totals an empty list    |
 
-    @ac-5 @regression
+    @ac-5
     Scenario: Self-review lines don't stand in for the completion line, and are still recorded
       Given the PR addresser's first attempt commits a change, and its last message is:
         """

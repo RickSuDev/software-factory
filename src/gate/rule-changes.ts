@@ -216,8 +216,19 @@ export function namesOtherRule(text: string): boolean {
  * cover it: any place but §7 or §8, and §7 or §8 too when its entry says more than §7 or §8 alone, such as
  * "§7 and the state machine", and names no other place the engine can read (PBI 687). Such an entry may hide another
  * rule in words, so its key is held to the section like any rule, whatever else the judge named.
+ * `worded` is set for a bare file name the judge gave with other text beside it, such as "dor.md and the state machine",
+ * in any entry. That text may name another rule, so an entry for the file's path doesn't cover it (#1581).
  */
-export type JudgedRule = { key: string; name: string; rule: boolean };
+export type JudgedRule = { key: string; name: string; rule: boolean; worded?: true };
+
+/** A bare file name that stands alone, with only spaces, backticks or quotes round it (#1581). */
+const BARE_NAME_ALONE = /^[\s`'"‘’“”]*[A-Za-z0-9_-]+\.md[\s`'"‘’“”]*$/;
+
+/** True when a section entry for `place` covers the judged rule: by its key, or for a policy file by its name without its folder too, unless the rule is `worded` (#1581). */
+export function coversRule(place: RulePlace, r: JudgedRule): boolean {
+  const key = placeKey(place);
+  return key === r.key || (!r.worded && POLICY_PATH.test(key) && key.split("/")[1] === r.key);
+}
 
 const STAGE = /\b([A-Za-z][\w-]*)\s+stage\b/i;
 const NOT_STAGE = new Set(["the", "a", "an", "each", "every", "any", "one"]);
@@ -235,8 +246,10 @@ export function judgedRuleNames(raw: unknown): JudgedRule[] {
   // A repeat is dropped, but one that needs cover makes the rule it repeats need cover too.
   const add = (j: JudgedRule) => {
     const had = out.find((o) => o.name === j.name);
-    if (had) had.rule ||= j.rule;
-    else out.push(j);
+    if (had) {
+      had.rule ||= j.rule;
+      if (j.worded) had.worded = true;
+    } else out.push(j);
   };
   for (const r of raw) {
     if (typeof r !== "string" || !r.trim()) continue;
@@ -245,7 +258,7 @@ export function judgedRuleNames(raw: unknown): JudgedRule[] {
     for (const p of places) {
       const rule = isFactoryRule(p.key) || hidden;
       if (!p.key.startsWith("§")) {
-        add({ key: p.key, name: p.key, rule });
+        add({ key: p.key, name: p.key, rule, ...(BARE_NAME_ALONE.test(p.key) && !BARE_NAME_ALONE.test(r) && { worded: true }) });
         continue;
       }
       const place = `spec section ${p.key}`;

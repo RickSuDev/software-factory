@@ -741,6 +741,37 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     }
   });
 
+  test("#1581: a section that covers a policy file covers its bare name standing alone, and no entry with other text", async () => {
+    const check = async (path: string, rules: string[]) => {
+      const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n### ${path}\n**Before**\n> The item fits one Sprint.\n\n**After**\n> It fits half a Sprint.\n` });
+      const out = await gate(s.item, s.ctx(reply(rules, { index: 2, reason: "Not covered." }), { factoryRules: async () => "The item fits one Sprint." }));
+      return out.results.find((r) => r.index === 2)!;
+    };
+    for (const [path, ...rules] of [
+      ["policy/pr-review.md", "pr-review.md"], ["policy/pr-review.md", " `pr-review.md` "], ["policy/pr-review.md", '"pr-review.md"'], ["policy/pr-review.md", "'pr-review.md'"],
+      ["policy/pr-review.md", "pr-review.md", "policy/pr-review.md"],
+      [".factory/dor.md", "dor.md"], ["policy/dor.md", "dor.md"],
+    ]) {
+      const line = await check(path, rules);
+      assert.equal(line.status, "passed", `${rules.join(" | ")}: ${line.reason}`);
+    }
+    for (const [path, named, ...rules] of [
+      ...["dor.md", "review.md"].map((r) => ["policy/pr-review.md", r, r]),
+      ...["pr-review.md and the state machine", "pr-review.md / section 5", "pr-review.md: item states", "leases / the review stage's rubric and pr-review.md"].map((r) => ["policy/pr-review.md", "pr-review.md", r]),
+      // The same name alone in another entry doesn't hide the words, in either order.
+      ["policy/pr-review.md", "pr-review.md", "pr-review.md", "pr-review.md and the state machine"],
+      ["policy/pr-review.md", "pr-review.md", "pr-review.md and the state machine", "pr-review.md"],
+      // The bare name is covered, and the rule in words beside the full path isn't (#1646).
+      ["policy/pr-review.md", "the state machine", "pr-review.md", "policy/pr-review.md and the state machine"],
+      // A full path needs an entry for that very path.
+      [".factory/dor.md", "policy/dor.md", "policy/dor.md"],
+    ]) {
+      const line = await check(path, rules);
+      assert.equal(line.status, "failed", rules.join(" | "));
+      assert.ok(line.reason.includes(`The item changes ${named}, so`), line.reason);
+    }
+  });
+
   test("PBI 414: an unreadable judge reply leaves the rules line failed as unreadable, even with a valid section", async () => {
     const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
     const out = await gate(s.item, s.ctx("garbage", { factoryRules }));

@@ -134,8 +134,9 @@ export type ReadinessLogic = { judgePrompt: string; version: number; splitPrompt
 // 5 (PBI 414): the engine passes the rules line for an item whose section is held to main and covers every judged rule.
 // 6 (PBI 687): an item with no rules section that changes only spec §7 or §8 passes the rules line.
 // 7 (PBI 857): the rules section isn't held to a path the judge names that no rule change can name, such as sop/default.yml.
-// 8 (PBI 1646): a rule the judge names in words beside a policy file's full path needs cover of its own.
-export const READINESS_VERSION = 8;
+// 8 (PBI 1581): a rules section that covers a policy file also covers it named without its folder, such as pr-review.md.
+// 9 (PBI 1646): a rule the judge names in words beside a policy file's full path needs cover of its own.
+export const READINESS_VERSION = 9;
 
 /**
  * SHA-256 over every file the readiness check reads, in a fixed order (Run contract 11). Each text goes in as its

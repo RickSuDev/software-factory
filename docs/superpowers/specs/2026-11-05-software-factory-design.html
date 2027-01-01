@@ -7690,6 +7690,8 @@ Feature: Export invoices to CSV
     So an entry such as <code>policy/pr-review.md and the state machine</code> names two rules, and a section that covers only the file fails the line, its finding naming the state machine (#1646).
     Words that only tell of the policy file, such as <code>policy/pr-review.md (the review rubric)</code>, name no rule of their own.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
+    A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
+    so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 

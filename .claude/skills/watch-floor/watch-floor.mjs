@@ -156,7 +156,6 @@ async function approve(item) {
 }
 
 const REPO = "RickSuDev/software-factory";
-const BOARD = ["4", "--owner", "ricksu978", "--format", "json"];
 
 /** The entry, of a page of the board's, that holds the repo's issue, or undefined. A pull request or another repo's issue is no match. */
 export function boardEntry(nodes, issue) {
@@ -175,23 +174,28 @@ function gh(...args) {
   }
 }
 
-// 100 entries is the most GitHub gives to a page.
-const PAGE_QUERY = `query($after: String) { user(login: "ricksu978") { projectV2(number: 4) { items(first: 100, after: $after) {
-  nodes { id content { __typename ... on Issue { number repository { nameWithOwner } } } }
-  pageInfo { hasNextPage endCursor } } } } }`;
+// 100 entries is the most GitHub gives to a page. The project's ID and its Priority field, which an edit needs, come with
+// each page at no more points. `gh project field-list` would cost about 100, since it reads 100 entries with all their
+// field values as well.
+const PAGE_QUERY = `query($after: String) { user(login: "ricksu978") { projectV2(number: 4) {
+  id field(name: "Priority") { ... on ProjectV2SingleSelectField { id options { id name } } }
+  items(first: 100, after: $after) {
+    nodes { id content { __typename ... on Issue { number repository { nameWithOwner } } } }
+    pageInfo { hasNextPage endCursor } } } } }`;
 
 /**
- * The board entry that holds the repo's issue, or undefined once every page is read. It reads a page at a time and stops
- * at the one that holds the issue. gh's own listing of a board costs about 1,200 of the 5,000 GraphQL points an hour that
+ * The board entry that holds the repo's issue, with the project's ID and its Priority field, or undefined once every page
+ * is read. It reads a page at a time and stops at the one that holds the issue. gh's own listing of a board costs about 1,200 of the 5,000 GraphQL points an hour that
  * the whole account shares, and this query a few (#1648).
  */
 function findEntry(issue) {
   let after;
   for (;;) {
     const page = gh("api", "graphql", "-f", `query=${PAGE_QUERY}`, ...(after ? ["-f", `after=${after}`] : []));
-    const { nodes, pageInfo } = page.data.user.projectV2.items;
+    const { id: projectId, field, items: { nodes, pageInfo } } = page.data.user.projectV2;
     const entry = boardEntry(nodes, issue);
-    if (entry || !pageInfo.hasNextPage) return entry;
+    if (entry) return { entry, projectId, field };
+    if (!pageInfo.hasNextPage) return undefined;
     if (!pageInfo.endCursor) throw new Error(`GitHub gave no cursor for the board's next page, so issue #${issue} wasn't edited`);
     after = pageInfo.endCursor;
   }
@@ -207,13 +211,12 @@ function setPriority(issueArg, priority) {
     throw new Error("--priority takes an issue's number and a priority of 1 or 2, as in --priority 7 1");
   }
   const issue = Number(issueArg);
-  const entry = findEntry(issue);
-  if (!entry) throw new Error(`the board doesn't hold issue #${issue}, so nothing was edited`);
-  const project = gh("project", "view", ...BOARD);
-  const field = gh("project", "field-list", ...BOARD, "-L", "100").fields.find((f) => f.name === "Priority");
+  const found = findEntry(issue);
+  if (!found) throw new Error(`the board doesn't hold issue #${issue}, so nothing was edited`);
+  const { entry, projectId, field } = found;
   const option = field?.options?.find((o) => o.name === priority);
   if (!option) throw new Error(`the board's Priority field has no option ${priority}, so issue #${issue} wasn't edited`);
-  gh("project", "item-edit", "--id", entry.id, "--project-id", project.id, "--field-id", field.id,
+  gh("project", "item-edit", "--id", entry.id, "--project-id", projectId, "--field-id", field.id,
     "--single-select-option-id", option.id, "--format", "json");
   // One entry's field, not the board's pages again.
   const query = 'query($id: ID!) { node(id: $id) { ... on ProjectV2Item { fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }';

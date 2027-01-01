@@ -3,11 +3,13 @@
 // features/pbi-1648-watch-floor-priority-costs-few-points.feature.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import type { Board, Call } from "../features/fixtures/pbi-1566-stand-in-gh.ts";
 
+const STAND_IN = join(import.meta.dirname, "../features/fixtures/pbi-1566-stand-in-gh.ts");
 const SCRIPT = join(import.meta.dirname, "../.claude/skills/watch-floor/watch-floor.mjs");
 
 /** Windows passes over a shell script named gh and runs the machine's own gh.exe, which would reach the real board. */
@@ -45,17 +47,51 @@ describe("watch-floor --priority", posixOnly, () => {
     assert.match(r.stderr, /gh api graphql failed: no answer within 1000 ms/);
   });
 
-  test("ends with an error when a page says more follow but gives no cursor to read them from", () => {
-    const pageDir = mkdtempSync(join(tmpdir(), "watch-floor-page-"));
+  /** Runs `--priority 7 1` with a gh that is this shell script, in a directory of its own, and answers the run and what `read` makes of it. */
+  const withGh = <T>(script: string, files: Record<string, string>, read: (dir: string) => T) => {
+    const ghDir = mkdtempSync(join(tmpdir(), "watch-floor-gh-"));
     try {
-      const page = { data: { user: { projectV2: { items: { nodes: [null], pageInfo: { hasNextPage: true, endCursor: null } } } } } };
-      writeFileSync(join(pageDir, "gh"), `#!/bin/sh\necho '${JSON.stringify(page)}'\n`, { mode: 0o755 });
-      const env = { ...process.env, PATH: `${pageDir}${delimiter}${process.env["PATH"] ?? ""}` };
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(ghDir, name), text);
+      writeFileSync(join(ghDir, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      const env = { ...process.env, PATH: `${ghDir}${delimiter}${process.env["PATH"] ?? ""}`, PBI1566_DIR: ghDir };
       const r = spawnSync(process.execPath, [SCRIPT, "--priority", "7", "1"], { encoding: "utf8", env, timeout: 120_000, killSignal: "SIGKILL" });
-      assert.equal(r.status, 1, `it should end by itself, not with ${r.signal}`);
-      assert.match(r.stderr, /no cursor for the board's next page, so issue #7 wasn't edited/);
+      return { r, read: read(ghDir) };
     } finally {
-      rmSync(pageDir, { recursive: true, force: true });
+      rmSync(ghDir, { recursive: true, force: true });
     }
+  };
+
+  test("ends with an error when a page says more follow but gives no cursor to read them from", () => {
+    const page = { data: { user: { projectV2: { items: { nodes: [null], pageInfo: { hasNextPage: true, endCursor: null } } } } } };
+    const { r } = withGh(`echo '${JSON.stringify(page)}'`, {}, () => null);
+    assert.equal(r.status, 1, `it should end by itself, not with ${r.signal}`);
+    assert.match(r.stderr, /no cursor for the board's next page, so issue #7 wasn't edited/);
   });
+
+  // GitHub answers null for a field the board doesn't have, and {} for one that isn't a single select.
+  for (const field of [null, {}, { id: "F", options: [{ id: "o", name: "P1" }] }]) {
+    test(`ends with an error and edits nothing when the board's Priority field is ${JSON.stringify(field)}`, () => {
+      const content = { __typename: "Issue", number: 7, repository: { nameWithOwner: "RickSuDev/software-factory" } };
+      const items = { nodes: [{ id: "E7", content }], pageInfo: { hasNextPage: false, endCursor: null } };
+      const page = { data: { user: { projectV2: { id: "P", field, items } } } };
+      const { r, read } = withGh(`echo "$1 $2" >> "$PBI1566_DIR/asked"\necho '${JSON.stringify(page)}'`, {}, (d) => readFileSync(join(d, "asked"), "utf8"));
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(r.stderr, /Priority field has no option 1, so issue #7 wasn't edited/);
+      assert.equal(read, "api graphql\n");
+    });
+  }
+
+  // `gh project field-list` and `item-list` read 100 entries a page with all their field values, about 100 points each
+  // time (#1648). So the edit is the only gh project command allowed, whichever page holds the issue.
+  for (const [where, before, status] of [["on the first page", 0, 0], ["on a later page", 250, 0], ["not on the board", null, 1]] as const) {
+    test(`runs no gh project command but the edit for an issue ${where}`, () => {
+      const others = Array.from({ length: before ?? 250 }, (_, i) => ({ issue: 1000 + i, entry: `E${1000 + i}`, priority: "3" }));
+      const board: Board = { entries: before === null ? others : [...others, { issue: 7, entry: "E7", priority: "3" }] };
+      const { r, read } = withGh(`exec "${process.execPath}" "${STAND_IN}" "$@"`, { "board.json": JSON.stringify(board) },
+        (d) => readFileSync(join(d, "calls.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Call));
+      assert.equal(r.status, status, r.stderr);
+      const commands = read.filter((c) => c.args[0] !== "api").map((c) => c.args.slice(0, 2).join(" "));
+      assert.deepEqual(commands, status === 0 ? ["project item-edit"] : []);
+    });
+  }
 });

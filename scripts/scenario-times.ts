@@ -9,7 +9,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TIMES_FILE, timesFrom, UNIT_TESTS, unitTestsFrom } from "../src/bdd/shares.ts";
 
-const [flag, seconds, ...reports] = process.argv.slice(2);
+const [flag, seconds, ...rest] = process.argv.slice(2);
+// #1636's stub: the CI run's URL, `--run <url>` before the reports, is taken and not looked at yet.
+const reports = rest[0] === "--run" ? rest.slice(2) : rest;
 if (flag !== "--unit-tests" || !(Number(seconds) > 0) || reports.length === 0) {
   process.stderr.write("usage: node scripts/scenario-times.ts --unit-tests <seconds> <report.ndjson>...\n");
   process.exit(2);

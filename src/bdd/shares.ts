@@ -25,6 +25,9 @@ export const TIMES_FILE = "features/scenario-times.json";
 /** The times file's key for the unit tests, which machine 1 runs as well (.github/workflows/ci.yml). */
 export const UNIT_TESTS = "npm test";
 
+/** The times file's key for the URL of the CI run its times came from (#1636). The sharing passes over it. */
+export const CI_RUN = "CI run";
+
 /** A scenario to share out, as a pickle names it. */
 export type SharedScenario = { uri: string; name: string };
 

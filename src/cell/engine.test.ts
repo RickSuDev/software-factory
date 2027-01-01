@@ -877,6 +877,34 @@ describe("runCell", () => {
     assert.deepEqual(sent, agents.map((a) => ({ stageId: a.stage, attempt: 1, text: "It wrote 42 rows." })));
   });
 
+  // #983: the two fix passes call the agent directly, so each gets the tool and its brief only from its own argument.
+  for (const fix of [
+    { stage: "self-review", reviewer: "factory-self-reviewer", finding: "1. app.txt:1: rename\nOPEN: 1", is: (a: AgentArgs) => a.prompt.startsWith("# Fix review findings") },
+    { stage: "pr-review", reviewer: "factory-pr-reviewer", finding: '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1', is: (a: AgentArgs) => a.agent === "factory-pr-addresser" },
+  ]) {
+    test(`#983: the agent fixing a finding of ${fix.stage} gets the item note tool and its brief, and its note names the open attempt`, async () => {
+      const sent: ItemNote[] = [];
+      let reviews = 0;
+      const h = harness({ nextStage: fix.stage, ctx: { stageAttempts: { [fix.stage]: 1 } }, script: async (a) => {
+        if (fix.is(a)) {
+          await a.itemNote?.("It wrote 42 rows.");
+          commitWork(a.cwd, "app.txt", "fixed\n");
+        } else if (a.agent === fix.reviewer) {
+          if (++reviews === 1) return { text: fix.finding };
+          const thread = /"threadId": "([^"]+)"/.exec(a.prompt)?.[1];
+          if (thread) return { text: `{"thread":"${thread}","settled":true,"reason":"fixed"}\nAPPROVED` };
+        }
+      } });
+      h.deps.api.itemNote = async (n) => void sent.push(n);
+      assert.equal(await h.run(), "done");
+      const fixes = h.agentCalls.filter(fix.is);
+      assert.equal(fixes.length, 1);
+      assert.ok(fixes[0]!.itemNote, "the fix pass has no item note tool");
+      assert.ok(fixes[0]!.prompt.includes(ITEM_NOTE_NOTE), "the fix pass's brief doesn't name the tool");
+      assert.deepEqual(sent, [{ stageId: fix.stage, attempt: 2, text: "It wrote 42 rows." }]);
+    });
+  }
+
   test("every cell-mode agent call carries the repo's web tools", async () => {
     const h = harness();
     h.deps.config.webTools = ["WebSearch"];

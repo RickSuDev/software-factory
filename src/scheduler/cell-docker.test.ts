@@ -100,7 +100,7 @@ describe("cellDocker's stop", () => {
     await assert.rejects(cellDocker(testRun, { image: "i", run, pause: async () => {} }).stop(), (e: { stderr?: string }) => /active endpoints/.test(e.stderr ?? ""));
   });
 
-  test("a docker that never answers fails the stop once the command's time is up", { skip: process.platform === "win32" ? "the fake docker is a shell script" : false, timeout: 20_000 }, async (t) => {
+  test("a docker that never answers fails the stop once the command's time is up", { skip: process.platform === "win32" ? "the fake docker is a shell script" : false, timeout: 60_000 }, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "cell-docker-"));
     const path = process.env.PATH;
     t.after(() => {

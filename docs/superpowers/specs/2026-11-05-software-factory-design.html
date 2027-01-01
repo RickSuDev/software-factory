@@ -11855,7 +11855,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   <h3>Local run</h3>
 
-  <p>Phase 0a runs the whole factory on the owner's machine before any Azure resource exists.
+  <p>Phase 0 runs the whole factory on the owner's machine before any Azure resource exists.
 
   An Aspire app host,
 
@@ -12294,7 +12294,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       The docs don't say whether <code>excludedPaths</code> takes wildcards,
 
-      so Phase 0 tests one exact path.</td></tr>
+      so Phase 4 tests one exact path.</td></tr>
 
       <tr><td>Work cells</td>
 
@@ -12454,7 +12454,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The Container Apps docs show only single-tenant issuer URLs.
 
-    Phase 0b starts with a sign-in test using a Google account,
+    Phase 4 starts with a sign-in test using a Google account,
 
     a personal Microsoft account and a work account from a different tenant,
 
@@ -12482,7 +12482,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <th>Basis</th>
 
-    <th>Phase 0,
+    <th>Phase 4,
 
     10 items</th>
 
@@ -12619,7 +12619,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Usage credits stay off,
 
-    so the monthly bill is the plan fee plus Azure,
+    so the monthly bill is the plan fee until Phase 4,
+
+    then the plan fee plus Azure,
 
     about $300.</p>
 
@@ -12819,11 +12821,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The Agent SDK docs don't say whether the SDK honours the OAuth token.
 
-    Phase 0a checks it first,
+    Phase 0 checks it first,
 
     in a local cell container,
 
-    and Phase 0b checks it again in Azure.
+    and Phase 4 checks it again in Azure.
 
     If the SDK refuses it,
 
@@ -13659,7 +13661,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <tbody>
 
-      <tr><td>0a.
+      <tr><td>0.
 
       Local walking skeleton</td>
 
@@ -13749,41 +13751,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       hold an item and re-queue one.</td>
       
-      <td>One PBI from this repo's own board goes from the board to Done under <code>aspire run</code>,
+      <td>One PBI from this repo's own board goes from the board to Done under <code>aspire run</code>.
 
-      and its cost is measured.</td></tr>
-
-      <tr><td>0b.
-
-      Azure</td>
-
-      <td>Three tests come first,
-
-      because their results can change §11:
-
-      dashboard sign-in with a Google account,
-
-      a personal Microsoft account and a work account from another tenant;
-
-      the Agent SDK running on the subscription's OAuth token through the control plane's gateway;
-
-      and a GitHub webhook reaching the excluded path.
-
-      Then the same factory deploys to Azure as described in §11,
-
-      and webhooks,
-
-      sign-in for Google and Microsoft accounts,
-
-      and sign-off by item comment turn on.</td>
-      
-      <td>10 factory PRs merged across 0a and 0b,
+      10 factory PRs are merged,
 
       each approved by a person,
 
-      whether the factory or a person did the merge,
+      whether the factory or a person did the merge.
 
-      cost per item is measured,
+      Cost per item is measured,
 
       and you agree with the shadow tiers.</td></tr>
 
@@ -13827,6 +13803,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       
       <td>A team on Azure DevOps runs a full Sprint.</td></tr>
 
+      <tr><td>4.
+
+      Azure</td>
+
+      <td>Three tests come first,
+
+      because their results can change §11:
+
+      dashboard sign-in with a Google account,
+
+      a personal Microsoft account and a work account from another tenant;
+
+      the Agent SDK running on the subscription's OAuth token through the control plane's gateway;
+
+      and a GitHub webhook reaching the excluded path.
+
+      Then the same factory deploys to Azure,
+
+      and webhooks,
+
+      sign-in for Google and Microsoft accounts,
+
+      and sign-off by item comment turn on.
+
+      §11 and the Bicep files still describe one control app,
+
+      so both first catch up with the separate services the factory runs as now.</td>
+      
+      <td>One PBI goes from the board to Done in Azure,
+
+      signed off by an item comment,
+
+      with the owner's machine switched off.</td></tr>
+
     </tbody>
 
   </table></div>
@@ -13834,6 +13844,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   <p>Phase 0 leaves out adaptive WIP and Azure DevOps on purpose.
 
   Each arrives once the phase before it has data to justify it.
+
+  Running in Azure waits for a need instead:
+
+  a factory that works while the owner's machine is off.
 
   <span class="tag call">My call</span></p>
 
@@ -13851,7 +13865,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   Every <span class="tag call">My call</span> elsewhere in the spec is a default you can still override.
 
-  The three tests at the start of Phase 0b in §13 can still change how §11 is built,
+  The three tests at the start of Phase 4 in §13 can still change how §11 is built,
 
   but not these decisions.</p>
 
@@ -13935,11 +13949,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>The walking skeleton runs locally under Aspire,
 
-      as Phase 0a,
+      as Phase 0,
 
-      before any Azure deploy in Phase 0b.
+      before any Azure deploy.
 
-      Decided 2026-11-06</td>
+      Decided 2026-11-06.
+
+      Azure moved from Phase 0b to Phase 4 on 2027-01-01,
+
+      so Phase 0 closes on the local factory</td>
 
       <td>§11,
 

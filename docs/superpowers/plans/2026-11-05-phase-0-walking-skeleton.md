@@ -7980,6 +7980,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   It reads the board with a GraphQL query, 100 entries to a page, and stops at the page that holds the issue (#1648).
   It never runs `gh project item-list`, which costs about 1,200 of the 5,000 GraphQL points an hour that the factory shares.
   When a page fails, or no page holds the issue, it exits with an error and edits nothing.
+  The skill's top-up step lists priorities from `item.board_priority` in the factory's database, not from the board.
 
 **Interfaces:**
 - Consumes:

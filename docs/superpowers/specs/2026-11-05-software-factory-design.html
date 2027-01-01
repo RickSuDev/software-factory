@@ -11115,7 +11115,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the skill names that commit too (#1598).
 
-    The skill sets an issue's board Priority by reading the board 100 entries to a page until it finds the issue,
+    The skill lists priorities from the factory's database,
+
+    and sets an issue's board Priority by reading the board 100 entries to a page until it finds the issue,
 
     so a top-up doesn't use up the GraphQL points the factory shares (#1648).
 

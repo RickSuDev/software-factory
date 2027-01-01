@@ -43,6 +43,8 @@ export type PrCommit = {
 };
 
 const CO_AUTHOR = /^\s*co-authored-by:\s*(.*<([^<>]+)>)\s*$/i;
+/** The address a `Co-authored-by` line names, in lower case. */
+const addressOf = (line: string) => CO_AUTHOR.exec(line)![2].toLowerCase();
 
 /**
  * The `Co-authored-by` lines GitHub credits people with in a squash commit: one for each commit author but the PR's own,
@@ -68,22 +70,33 @@ function creditLines(commits: PrCommit[], prAuthor: string | null): string[] {
 /**
  * The squash commit's subject and body as GitHub writes them: the PR's title and number, then each commit's message as a
  * `* ` item, then a line of dashes and the credit lines. A PR with one commit reads as that commit: its subject and the
- * PR's number, then the rest of its message, which ends with its author's credit line too when the PR is someone else's.
+ * PR's number, then the rest of its message with its co-author lines moved to the end, after its author's credit line when
+ * the PR is someone else's.
  * `prAuthor` is the login that opened the PR, and `commits` holds no merge commit.
  */
 export function gitHubSquash(title: string, prNumber: number, commits: PrCommit[], prAuthor: string | null): { commitTitle: string; commitMessage: string } {
   const credits = creditLines(commits, prAuthor);
   if (commits.length === 1) {
     const [subject, ...rest] = commits[0].message.split("\n");
-    const body = rest.join("\n").trim();
-    const lines = body ? body.split("\n") : [];
-    // Git reads trailers only from the last paragraph, so a line the message lacks joins the credits it ends with.
-    let end = lines.length;
-    while (end > 0 && CO_AUTHOR.test(lines[end - 1])) end--;
-    const named = new Set(lines.slice(end).map((l) => CO_AUTHOR.exec(l)![2].toLowerCase()));
-    const missing = credits.filter((l) => !named.has(CO_AUTHOR.exec(l)![2].toLowerCase()));
-    if (missing.length > 0) lines.splice(end, 0, ...(end > 0 && end === lines.length ? [""] : []), ...missing);
-    return { commitTitle: `${subject.trim()} (#${prNumber})`, commitMessage: lines.join("\n") };
+    // As GitHub does, each co-author line leaves its place, and the credits end the message, where git reads trailers.
+    const body: string[] = [];
+    const named = new Set(credits.map(addressOf));
+    let dropped = false;
+    for (const line of rest) {
+      if (CO_AUTHOR.test(line)) {
+        dropped = true;
+        // One at the PR author's own address is in no credit line, so it joins them here rather than being lost.
+        if (!named.has(addressOf(line))) credits.push(line.trim());
+        named.add(addressOf(line));
+        continue;
+      }
+      // A paragraph of nothing but co-authors leaves one blank line behind, not two.
+      if (dropped && line.trim() === "" && (body.at(-1) ?? "").trim() === "") continue;
+      dropped = false;
+      body.push(line);
+    }
+    const commitMessage = [body.join("\n").trim(), credits.join("\n")].filter((part) => part !== "").join("\n\n");
+    return { commitTitle: `${subject.trim()} (#${prNumber})`, commitMessage };
   }
   const items = commits.map((c) => `* ${c.message.trim()}`);
   return {

@@ -5282,6 +5282,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     They end with the credits GitHub adds only to a message of its own:
     a `Co-authored-by` line for each commit author but the PR's own, then for each co-author the commits name, one for each address,
     after a line of dashes when the PR has more than one commit.
+    A PR with one commit has the co-author lines of its message moved there, so each co-author is named once.
     `prCommits` leaves out merge commits, as GitHub's squash message does.
     With no marker and no such mention it sends neither,
     so GitHub writes its own squash message.

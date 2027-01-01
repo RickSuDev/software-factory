@@ -89,10 +89,22 @@ describe("skip-CI markers (#1132)", () => {
 
   test("a PR's only commit keeps its co-authors, and its author is credited when the PR is someone else's (#1610)", () => {
     const message = "Cover @local\n\nThe body.\n\nCo-Authored-By: Pat <pat@example.com>";
-    assert.equal(squashOf("t", 57, [by("octo", message)], "octo")!.commitMessage, "The body.\n\nCo-Authored-By: Pat <pat@example.com>");
+    assert.equal(squashOf("t", 57, [by("octo", message)], "octo")!.commitMessage, "The body.\n\nCo-authored-by: Pat <pat@example.com>");
     assert.equal(squashOf("t", 57, [by("lee", message)], "octo")!.commitMessage,
-      "The body.\n\nCo-authored-by: lee <lee@example.com>\nCo-Authored-By: Pat <pat@example.com>");
+      "The body.\n\nCo-authored-by: lee <lee@example.com>\nCo-authored-by: Pat <pat@example.com>");
     assert.equal(squashOf("t", 57, [by("lee", "Cover @local\n\nThe body.")], "octo")!.commitMessage, "The body.\n\nCo-authored-by: lee <lee@example.com>");
     assert.equal(squashOf("t", 57, [by("lee", "Cover @local")], "octo")!.commitMessage, "Co-authored-by: lee <lee@example.com>");
+  });
+
+  test("a PR's only commit names each co-author once, at the end, wherever its message names them (#1610)", () => {
+    const only = (body: string) => squashOf("t", 57, [by("octo", `Cover @local\n\n${body}`)], "octo");
+    const pat = "Co-authored-by: Pat <pat@example.com>";
+    const session = "Claude-Session: https://claude.ai/code/session_1";
+    assert.equal(only(`Body.\n\n${pat}\n${session}`)!.commitMessage, `Body.\n\n${session}\n\n${pat}`);
+    assert.equal(only(`Body.\n\n${pat}\n\n${session}\n${pat}`)!.commitMessage, `Body.\n\n${session}\n\n${pat}`);
+    assert.deepEqual(trailers(only(`Body.\n\n${pat}\n${session}`)), [pat]);
+    // The PR author's own address, which GitHub's credits leave out, is kept.
+    const own = "Co-authored-by: Octo <octo@example.com>";
+    assert.equal(only(`Body.\n\n${own}\n${pat}\n${session}`)!.commitMessage, `Body.\n\n${session}\n\n${pat}\n${own}`);
   });
 });

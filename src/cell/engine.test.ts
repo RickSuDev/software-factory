@@ -5146,6 +5146,46 @@ describe("runCell", () => {
     assert.match(asked(), /^Self-review didn't approve in 5 rounds\. The fixes it made aren't on the item's branch, .*: the network is down$/);
   });
 
+  /** Lands someone else's commit on the branch as the reviewer starts its first round, and returns how to read its SHA. */
+  const landDuringReview = (h: ReturnType<typeof harness>, file: string, text: string) => {
+    let landed = "";
+    const agent = h.deps.agent;
+    h.deps.agent = async (a) => {
+      if (a.agent === "factory-self-reviewer") landed ||= landOther(h, file, text);
+      return agent(a);
+    };
+    return () => landed;
+  };
+
+  test("the question names self-review's last fix, not the merge its push makes with a commit that landed meanwhile (#1699)", async () => {
+    const { h, made, onOrigin, asked } = unapproved(2);
+    const landed = landDuringReview(h, "other.txt", "other\n");
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(git(h.origin, "show", "-s", "--format=%P", BRANCH).split(" ").sort(), [made.at(-1)!, landed()].sort(), "the push didn't merge the landed commit with the last fix");
+    assert.notEqual(onOrigin().slice(0, 7), made.at(-1)!.slice(0, 7));
+    assert.equal(asked(), `Self-review didn't approve in 5 rounds. The fixes it made are on the item's branch, and the last one is commit ${made.at(-1)!.slice(0, 7)}.`);
+  });
+
+  test("the question says self-review's fixes are on the branch when only the push that restores a locked feature file fails (#1699)", async () => {
+    const { h, made, asked } = unapproved(2);
+    const edit = "@pbi-482\nFeature: Edited elsewhere";
+    const landed = landDuringReview(h, FEATURE, `${edit}\n`);
+    const own = h.deps.git;
+    let refused = 0;
+    h.deps.git = { ...own, push: async (f) => {
+      if (/restore the locked feature files/.test(git(h.dir, "log", "-1", "--format=%s"))) {
+        refused++;
+        throw new Error("the network is down");
+      }
+      return own.push(f);
+    } };
+    assert.equal(await h.run(), "waiting");
+    assert.ok(refused > 0, "no push of the restore was refused");
+    assert.equal(git(h.origin, "show", `${BRANCH}:${FEATURE}`), edit, "the restore reached the branch");
+    for (const c of [...made, landed()]) git(h.origin, "merge-base", "--is-ancestor", c, BRANCH);
+    assert.equal(asked(), `Self-review didn't approve in 5 rounds. The fixes it made are on the item's branch, and the last one is commit ${made.at(-1)!.slice(0, 7)}.`);
+  });
+
   test("a stop found before the push of self-review's fixes ends the claim with no question (#1699)", async () => {
     const { h } = unapproved(5);
     let rounds = 0;

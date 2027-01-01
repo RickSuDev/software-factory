@@ -1343,7 +1343,7 @@ When("I open Activity in the SPA", long, async function () {
 
 // ---- submitting a form ----
 
-async function submit(world: object, formName: string, button: string, value: string): Promise<void> {
+export async function submit(world: object, formName: string, button: string, value: string): Promise<void> {
   const c = ctx(world);
   const call = await shell(c);
   const item = c.data as ItemData;

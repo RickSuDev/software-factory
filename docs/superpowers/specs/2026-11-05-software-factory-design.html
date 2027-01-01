@@ -9793,7 +9793,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Once no cell runs,
 
-      Floor says the drain is done and it's safe to restart the factory or stop Docker (PBI 316).</td></tr>
+      Floor says the drain is done and it's safe to restart the factory or stop Docker (PBI 316).
+
+      That banner then starts with ✅ and is green,
+
+      and the tab's title starts with "Drain done" until the drain is lifted or a cell starts again.
+
+      When the last cell ends while Floor is open,
+
+      the browser also shows one notification,
+
+      and clicking it brings Floor's tab forward.
+
+      The browser asks the owner to allow notifications when they press Drain,
+
+      and without them the title and the banner still say it (#743).</td></tr>
 
       <tr><td>Factory</td>
 

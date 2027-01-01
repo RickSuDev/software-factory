@@ -44,6 +44,7 @@ import { addRule, ctx as ci292, keyOf } from "./pbi-292.steps.ts";
 import { pbi515 } from "./pbi-515.steps.ts";
 import { pbi980 } from "./pbi-980.steps.ts";
 import { pbi1202 } from "./pbi-1202.steps.ts";
+import { pbi1660 } from "./pbi-1660.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const ADDRESSER = "factory-pr-addresser";
@@ -529,6 +530,8 @@ Then(/^the PR addresser ran (\d+) times? in (address|pr-review)'s first attempt$
 });
 
 Then(/^the PR addresser ran (\d+) times?$/, function (n: string) {
+  // #1660 says it of its own run.
+  if (pbi1660.active(this)) return pbi1660.addresserRan(this, Number(n));
   settled(this);
   const m = mine(this);
   assert.equal(m.addresser.length, Number(n), `the PR addresser ran in ${describeAddresser(m)}`);
@@ -597,6 +600,7 @@ Then("address ran {int} attempt(s)", function (n: number) {
   // #980 says it of its own run.
   if (pbi980.active(this)) return pbi980.ranAttempts(this, n);
   if (pbi1202.active(this)) return pbi1202.ranAttempts(this, n);
+  if (pbi1660.active(this)) return pbi1660.addressRanAttempts(this, n);
   const run = settled(this);
   const started = new Set(run.calls.filter((x) => x.route === "/stage" && x.body.stageId === "address" && x.body.status === "started").map((x) => Number(x.body.attempt)));
   assert.equal(started.size, n, `address ran attempts ${[...started].join(", ") || "none"}`);

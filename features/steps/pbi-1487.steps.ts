@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import { holding, liveJudged, verdict } from "./pbi-1139.steps.ts";
 import { asksForSummary, brief as addresserBrief, install as install1202, writesSummary } from "./pbi-1202.steps.ts";
 import { greenBrief, install as install1322, openPrBriefAfterGreen } from "./pbi-1322.steps.ts";
+import { pbi1660 } from "./pbi-1660.steps.ts";
 import { commitWork, nameItem, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 
 const SECTION = "Live evidence";
@@ -223,6 +224,7 @@ Then("exactly one line it prints as it starts says that a log line counts as Liv
 });
 
 Then("that line ends with {string}", function (ending: string) {
-  const { saying } = mine(this);
+  // #1660 names its own line.
+  const saying = pbi1660.active(this) ? pbi1660.startLine(this) : mine(this).saying;
   assert.ok(saying?.endsWith(ending), `the line doesn't end with ${ending}: ${saying}`);
 });

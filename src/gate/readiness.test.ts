@@ -572,9 +572,9 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     return { prompts, agent };
   };
 
-  test("a proposed child whose first draft still fails the check after it went back stops the split, and the judge isn't asked about it (#538)", async () => {
+  for (const [name, correction] of [["still fails the check", "b again"], ["holds no body", ""]] as const) test(`a proposed child whose correction ${name} stops the split, and the judge isn't asked about it (#538)`, async () => {
     const s = await setup(NAMES_DOR, { acceptanceCriteria: ["one", "two"], repo: "o/r" });
-    const c = coding([{ title: "A", body: "a for Task 1", criteria: [1], needs: [] }, { title: "B", body: "b", criteria: [2], needs: [1] }], ["b again"]);
+    const c = coding([{ title: "A", body: "a for Task 1", criteria: [1], needs: [] }, { title: "B", body: "b", criteria: [2], needs: [1] }], [correction]);
     const judged: string[] = [];
     const b = board(new Map());
     const out = await gate(s.item, s.ctx("", {
@@ -1136,6 +1136,23 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     assert.doesNotMatch(st.kept[0] ?? "", /Changes the factory's rules/);
     assert.doesNotMatch(st.kept[0] ?? "", /Spec §7|\*\*Before\*\*|\*\*After\*\*/);
     assert.match(st.kept[0] ?? "", /^Make the checkout page faster\./);
+  });
+
+  test("a correction for an item that needs no rules section isn't given the rules line, and a section it adds is dropped (#538)", async () => {
+    const dor = "- [ ] The item names the plan task or spec section it implements\n- [ ] An item that changes the factory's own rules says so in its section\n";
+    const s = await setup(dor, item);
+    const replies = ["Make the checkout page faster.", "Make the checkout page faster, for Task 1.\n\n## Changes the factory's rules\n\n### Spec §7\n**Before**\n> a\n\n**After**\n> b\n"];
+    const prompts: string[] = [];
+    const agent = async (a: AgentArgs) => coder(JSON.stringify({ body: replies[prompts.push(a.prompt) - 1] })).deps.agent(a);
+    const st = store();
+    const judged = `${fails(1, "No task is named")}\n${JSON.stringify({ flags: [], rules: ["§7"] })}`;
+    const out = await gate(s.item, s.ctx(judged, { split: { ...coder("").deps, agent }, rewrites: st.rewrites }));
+    assert.equal(prompts.length, 2, "the rewrite, then its correction");
+    assert.match(prompts[1], /names nothing it implements/);
+    assert.ok(!prompts[1].includes("factory's own rules"), "the correction was given the rules line to meet");
+    assert.equal(out.proposed, true);
+    assert.match(st.kept[0] ?? "", /^Make the checkout page faster, for Task 1\./);
+    assert.doesNotMatch(st.kept[0] ?? "", /Changes the factory's rules|Spec §7/);
   });
 
   describe("a proposed body's rules section is held to main (PBI 880)", () => {

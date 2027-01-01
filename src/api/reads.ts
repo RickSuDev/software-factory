@@ -134,6 +134,10 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
      from main_break b join repo on repo.id = b.repo_id left join item charged on charged.id = b.item_id left join item bug on bug.id = b.bug_item_id
      where b.cleared_at is null order by b.at`,
   )).rows.map(({ repo_url, ...b }): MainBreakRow => ({ ...b, repo: repoName(repo_url) }));
+  // #1620: when the last wait of an open run ends, since the scheduler starts nothing while any run waits.
+  const runWaitsUntil = (await pool.query<{ until: Date | null }>(
+    "select max(resume_at) as until from run where ended_at is null and resume_at > $1", [opts.now ?? new Date()],
+  )).rows[0].until;
   const overrides = await activeOverrides(pool, new Date());
   const overridden = new Set(overrides.filter((o) => o.scope === "item").map((o) => o.targetId));
   const badges = (r: { id: string; held: boolean }) => [...(r.held ? ["held"] : []), ...(overridden.has(r.id) ? ["override"] : [])];
@@ -216,7 +220,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   return {
     ...lists, notReadyOnHold: withRepo(notReadyOnHold), failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,
-    restart, running, cellImage: await readCellImage(pool),
+    restart, running, runWaitsUntil, cellImage: await readCellImage(pool),
   };
 }
 

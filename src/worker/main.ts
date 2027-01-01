@@ -28,14 +28,15 @@ import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { blobReader, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
-import { CACHE_FILLED_LABEL, CACHE_VOLUME_PREFIX, dockerCacheFill, dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
+import { CACHE_FILLED_LABEL, CACHE_VOLUME_PREFIX, dockerCacheFill, watchCell, type Launcher } from "../scheduler/launcher.ts";
+import { cellDocker } from "../scheduler/cell-docker.ts";
 import { repoHostCacheSource, setupCacheKeeper, type SetupCacheKeeper } from "./setup-cache.ts";
 import { pgCacheStore } from "../store/setup-cache.ts";
 import { repoName } from "../store/runs.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
-import { clearRestartOnStart, clearSubscriptionWaits } from "../store/overrides.ts";
+import { clearNoCreditWaits, clearRestartOnStart, clearSubscriptionWaits } from "../store/overrides.ts";
 import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { printStartLines } from "./start-lines.ts";
@@ -755,8 +756,11 @@ function jobs(
   });
 }
 
-/** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
-export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress): Promise<Worker> {
+/**
+ * Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. `egress`
+ * stands in for the set-up of its egress proxy.
+ */
+export async function main(env: NodeJS.ProcessEnv, egress?: Egress): Promise<Worker> {
   // #1083: live evidence for rare events, one line per file in src/worker/start-lines/, each printed once as the worker starts.
   await printStartLines();
   loadAppKey(env);
@@ -773,8 +777,13 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   if (env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY.trim();
   if (!env.CLAUDE_CODE_OAUTH_TOKEN && !env.ANTHROPIC_API_KEY) throw new Error("neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set, and the worker needs one of them");
 
+  // #1597: a test run's cells, proxy and cell network are its own, beside the running factory's.
+  const docker = cellDocker(env, { image, watch: (id) => watchCell(id) });
   const pool = createPool(dbUri);
+  // #1620: with a token and a key, the AppHost hands the worker the token alone, and CLAUDE_API_KEY_SET says cells still
+  // have the key, so only a start without either ends the waits an empty key set.
   if (!env.CLAUDE_CODE_OAUTH_TOKEN) await clearSubscriptionWaits(pool);
+  else if (!env.ANTHROPIC_API_KEY && !env.CLAUDE_API_KEY_SET) await clearNoCreditWaits(pool);
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
   // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
@@ -812,7 +821,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   const setupCache = installationId === null ? undefined : setupCacheKeeper({
     ...repoHostCacheSource({ repoNames: async () => (await pool.query<{ url: string }>("select url from repo")).rows.map((r) => repoName(r.url)), repoHost }),
     store: pgCacheStore(pool),
-    fill: dockerCacheFill({ image, ...(repoHost.readToken ? { token: async (repo: string) => (await repoHost.readToken!(repo)).token } : {}) }),
+    fill: dockerCacheFill({ image, net: docker.net, ...(repoHost.readToken ? { token: async (repo: string) => (await repoHost.readToken!(repo)).token } : {}) }),
     remove: async (volume) => void (await execFileAsync("docker", ["volume", "rm", volume])),
     listVolumes: async () => (await execFileAsync("docker", ["volume", "ls", "-q", "--filter", `name=${CACHE_VOLUME_PREFIX}`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean),
     filledVolumes: async () => (await execFileAsync("docker", ["volume", "ls", "-q", "--filter", `label=${CACHE_FILLED_LABEL}`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean),
@@ -826,7 +835,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     // A main check that passes on its re-run (#1019), and a re-run the poller asked for that passes (#1137), file their
     // tests as flaky through the same paced installation.
     ...(installationId === null ? {} : { flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>) }),
-    launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
+    launcher: docker.launcher, egress: egress ?? docker.egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
@@ -859,7 +868,12 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     throw e;
   }
   worker.done.then(stopCounting, stopCounting);
-  return { ...worker, async stop() { stopCounting(); await worker.stop(); } };
+  return { ...worker, async stop() {
+    stopCounting();
+    await worker.stop();
+    // Once its jobs have ended, so no tick starts a cell on a network that's going.
+    await attempt("removing the test run's egress proxy and cell network", () => docker.stop());
+  } };
 }
 
 /**
@@ -883,10 +897,10 @@ export function runProcess(start: () => Promise<Worker>, stopWaitMs = STOP_WAIT_
   process.once("SIGTERM", end);
   process.once("SIGINT", end);
   if (process.send) process.once("disconnect", end);
-  started.then((w) => w.done).then(() => {
-    if (ending) process.exit(0);
-  }, (e) => {
-    if (ending) return process.exit(0);
+  // An ending worker's `done` settles before its stop() has: a test run's proxy and network are still to be removed
+  // (#1597). So end() alone exits an ending process.
+  started.then((w) => w.done).catch((e) => {
+    if (ending) return;
     console.error(e instanceof Error ? e.message : e);
     process.exit(1);
   });

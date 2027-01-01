@@ -1,6 +1,7 @@
 // The backlog and repo host interfaces every adapter implements (plan Task 6). src/adapters/contract.ts checks backlogs.
 
 import type { IssueClose } from "../core/issue-close.ts";
+import type { PrCommit } from "../core/skip-ci.ts";
 
 export type FactoryItem = {
   sourceId: string; externalId: string; title: string; body: string;
@@ -192,14 +193,21 @@ export type Review = {
 };
 
 /**
- * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
- * so it counts while its reviewer's latest review requests changes. As in GitHub's own reviewer state, a review that
- * only comments changes nothing, and an approval, a dismissal or a newer review replaces the summary (issue #28).
+ * Each reviewer's latest review, from a PR's reviews in the order they were submitted. As in GitHub's own reviewer
+ * state, a review that only comments changes nothing, and an approval or a dismissal ends a request.
  */
-export function standingSummaries(reviews: Review[]): ReviewComment[] {
+export function latestReviews(reviews: Review[]): Review[] {
   const latest = new Map<string, Review>();
   for (const r of reviews) if (r.state !== "commented") latest.set(loginKey(r.author), r);
-  return [...latest.values()]
+  return [...latest.values()];
+}
+
+/**
+ * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
+ * so it counts while its reviewer's latest review requests changes, as `latestReviews` reads it (issue #28).
+ */
+export function standingSummaries(reviews: Review[]): ReviewComment[] {
+  return latestReviews(reviews)
     .filter((r) => r.state === "changes_requested" && r.body.trim() !== "")
     .map((r) => ({ threadId: r.id, path: null, line: null, author: r.author, body: r.body }));
 }
@@ -322,6 +330,8 @@ export type MergeView = {
   approvedBy: string[];
   /** #1132: the PR's title, which GitHub's squash commit's subject carries. */
   title?: string;
+  /** #1610: the login that opened the PR, which GitHub makes the squash commit's author. */
+  author?: string | null;
 };
 
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
@@ -411,6 +421,8 @@ export interface RepoHost {
   branchCommits?(repo: string, branch: string, prNumber: number | null): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[] | null>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
+  /** #1638: requests a review of the PR from each person in `logins`, and nobody else: CODEOWNERS isn't read. */
+  requestReviewFrom(repo: string, prNumber: number, logins: string[]): Promise<void>;
   /**
    * `lastChangesRequestedAt` is the newest trusted review that requests changes or comments in a still-open thread, once
    * that comment has stood two minutes (Run contract 10). A thread `trustedBot` opened, the factory's own review's, never
@@ -444,6 +456,8 @@ export interface RepoHost {
   changedPaths?(repo: string, from: string, to: string): Promise<{ paths: string[]; complete: boolean }>;
   /** Every comment in the PR's unresolved review threads, then the review summaries that still stand. */
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>;
+  /** #1419: the comment that opened each of the PR's resolved review threads, which is the finding it was resolved for. */
+  resolvedFindings(repo: string, prNumber: number): Promise<ReviewComment[]>;
   /**
    * The PR's submitted reviews, oldest first, each with its author's login, its state and its body. The PR review stage
    * reads the factory's own among them for the last round an earlier claim posted (PBI 318).
@@ -480,10 +494,10 @@ export interface RepoHost {
   /** What decides a factory merge: GitHub's merge state, the head, the body and the approvers (PBI 181). */
   mergeView(repo: string, prNumber: number): Promise<MergeView>;
   /**
-   * #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. Apart from
-   * mergeView, so only a merge about to happen reads them.
+   * #1132: each of the PR's commits but its merge commits, oldest first, with the message GitHub's squash commit's body
+   * carries and the author it credits (#1610). Apart from mergeView, so only a merge about to happen reads them.
    */
-  prCommitMessages(repo: string, prNumber: number): Promise<string[]>;
+  prCommits(repo: string, prNumber: number): Promise<PrCommit[]>;
   /**
    * Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. With
    * `commitTitle` or `commitMessage` (#1132), the squash commit takes that subject or body in place of GitHub's own.

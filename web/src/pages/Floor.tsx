@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { CiFailure, ClaimKey, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
-import { failedLine } from "../../../src/http/format.ts";
+import { failedLine, localTime } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { FLOOR_KINDS } from "../forms.ts";
 import { PATHS, runPath } from "../routes.ts";
@@ -145,7 +145,7 @@ function MainBreakLine({ r }: { r: MainBreak }) {
 const serverNow = (f: FloorData, now: Date) => (f.at ? new Date(f.at) : now);
 
 /** The factory's state and what needs attention, each as a banner, as today's Floor shows them. */
-function Banners({ f, now }: { f: FloorData; now: Date }) {
+function Banners({ f, now, zone }: { f: FloorData; now: Date; zone: string }) {
   const stale = schedulerBanner(f.workerHeartbeat, serverNow(f, now));
   return (
     <>
@@ -159,6 +159,7 @@ function Banners({ f, now }: { f: FloorData; now: Date }) {
       {f.factory.map((o, i) => o.kind === "drain"
         ? <Banner key={i}>{drainLine(o.reason, f.running)}</Banner>
         : FACTORY_STATE[o.kind] ? <Banner key={i}>{FACTORY_STATE[o.kind]}: {o.reason}</Banner> : null)}
+      {f.runWaitsUntil && <Banner>No item starts until {localTime(new Date(f.runWaitsUntil), zone)}, when the run's wait ends.</Banner>}
       {f.restart && <Banner>{restartLine(f.restart)}</Banner>}
       {f.cellImage && (
         <p className="text-muted-foreground">
@@ -205,7 +206,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
     <div>
       <h1 className="mb-3 text-2xl font-semibold">Floor</h1>
       <Message text={message} />
-      <Banners f={f} now={now} />
+      <Banners f={f} now={now} zone={zone} />
       <WorkerLine f={f} now={now} />
       <p>
         {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs. <A href={PATHS.activity}>Activity</A> <A href={PATHS.phase0}>Phase 0 report</A> <A href={PATHS.configuration}>Configuration</A>

@@ -138,3 +138,26 @@ describe("floor's Not ready items on hold (#1623)", dbTest, () => {
     assert.deepEqual(released.waitingOnYou.map((r) => r.external_id), ["46", "47", "43"]);
   });
 });
+
+describe("floor's wait that holds every item back (#1620)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("gives when the last wait of an open run ends, and null once it has", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'waits') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [source])).rows[0].id;
+    await db.pool.query(
+      `insert into run (item_id, run_number, resume_at, ended_at) values
+         ($1, 1, '2026-12-05T14:00:00Z', null), ($1, 2, '2026-12-08T09:00:00Z', null), ($1, 3, '2026-12-09T09:00:00Z', '2026-12-05T12:00:00Z'), ($1, 4, null, null)`, [item]);
+    const at = async (now: string) => (await floor(db.pool, { now: new Date(now) })).runWaitsUntil;
+    assert.deepEqual(await at("2026-12-05T13:20:00Z"), new Date("2026-12-08T09:00:00Z"));
+    assert.deepEqual(await at("2026-12-08T08:59:00Z"), new Date("2026-12-08T09:00:00Z"));
+    // The scheduler starts items again at the wait's end itself.
+    assert.equal(await at("2026-12-08T09:00:00Z"), null);
+  });
+});

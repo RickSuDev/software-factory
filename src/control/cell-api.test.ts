@@ -524,6 +524,24 @@ describe("cell API", dbTest, () => {
     });
   });
 
+  test("context says when the run's PR was opened after its last address attempt (#1638)", async () => {
+    const cell = await claimed("open-pr");
+    const since = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.prSinceAddress;
+    const report = async (n: number) => assert.equal((await send(cell.runId, cell.token, "POST", "/pr", { prNumber: n, prUrl: `https://github.com/${repo}/pull/${n}` })).status, 200);
+    await report(7);
+    assert.equal(await since(), undefined, "address never ran");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'address', 1, 'passed')", [cell.runId]);
+    await report(7);
+    assert.equal(await since(), undefined, "a second report of the PR address worked on doesn't make it a new one");
+    // What a re-queue does once a person closed the PR.
+    await db.pool.query("update run set pr_number = null, pr_url = null where id = $1", [cell.runId]);
+    assert.equal(await since(), undefined, "there is no PR yet");
+    await report(8);
+    assert.equal(await since(), true);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'address', 2, 'passed')", [cell.runId]);
+    assert.equal(await since(), undefined, "address has worked on the new PR");
+  });
+
   test("an address run's context holds the allowlisted reviewer's comment and the bot's reply, and not a stranger's", async () => {
     const cell = await claimed("address");
     await db.pool.query("update run set pr_number = 9 where id = $1", [cell.runId]);

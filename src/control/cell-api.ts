@@ -40,6 +40,10 @@ import { storedFailureReason } from "../core/failure-reason.ts";
 import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
+// #1638: when the run's present PR was first recorded. A later report of the same PR keeps the time. It's the database's
+// clock, as `stage_run.started_at` is, since /context compares the two.
+const PR_RECORDED_AT = "pr_recorded_at = case when pr_number is distinct from $2 then now() else pr_recorded_at end";
+
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
 export function runToken(secret: string, runId: string, generation: number): string {
   return createHmac("sha256", secret).update(`${runId}:${generation}`).digest("hex");
@@ -1002,6 +1006,12 @@ const routes: Record<string, Route> = {
       "select stage_id, max(attempt) as attempt from stage_run where run_id = $1 group by stage_id",
       [run.run_id],
     );
+    // #1638: a person closed the PR address worked on, and the run has opened another since, which nobody has reviewed.
+    const prSinceAddress = run.pr_number !== null && (await c.query(
+      `select 1 from run r where r.id = $1
+         and r.pr_recorded_at > (select max(s.started_at) from stage_run s where s.run_id = r.id and s.stage_id = 'address')`,
+      [run.run_id],
+    )).rowCount === 1;
     // PBI 315: each head CI failed on in the run's earlier claims, oldest first, so the next claim neither reads CI on
     // it again nor charges an attempt for it. Any stage's row counts: open-pr, address and pr-review report the failure
     // they found on their failed attempt, which a claim ending before Green starts would otherwise lose.
@@ -1322,6 +1332,7 @@ const routes: Record<string, Route> = {
       trustedBot: run.trusted_bot,
       trustedLogins,
       stageAttempts: Object.fromEntries(attempts.rows.map((r) => [r.stage_id, r.attempt])),
+      ...(prSinceAddress ? { prSinceAddress } : {}),
       failedCiHeads,
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
@@ -1385,9 +1396,10 @@ const routes: Record<string, Route> = {
     // #701: open-pr reads CI before its PR is open, and CI that runs only on `pull_request` starts once it is. So the
     // time a commit with no checks reads as pending counts again from when the run's PR is first recorded.
     if (run.pr_number === null) await c.query("update check_watch set first_asked_at = $2 where run_id = $1", [run.run_id, now]);
-    await c.query("update run set pr_number = $2, pr_url = $3, reviews_seen_at = coalesce(reviews_seen_at, $4) where id = $1", [
-      run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), now,
-    ]);
+    await c.query(
+      `update run set pr_number = $2, pr_url = $3, reviews_seen_at = coalesce(reviews_seen_at, $4), ${PR_RECORDED_AT} where id = $1`,
+      [run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), now],
+    );
     return { ok: true };
   },
 
@@ -1805,7 +1817,7 @@ const routes: Record<string, Route> = {
       // open-pr, where an InReview item's pointer stands, instead of reading as a run still headed to address.
       await c.query(
         `update run set pr_number = $2, pr_url = $3, risk_tier = coalesce($4, risk_tier),
-           tier_reasons = coalesce($5, tier_reasons), reviews_seen_at = coalesce(reviews_seen_at, $6),
+           tier_reasons = coalesce($5, tier_reasons), reviews_seen_at = coalesce(reviews_seen_at, $6), ${PR_RECORDED_AT},
            next_stage = case when next_stage = 'address' then 'open-pr' else next_stage end where id = $1`,
         [run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), tier, optional(body.tierReasons, (v) => strings(v, "tierReasons")), now],
       );

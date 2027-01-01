@@ -102,6 +102,11 @@ export type CellContext = {
   /** The highest attempt this run has recorded per stage, across every earlier claim. */
   stageAttempts: Record<string, number>;
   /**
+   * #1638: the run opened its PR after its last address attempt, as when a person closed the PR address worked on and the
+   * item was re-queued. So no address attempt in `stageAttempts` worked on this PR. Absent otherwise.
+   */
+  prSinceAddress?: boolean;
+  /**
    * PBI 315: each head CI failed on in an earlier claim of this run, with its failed checks, oldest first, as the
    * run's attempts reported them with `ciFailure`: Green's on the failure it fixes, and those of open-pr, address
    * or pr-review on the failure they found. Absent or empty when no earlier claim saw CI fail.
@@ -4442,10 +4447,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #1638: a PR address worked on, in this claim or an earlier one, has been with people already, so CODEOWNERS and the
   // repo's own list aren't asked again. GitHub takes a reviewer off the PR's list once they submit a review, so each
   // trusted person whose latest review asks for changes is asked to look again. The reviews are read now, since a person
-  // may have approved meanwhile.
-  const addressed = ctx.nextStage === "address" || (ctx.stageAttempts.address ?? 0) > 0;
+  // may have approved meanwhile. A PR opened after a person closed the one address worked on is new to people, whether
+  // this claim opened it or an earlier one did, so it's handed over as a first PR is.
+  const addressed = (prNumber: number) => prNumber === ctx.prNumber
+    && (ctx.nextStage === "address" || ((ctx.stageAttempts.address ?? 0) > 0 && !ctx.prSinceAddress));
   const askPeople = async (prNumber: number) => {
-    if (!addressed) { await d.repoHost.requestReviewers(ctx.repo, prNumber, config.reviewers); return; }
+    if (!addressed(prNumber)) { await d.repoHost.requestReviewers(ctx.repo, prNumber, config.reviewers); return; }
     if (!d.repoHost.prReviews || !d.repoHost.requestReviewFrom) return;
     const trusted = new Set((ctx.trustedLogins ?? []).map(loginKey));
     for (const { author } of standingRequests(await d.repoHost.prReviews(ctx.repo, prNumber))) {
@@ -5499,7 +5506,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await atBoundary();
     }
     // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
-    // The PR is open already. One the run has addressed before was handed to people then, so a clean review only hands
+    // The PR is open already. One that address worked on before was handed to people then, so a clean review only hands
     // it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
     // #1075: an earlier claim's PR review went back to Open PR on a stale PR body, and that claim ended before Open PR
     // wrote a body that passed: Open PR's retry was spent and the item went to Needs input, or a usage limit or a restart
@@ -5518,7 +5525,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
       const handBack = async () => { await askPeople(ctx.prNumber!); await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
-      const back = await prReview(opened, addressed ? handBack : handOverOpened);
+      const back = await prReview(opened, addressed(ctx.prNumber) ? handBack : handOverOpened);
       if (!back) return "done";
       carried = back;
       await atBoundary();

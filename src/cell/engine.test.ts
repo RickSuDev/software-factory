@@ -7112,6 +7112,25 @@ describe("the PR review stage", () => {
     });
   }
 
+  // A person closed the PR address worked on, so the run opens, or has opened, another that nobody has reviewed.
+  for (const [when, nextStage, ctx] of [
+    ["the claim that opens it", "open-pr", { prNumber: null }],
+    ["a later claim that resumes at open-pr", "open-pr", { prNumber: 7, prSinceAddress: true }],
+    ["a later claim that resumes at pr-review", "pr-review", { prNumber: 7, prSinceAddress: true }],
+    ["a claim whose PR was closed while it ran", "green", { prNumber: 6 }],
+  ] as const) {
+    test(`a PR opened after the addressed one was closed asks the repo's own reviewers, in ${when} (#1638)`, async () => {
+      const h = harness({ nextStage, ctx: { ...ctx, trustedLogins: ["octo"], stageAttempts: { address: 1 } }, script: reviewer([]) });
+      h.deps.repoHost.prReviews = async () => [];
+      h.deps.repoHost.requestReviewFrom = async () => assert.fail("nobody has reviewed this PR");
+      assert.equal(await h.run(), "done");
+      const order = h.calls.map((c) => c.route === "/stage" ? `${c.body.stageId}:${c.body.status}` : c.route);
+      assert.equal(order.filter((r) => r === "/repo/requestReviewers").length, 1);
+      assert.ok(order.indexOf("/repo/requestReviewers") < order.lastIndexOf("pr-review:passed"));
+      assert.deepEqual(h.transitions().map((t) => [t.event, t.prNumber]), [["pr_opened", 7]]);
+    });
+  }
+
   test("after address on a host with no review methods, the person is asked before the item returns to InReview (#1638)", async () => {
     const { h, asked } = lookAgain();
     delete (h.deps.repoHost as { postReview?: unknown }).postReview;

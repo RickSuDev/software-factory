@@ -507,6 +507,10 @@ A task that touches one of them follows this section and does not restate it.
    - `stageAttempts`,
      the highest attempt in `stage_run` per stage,
      so a later claim on the same run numbers its attempts on from there and writes over no earlier row or blob;
+   - `prSinceAddress`,
+     true when `run.pr_recorded_at` is later than the start of the run's last address attempt,
+     and absent otherwise,
+     so a PR opened after a person closed the one address worked on is handed over as a first PR is (#1638);
    - `failedCiHeads`,
      each distinct `ci_failure` the run's attempts reported in `stage_run`,
      of any stage,
@@ -3774,6 +3778,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `decide` copies `scenarios_sha` into `features_lock_sha` on approve.
   - `run.pr_number int`,
     `run.reviews_seen_at timestamptz` (Run contract 10) and `run.merge_sha text`.
+  - `run.pr_recorded_at timestamptz`,
+    added by `db/migrations/044_run_pr_recorded_at.sql`,
+    when `/pr` or `pr_opened` first recorded the run's present PR (#1638).
   - `run.resume_at timestamptz`,
     for usage-limit stalls.
   - `run.scenario_notes text[] not null default '{}'`,
@@ -9047,6 +9054,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   scenarioNotes?: string[];   // the run's kept self-review scenario notes (PBI 152)
   trustedComments: ReviewComment[]; stageAttempts: Record<string, number>;
+  prSinceAddress?: boolean;   // the run opened its PR after its last address attempt (#1638)
   trustedBot?: string | null;   // the repo's trusted bot, whose threads and reviews are the factory's own (PBI 318)
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)

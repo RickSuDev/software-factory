@@ -246,3 +246,24 @@ test("Run detail's Retro section: pending until the Retro runs, then both parts 
   }
   assert.match(render({ retro: { state: "recorded", filing: "done", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
 });
+
+test("Floor counts the Not ready items on hold in one line that links to each, and shows no line without one (#1623)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, failed: [], waitingCount: 0, capacity: 1, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null,
+  };
+  const item = (n: string) => ({ id: `i-${n}`, external_id: n, title: `Item ${n}`, repo: null });
+  const render = (d: object) => renderToString(createElement(Floor, { data: { ...data, ...d }, zone: "UTC", now: new Date() })).replace(/<!-- -->/g, "");
+  const line = (html: string) => /<p[^>]*>(\d+ Not ready items? (?:is|are) on hold.*?)<\/p>/.exec(html)?.[1];
+  const words = (html: string) => line(html)?.replace(/<[^>]+>/g, "");
+  const one = render({ notReadyOnHold: [item("45")] });
+  assert.equal(words(one), "1 Not ready item is on hold: #45 Item 45.");
+  assert.match(one, /Nothing waits on you\./);
+  const two = render({ notReadyOnHold: [item("45"), item("46")] });
+  assert.equal(words(two), "2 Not ready items are on hold: #45 Item 45, #46 Item 46.");
+  assert.deepEqual([...line(two)!.matchAll(/href="(\/runs\/[^"]+)"/g)].map((m) => m[1]), ["/runs/i-45", "/runs/i-46"]);
+  assert.doesNotMatch(render({ notReadyOnHold: [] }), /on hold/);
+  assert.doesNotMatch(render({}), /on hold/, "an API older than the line sends no such field");
+});

@@ -6746,6 +6746,14 @@ Feature: Export invoices to CSV
 
     When neither passed there, it says the suite has no pass on record at that head, and still tells the reviewer to run no full suite.
 
+    The fix pass, the agent that fixes the reviewer's findings, is told to run no full suite either (#1686),
+
+    since CI runs it on the commit Self-review pushes.
+
+    Its brief allows single scenarios, with the repo's <code>bdd.run</code> and a <code>--tags</code> filter for the item's tag, and single test files,
+
+    in the same words wherever Green's gate passed.
+
     A fix commit from self-review gets the full suite once, in open-pr's Definition of Done check,
 
     and CI runs it again on the PR's head,

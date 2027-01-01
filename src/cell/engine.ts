@@ -1506,6 +1506,20 @@ export function gateNote(g: GateRun | null, tag: string): string {
 }
 
 /**
+ * The fix pass's note on the full suite (#1686): its agent runs none, since CI runs it on the commit Self-review pushes,
+ * and checks a fix with single scenarios or single test files. It reads the same wherever Green's gate passed, as the
+ * fix is a new commit that no earlier pass covers.
+ */
+export function fixPassSuiteNote(bddRun: string, tag: string): string {
+  return [
+    "## The full suite",
+    "Don't run the full suite, in one run or split into shards: CI runs it on the commit Self-review pushes. That holds even when a finding asks for a full run.",
+    `To check a fix, run a single scenario with the repo's tag filter added to its bdd.run, such as \`${itemRun(bddRun, `${tag} and @ac-1`)}\`.`,
+    "You may also run single test files to check a fix.",
+  ].join("\n\n");
+}
+
+/**
  * Green's note on its gate on CI (PBI 958): with a Definition of Done that names a CI check, CI runs the repo's
  * `bdd.run`, `commands.test` and `commands.lint`, named as `commands` gives them, after Green hands over, so Green runs
  * only the scenarios and unit tests its change touches, not the full suite; a scenario CI finds failing elsewhere comes back
@@ -3845,6 +3859,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         lockedNote(),
         await commitNote(),
         undoneNote(),
+        fixPassSuiteNote(config.bdd.run, tag),
         retryNote(verdicts.filter((v) => v.status === "failed").map((v) => `rubric criterion ${v.index} failed: ${v.criterion}: ${v.reason}`)),
       ), undefined, undefined, undefined, noteTool());
       // PBI 741: a fix pass that reworded, squashed or dropped a pushed commit is never pushed, and its attempt fails.

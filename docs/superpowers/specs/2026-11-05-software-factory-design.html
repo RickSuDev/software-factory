@@ -3691,6 +3691,7 @@ stateDiagram-v2
       Only then does the factory request reviewers and move the item to In review.
       When it hands back a PR that address worked on, it requests a review again from each trusted person whose latest review asks for changes, since GitHub takes a reviewer off the PR's list once they submit a review.
       It doesn't ask a person whose latest review approves the PR.
+      It does ask a person whose latest review was dismissed, as when a push dismisses an approval, since the PR needs their review again.
       A PR the run opens after a person closed the one address worked on is new to people, so its reviewers are requested as for a first PR.
 
       A person's thread is never one of the factory's.

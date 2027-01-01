@@ -14,6 +14,8 @@
 // one scenario per practice scenario named, and features/steps/practice.steps.ts holds its one step. node_modules is a
 // link to the repo's. The step appends "start <i>" and "end <i>" to <scenario>.runs as each run starts and ends, and
 // fails on the runs <scenario>.plan.json lists. So the test sets which runs pass, and reads how many ran and in what order.
+// Given PBI1026_HOLD, each run also writes its process ids to held-<i>.json between the two and waits for release-<i>,
+// so #1026's scenarios can look at the machine while the run goes on.
 //
 // PBI 157's scenarios. The @ac-2 and @ac-3 scenarios run the real takeover and second worker scenarios. The @ac-4
 // scenarios break the takeover on purpose through PBI376_FAULT, which the script passes on to each run. The hooks at the
@@ -42,7 +44,7 @@ import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { isPbi721, runRepeat } from "./pbi-721.steps.ts";
-import { runNested } from "../../src/bdd/nested-runs.ts";
+import { type NestedRun, startNestedRun } from "../../src/bdd/nested-runs.ts";
 import { waitFor } from "../../src/testing/wait.ts";
 import { clockTimeout, moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
 
@@ -61,6 +63,8 @@ type Ctx = {
   result?: { code: number | null; signal: NodeJS.Signals | null; out: string };
   /** More environment for the script's runs, as PBI 435's late lock-loss notice. */
   env?: Record<string, string>;
+  /** Follows a practice project's script while it runs, as #1026's count of its load processes. */
+  watch?: (run: NestedRun) => Promise<void>;
 };
 
 export function ctx(world: object): Ctx {
@@ -74,19 +78,25 @@ const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 // ---- Practice scenarios ----
 
 const PRACTICE_STEPS = `import { Given } from "@cucumber/cucumber";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = process.env.PBI376_PRACTICE_DIR;
 const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
-Given("the practice scenario {string} counts", async function (name) {
+Given("the practice scenario {string} counts", { timeout: 90 * 60000 }, async function (name) {
   if (!dir) throw new Error("PBI376_PRACTICE_DIR isn't set in the run");
   const runs = join(dir, slug(name) + ".runs");
   const before = existsSync(runs) ? readFileSync(runs, "utf8").split("\\n").filter((l) => l.startsWith("start ")).length : 0;
   const i = before + 1;
   appendFileSync(runs, "start " + i + "\\n");
   await new Promise((r) => setTimeout(r, 150));
+  if (process.env.PBI1026_HOLD) {
+    const held = join(dir, "held-" + i + ".json");
+    writeFileSync(held + ".tmp", JSON.stringify({ cucumber: process.pid, script: process.ppid }));
+    renameSync(held + ".tmp", held);
+    while (!existsSync(join(dir, "release-" + i))) await new Promise((r) => setTimeout(r, 25));
+  }
   appendFileSync(runs, "end " + i + "\\n");
   const plan = JSON.parse(readFileSync(join(dir, slug(name) + ".plan.json"), "utf8"));
   if (plan.includes(i)) throw new Error("practice run " + i + " of " + name + " fails, as the test planned");
@@ -112,7 +122,7 @@ function practice(world: object): Practice {
   return c.practice;
 }
 
-function addPractice(world: object, name: string, fails: number[]): void {
+export function addPractice(world: object, name: string, fails: number[]): void {
   const p = practice(world);
   p.scenarios.set(name, fails);
   writePractice(p);
@@ -135,7 +145,7 @@ function onlyPractice(world: object): string {
 }
 
 /** "2 and 4", "1, 2 and 3" or "1" as numbers. */
-function runList(text: string): number[] {
+export function runList(text: string): number[] {
   return text.split(/,|\band\b/).map((s) => s.trim()).filter(Boolean).map(Number);
 }
 
@@ -145,7 +155,7 @@ type Result = NonNullable<Ctx["result"]>;
 type Run = Promise<Result>;
 
 /** Starts `npm run bdd:repeat -- <args>` from the repo root, with the practice project and the fault in its environment. */
-function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault; env?: Record<string, string>; base?: NodeJS.ProcessEnv }): Run {
+function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault; env?: Record<string, string>; base?: NodeJS.ProcessEnv; watch?: Ctx["watch"] }): Run {
   const env: NodeJS.ProcessEnv = { ...(opts.base ?? process.env) };
   delete env[FAULT_ENV];
   delete env.BDD_REPEAT_CWD;
@@ -158,7 +168,11 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
   if (opts.fault) env[FAULT_ENV] = opts.fault;
   // A nested suite run, so it runs in a child process of its own with the harness's heap cap, and has exited by the
   // time the scenario that started it finishes (#661).
-  const start = (): Run => runNested({ command: "npm", args: ["run", "--silent", "bdd:repeat", "--", ...args], cwd: repo, env });
+  const start = async (): Run => {
+    const run = startNestedRun({ command: "npm", args: ["run", "--silent", "bdd:repeat", "--", ...args], cwd: repo, env });
+    const [ended] = await Promise.all([run.ended, opts.watch?.(run)]);
+    return ended;
+  };
   // A run of the repo's own scenarios loads the whole suite, so it takes one of the suite's few nested-run slots
   // (features/support/nested-runs.ts). A practice project's run is small and doesn't.
   const promise = opts.practiceDir ? start() : inNestedSlot(start);
@@ -226,7 +240,7 @@ AfterAll({ timeout: REPEAT_TIMEOUT_MS }, async function () {
 
 export async function repeat(world: object, args: string[]): Promise<void> {
   const c = ctx(world);
-  const run = c.fault && !c.practice && !c.env ? faultRun(c.fault, args) : startRepeat(args, { practiceDir: c.practice?.dir, fault: c.fault, env: c.env });
+  const run = c.fault && !c.practice && !c.env ? faultRun(c.fault, args) : startRepeat(args, { practiceDir: c.practice?.dir, fault: c.fault, env: c.env, watch: c.watch });
   c.result = await run;
   process.stdout.write(c.result.out);
 }

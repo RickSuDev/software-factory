@@ -3166,6 +3166,14 @@ describe("cell API", dbTest, () => {
     assert.equal(row.rows[0].message, "x".repeat(500));
   });
 
+  test("a passed Specify's message, its record of each scenario it saw pass, is kept whole (#541)", async () => {
+    const cell = await claimed();
+    await send(cell.runId, cell.token, "POST", "/stage", { stageId: "specify", attempt: 1, status: "failed", message: "x".repeat(600) });
+    await send(cell.runId, cell.token, "POST", "/stage", { stageId: "specify", attempt: 2, status: "passed", message: "x".repeat(600) });
+    const row = await db.pool.query<{ message: string }>("select message from stage_run where run_id = $1 order by attempt", [cell.runId]);
+    assert.deepEqual(row.rows.map((r) => r.message.length), [500, 600]);
+  });
+
   test("an upload URL records its blob path on the stage's attempt, as the transcript or the report", async () => {
     const cell = await claimed();
     await send(cell.runId, cell.token, "POST", "/stage", { stageId: "red", attempt: 2, status: "passed" });

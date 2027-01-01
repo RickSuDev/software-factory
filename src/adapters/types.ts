@@ -88,6 +88,14 @@ export interface BacklogAdapter {
   /** #1548: every label change on the item's issue, oldest first, the factory's own included. `repo` is as in `addLabel`. */
   labelChanges(externalId: string, repo?: string | null): Promise<LabelChange[]>;
   setStatus(externalId: string, status: string): Promise<void>;
+  /** #755: the options the board's Priority field has now, such as [1, 2, 3, 4, 5], in the board's order. */
+  priorityOptions(): Promise<number[]>;
+  /**
+   * #755: sets the item's Priority field on the board to the option `priority`. It throws when the board doesn't take the
+   * change. Once `signal` aborts, it sends the board no change, not even one already waiting to go.
+   * Given the issue's `repo`, it finds the item without reading the whole board, which takes longer the more it holds.
+   */
+  setPriority(externalId: string, priority: number, signal?: AbortSignal, repo?: string | null): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
   /**

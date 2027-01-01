@@ -19,31 +19,40 @@
 //
 // Each run, and the dry run that counts the scenarios, loads from features/steps only the step files the scenario needs
 // (#681, src/bdd/step-files.ts), not the few hundred others, so a run starts in a fraction of the time.
+//
+// With `--load <k>` (#1026) the script also keeps k load processes running from before the first run until the last has ended
+// (src/bdd/load.ts), so a scenario that passes only on an idle machine fails here. They're gone before the script exits.
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { drained } from "./drained.ts";
+import { type Load, startLoad } from "./load.ts";
 import { endRunProcesses, type ProcessReader, type RetryWait, RUN_PROCESSES } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
 
-export type RepeatArgs = { times: number; name: string };
+/** `load` is set only when --load is given. */
+export type RepeatArgs = { times: number; name: string; load?: number };
 export type RunResult = { passed: boolean; output: string };
 
 const COUNT_ERROR = "The run count must be a whole number above zero: pass it as --times <n>.";
+const LOAD_ERROR = "The load must be a whole number above zero: pass it as --load <k>, or leave it out for no load.";
 
-/** Reads `--times <n> --name "<scenario name>"`, either order, `--flag=value` too. */
+const wholeAboveZero = (v: string | undefined): v is string => v !== undefined && /^\d+$/.test(v) && Number(v) >= 1;
+
+/** Reads `--times <n> --name "<scenario name>"` and an optional `--load <k>`, in any order, `--flag=value` too. */
 export function parseRepeatArgs(argv: string[]): RepeatArgs | { error: string } {
   const values: Record<string, string | undefined> = {};
   for (let i = 0; i < argv.length; i++) {
-    const m = /^--(times|name)(?:=(.*))?$/s.exec(argv[i]);
-    if (!m) return { error: `bdd:repeat takes --times <n> and --name "<scenario name>", not ${argv[i]}.` };
+    const m = /^--(times|name|load)(?:=(.*))?$/s.exec(argv[i]);
+    if (!m) return { error: `bdd:repeat takes --times <n>, --name "<scenario name>" and --load <k>, not ${argv[i]}.` };
     values[m[1]] = m[2] ?? argv[++i];
   }
-  const times = values.times;
-  if (times === undefined || !/^\d+$/.test(times) || Number(times) < 1) return { error: COUNT_ERROR };
+  const { times, load } = values;
+  if (!wholeAboveZero(times)) return { error: COUNT_ERROR };
+  if ("load" in values && !wholeAboveZero(load)) return { error: LOAD_ERROR };
   if (!values.name) return { error: 'bdd:repeat needs the scenario\'s name: pass it as --name "<scenario name>".' };
-  return { times: Number(times), name: values.name };
+  return { times: Number(times), name: values.name, ...(load === undefined ? {} : { load: Number(load) }) };
 }
 
 /** A cucumber-js --name pattern that matches `name` exactly, so a scenario whose name merely contains it doesn't run. */
@@ -70,13 +79,14 @@ const list = (ns: number[]) => (ns.length === 1 ? String(ns[0]) : `${ns.slice(0,
 /**
  * Runs `run` for runs 1 to `times`, one after another, each whatever the last one did. A failed run is named as
  * "run <i> of <n> failed" with its output, a passed one with its notes. The last line says how many passed. True only when every run passed.
- * Once `stopped` gives a signal, no further run starts, a line says so, and it's false.
+ * Once `stopped` gives a signal, no further run starts, a line says so, and it's false. The last line names `load`, when given.
  */
 export async function repeat(
   times: number,
   run: (i: number) => Promise<RunResult>,
   say: (line: string) => void,
   stopped: () => NodeJS.Signals | undefined = () => undefined,
+  load?: number,
 ): Promise<boolean> {
   const failed: number[] = [];
   let passed = 0;
@@ -97,7 +107,7 @@ export async function repeat(
   }
   const signal = stopped();
   if (signal) say(`Stopped by ${signal} after ${passed + failed.length} of ${times} runs.`);
-  say(`${passed} of ${times} runs passed.${failed.length ? ` Run${failed.length > 1 ? "s" : ""} ${list(failed)} failed.` : ""}`);
+  say(`${passed} of ${times} runs passed${load === undefined ? "" : ` under a load of ${load}`}.${failed.length ? ` Run${failed.length > 1 ? "s" : ""} ${list(failed)} failed.` : ""}`);
   return passed === times && !signal;
 }
 
@@ -210,6 +220,12 @@ export function runResult(r: { code: number | null; output: string }, left: numb
   return { passed: false, output: `${r.output}\nbdd:repeat: processes ${left.join(", ")} the run started were still running when it gave up on them\n` };
 }
 
+/** What a run at a load of `k` came to: it fails when `ended` of the load processes had ended before it did, as it then ran under less. */
+export function underLoad(r: RunResult, k: number, ended: number): RunResult {
+  if (ended === 0) return r;
+  return { passed: false, output: `${r.output}\nbdd:repeat: ${ended} of the ${k} load processes had ended before the run did, so it wasn't under a load of ${k}\n` };
+}
+
 /**
  * One run of the scenario, and the sweep of the processes it started, which waits up to `waitMs` for them to go, or
  * KILL_MS when unset. `started` is given the run's cucumber-js process.
@@ -239,14 +255,22 @@ export async function main(argv: string[], repo: string, from: NodeJS.ProcessEnv
     console.error(`No run passed: no scenario is named "${args.name}".`);
     return 1;
   }
-  console.log(`Running "${args.name}" ${args.times} time${args.times > 1 ? "s" : ""}, one run after another.`);
+  console.log(`Running "${args.name}" ${args.times} time${args.times > 1 ? "s" : ""}, one run after another${args.load === undefined ? "" : `, under a load of ${args.load}`}.`);
   const held = holdSignals();
+  let load: Load | undefined;
   try {
-    const ok = await repeat(args.times, () => runScenario(c, args.name, { started: held.forwardTo }), (line) => console.log(line), held.signal);
+    if (args.load !== undefined) load = await startLoad(args.load, env);
+    const run = async () => {
+      const r = await runScenario(c, args.name, { started: held.forwardTo });
+      // Ctrl+C reaches the load processes too, so one that has ended then says nothing of the run.
+      return load && !held.signal() ? underLoad(r, load.pids.length, load.ended()) : r;
+    };
+    const ok = await repeat(args.times, run, (line) => console.log(line), held.signal, args.load);
     const signal = held.signal();
     if (signal) return 128 + constants.signals[signal];
     return ok ? 0 : 1;
   } finally {
+    await load?.stop();
     held.off();
   }
 }

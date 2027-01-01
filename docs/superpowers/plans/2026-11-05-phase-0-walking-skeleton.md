@@ -14,6 +14,9 @@ runs it on the owner's machine under Aspire.
 Phase 0b,
 Tasks 19 and 20,
 moves it to Azure.
+Since 2027-01-01 that's Phase 4 in spec §13,
+so Phase 0 closes without Tasks 19 and 20,
+and each "Phase 0b" below means Phase 4.
 One personal GitHub repo,
 which is this repo,
 and one personal Project as its backlog,

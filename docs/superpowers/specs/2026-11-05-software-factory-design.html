@@ -5255,6 +5255,7 @@ Feature: Export invoices to CSV
     The repo's <code>CLAUDE.md</code> says so under <code>## Docs move with behaviour</code>,
     and <code>.github/pull_request_template.md</code> has a checkbox for it.
     A unit test, <code>src/docs-guidance.test.ts</code>, fails when either file lacks its part, and names the file.
+    A heading or a checkbox line inside a code block, an HTML comment or an HTML block counts as missing.
     It checks that the guidance is there, not that a commit followed it.
     CI doesn't run it on a branch that changes only <code>CLAUDE.md</code>, which is on the list of files CI may skip its tests for.
     The merge check runs it before the merge when the PR is behind main.

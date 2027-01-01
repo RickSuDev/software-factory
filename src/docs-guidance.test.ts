@@ -45,6 +45,39 @@ test("a template that is missing, or words the line another way, lacks the check
   assert.deepEqual(problemsOf(GUIDE, TEMPLATE.replace("- [ ] ", "- ")), NO_CHECKBOX);
 });
 
+/** What stands before and after a text that Markdown then shows as a sample, hides or reads as HTML. */
+const NOT_MARKDOWN: [kind: string, before: string, after: string][] = [
+  ["a backtick fence", "```markdown\n", "```\n"],
+  ["a tilde fence", "~~~\n", "~~~\n"],
+  ["a longer fence with a shorter one in it", "````\n```\n```\n", "````\n"],
+  ["a fence that never closes", "```\n", ""],
+  ["an HTML comment", "<!--\n", "-->\n"],
+  ["an HTML comment with a blank line in it", "<!-- Off for now:\n\n", "\n-->\n"],
+  ["a pre block", "<pre>\n\n", "</pre>\n"],
+  ["an HTML block", "<div>\n", "</div>\n"],
+];
+
+for (const [kind, before, after] of NOT_MARKDOWN) {
+  test(`a heading or a checkbox line inside ${kind} doesn't count`, () => {
+    const guide = `# Repo\n\n${before}${DOCS_HEADING}\n\n- A rule.\n${after}`;
+    const template = `${before}${DOCS_CHECKBOX}\n${after}`;
+    assert.deepEqual(problemsOf(guide, template), [...NO_SECTION, ...NO_CHECKBOX]);
+    assert.deepEqual(problemsOf(guide.replaceAll("\n", "\r\n"), template.replaceAll("\n", "\r\n")), [...NO_SECTION, ...NO_CHECKBOX]);
+    // A sample beside the real one takes nothing away from it.
+    assert.deepEqual(problemsOf(`${GUIDE}\n${guide}`, `${TEMPLATE}\n${template}`), []);
+  });
+}
+
+test("a heading and a checkbox line after a closed block count", () => {
+  for (const [kind, before, after] of NOT_MARKDOWN) {
+    if (after) assert.deepEqual(problemsOf(`${before}x\n${after}\n${GUIDE}`, `${before}x\n${after}\n${TEMPLATE}`), [], kind);
+  }
+});
+
+test("a stray backtick or a name near the lines takes nothing away from them", () => {
+  assert.deepEqual(problemsOf(`Ask @octo about \`\n${GUIDE}`, `Ask @octo about \`\n${TEMPLATE}and \` more\n`), []);
+});
+
 test("each file that lacks its part is named", () => {
   assert.deepEqual(problemsOf(), [...NO_SECTION, ...NO_CHECKBOX]);
 });

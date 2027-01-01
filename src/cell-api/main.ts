@@ -29,6 +29,9 @@ export const CELL_API_PORT = 7401;
 /** #1674: how long a claim's context waits for a stored report, well inside the 90 seconds a cell waits for the answer. */
 const READ_REPORT_MS = 20_000;
 
+/** #1674: reads a run's stored reports from the blob account, each within READ_REPORT_MS. */
+export const reportReader = (connectionString: string) => blobReader(connectionString, READ_REPORT_MS);
+
 export type CellApiDeps = {
   pool: pg.Pool;
   sources: Source[];
@@ -43,7 +46,7 @@ export type CellApiDeps = {
   modelUpstream: string;
   uploadUrl: (path: string) => Promise<string>;
   /** #1674: reads a run's stored reports, for the red and green results a claim's context holds. */
-  readBlob?: (path: string) => Promise<string | null>;
+  readBlob: (path: string) => Promise<string | null>;
   /** On the local platform, the cell API serves PBI 2's probes as well (redesign step 4b). Off by default. */
   local?: boolean;
   /** #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. */
@@ -60,7 +63,7 @@ export function cellApiHandler(d: CellApiDeps): Handler {
     boardOf: (id) => d.sources.find((s) => s.id === id)?.board,
     stageAfter: (_version, stageId) => stageAfter(sop, stageId),
     uploadUrl: d.uploadUrl,
-    ...(d.readBlob ? { readBlob: d.readBlob } : {}),
+    readBlob: d.readBlob,
     gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken || null, ...(d.claudeApiKey ? { apiKey: apiKeyFirst(d.claudeApiKey, {}, !d.claudeToken) } : {}) },
     webToolsOf: (text) => parseRepoConfig(text).webTools,
     ...(d.rateLimits ? { rateLimits: d.rateLimits } : {}),
@@ -122,7 +125,7 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       claudeApiKey,
       ...(installationId === null ? {} : { rateLimits: { limits, installation: String(installationId) } }),
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
-      readBlob: blobReader(blob, READ_REPORT_MS),
+      readBlob: reportReader(blob),
     }, port);
     console.log(`The cell API answers on port ${port}.`);
     console.log(!claudeApiKey ? "Cells run on the subscription. No CLAUDE_API_KEY is set."

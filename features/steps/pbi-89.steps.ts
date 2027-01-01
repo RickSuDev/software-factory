@@ -213,7 +213,7 @@ export async function startControlPlane(world: object): Promise<void> {
     now: (world as { apiNow?: () => Date }).apiNow,
     // The board a proposed rewrite is accepted on, which a feature that needs one (PBI 461) hands over as `controlRewrites`.
     rewrites: (world as { controlRewrites?: RewriteDeps }).controlRewrites,
-    cell: cellApiHandler({ pool: pool(), sources, repoHost: c.host, secret: CELL_SECRET, claudeToken: "unused", modelUpstream: "http://127.0.0.1:9", uploadUrl }),
+    cell: cellApiHandler({ pool: pool(), sources, repoHost: c.host, secret: CELL_SECRET, claudeToken: "unused", modelUpstream: "http://127.0.0.1:9", uploadUrl, readBlob: async (path) => blobs.get(path) ?? null }),
   });
   running = c.dash;
   c.server = c.dash.server;

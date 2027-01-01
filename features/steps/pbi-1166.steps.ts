@@ -174,7 +174,7 @@ async function cellApiBase(world: object): Promise<string> {
     repoHost.prs.push(pr57());
     c.server = await serveCellApi({
       pool: pool(), sources: [{ id: c.sourceId!, adapter: c.board.adapter }], repoHost, secret: SECRET, claudeToken: "unused",
-      modelUpstream: "http://127.0.0.1:9/no-model-upstream", uploadUrl: async (path: string) => `http://blob.test/${path}`,
+      modelUpstream: "http://127.0.0.1:9/no-model-upstream", uploadUrl: async (path: string) => `http://blob.test/${path}`, readBlob: async () => null,
       rateLimits: { limits, installation: INST },
     }, 0);
   }

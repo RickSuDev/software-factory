@@ -1782,7 +1782,7 @@ describe("runCell", () => {
     }, script: (a) => {
       if (a.agent !== "factory-pr-addresser") return;
       appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
-        `${JSON.stringify({ prSummary: `${edited} It meets @ac-1.`, threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+        `${JSON.stringify({ prSummary: `${edited} It meets @ac-1.`, threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true, body: "done" })}\n`);
     } });
     const pr = safeHost(h, `${edited}\n\nRefs #482\n\nReviewed against x.`);
     assert.equal(await h.run(), "done");
@@ -1899,7 +1899,7 @@ describe("runCell", () => {
         git(a.cwd, "commit", "-qam", "rename the log line");
       }
       appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
-        `${JSON.stringify({ prSummary: wanted, threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+        `${JSON.stringify({ prSummary: wanted, threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true, body: "done" })}\n`);
     } });
     commitWork(h.dir, "app.ts", 'console.log("orders saved at once");\n');
     h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] The PR body's "Live evidence" section names a log line that proves the change.\n`);
@@ -1921,7 +1921,7 @@ describe("runCell", () => {
       if (++calls === 1) {
         // The addresser forgets the code, and a person edits the description on GitHub while it works.
         appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
-          `${JSON.stringify({ prSummary: say("orders saved in batches"), threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+          `${JSON.stringify({ prSummary: say("orders saved in batches"), threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true, body: "done" })}\n`);
         pr.body = pr.body.replace("\n\nx\n", "\n\nx, as support said\n");
         return;
       }
@@ -1947,7 +1947,7 @@ describe("runCell", () => {
       if (a.agent !== "factory-pr-addresser") return;
       const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
       // The first call writes a summary with no `## Problem` heading. Later calls only commit code.
-      if (++calls === 1) appendFileSync(file, `${JSON.stringify({ prSummary: "Each batch holds 50.", threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+      if (++calls === 1) appendFileSync(file, `${JSON.stringify({ prSummary: "Each batch holds 50.", threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true, body: "done" })}\n`);
       writeFileSync(join(a.cwd, "app.ts"), `const batch = ${calls};\n`);
       git(a.cwd, "commit", "-qam", `batch ${calls}`);
     } });
@@ -2744,7 +2744,7 @@ describe("runCell", () => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
         if (stage !== "address" || !file) return;
         writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
-        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true}\n');
+        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true,"body":"split"}\n');
       } });
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     assert.equal(await h.run(), "stopped");
@@ -2792,9 +2792,11 @@ describe("runCell", () => {
     const h = fixedAndReplied();
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     assert.equal(await h.run(), "stopped");
-    assert.deepEqual(repliedIds(h), ["t1"]);
+    assert.deepEqual(repliedIds(h), [], "the reply waits for CI (#1637)");
     assert.deepEqual(resolvedIds(h), []);
-    assert.deepEqual(stopReport(h, "address").ciPending.fixed, { t1: 2 }, "the reply is counted");
+    const { ciPending } = stopReport(h, "address");
+    assert.deepEqual(ciPending.fixed, { t1: 1 });
+    assert.match(ciPending.replies.t1, /^✅ Fixed in \[`\w{7}`\]\(https:\/\/github\.com\/.+\/commit\/\w{40}\)\.\n\nFixed for every negative total\.$/);
   });
 
   test("a thread address fixed and replied in stays open when CI fails on the fix and the run goes back to Green (#1419)", async () => {
@@ -2809,8 +2811,124 @@ describe("runCell", () => {
     await h.run();
     assert.equal(failed.size, 1);
     assert.ok(h.started().includes("green"), "the run went back to Green");
-    assert.deepEqual(repliedIds(h), ["t1"]);
+    assert.deepEqual(repliedIds(h), [], "CI failed on the fix, so nothing says it's fixed (#1637)");
     assert.deepEqual(resolvedIds(h), []);
+  });
+
+  describe("address answers each comment or asks a person (#1637)", () => {
+    const thread = (threadId: string, body: string, author = "owner") => ({ threadId, path: "app.txt", line: 1, author, body });
+    const counts = (list: { threadId: string }[]) => list.reduce<Record<string, number>>((n, c) => ({ ...n, [c.threadId]: (n[c.threadId] ?? 0) + 1 }), {});
+    /** A claim at address whose addresser writes `lines` in its reply file on each call, after a commit when `commit` says so. */
+    const claim = (comments: ReturnType<typeof thread>[], lines: (call: number) => object[], { commit = true, ctx = {} }: { commit?: boolean; ctx?: Partial<CellContext> } = {}) => {
+      let calls = 0;
+      return harness({ nextStage: "address", ctx: { prNumber: 7, trustedBot: "factory[bot]", trustedComments: comments, threadCommentCounts: counts(comments), ...ctx },
+        script: (a) => {
+          if (a.agent !== "factory-pr-addresser") return;
+          const file = /The reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+          if (++calls === 1 && commit) commitWork(a.cwd, "app.txt", "fixed\n");
+          appendFileSync(file, lines(calls).map((l) => `${JSON.stringify(l)}\n`).join(""));
+        } });
+    };
+    const bodies = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => [c.body.threadId, c.body.body] as [string, string]);
+    const ran = (h: ReturnType<typeof harness>) => h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+    const question = (h: ReturnType<typeof harness>) => String(h.transitions().at(-1).question?.body);
+    const two = [thread("t1", "rename foo"), thread("t2", "split bar")];
+    const left = { threadId: "t2", needsPerson: true, body: "Every fix fails the tests." };
+    const fixed = { threadId: "t1", fixed: true, body: "Renamed." };
+
+    test("a fix whose line names no commit, or one that isn't the branch's, links the one commit address made", async () => {
+      for (const commit of [undefined, "deadbeef", "HEAD; rm -rf"]) {
+        const h = claim([two[0]!], () => [{ ...fixed, commit }]);
+        assert.equal(await h.run(), "done");
+        assert.ok(bodies(h)[0]![1].includes(`/commit/${git(h.origin, "rev-parse", BRANCH)})`), bodies(h)[0]![1]);
+      }
+    });
+
+    test("CI failing with a thread left for a person asks the person, rather than going back to Green and losing it", async () => {
+      const h = claim(two, () => [{ threadId: "t1", body: "kept" }, left], { commit: false });
+      h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+      assert.equal(await h.run(), "waiting");
+      assert.ok(!h.started().includes("green"));
+      assert.match(question(h), /"split bar": Every fix fails the tests\.[\s\S]*CI also failed/);
+      assert.deepEqual(bodies(h).map(([id]) => id), ["t1", "t2"]);
+      assert.deepEqual(resolvedIds(h), ["t1"]);
+    });
+
+    test("a thread left for a person isn't lost when a retry for another comment's fix says nothing of it", async () => {
+      const h = claim(two, (call) => call === 1 ? [fixed, left] : [fixed]);
+      let reads = 0;
+      const script = h.deps.agent;
+      h.deps.agent = async (a) => {
+        if (reads && a.agent === "factory-pr-addresser") commitWork(a.cwd, "app.txt", "fixed again\n");
+        return script(a);
+      };
+      const first = new Set<string>();
+      h.deps.api.checks = async (sha) => { reads++; if (!first.size) first.add(sha); return { status: first.has(sha) ? "failure" : "success", failedChecks: [] }; };
+      assert.equal(await h.run(), "waiting");
+      assert.match(question(h), /"split bar": Every fix fails the tests\./);
+      assert.deepEqual(resolvedIds(h), ["t1"]);
+    });
+
+    test("the held replies and the threads left for a person go through each claim that finds CI still running", async () => {
+      const wait = { sha: "abc1234", since: new Date().toISOString(), fixed: { t1: 1 }, seen: { t1: 1, t2: 1 }, replies: { t1: "✅ Fixed in x.\n\nRenamed." }, people: { t2: "Every fix fails the tests." } };
+      const h = claim(two, () => [], { ctx: { ciWait: { stageId: "address", ...wait } } });
+      waitOnHead(h);
+      h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+      assert.equal(await h.run(), "stopped");
+      const { replies, people } = stopReport(h, "address").ciPending;
+      assert.deepEqual({ replies, people }, { replies: wait.replies, people: wait.people });
+      assert.deepEqual(bodies(h), []);
+    });
+
+    test("the next claim asks the person when CI failed on the fix it waited for, and posts no reply that says it's fixed", async () => {
+      const h = claim(two, () => [], { ctx: { ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), fixed: { t1: 1 }, seen: { t1: 1, t2: 1 },
+        replies: { t1: "✅ Fixed in x." }, people: { t2: "Every fix fails the tests." } } } });
+      waitOnHead(h);
+      h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+      assert.equal(await h.run(), "waiting");
+      assert.deepEqual(bodies(h), [["t2", "### 🟥 Needs a human.\n\nEvery fix fails the tests."]]);
+      assert.match(question(h), /CI also failed/);
+    });
+
+    test("a comment left while CI ran that brings a thread back a third time goes to a person, and the earlier fix is still answered", async () => {
+      const back = [thread("t2", "a"), thread("t2", "b", "factory[bot]"), thread("t2", "c"), thread("t2", "d", "factory[bot]"), thread("t2", "Still wrong.")];
+      const h = claim([two[0]!, ...back], () => [], { ctx: { ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), fixed: { t1: 1 }, seen: { t1: 1, t2: 4 }, replies: { t1: "✅ Fixed in x." } } } });
+      waitOnHead(h);
+      assert.equal(await h.run(), "waiting");
+      assert.equal(ran(h).length, 0);
+      assert.deepEqual(bodies(h).map(([id]) => id), ["t1", "t2"]);
+      assert.deepEqual(resolvedIds(h), ["t1"]);
+      assert.match(question(h), /answered this thread twice/);
+    });
+
+    test("a claim that ended between the Needs a human reply and its question is made up for: it's asked, with no second reply", async () => {
+      const h = claim([thread("t2", "split bar"), thread("t2", "### 🟥 Needs a human.\n\nEvery fix fails the tests.", "factory[bot]")], () => []);
+      assert.equal(await h.run(), "waiting");
+      assert.equal(ran(h).length, 0);
+      assert.deepEqual(bodies(h), []);
+      assert.match(question(h), /"split bar": Every fix fails the tests\./);
+    });
+
+    test("a thread marked fixed that no commit fixes is handed back, then stays open with no reply", async () => {
+      const h = claim(two, () => [fixed, { threadId: "t2", body: "kept" }], { commit: false });
+      assert.equal(await h.run(), "done");
+      assert.equal(ran(h).length, 3);
+      assert.match(ran(h)[1]!.prompt, /- `t1`, "rename foo": no commit fixes it\./);
+      assert.deepEqual(bodies(h).map(([id]) => id), ["t2"]);
+      assert.deepEqual(resolvedIds(h), ["t2"]);
+    });
+
+    test("a thread marked fixed by a commit the branch held before this claim needs no new one", async () => {
+      let sha = "";
+      const h = claim([two[0]!], () => [{ ...fixed, commit: sha.slice(0, 10) }], { commit: false });
+      const { dir } = h.deps;
+      commitWork(dir, "app.txt", "fixed earlier\n");
+      git(dir, "push", "-q", "origin", `HEAD:${BRANCH}`);
+      sha = git(dir, "rev-parse", "HEAD");
+      assert.equal(await h.run(), "done");
+      assert.ok(bodies(h)[0]![1].includes(`/commit/${sha})`));
+      assert.deepEqual(resolvedIds(h), ["t1"]);
+    });
   });
 
   test("address's next claim answers a trusted comment left while CI ran before it passes, and resolves the earlier fix too (#808)", async () => {
@@ -3129,7 +3247,7 @@ describe("runCell", () => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
         if (stage !== "address" || !file) return;
         writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
-        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true}\n');
+        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true,"body":"split"}\n');
       } });
     h.deps.api.checks = async () => (rerun ? { status: "pending", failedChecks: [] } : { status: "failure", failedChecks: [] });
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" }];
@@ -4808,7 +4926,7 @@ describe("runCell", () => {
         if (file) writeFileSync(file, '{"threadId":"t1","body":"kept, it matches the spec"}\n{"threadId":"t9","body":"spoofed"}\n');
       } });
     assert.equal(await h.run(), "done");
-    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body), [{ threadId: "t1", body: "kept, it matches the spec" }]);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body), [{ threadId: "t1", body: "Not changing this.\n\nkept, it matches the spec" }]);
   });
 
   test("an address run with no trusted review text and a clean merge passes without a question, and the PR review hands the PR back (PBI 258)", async () => {
@@ -4886,7 +5004,7 @@ describe("runCell", () => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
         if (stage !== "address" || !file) return;
         writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
-        writeFileSync(file, '{"threadId":"t1","body":"kept, it matches the spec"}\n{"threadId":"t2","fixed":true}\n{"threadId":"PRR_9","body":"split"}\n{"threadId":"t9","fixed":true}\n');
+        writeFileSync(file, '{"threadId":"t1","body":"kept, it matches the spec"}\n{"threadId":"t2","fixed":true,"body":"split"}\n{"threadId":"PRR_9","body":"split"}\n{"threadId":"t9","fixed":true}\n');
       } });
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t1", "t2"], "not t3, which it didn't answer, nor a summary or a stranger's id");
@@ -4902,10 +5020,10 @@ describe("runCell", () => {
       script: (a, stage) => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
         if (stage !== "address" || !file) return;
-        writeFileSync(file, '{"threadId":"t1","body":"kept, it matches the spec"}\n{"threadId":"t2","fixed":true}\n');
+        writeFileSync(file, '{"threadId":"t1","body":"kept, it matches the spec"}\n{"threadId":"t2","fixed":true,"body":"split"}\n');
       } });
     assert.equal(await h.run(), "done");
-    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t1"], "not t2: no commit, so no fix, and no reply");
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t1"], "not t2: no commit, so no fix, though it was asked for one (#1637)");
   });
 
   test("address leaves open a thread it answered that a reviewer replied in while CI ran, and resolves the rest (PBI 258)", async () => {
@@ -4915,7 +5033,7 @@ describe("runCell", () => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
         if (stage !== "address" || !file) return;
         writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
-        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true}\n');
+        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true,"body":"split"}\n');
       } });
     const read = h.deps.repoHost.openReviewComments!;
     h.deps.repoHost.openReviewComments = async (r, n) => [...await read(r, n), thread("t2", "Not fixed")];
@@ -4975,7 +5093,7 @@ describe("runCell", () => {
     assert.match(brief, /"kind": "summary"/);
     assert.match(brief, /may already be dealt with/);
     assert.ok(!h.routes().includes("/repo/replyToThread"));
-    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/commentOnPr").map((c) => c.body), [{ prNumber: 7, body: "> Split run.ts\n\nSplit in this push." }]);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/commentOnPr").map((c) => c.body), [{ prNumber: 7, body: "> Split run.ts\n\nNot changing this.\n\nSplit in this push." }]);
   });
 
   test("a usage report sends its reset time as an ISO time, which the cell API reads", async () => {
@@ -5647,7 +5765,7 @@ describe("runCell", () => {
     assert.equal(started("address").length, 2);
     assert.ok(started("green").length >= 1);
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body),
-      [{ threadId: "T1", body: "the rename stands; CI's failure is elsewhere" }]);
+      [{ threadId: "T1", body: "Not changing this.\n\nthe rename stands; CI's failure is elsewhere" }]);
   });
 
   // PBI 292: Green that leaves the commit CI failed on unchanged has given CI nothing new to judge, so the factory asks.
@@ -7239,6 +7357,22 @@ describe("the PR review stage", () => {
     assert.deepEqual(t.map((x) => x.event), ["blocked"]);
     assert.match(t[0].question.body, /after the addresser replied 2 times/);
     assert.match(t[0].question.body, /app\.txt:1.*Rename it\./);
+  });
+
+  test("a finding the addresser leaves for a person gets a reply that says so, and the item asks without another round (#1637)", async () => {
+    const h = harness({ nextStage: "open-pr", script: async (a) => {
+      if (a.agent === "factory-pr-addresser") {
+        appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!, JSON.stringify({ threadId: threadIn(a.prompt), needsPerson: true, body: "Every fix fails the tests." }) + "\n");
+        return;
+      }
+      if (a.agent === "factory-pr-reviewer") return { text: '{"finding":"Rename it.","path":"app.txt","line":1}\nOPEN: 1' };
+    } });
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer").length, 1);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.body), ["### 🟥 Needs a human.\n\nEvery fix fails the tests."]);
+    const t = h.transitions();
+    assert.deepEqual(t.map((x) => x.event), ["blocked"]);
+    assert.match(t[0].question.body, /app\.txt:1.*Rename it\.": Every fix fails the tests\./);
   });
 
   test("the blocked question keeps a held finding's paragraphs, and its reason's, under the finding's bullet (#413)", async () => {

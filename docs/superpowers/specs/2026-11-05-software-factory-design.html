@@ -3326,7 +3326,7 @@ stateDiagram-v2
 
       a pass moves on as above,
 
-      address's resolving the threads its addresser marked fixed, unless a reviewer replied in one since,
+      address's posting the reply in each thread its addresser marked fixed and resolving it, unless a reviewer replied in one since,
 
       and a failure goes back to stage 5.
 
@@ -3948,6 +3948,16 @@ stateDiagram-v2
 
       A thread it didn't answer stays unresolved.
 
+      The addresser holds each comment against the item's issue, and traces the problem it names at the branch's head, before it changes any code.
+
+      It fixes a comment that is inside the item and holds there, and answers any other with a reply that gives the evidence.
+
+      A fixed thread gets a reply that names the commit that fixed it and says what changed.
+
+      A thread that comes back after two of the factory's answers, or a comment no fix with passing tests can settle, gets a reply that says it needs a person.
+
+      That thread stays open, and once the other comments are dealt with the item goes to Needs input with a question that names it.
+
       Before resolving,
 
       it reads the threads again,
@@ -3967,6 +3977,24 @@ stateDiagram-v2
       so a trusted comment left while CI ran counts as seen only once this claim's address answers it, by resolving its thread,
 
       and an item that reaches InReview with it still unanswered goes back to address on the next poll (#808).
+
+      A fix's reply opens with "✅ Fixed in" and a link to the commit, or to the PR when the fix is its new description, and the factory posts it only once CI has passed.
+
+      A declined comment's reply opens with "Not changing this.", and its thread is resolved.
+
+      A reply in a thread left for a person opens with the heading "🟥 Needs a human.", and says what blocks it.
+
+      A thread the addresser marks fixed without saying what changed goes back to it in the same attempt, at most twice, before the attempt fails on it.
+
+      So does one marked fixed that no commit on the branch fixes, and that one then stays open.
+
+      The factory counts its own answers in a person's thread, from the last time it asked a person there, so once the owner has answered, the addresser works the thread with that answer.
+
+      A claim that ends while CI still runs on a fix hands the next one the replies it still has to post and the threads left for a person.
+
+      When CI fails while a thread waits for a person, the question goes first, and the run goes on from that failure once it's answered.
+
+      At PR review a finding the addresser leaves for a person goes to one the same way, once CI has passed on the round's fixes (#1637).
 
       An address run with no trusted review text and no merge conflict asks nothing:
 

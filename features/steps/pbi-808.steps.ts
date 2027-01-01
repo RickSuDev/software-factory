@@ -112,7 +112,8 @@ export const pbi808 = {
     const c = pr128(world);
     const t = thread(c, body);
     const posted = comments(c).filter((x) => x.threadId === t && x.author === BOT).map((x) => x.body);
-    assert.ok(posted.includes(reply), `the factory didn't post "${reply}" in the thread "${body}": it posted ${JSON.stringify(posted)}`);
+    // #1637: a reply instead of a fix is a decline, and the factory writes its opening.
+    assert.ok(posted.includes(`Not changing this.\n\n${reply}`), `the factory didn't post "${reply}" in the thread "${body}": it posted ${JSON.stringify(posted)}`);
   },
 };
 

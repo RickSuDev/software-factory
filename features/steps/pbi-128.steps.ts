@@ -327,7 +327,7 @@ function addresser(c: Ctx, rec: AgentRecord, cwd: string): string {
     const action = spec?.actions.get(p.body);
     if (action?.kind === "fix" || c.fixPersonEachTime.has(p.body)) {
       fixed.push(p.body);
-      if (action?.kind === "fix" && action.reported && replyFile) appendFileSync(replyFile, JSON.stringify({ threadId: p.threadId, fixed: true }) + "\n");
+      if (action?.kind === "fix" && action.reported && replyFile) appendFileSync(replyFile, JSON.stringify({ threadId: p.threadId, fixed: true, body: "Fixed as asked." }) + "\n");
     }
     else if (action?.kind === "reply" && replyFile) appendFileSync(replyFile, JSON.stringify({ threadId: p.threadId, body: action.body }) + "\n");
   }

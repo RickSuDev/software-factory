@@ -438,7 +438,8 @@ Then("the factory posted the reply {string} in the thread {string}", function (r
   const { c } = done(this);
   const p = personByBody(this, body);
   const replies = (c.host.reviewComments.get(`${CELL_REPO}#${PR}`) ?? []).filter((x) => x.threadId === p.threadId && x.author === "factory[bot]");
-  assert.ok(replies.some((x) => x.body === reply), `the factory's replies in the thread are ${JSON.stringify(replies.map((x) => x.body))}`);
+  // #1637: a reply instead of a fix is a decline, and the factory writes its opening.
+  assert.ok(replies.some((x) => x.body === `Not changing this.\n\n${reply}`), `the factory's replies in the thread are ${JSON.stringify(replies.map((x) => x.body))}`);
 });
 
 Then("the factory resolved the thread {string} after posting that reply", function (body: string) {

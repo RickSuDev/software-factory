@@ -10,7 +10,7 @@ import type { Verdict } from "../policy/policy.ts";
 import type { CellContext, GateRun } from "./engine.ts";
 import { RateLimitRefusal, realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
-import type { CarriedPr, CarriedRerun, CarriedResults } from "../core/ci-wait.ts";
+import type { CarriedPr, CarriedRerun, CarriedResults, HeldAnswers } from "../core/ci-wait.ts";
 import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
 import type { DeniedCall } from "./address-end.ts";
 
@@ -175,7 +175,7 @@ export type StageReport = {
    * cancelled, an ISO time, so the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed,
    * or the hour from the earlier of `since` and this has passed.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults };
+  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } & HeldAnswers;
   /**
    * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
    * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
@@ -226,7 +226,7 @@ export type TransitionBody = {
    * and `results` is as in `ciPending`.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } & HeldAnswers }; scenariosSha?: string; lockedFiles?: string[];
   /** #1620: on `usage_limited`, that an API key with no credit left set the wait `resumeAt` ends. */
   noCredit?: true;
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];

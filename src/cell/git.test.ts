@@ -251,6 +251,26 @@ describe("shellGit", () => {
     assert.equal(await g.dropSkipMarkers(null), head);
   });
 
+  test("ownCommit finds the branch's own commit by a short id, or the one that took a reworded one's place, and no other (#1637)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    const base = git(work, "rev-parse", "origin/main");
+    const first = git(work, "rev-parse", "HEAD");
+    commit(work, "b.txt", "b\n");
+    git(work, "commit", "-q", "--amend", "-m", "Add b [skip ci]");
+    const was = git(work, "rev-parse", "HEAD");
+    assert.equal(await g.ownCommit(was.slice(0, 8), "main"), was);
+    const made = new Map<string, string>();
+    const head = await g.dropSkipMarkers(null, (from, to) => { made.set(from, to); });
+    assert.deepEqual([...made], [[was, head]]);
+    assert.equal(await g.ownCommit(was, "main"), null, "the reworded commit is off the branch");
+    assert.equal(await g.ownCommit(was, "main", (sha) => made.get(sha) ?? sha), head);
+    assert.equal(await g.ownCommit(base, "main"), null, "the base's commit isn't the branch's own");
+    for (const rev of ["HEAD", "--all", "deadbeef", ""]) assert.equal(await g.ownCommit(rev, "main"), null, rev);
+    assert.deepEqual(await g.commitsSince(first, "main"), [head]);
+    assert.deepEqual(await g.commitsSince(head, "main"), []);
+  });
+
   test("fetchBase fetches the base and returns the commit it fetched", async () => {
     const { pusher, work } = repos();
     const b1 = commit(pusher, "b.txt", "base\n");

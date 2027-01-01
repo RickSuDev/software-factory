@@ -88,8 +88,16 @@ export type Git = {
    * nor any remote-tracking ref holds, so main's commits a base merge took in keep their SHAs. Each such commit is made
    * again with its tree, authors and dates, and the rest of its message, on its rewritten parents, and the branch moves
    * to the new HEAD; the working tree and the index stay as they were. Returns HEAD, unchanged when no such commit holds either.
+   * #1637: `onMade` is told each commit made again and the one that took its place.
    */
-  dropSkipMarkers(keep: string | null): Promise<string>;
+  dropSkipMarkers(keep: string | null, onMade?: (was: string, now: string) => void): Promise<string>;
+  /**
+   * #1637: the full id of the commit `rev`, a hex id an agent wrote, names on the run's branch: one HEAD's history holds
+   * and `origin/<base>` doesn't. `now` gives the commit that took a reworded one's place. Null when it names none.
+   */
+  ownCommit(rev: string, base: string, now?: (sha: string) => string): Promise<string | null>;
+  /** #1637: the commits HEAD's history holds and `from` and `origin/<base>` don't, merges left out, newest first. */
+  commitsSince(from: string, base: string): Promise<string[]>;
 };
 
 /** Runs one git command in `cwd`. It rejects as execFile does, with the exit code, signal and stderr on the error. */
@@ -273,7 +281,7 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       }
       return [...new Set(paths)];
     },
-    async dropSkipMarkers(keep) {
+    async dropSkipMarkers(keep, onMade) {
       // PBI 1136 counts the git processes a run starts, and this runs before every push, so the common case, no marker
       // and no mention, starts at most one: HEAD comes from the files, a push that adds nothing reads no history, and one rev-list
       // prints every message to push. Its "commit <sha>" lines hold neither, so one in its output is in a message.
@@ -310,7 +318,19 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       }
       const now = made.get(head) ?? head;
       await git("update-ref", "-m", "drop skip-CI markers (#1132) and mentions (#1560)", "HEAD", now, head);
+      if (onMade) for (const [was, is] of made) if (was !== is) onMade(was, is);
       return now;
+    },
+    async ownCommit(rev, base, now = (sha) => sha) {
+      if (!/^[0-9a-f]{7,64}$/i.test(rev)) return null;
+      const named = await git("rev-parse", "--verify", "-q", `${rev}^{commit}`).catch(() => "");
+      if (!named) return null;
+      const sha = now(named);
+      const holds = (ref: string) => git("merge-base", "--is-ancestor", sha, ref).then(() => true, () => false);
+      return (await holds("HEAD")) && !(await holds(`refs/remotes/origin/${base}`)) ? sha : null;
+    },
+    async commitsSince(from, base) {
+      return (await git("rev-list", "--no-merges", "HEAD", "--not", from, `refs/remotes/origin/${base}`)).split("\n").filter(Boolean);
     },
     async historyFrom(tip) {
       if (headFromFiles(dir) === tip) return "adds";

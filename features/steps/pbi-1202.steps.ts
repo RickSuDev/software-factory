@@ -18,7 +18,7 @@
 //   Background's log line, goes on the run's branch and on GitHub's copy of it, so Open PR's "Live evidence" check
 //   finds it. That commit is the PR's head, "c0ffee1".
 // - The PR addresser. It writes its new summary to the reply file its brief names, as a line `{"prSummary":"...","threadIds":["PT-1"]}`
-//   (NEW_SUMMARY_KEY), a `{"threadId":"PT-1","fixed":true}` line for octo's thread, and the reply a step gives it, and
+//   (NEW_SUMMARY_KEY), a `{"threadId":"PT-1","fixed":true,"body":"..."}` line for octo's thread, with the reply a step gives it, and
 //   makes no commit. "First ... then, given the failed check, ..." answers its first call with one summary and every
 //   later call with the other. It ends with ADDRESS DONE. Each of its calls is kept with its brief and the attempt of
 //   its stage it ran in.
@@ -143,8 +143,8 @@ function addresser(world: object, a: { prompt: string; model: string }) {
   const summary = k === 0 ? m.firstSummary : (m.laterSummary ?? m.firstSummary);
   if (replyFile) {
     if (m.thread !== null && a.prompt.includes(THREAD)) {
-      appendFileSync(replyFile, JSON.stringify({ threadId: THREAD, fixed: true }) + "\n");
-      if (m.reply !== null) appendFileSync(replyFile, JSON.stringify({ threadId: THREAD, body: m.reply }) + "\n");
+      // #1637: a fix's line says what changed, and the factory posts that as its reply.
+      appendFileSync(replyFile, JSON.stringify({ threadId: THREAD, fixed: true, body: m.reply ?? "The description says so now." }) + "\n");
     }
     // The summary names octo's thread as the one it answers, as the brief asks, so that thread alone needs no commit.
     if (summary !== null) appendFileSync(replyFile, JSON.stringify({ [NEW_SUMMARY_KEY]: summary, ...(m.thread !== null ? { [SUMMARY_THREADS_KEY]: [THREAD] } : {}) }) + "\n");
@@ -306,7 +306,8 @@ export const pbi1202 = {
     settled(world);
     const id = threadBody(world, body);
     const posted = (pr128(world).host.reviewComments.get(`${REPO}#${PR}`) ?? []).filter((x) => x.threadId === id && x.author === "factory[bot]").map((x) => x.body);
-    assert.ok(posted.includes(reply), `the factory didn't post "${reply}" in the thread "${body}": it posted ${JSON.stringify(posted)}`);
+    // #1637: the factory writes the opening of a fix's reply, which links the PR when the fix is its description.
+    assert.ok(posted.includes(`✅ Fixed in [the PR's description](https://github.com/${REPO}/pull/${PR}).\n\n${reply}`), `the factory didn't post "${reply}" in the thread "${body}": it posted ${JSON.stringify(posted)}`);
   },
 };
 

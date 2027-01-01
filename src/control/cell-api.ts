@@ -12,7 +12,7 @@ import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun, ResumeStop } from "../cell/engine.ts";
 import type { CarriedEvidenceBack, EvidenceBack } from "../cell/live-evidence-back.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
-import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
+import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults, type HeldAnswers } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
@@ -289,9 +289,10 @@ export function gateRunOf(v: unknown): GateRun {
  * #725: `unread`, true or absent, says no addresser has read the PR's review yet, as on a wait the scheduler handed a
  * claim past its head wait, so the claim that takes the wait up briefs the addresser on every trusted comment.
  * #1040: `cancelledAt`, when given, is when a person cancelled the run on `sha`, an ISO time, cut to `now` as `since` is.
+ * #1637: `replies` and `people` are what address still has to post, as HeldAnswers says.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } {
-  const r = v as { sha?: unknown; since?: unknown; cancelledAt?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; pr?: unknown; rerun?: unknown; sessionAgain?: unknown; results?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } & HeldAnswers {
+  const r = v as { sha?: unknown; since?: unknown; cancelledAt?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; pr?: unknown; rerun?: unknown; sessionAgain?: unknown; results?: unknown; replies?: unknown; people?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
@@ -310,7 +311,7 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
   if (!(r.sessionAgain === undefined || r.sessionAgain === true)) throw new BadRequest("ciPending.sessionAgain must be true when given");
   const again = r.sessionAgain === true ? { sessionAgain: true as const } : {};
   const results = r.results === undefined ? {} : { results: carriedResultsOf(r.results, "ciPending.results") };
-  return { sha: r.sha, since: since.toISOString(), ...(cancelledAt ? { cancelledAt: cancelledAt.toISOString() } : {}), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...unreadOf(r, "ciPending"), ...pr, ...rerun, ...again, ...results };
+  return { sha: r.sha, since: since.toISOString(), ...(cancelledAt ? { cancelledAt: cancelledAt.toISOString() } : {}), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...heldAnswersOf(r, "ciPending"), ...unreadOf(r, "ciPending"), ...pr, ...rerun, ...again, ...results };
 }
 
 /** #725: a wait's `unread`, true or absent, or nothing. */
@@ -331,6 +332,24 @@ function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "s
   return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
 }
 
+/** #1637: the most characters of a thread's held reply or reason a wait keeps. GitHub takes 65,536 in a comment. */
+export const HELD_ANSWER_CHARS = 10_000;
+
+/** #1637: a wait's `replies` and `people`: each thread id with its text, at most 100 of each. One that's absent is left out. */
+function heldAnswersOf(r: { replies?: unknown; people?: unknown }, field: string): HeldAnswers {
+  const out: HeldAnswers = {};
+  for (const name of ["replies", "people"] as const) {
+    const x = r[name];
+    if (x === undefined) continue;
+    const entries = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : null;
+    if (!entries || !entries.every(([id, text]) => /^[\w=-]{1,200}$/.test(id) && typeof text === "string")) {
+      throw new BadRequest(`${field}.${name} must map each thread id to a text`);
+    }
+    out[name] = Object.fromEntries(entries.slice(0, 100).map(([id, text]) => [id, Array.from(withoutNul((text as string).toWellFormed())).slice(0, HELD_ANSWER_CHARS).join("")]));
+  }
+  return out;
+}
+
 /**
  * Reads a blocked question's `pendingCi` (#941): the wait PBI 234's pending-CI question ended, the stage that waited
  * and the commit CI stayed pending on, and at address the threads that wait names as `fixed` and `seen` (#808). The
@@ -340,8 +359,8 @@ function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "s
  * #701: `sessionAgain`, true when given, marks a question open-pr asked before its summary was done, so the claim after
  * the answer runs open-pr's session again, as ciPendingOf's does, and `results` is as ciPendingOf's.
  */
-export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } | null {
-  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; rerun?: unknown; sessionAgain?: unknown; results?: unknown } | undefined | null;
+export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } & HeldAnswers | null {
+  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; rerun?: unknown; sessionAgain?: unknown; results?: unknown; replies?: unknown; people?: unknown } | undefined | null;
   if (p === undefined || p === null) return null;
   if (typeof p !== "object" || typeof p.stageId !== "string" || !/^[\w-]{1,40}$/.test(p.stageId) || typeof p.sha !== "string" || !/^\w{1,64}$/.test(p.sha)) {
     throw new BadRequest("question.pendingCi must be { stageId, sha }, a stage and a commit");
@@ -350,7 +369,7 @@ export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?:
   const again = p.sessionAgain === true ? { sessionAgain: true as const } : {};
   const rerun = p.rerun === undefined ? {} : { rerun: carriedRerunOf(p.rerun, "question.pendingCi.rerun") };
   const results = p.results === undefined ? {} : { results: carriedResultsOf(p.results, "question.pendingCi.results") };
-  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi"), ...unreadOf(p, "question.pendingCi"), ...rerun, ...again, ...results };
+  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi"), ...heldAnswersOf(p, "question.pendingCi"), ...unreadOf(p, "question.pendingCi"), ...rerun, ...again, ...results };
 }
 
 /**
@@ -911,7 +930,7 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
  * answer, so a later claim doesn't take it again. The 60-minute cap counts from the answer.
  */
 async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: string; started_at: Date; next_stage: string | null }) {
-  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } | null; answered_at: Date | null }>(
+  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } & HeldAnswers | null; answered_at: Date | null }>(
     `select q.pending_ci, q.answered_at from question q
      where q.item_id = $1 and q.decision is not null and q.asked_at >= $2
      order by q.answered_at desc nulls last limit 1`,
@@ -922,6 +941,7 @@ async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: st
   const since = await c.query("select 1 from stage_run where run_id = $1 and started_at > $2 limit 1", [run.run_id, q.answered_at]);
   if (since.rowCount) return null;
   return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}),
+    ...(p.replies ? { replies: p.replies } : {}), ...(p.people ? { people: p.people } : {}),
     ...(p.unread ? { unread: true as const } : {}), ...(p.rerun ? { rerun: p.rerun } : {}),
     ...(p.sessionAgain === true ? { sessionAgain: true as const } : {}), ...(p.results ? { results: p.results } : {}) };
 }
@@ -1119,9 +1139,9 @@ const routes: Record<string, Route> = {
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
     // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
-    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; briefed_findings: string[] | null; gate_passed: boolean; restarted: boolean; main_red: boolean; superseded: boolean; rate_limited: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[]; unreadFindings?: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null; ended_at: Date }>(
+    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; briefed_findings: string[] | null; gate_passed: boolean; restarted: boolean; main_red: boolean; superseded: boolean; rate_limited: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[]; unreadFindings?: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; replies: Record<string, string> | null; people: Record<string, string> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null; ended_at: Date }>(
       `select s.stage_id, s.attempt, s.status, s.message, s.briefed_findings, s.gate_run is not null as gate_passed, s.retry_carry, s.answered_at, coalesce(s.ended_at, now()) as ended_at,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain', 'results', e.payload->'results') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'replies', e.payload->'replies', 'people', e.payload->'people', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain', 'results', e.payload->'results') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -1163,7 +1183,8 @@ const routes: Record<string, Route> = {
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
     const ownWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
-        ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}), ...(l.ci_wait.unread === true ? { unread: true as const } : {}),
+        ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}), ...(l.ci_wait.replies ? { replies: l.ci_wait.replies } : {}),
+        ...(l.ci_wait.people ? { people: l.ci_wait.people } : {}), ...(l.ci_wait.unread === true ? { unread: true as const } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
         ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}),
         ...(l.ci_wait.sessionAgain === true ? { sessionAgain: true as const } : {}),

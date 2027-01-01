@@ -15,7 +15,7 @@ import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, OPERATOR_STOPPED, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, passedReviewOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, resumeStopOf, runToken } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, HELD_ANSWER_CHARS, passedReviewOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, resumeStopOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs, resumeNote } from "../cell/engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { announcement, decideFeatureChange, turnedDownFinding } from "./decisions.ts";
@@ -991,7 +991,7 @@ describe("cell API", dbTest, () => {
     const cell = await claimed("address");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "started" })).status, 200);
-    const wait = { sha: "abc1234", since: "2026-11-06T08:00:00.000Z", fixed: { PRRT_kwDOabc: 2 }, seen: { PRRT_kwDOabc: 2 }, rerun: { checks: ["ci"] } };
+    const wait = { sha: "abc1234", since: "2026-11-06T08:00:00.000Z", fixed: { PRRT_kwDOabc: 2 }, seen: { PRRT_kwDOabc: 2 }, replies: { PRRT_kwDOabc: "✅ Fixed in x." }, people: { PRRT_kwDOabd: "No fix passes." }, rerun: { checks: ["ci"] } };
     assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: wait, message: "CI on abc1234 is still running" })).status, 200);
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at, { claimDetail: async () => ({ headWait: { sha: wait.sha, since: wait.since } }) }));
     assert.ok(next);
@@ -3122,6 +3122,20 @@ describe("briefedFindingsOf (#1292)", () => {
     assert.equal(BRIEFED_FINDING_CHARS, CI_LOGS_CHARS);
     assert.deepEqual(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1), "lint failed"]), ["lint failed"]);
     assert.equal(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1)]), null);
+  });
+});
+
+describe("a wait's held answers (#1637)", () => {
+  test("ciPending and the pending-CI question keep each thread's reply and reason, cut to size, and refuse anything else", () => {
+    const now = new Date("2026-12-26T12:00:00Z");
+    const wait = { sha: "abc1234", since: "2026-12-26T11:00:00.000Z" };
+    const held = { replies: { "PRRT_kw=": "✅ Fixed in x." }, people: { "PT-1": "No fix passes." } };
+    assert.deepEqual(ciPendingOf({ ...wait, ...held }, now), { ...wait, ...held });
+    assert.deepEqual(pendingCiOf({ pendingCi: { stageId: "address", sha: "abc1234", ...held } }), { stageId: "address", sha: "abc1234", ...held });
+    assert.equal(ciPendingOf({ ...wait, people: { t1: "🟥".repeat(HELD_ANSWER_CHARS + 1) } }, now).people!.t1, "🟥".repeat(HELD_ANSWER_CHARS));
+    for (const bad of [{ replies: { "t 1": "x" } }, { replies: { t1: 2 } }, { people: ["x"] }, { people: null }]) {
+      assert.throws(() => ciPendingOf({ ...wait, ...bad }, now), /ciPending\.(replies|people) must map each thread id to a text/);
+    }
   });
 });
 

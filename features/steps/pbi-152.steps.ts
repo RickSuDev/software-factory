@@ -584,5 +584,6 @@ Then("the owner is asked no question that says a locked feature file changed sin
 Then("the reply is posted on the comment's thread", function () {
   const c = cell(this);
   ranClean(c);
-  assert.deepEqual(mine(this).replies, [{ threadId: "t0", body: "Renamed it." }], "the reply wasn't posted on the comment's thread");
+  // #1637: a reply instead of a fix is a decline, and the factory writes its opening.
+  assert.deepEqual(mine(this).replies, [{ threadId: "t0", body: "Not changing this.\n\nRenamed it." }], "the reply wasn't posted on the comment's thread");
 });

@@ -57,6 +57,13 @@ export type CarriedRerun = {
 };
 
 /**
+ * #1637: what address still has to post when its claim ends while CI runs on the addresser's fix, each by thread id:
+ * `replies`, the reply of each thread it fixed, posted once CI passes, and `people`, why each thread left for a person
+ * needs one. The next claim posts both, and asks the person.
+ */
+export type HeldAnswers = { replies?: Record<string, string>; people?: Record<string, string> };
+
+/**
  * #974: a CI re-run is rare, so the worker prints this line as main() starts, to show the factory it runs ends a
  * re-run's claim through ci_pending. It's the item's live evidence (PBI 960). It isn't printed as a module loads, so a
  * process that only imports one, such as cucumber's dry run, keeps a clean stdout.

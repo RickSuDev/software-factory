@@ -1942,6 +1942,16 @@ describe("cell API", dbTest, () => {
     assert.ok(stored[0].includes("y".repeat(100)));
   });
 
+  test("context hands the cell the run's re-runs, and not another run's (#907)", async () => {
+    const cell = await claimed("address");
+    const other = (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, next_stage) values ($1, 99, 'address') returning id", [cell.itemId])).rows[0].id;
+    const add = (run: string, sha: string) => db.pool.query("insert into ci_rerun (run_id, sha, checks, requested_at) values ($1, $2, '{ci}', now())", [run, sha]);
+    await add(other, "c0ffee2");
+    assert.equal("ciReruns" in (await send(cell.runId, cell.token, "GET", "/context")).body, false);
+    await add(cell.runId, "c0ffee1");
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.ciReruns, [{ sha: "c0ffee1", checks: ["ci"] }]);
+  });
+
   test("context hands the next claim a head CI failed on that only open-pr's failed attempt recorded (PBI 315)", async () => {
     const cell = await claimed("open-pr");
     const a = { sha: "c0ffee3", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/2", failingTests: [] }] };

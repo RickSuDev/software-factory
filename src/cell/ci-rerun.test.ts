@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes } from "./ci-rerun.ts";
+import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 
 const SHA = "c0ffee1234567890";
 
@@ -21,6 +21,13 @@ describe("notRerunNote (#907)", () => {
   test("says the failed checks weren't re-run on the short commit and how many tests failed", () => {
     assert.equal(notRerunNote(SHA, ["ci"], 3), `The failed check "ci" wasn't re-run on c0ffee1, since 3 tests failed there.`);
     assert.equal(notRerunNote(SHA, ["ci", "e2e"], 4), `The failed checks "ci" and "e2e" weren't re-run on c0ffee1, since 4 tests failed there.`);
+  });
+});
+
+describe("alreadyRerunNote (#907)", () => {
+  test("says the checks were re-run before on the short commit and how many tests failed", () => {
+    assert.equal(alreadyRerunNote(SHA, ["ci"], 3), `The check "ci" was already re-run once on c0ffee1, so nothing is re-run there again. 3 tests failed there.`);
+    assert.equal(alreadyRerunNote(SHA, ["ci", "e2e"], 4), `The checks "ci" and "e2e" were already re-run once on c0ffee1, so nothing is re-run there again. 4 tests failed there.`);
   });
 });
 

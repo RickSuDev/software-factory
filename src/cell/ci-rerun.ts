@@ -36,6 +36,12 @@ export function notRerunNote(sha: string, checks: string[], tests: number): stri
   return `${which} re-run on ${short(sha)}, since ${tests} tests failed there.`;
 }
 
+/** #907: that sentence on a commit whose checks `rerun` the factory re-ran before this claim. */
+export function alreadyRerunNote(sha: string, rerun: string[], tests: number): string {
+  const which = rerun.length === 1 ? `The check ${quoteList(rerun)} was` : `The checks ${quoteList(rerun)} were`;
+  return `${which} already re-run once on ${short(sha)}, so nothing is re-run there again. ${tests} tests failed there.`;
+}
+
 const NONE_RERUN = "the repo host re-ran none of the checks: ";
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

@@ -45,7 +45,7 @@ import { quoted, testsToChargeAtOnce } from "../core/ci-findings.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
-import { failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
+import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
 import type { Git } from "./git.ts";
@@ -121,6 +121,11 @@ export type CellContext = {
    * after, since its failure was first recorded.
    */
   failedCiHeads?: (CiFailure & { green?: boolean; answeredSince?: boolean })[];
+  /**
+   * #907: each commit of the run whose checks the factory re-ran before this claim, the watcher's re-runs included, with
+   * the checks it re-ran. So a failure charged there doesn't say its checks weren't re-run. Absent when there's none.
+   */
+  ciReruns?: { sha: string; checks: string[] }[];
   /**
    * #996: for a red main's bug item, the failed checks its main_break row records, each with its URL and the failing
    * tests its log names, as the item's body lists them under "Failed checks". Absent for any other item, a bug item a
@@ -3181,7 +3186,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #907: flaky failures have never named 3 or more tests, so such a failure is charged as it stands.
     const tests = testsToChargeAtOnce(before);
     if (tests) {
-      ciNotes([notRerunNote(sha, failed, tests)], sha);
+      const earlier = ctx.ciReruns?.find((r) => r.sha === sha);
+      ciNotes([earlier ? alreadyRerunNote(sha, earlier.checks, tests) : notRerunNote(sha, failed, tests)], sha);
       return ci;
     }
     let rerun = failed;

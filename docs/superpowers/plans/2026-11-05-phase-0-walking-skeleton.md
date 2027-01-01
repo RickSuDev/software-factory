@@ -522,6 +522,10 @@ A task that touches one of them follows this section and does not restate it.
      of any stage,
      oldest first,
      so a later claim on the same run knows each head CI already failed on (PBI 315);
+   - `ciReruns`,
+     the run's `ci_rerun` rows by commit, each with its re-run checks,
+     and absent when there are none,
+     so a failure charged on a commit the watcher or an earlier cell re-ran doesn't say its checks weren't re-run (#907);
    - `fixesBreak`,
      true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
      and false otherwise,
@@ -1764,6 +1768,7 @@ A task that touches one of them follows this section and does not restate it.
       `rerunOnce` asks for no re-run,
       and the failure is charged at once with `notRerunNote`'s sentence in the attempt's message,
       which says the checks weren't re-run and how many tests failed (#907).
+      On a commit `ctx.ciReruns` names, `alreadyRerunNote` says instead that the checks were already re-run once.
       `headCiFailure` uses the same count for an In review item.
       The worker prints the line in `src/worker/start-lines/907.ts` once as it starts, as its live evidence.
       Below 3, it asks `POST /rerun-checks` to re-run only the failed checks,
@@ -9282,6 +9287,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedBot?: string | null;   // the repo's trusted bot, whose threads and reviews are the factory's own (PBI 318)
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
+  ciReruns?: { sha: string; checks: string[] }[];   // the run's re-runs before this claim, the watcher's included (#907)
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
   redMainChecks?: { name: string; url: string; tests: string[] }[];   // a red main's bug item's failed checks, which every brief's item data holds (#996)
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638), and which every stage's brief holds whole (#1533, #1543)

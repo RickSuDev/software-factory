@@ -1084,6 +1084,11 @@ const routes: Record<string, Route> = {
       }
       if (r.stage_id === "green") f.green = true;
     }
+    // #907: the run's re-runs, whoever asked for them, so the cell doesn't say a commit's checks weren't re-run when the
+    // watcher, or a cell that died before reporting it, had them re-run.
+    const ciReruns = (await c.query<{ sha: string; checks: string[] }>(
+      "select sha, checks from ci_rerun where run_id = $1 order by requested_at, sha", [run.run_id],
+    )).rows;
     // PBI 680: each gate run an attempt reported, oldest first, so a self-review claim after a hand-back can tell
     // its reviewer where the full suite passed at the commit under review. #850: each names the attempt that reported
     // it, so a resumed Green that passes on one says which.
@@ -1392,6 +1397,7 @@ const routes: Record<string, Route> = {
       stageAttempts: Object.fromEntries(attempts.rows.map((r) => [r.stage_id, r.attempt])),
       ...(prSinceAddress ? { prSinceAddress } : {}),
       failedCiHeads,
+      ...(ciReruns.length ? { ciReruns } : {}),
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
       ...(evidenceBack ? { evidenceBack } : {}),

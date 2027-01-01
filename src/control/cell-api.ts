@@ -1021,8 +1021,11 @@ async function storedResults(deps: CellApiDeps, c: pg.PoolClient, run: { run_id:
     [run.run_id],
   )).rows;
   const tag = `@pbi-${run.external_id}`;
+  // A cell can send any path as its reportRef, so only a file straight in this run's own folder is read, as POST
+  // upload-url names them. A prefix check alone would let `..` through, which the blob store's URL resolves.
+  const own = new RegExp(`^reports/${run.run_id}/[a-z0-9-]+\\.ndjson$`);
   await Promise.all(refs.map(async ({ stage_id, ref }) => {
-    if (ref === null) return;
+    if (ref === null || !own.test(ref)) return;
     try {
       const text = await readBlob(ref);
       if (text !== null) out[stage_id] = [...classify(text).values()].filter((r) => r.tags.includes(tag)).map((r) => [r.name, r.verdict]);

@@ -501,7 +501,7 @@ describe("cell API", dbTest, () => {
         const { url } = await call("POST", "/upload-url", { kind: "report", stageId, attempt: n });
         blobs.set(url.slice("http://blob.test/".length), results === "unreadable" ? results : storedReport(tag, results));
       };
-      return { context, attempt, call };
+      return { context, attempt, call, runId: cell.runId, tag };
     };
     const gateRun = (sha: string) => ({ sha, commands: ["bdd"], passed: 2, failed: 0 });
 
@@ -541,6 +541,34 @@ describe("cell API", dbTest, () => {
       assert.ok(logged.mock.calls.some((c) => /^reading the stored report reports\/.+\/red-1\.ndjson failed/.test(String(c.arguments[0]))));
       blobs.clear();
       assert.equal((await context()).storedResults, undefined);
+    });
+
+    test("a cell that names a path outside its run's own reports gets nothing from it", async () => {
+      const { context, attempt, runId, tag } = await run();
+      const other = "11111111-1111-4111-8111-111111111111";
+      const paths = [
+        `reports/${other}/red-1.ndjson`,
+        `reports/${runId}/../${other}/red-1.ndjson`,
+        `reports/${runId}/..\\${other}\\red-1.ndjson`,
+        `reports/${runId}/%2e%2e/${other}/red-1.ndjson`,
+        `reports/${runId}-other/red-1.ndjson`,
+        `/reports/${runId}/red-1.ndjson`,
+        `transcripts/${runId}/red-1.ndjson`,
+      ];
+      for (const [i, reportRef] of paths.entries()) {
+        blobs.set(reportRef, storedReport(tag, { "Another run's scenario": "red" }));
+        await attempt("red", i + 1, "passed", undefined, { reportRef });
+        assert.equal((await context()).storedResults, undefined, reportRef);
+      }
+      // A Green attempt that stored no report takes the one stored with its gate run, whose path a cell can name too.
+      await attempt("green", 1, "failed", undefined, { reportRef: paths[0], gateRun: gateRun("a".repeat(40)) });
+      await attempt("green", 2, "passed", undefined, { gateRun: gateRun("a".repeat(40)) });
+      assert.equal((await context()).storedResults, undefined);
+      // The run's own path, sent as a reportRef, is still read.
+      const own = `reports/${runId}/red-99.ndjson`;
+      blobs.set(own, storedReport(tag, { A: "red" }));
+      await attempt("red", 99, "passed", undefined, { reportRef: own });
+      assert.deepEqual((await context()).storedResults, { red: [["A", "red"]], green: [] });
     });
 
     test("the self-review rounds are the highest round the run recorded, whatever other stage recorded verdicts", async () => {

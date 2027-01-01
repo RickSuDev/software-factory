@@ -6,6 +6,8 @@
 // - The repo's pr-review.md, handed to the cell as its policy, its criteria read by parseCriteria.
 // - The PR's branch. Its changes are commits on the scratch origin, made before the cell runs. A file the branch edits,
 //   deletes or renames is first committed on main, which the branch then takes in.
+// - Main's later commit, which lands and is fetched once the claim has merged its base, when the round reads the PR's
+//   text. So the review has a base the branch hasn't merged, as it has when GitHub reports that the PR merges cleanly.
 // - The reviewer's verdicts, in the answer format src/cell/review-verdicts.ts describes, put before the last line of
 //   the answer #128's reviewer works out. It passes every criterion on a review the scenario gives no verdicts for, and
 //   every check of the factory's that its brief asks about.
@@ -40,6 +42,8 @@ type Mine = {
   verdicts: Map<number, Record<string, string>>;
   /** The 400 files' paths. */
   many: string[];
+  /** The file main's later commit changes, and that commit once it has landed. */
+  later: { path: string; sha: string | null } | null;
   /** The brief "it" means. */
   brief: string | null;
 };
@@ -53,7 +57,7 @@ function cell(world: object): CellCtx {
 function mine(world: object): Mine {
   const w = world as { pbi1376?: Mine };
   if (w.pbi1376) return w.pbi1376;
-  const m: Mine = { criteria: [], paragraph: null, nested: null, verdicts: new Map(), many: [], brief: null };
+  const m: Mine = { criteria: [], paragraph: null, nested: null, verdicts: new Map(), many: [], later: null, brief: null };
   w.pbi1376 = m;
   const c = pr128(world);
   c.reword = (n, answer) => {
@@ -165,11 +169,23 @@ Given("the PR's branch adds {int} files", long, function (n: number) {
 });
 
 Given("the scratch repo's main has since gained a commit that changes only {string}", long, function (path: string) {
-  const seed = join(cell(this).root, "seed");
-  git(seed, "checkout", "-q", "main");
-  write(seed, path, textOf(path));
-  commitAll(seed, "someone else's change");
-  git(seed, "push", "-q", "origin", "main");
+  const c = cell(this);
+  const later: NonNullable<Mine["later"]> = { path, sha: null };
+  mine(this).later = later;
+  // Landed any earlier, the claim's own base merge would bring the commit into the branch, and a two-dot diff would
+  // list the same files as the three-dot one.
+  c.apiExtra = { ...c.apiExtra, prText: async () => {
+    if (!later.sha) {
+      const seed = join(c.root, "seed");
+      git(seed, "checkout", "-q", "main");
+      write(seed, path, textOf(path));
+      commitAll(seed, "someone else's change");
+      git(seed, "push", "-q", "origin", "main");
+      git(c.dir, "fetch", "-q", "origin", "main");
+      later.sha = git(c.dir, "rev-parse", "origin/main");
+    }
+    return { title: "Item 482", body: "Refs #482" };
+  } };
 });
 
 Given("the PR addresser fixes it with a new commit that adds {string}", function (path: string) {
@@ -287,6 +303,13 @@ Then("the list of changed files in the PR reviewer's brief holds the path of eac
 });
 
 Then(new RegExp(`^the list of changed files in the PR reviewer's (?:${NTH} )?brief doesn't hold "([^"]*)"$`), function (which: string | undefined, path: string) {
+  const { later } = mine(this);
+  if (later?.path === path) {
+    const { c, run } = done(this);
+    assert.ok(later.sha, "main's commit never landed");
+    const { head } = reviewerCall(c, which ? ordinal(which) : 1);
+    assert.equal(git(run.dir, "merge-base", head, later.sha) === later.sha, false, "the reviewed head already holds main's commit");
+  }
   const lines = needSection(briefOf(this, which), CHANGED_FILES_HEADING, "list of changed files");
   assert.deepEqual(lines.filter((l) => l.includes(path)), [], `the brief's list of changed files holds ${path}`);
 });

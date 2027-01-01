@@ -8690,6 +8690,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the scheduler starts nothing new until the reset time the limit message gives.
 
+    An API key with no credit left gives no reset time,
+
+    so when no subscription takes over, it holds the scheduler for an hour.
+
+    A worker that starts with a subscription token and no API key ends that wait,
+
+    and its next tick can claim (#1620).
+
+    A wait for the subscription's own limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts.
+
+    Model billing in §11 has the detail.
+
     Flow shows limit stalls next to the WIP line.
 
     <span class="tag call">My call</span></li>
@@ -12634,6 +12650,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and no subscription takes over,
 
     the factory claims nothing for an hour and the item goes on from the same stage without spending a retry.
+
+    The run records that the key set that wait (#1620),
+
+    so a worker that starts with the token and no key ends it and claims on its next tick.
+
+    A start with the key still set leaves it,
+
+    and a wait for the usage limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts,
+
+    which is when the last such wait ends.
 
     A per-minute rate limit holds it for five minutes.</li>
 

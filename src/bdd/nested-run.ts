@@ -230,6 +230,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "A @local step that runs `npm run bdd -- --tags \"not @local\"` over the whole suite in a scratch copy of the repo, through PBI 390's runInScratch, as CI runs it; CI never runs that step.",
   },
   {
+    file: "features/steps/pbi-1026.steps.ts",
+    reason: "It checks `npm run bdd:repeat`'s own --load option, its load processes and its report, so it starts bdd:repeat through PBI 376's repeat; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
+  },
+  {
     file: "features/steps/pbi-1197.steps.ts",
     reason: "It checks that `npm test` and `npm run bdd` fetch the suite's Docker images before their first test, so it starts `npm run bdd` itself, in a scratch copy with a stand-in `docker`.",
   },

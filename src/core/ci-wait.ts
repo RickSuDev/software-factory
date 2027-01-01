@@ -33,6 +33,7 @@ export type CarriedPr = {
   /**
    * #1637: each review thread a new summary from address answered, with its count of trusted comments then. A later
    * claim finds the change in the description already, so this is how it knows that no commit holds the thread's fix.
+   * A count of 0 marks a thread an earlier summary answered, whose change the description may no longer hold.
    */
   described?: Record<string, number>;
 };

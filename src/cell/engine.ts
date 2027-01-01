@@ -3918,7 +3918,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]),
   });
   // What a description written from `summary` and `risk` is written from, with the rounds and scenarios as they stand.
-  // #1202: `byPerson` marks a summary that is a person's, so every later write keeps it. #1637: `described` is kept too.
+  // #1202: `byPerson` marks a summary that is a person's, so every later write keeps it. #1637: `described` is as `CarriedPr` says.
   const writtenFrom = (summary: string, risk: { tier: Tier; reasons: string[] }, byPerson = false, described?: Record<string, number>): CarriedPr => ({
     summary, tier: risk.tier, reasons: risk.reasons, ...resultsNow(),
     ...(byPerson ? { byPerson: true } : {}), ...(described ? { described } : {}),
@@ -3952,7 +3952,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   //   nothing. A read GitHub refuses throws, naming the read, so the write is never made blind. A new summary written
   //   from a person's summary is marked as a person's too.
   // Sections a person added below the factory's own parts are kept at the end either way. Returns the summary written.
-  // #1637: `change.described` replaces the record of the threads the description answered. Any other write keeps it.
+  // #1637: `change.described` replaces the record of the threads the description answered. Any other write keeps it only
+  // when it writes the same summary again. Under another summary, as Open PR's fresh one, each thread's count becomes 0,
+  // which no open thread has, so nothing takes the description as that thread's fix.
   const writeDescription = async (summary: string, risk: { tier: Tier; reasons: string[] }, change?: { base: string | null; described?: Record<string, number> }) => {
     const n = opened?.number ?? ctx.prNumber;
     let tail = "";
@@ -3998,7 +4000,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const pr = await withRetries(what, () => d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(summary, risk, tail), ...(asWritten ? { asWritten } : {}) }), {
       transient: transientStatus, sleep, signal: fence.signal,
     });
-    lastWritten = writtenFrom(summary, risk, byPerson, change?.described ?? lastWritten?.described);
+    const earlier = lastWritten?.described;
+    const same = lastWritten?.summary.trim() === summary.trim();
+    lastWritten = writtenFrom(summary, risk, byPerson, change?.described
+      ?? (earlier && !same ? Object.fromEntries(Object.keys(earlier).map((id) => [id, 0])) : earlier));
     if (current) current.prWrittenFrom = lastWritten;
     // The next brief shows this summary, from `lastWritten`, not the one GitHub held as the claim started.
     hostBody = undefined;
@@ -5019,8 +5024,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #1637: the threads whose new summary went on the PR, kept across the stage's attempts as `people` is: a retry finds
     // the change in the description already, so its addresser marks the thread fixed with no summary and no commit. An
     // earlier claim's are on the record of what the description was written from, and count while the thread holds no
-    // comment since. One that holds a comment since may need another fix, and a review's summary never shows its answer,
-    // so those are in `describedBefore`: nothing is taken as their fix until the addresser says what it is.
+    // comment since and the PR still holds that summary. One that holds a comment since may need another fix, a review's
+    // summary never shows its answer, and a description written or edited since may not hold the change, so those are in
+    // `describedBefore`: nothing is taken as their fix until the addresser says what it is.
     const described = new Set<string>();
     const describedBefore = new Set<string>();
     const commentsOf = (id: string) => comments.filter((c) => c.threadId === id);
@@ -5071,6 +5077,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const trustedCount = (id: string) => comments.filter((c) => c.threadId === id).length;
     const earlierDescribed = Object.entries(lastWritten?.described ?? {}).filter(([id]) => byThread.has(id));
     for (const [id, n] of earlierDescribed) (byThread.get(id)!.path !== null && trustedCount(id) === n ? described : describedBefore).add(id);
+    // #1637: moves the threads in `described` to `describedBefore` unless GitHub's summary is still the one the factory
+    // wrote for them. A person may have edited it, or a claim that died may have written another, and a read GitHub
+    // refuses shows nothing. `pending` says a new summary waits to be written: its write compares GitHub's summary with
+    // the brief's, so the brief's then stays as it is.
+    const recheckDescribed = async (pending: boolean) => {
+      if (!described.size) return;
+      const onHost = await readDescription(ctx.prNumber!).catch((e: unknown) => { if (endsAttempt(e)) throw e; return null; });
+      if (onHost !== null && summaryPart(onHost) === lastWritten?.summary.trim()) return;
+      if (onHost !== null && !pending) hostBody = onHost;
+      for (const id of described) describedBefore.add(id);
+      described.clear();
+    };
     // #725: the CI failure on the head an `unread` wait read, which the addresser's brief names beside the review.
     let ciOwed: string[] = [];
     // Takes up what the earlier claim's addresser left: the threads it fixed, and those with a comment no addresser has
@@ -5282,6 +5300,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             const failed = await checkSummary();
             if (failed.length) return failed;
             if (!runs || unfinished) return [];
+            await recheckDescribed(newSummary !== null);
             const lines = await readLines();
             const answers = answersIn(lines, asked());
             const own = await ownCommits(answers);
@@ -5353,10 +5372,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // #1202: the new summary goes on the PR before any thread is resolved. A write GitHub still refuses after the
         // cell's tries fails the attempt, naming the write, and resolves nothing.
         if (newSummary !== null) {
-          // #1637: the record keeps the threads still open here, so it never grows past the PR's open ones.
+          // #1637: the record keeps the threads still open here, so it never grows past the PR's open ones. One the
+          // description isn't known to answer keeps a count of 0, so a later claim doesn't take it as answered either.
           const answered = summaryThreads.filter((id) => byThread.has(id));
           const failed = await describe(newSummary, Object.fromEntries([...new Set([...described, ...describedBefore, ...answered])]
-            .map((id) => [id, described.has(id) || answered.includes(id) ? trustedCount(id) : lastWritten!.described![id]!])));
+            .map((id) => [id, described.has(id) || answered.includes(id) ? trustedCount(id) : 0])));
           if (failed.length) return failed;
           for (const id of answered) described.add(id);
         }

@@ -1004,7 +1004,8 @@ async function isHeadWaitOfClaim(c: pg.PoolClient, run: { item_id: string; next_
  * description. A stage's report is that of its newest attempt that passed, or whose gate did. A Green attempt that
  * passed on an earlier attempt's gate run stored no report, so the one stored with that gate run at the same commit
  * stands in. A Red attempt since leaves Green's out, since the scenarios may have changed. A report is read as it
- * arrives, since one of the whole suite is too large to hold. One that's missing, past a limit or unreadable leaves its stage's list empty, so the description points at the report and the claim still starts.
+ * arrives, since one of the whole suite is too large to hold. One that's missing, past a limit or unreadable leaves its
+ * stage's list empty, so the description points at the report and the claim still starts.
  */
 async function storedResults(deps: CellApiDeps, c: pg.PoolClient, run: { run_id: string; external_id: string }): Promise<StoredResults> {
   const out: StoredResults = { red: [], green: [] };

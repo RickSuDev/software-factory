@@ -6992,7 +6992,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   its name made of lowercase letters, digits and hyphens, as `POST /upload-url` names them.
   Any other `reportRef` a cell sent is skipped without a log line, and leaves its list empty.
   A read fails when it takes over 20 seconds, when the report is over 1 GiB, or when the item's own lines are over 16 MiB.
-  A failed read is logged. It leaves its list empty, as a missing report does, so the claim still starts.
+  A failed read is logged.
+  It leaves its list empty, as a missing report does, so the claim still starts.
   `killSwitch()` is true while the kill switch's env flag is on,
   and defaults to reading `FACTORY_KILL=1`.
   Three of these stand in for code that other tasks own,

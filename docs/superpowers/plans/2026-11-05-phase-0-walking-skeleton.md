@@ -8493,10 +8493,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The done banner has the `done` class and is green.
     `startDrainWatch` in `web/src/drain-done.ts`,
     which `FloorPage` in `web/src/App.tsx` tells of each floor it draws,
-    starts the tab's title with "Drain done" until the drain is lifted,
+    starts the tab's title with "Drain done" until the drain is lifted or a cell starts again,
     and shows one browser notification when a drain it saw with a cell running reaches 0.
     Clicking the notification brings the tab forward,
-    and lifting the drain closes it.
+    and lifting the drain, or a cell starting again, closes it.
     Opening Floor on a drain already done shows no notification.
     `askToNotify` asks for permission when the owner presses Drain,
     and only if they haven't answered yet.

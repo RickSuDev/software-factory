@@ -5975,13 +5975,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `gate` returns `oversized` and `split`.
     With `ctx.split` set and the item oversized,
     `proposeSplit` in `src/gate/split.ts` runs the SOP's `models.coding` in judge mode,
-    with `maxTurns: 1` and a 2-minute timeout.
+    with `maxTurns: 1` and a 2-minute timeout,
+    or `WITH_RULES_TIMEOUT_MS`, 10 minutes, when the request carries the factory's rules (#538).
     It asks for one JSON line `{"children":[{"title","body","criteria":[...],"needs":[...]}]}`.
     The gate passes `ctx.dor`,
     the `dor.md` the judge was given (the repo's own or the factory default),
     to `proposeSplit`,
-    and `splitPrompt(item, dor)` carries its text and each criterion as a JSON line,
+    and `splitPrompt(item, dor, rules)` carries its text and each criterion as a JSON line,
     as `judgePrompt` does,
+    with the factory's rules as `main` holds them when `rules` is given (#538),
     and asks for each child's body to meet every criterion.
     It also asks each child's body to name the parent and cite every spec section or plan task that child itself implements or changes,
     even when the parent's body doesn't cite it (PBI 202).
@@ -6190,7 +6192,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The spec is some 400,000 characters, so such a call gets `WITH_RULES_TIMEOUT_MS`, 10 minutes, in place of 2.
     `authoringFaults(body, dor, read)` runs `checkRuleChanges` over the body's rules section,
     and, when `dor.md` has a line on the plan task or spec section an item implements, `namesWhatItImplements` over the body.
-    That wants a section or a task by its number or its name, quoted or not, so an issue or a feature file alone isn't enough,
+    That wants a section or a task by its number or its name, before or after the word, quoted, emphasised or plain, so an issue or a feature file alone isn't enough,
     and it reads past the text a rule change quotes.
     In the gate, `sendBack` runs it on each body the coding model wrote and asks for one correction through `rewritePrompt`,
     whose `by` is then `"check"`, with each fault's reason.
@@ -6205,12 +6207,14 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     external id `<parent>/split-<n>`,
     the `childBody` it would be filed with and its criteria from the parent.
     A child whose failures are all `dor.md` lines gets one rewrite.
-    `rewritePrompt(child, dor, failed)` in `src/gate/repair.ts` opens with `REWRITE_HEADING` and carries the `dor.md` text and criteria word for word,
-    the child as fenced JSON and each failed line with the judge's reason,
+    `rewritePrompt(child, dor, failed, "child", rules, by)` in `src/gate/repair.ts` opens with `REWRITE_HEADING` and carries the `dor.md` text and criteria word for word,
+    the child as fenced JSON,
+    each failed line with the judge's reason, or the check's when `by` is `"check"`,
+    and the factory's rules as `main` holds them when `rules` is given (#538),
     and `readRewrite` reads the one `{"body":"..."}` line back.
     The run is the SOP's `models.coding` in judge mode,
     `maxTurns: 1`,
-    a 2-minute timeout,
+    a 2-minute timeout, or `WITH_RULES_TIMEOUT_MS`, 10 minutes, when the request carries the factory's rules (#538),
     and it is recorded as a `split` readiness check against the parent.
     A run that fails or throws throws,
     so the item stays Eligible.
@@ -6262,7 +6266,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     or one that is the body of a rewrite the owner accepted,
     asks nothing,
     and a standing proposal for it still adds `PROPOSED_NOTE` to the readiness comment.
-    Otherwise `rewritePrompt(item, dor, failed, "item")` opens with `REWRITE_ITEM_HEADING`,
+    Otherwise `rewritePrompt(item, dor, failed, "item", rules, by)` opens with `REWRITE_ITEM_HEADING`,
     carries the body without its criteria section,
     and asks the coding model to keep the body's other sections,
     run as for a split's child.

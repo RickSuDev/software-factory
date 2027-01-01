@@ -71,26 +71,59 @@ export function rulesPart(rules: RulesFile[] | undefined, what: string, body = "
 const asksWhatItImplements = (criterion: string) => /\b(?:plan task|spec section)\b/i.test(criterion) && /\bimplements?\b/i.test(criterion);
 
 /** A spec section or a plan task named by its number or its quoted name, such as "§6", "section 6", "Task 9" or `spec section "Login"`. */
-const NUMBERED_OR_QUOTED = /§+\s*\d|\bsections?\s+(?:\d|["“'‘`]\S)|\btasks?\s+\d|\bplan\s+tasks?\s+["“'‘`]\S/i;
+const NUMBERED_OR_QUOTED = /§+\s*\d|\bsections?\s+(?:\d|["“'‘`]\S)|\btasks?\s+\d|\b(?:spec\s+section|plan\s+task)s?(?::|\s+(?:called|named|titled))?\s+["“'‘`]\S/i;
+
+/** One whose emphasised name follows the word, whatever its case: "spec section **login**". "spec section *it implements*" has none. */
+const EMPHASISED_AFTER = /\b(?:spec\s+section|plan\s+task)s?(?::|\s+(?:called|named|titled))?\s+[*_]+(?!(?:it|that|this|the|which|must|is|are)\b)[\p{L}\p{N}]/iu;
 
 /** One named without quotes after the word: "section Login", "Spec section: Login", "plan task T-12". The name has a capital or a digit, so "section it implements" has none. */
-const NAMED_AFTER = /\b[Ss]ections?\s+[A-Z]|\b[Ss]pec\s+sections?:\s+[A-Z]|\b[Pp]lan\s+[Tt]asks?:?\s+(?:[A-Z]|[\w-]*\d)/;
+const NAMED_AFTER = /\b[Ss]ections?\s+[A-Z]|\b[Ss]pec\s+[Ss]ections?(?::|\s+(?:called|named|titled))\s+[A-Z]|\b[Pp]lan\s+[Tt]asks?(?::|\s+(?:called|named|titled))?\s+(?:[A-Z]|[\w-]*\d)/;
 
 /** One named before the word, whose last word is captured: "the Login section of the spec", "the spec's Login section", "the Sign in task of the plan". */
 const NAMED_BEFORE = [
-  /(\S+)\s+sections?\s+(?:of|in|from)\s+(?:[\w'’-]+\s+){0,2}?\S*\bspec(?:s|ification)?\b/gi,
+  /(\S+)\s+sections?\s+(?:of|in|from)\s+(?:[\w'’-]+\s+){0,3}?\S*\bspec(?:s|ification)?\b/gi,
   /\bspec(?:ification)?['’]s\s+(?:[^\s.;:]+\s+){0,5}?(\S+)\s+sections?\b/gi,
-  /(\S+)\s+tasks?\s+(?:of|in|from)\s+(?:[\w'’-]+\s+){0,2}?\S*\bplans?\b/gi,
+  /(\S+)\s+tasks?\s+(?:of|in|from)\s+(?:[\w'’-]+\s+){0,3}?\S*\bplans?\b/gi,
   /\bplan['’]s\s+(?:[^\s.;:]+\s+){0,5}?(\S+)\s+tasks?\b/gi,
 ];
+
+/** One named right before "spec section" or "plan task", whose last word is captured: "the Login spec section", "the Sign in plan task". */
+const NAMED_RIGHT_BEFORE = /(\S+)\s+(?:spec(?:ification)?\s+sections?|plan\s+tasks?)\b/gi;
 
 /** A word before "section" or "task" that names none, as in "no section of the spec" or "the relevant section of the spec". */
 const NAMES_NONE = /^(?:an?|the|this|that|these|those|no|any|each|every|all|some|which|what|one|its|their|our|or|and|spec|plan|other|another|same|new|relevant|right|matching|whole|specific)$/i;
 
-/** True when `line` names a spec section or a plan task, by its number or its name, quoted or not. */
-const names = (line: string) =>
-  NUMBERED_OR_QUOTED.test(line) || NAMED_AFTER.test(line)
-  || NAMED_BEFORE.some((re) => [...line.matchAll(re)].some((m) => !NAMES_NONE.test(m[1].replace(/^\W+/, ""))));
+/** A word right before "spec section" or "plan task" that is the sentence's own, or says which spec or plan, and so names none: "It implements spec section ...", "the design spec section". */
+const SENTENCE_WORD = /^(?:(?:implement|name|cite|change|update|add|cover|follow|need|require|quote|edit|extend|match|see|give|mention|reference|list|read)(?:s|es|d|ed|ing)?|has|have|is|are|as|per|via|of|for|to|from|by|with|without|under|missing|wrong|correct|current|existing|design|implementation|\d+)$/i;
+
+/** A word without the quotes, emphasis and punctuation around it. */
+const bare = (word: string) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+
+/**
+ * True when `line` has a name right before "spec section" or "plan task". A word with a capital or a digit, or in
+ * quotes, is one. One in lower case is one only after "the" or a capital in the same clause, as in "the error handling
+ * spec section" or "Sign in plan task", since "asks for approved spec sections" names none.
+ */
+const namedRightBefore = (line: string) => [...line.matchAll(NAMED_RIGHT_BEFORE)].some((m) => {
+  const word = bare(m[1]);
+  if (!word || /[.,;:!?]$/.test(m[1]) || NAMES_NONE.test(word) || SENTENCE_WORD.test(word)) return false;
+  if (/^[\p{Lu}\p{Lo}]|\d/u.test(word) || /["”'’`]$/.test(m[1])) return true;
+  const before = line.slice(0, m.index);
+  const capital = /(\S+)\s+$/.exec(before);
+  return !/['’]s$/.test(word) && (/\bthe\s+(?:[^\s.,;:]+\s+){0,4}$/i.test(before)
+    || (!!capital && /^\p{Lu}/u.test(bare(capital[1])) && !NAMES_NONE.test(bare(capital[1])) && !SENTENCE_WORD.test(bare(capital[1]))));
+});
+
+/** `line` without its emphasis marks, which may stand around a name or the word beside it. */
+const unemphasised = (line: string) => line.replace(/\*+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, "");
+
+/** True when `line` names a spec section or a plan task, by its number or its name, before or after the word, quoted, emphasised, linked or plain. */
+const names = (line: string) => {
+  const unlinked = line.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  const plain = unemphasised(unlinked);
+  return EMPHASISED_AFTER.test(unlinked) || NUMBERED_OR_QUOTED.test(plain) || NAMED_AFTER.test(plain) || namedRightBefore(plain)
+    || NAMED_BEFORE.some((re) => [...plain.matchAll(re)].some((m) => !NAMES_NONE.test(bare(m[1]))));
+};
 
 /**
  * True when `body` names a plan task or a spec section. The text a rule change quotes doesn't count, since it's the

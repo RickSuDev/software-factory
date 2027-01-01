@@ -84,11 +84,22 @@ describe("authoringFaults (#538)", () => {
 describe("namesWhatItImplements (#538)", () => {
   for (const b of ["Implements spec §6.", "See §§5, 6", "spec section 6", 'the spec section "Login"', "Task 9 of docs/plan.md", 'plan task "Sign in"',
     "Implements the Login section of the spec.", 'Implements the "Login" section of the spec', "the error handling section of docs/spec.md", "the spec's Login section",
-    "docs/spec.md, section Login", "Spec section: Login", "Implements plan task T-12", "the Sign in task of the plan", `${RULES_HEADING}\n\n### Spec §6`]) {
+    "docs/spec.md, section Login", "Spec section: Login", "Implements plan task T-12", "the Sign in task of the plan",
+    // A name right before the word: plain, quoted, in lower case, of several words, linked.
+    "Implements the Login spec section.", 'Implements the "Checkout" spec section.', "Implements the Sign in plan task.", "Implements Sign in plan task", "Login spec section",
+    "Implements the error handling spec section.", 'Implements "login" spec section', "the `login` plan task", "the T-12 plan task", "the Login and Checkout Spec Sections",
+    "the Login specification section", "the [Login](docs/spec.md#login) spec section",
+    // An emphasised name, on either side.
+    "Implements spec section **Login**.", "spec section _login_", "**Spec section:** Login", "plan task **sign in**", "the **Login** spec section", "the spec's **Login** section", "the *Login* section of the spec",
+    // A name after the word, with a colon, a linking word or a link between.
+    'Spec section: "login"', "the spec section called Login", 'plan task named "sign in"', "spec section [Login](docs/spec.md#login)", "the Sign in task of the Phase 0 plan",
+    `${RULES_HEADING}\n\n### Spec §6`]) {
     test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
   }
   for (const b of ["", "As #426 asks.", "features/pbi-426-task-list.feature", "It names no plan task or spec section it implements.", "Task #12",
     "It names no section of the spec.", "See the relevant section of the spec.", "This section says why.", "Adds a settings section to the page.", "No task in the plan covers it.",
+    "Names spec section", "It implements spec section", "The item cites plan tasks", "Implements the relevant spec section.", "The **spec section** it implements", "the spec section *it implements*",
+    "It names **no** section of the spec.", "the item's plan task", "#426 plan task", "the Phase 0 plan task it implements", "As #426 asks, spec section", "It asks for approved spec sections.",
     `${RULES_HEADING}\n\n### policy/dor.md\n\n**Before**\n> Cites §6.\n\n**After** > Cites §5.`]) {
     test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));
   }

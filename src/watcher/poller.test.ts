@@ -1804,6 +1804,25 @@ describe("pollOnce", dbTest, () => {
       assert.deepEqual(await events("factory_merged"), [{ repo: REPO, prNumber: pr, mergeSha: "m9", approvers: ["octo"] }]);
     });
 
+    test("a squash message the factory sends credits the PR's other commit authors, never the PR's own (#1610)", async () => {
+      await allow("octo");
+      const { pr, p } = await ready();
+      Object.assign(p, {
+        title: "Run the @local scenarios",
+        author: "lee",
+        commits: [
+          { message: "Add the scenarios", author: { name: "Lee", email: "lee@example.com", login: "lee" } },
+          { message: "Tidy the steps", author: { name: "Sam", email: "sam@example.com", login: "sam" } },
+        ],
+      });
+      await poll();
+      assert.deepEqual(host.mergeCalls, [{
+        repo: REPO, prNumber: pr, method: "squash", headSha: "h1", merged: true,
+        commitTitle: `Run the local scenarios (#${pr})`,
+        commitMessage: "* Add the scenarios\n\n* Tidy the steps\n\n---------\n\nCo-authored-by: Sam <sam@example.com>",
+      }]);
+    });
+
     test("an unticked DoD line, no approval, a state other than clean, a hold or an InProgress item leave the PR alone", async () => {
       await allow("octo");
       const a = await ready();
@@ -1897,14 +1916,14 @@ describe("pollOnce", dbTest, () => {
     test("a failed read of the PR's commit messages logs no attempt, so a person's later merge isn't the factory's (#1132)", async () => {
       await allow("octo");
       const { ext, p } = await ready();
-      const prCommitMessages = host.prCommitMessages.bind(host);
-      host.prCommitMessages = async () => {
+      const prCommits = host.prCommits.bind(host);
+      host.prCommits = async () => {
         throw new Error("502 Bad Gateway");
       };
       try {
         await poll();
       } finally {
-        host.prCommitMessages = prCommitMessages;
+        host.prCommits = prCommits;
       }
       assert.deepEqual(host.mergeCalls, []);
       assert.deepEqual(await events("factory_merge_attempt"), []);

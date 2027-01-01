@@ -79,6 +79,15 @@ test("an API key that can't pay waits an hour, whatever the SDK reported before"
   }
 });
 
+test("only an API key that can't pay sets a limit marked noCredit (#1620)", async () => {
+  const broke = await fold(rateLimit({ status: "rejected" }), { ...result("success", true, {}), result: "Credit balance is too low" });
+  assert.equal(broke.limit?.noCredit, true);
+  const limited = await fold(rateLimit({ status: "rejected", resetsAt: 1762400000 }), { ...result("success", true, {}), result: "Claude AI usage limit reached" });
+  assert.deepEqual(limited.limit, { resetsAt: 1762400000 });
+  const perMinute = await fold(rateLimit({ status: "rejected" }), { ...result("success", true, {}), result: "API Error: limiting requests (not your usage limit)" });
+  assert.equal(perMinute.limit?.noCredit, undefined);
+});
+
 test("an answer that only mentions credit, and any other error, sets no limit", async () => {
   assert.equal((await fold({ ...result("success", false, {}), result: "Credit balance is too low" })).limit, null);
   assert.equal((await fold({ ...result("success", true, {}), result: "API Error: 400 messages: field required" })).limit, null);

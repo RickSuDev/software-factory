@@ -60,6 +60,18 @@ describe("fakeRepoHost", () => {
     });
   });
 
+  test("resolvedFindings returns the comment that opened each resolved thread (#1419)", async () => {
+    const host = fakeRepoHost();
+    const comment = { path: "a.ts", line: 1, author: "owner", body: "fix" };
+    host.reviewComments.set("octo/repo#1", [
+      { ...comment, threadId: "open" },
+      { ...comment, threadId: "done", resolved: true },
+      { ...comment, threadId: "done", body: "Fixed.", resolved: true },
+    ]);
+    assert.deepEqual(await host.resolvedFindings("octo/repo", 1), [{ ...comment, threadId: "done" }]);
+    assert.deepEqual(await host.resolvedFindings("octo/repo", 2), []);
+  });
+
   test("openReviewComments returns comments from unresolved threads only", async () => {
     const host = fakeRepoHost();
     const comment = { path: "a.ts", line: 1, author: "owner", body: "fix" };

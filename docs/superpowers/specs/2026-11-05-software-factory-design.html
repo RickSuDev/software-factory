@@ -10052,6 +10052,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Abandoned or Split.
 
+    Each scheduler tick ends only the overrides it has read,
+
+    so a hold set on a Failed item while a tick runs is applied by the next tick,
+
+    which then ends it and leaves the item on Hold (#1642).
+
     A factory or backlog override lasts until cleared or until its expiry,
 
     and the dashboard flags any that have been active for more than 24 hours.

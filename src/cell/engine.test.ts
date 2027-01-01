@@ -5391,6 +5391,26 @@ describe("runCell", () => {
     assert.doesNotMatch(openPr.body.message, /CI failed on/);
   });
 
+  // #907: flaky failures have never named 3 or more tests, so such a failure is charged with no re-run.
+  test("CI failing 3 tests at open-pr is charged at once with no re-run, and Green gets every failed check (#907)", async () => {
+    const h = harness({});
+    let asked = 0;
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [
+      { name: "unit", conclusion: "failure", url: "https://ci/unit", failingTests: ["totals", "rounds"] },
+      { name: "e2e", conclusion: "failure", url: "https://ci/e2e", failingTests: ["rounds", "signs in"] },
+      { name: "build", conclusion: "failure", url: "https://ci/build", logUnread: true as const },
+    ];
+    h.deps.api.rerunFailedChecks = async () => { asked++; };
+    await h.run();
+    assert.equal(asked, 0);
+    const openPr = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started")!;
+    assert.equal(openPr.body.status, "failed");
+    assert.match(openPr.body.message, /The failed checks "unit", "e2e", "build" weren't re-run on [0-9a-f]{7}, since 3 tests failed there\./);
+    for (const u of ["unit", "e2e", "build"]) assert.ok(openPr.body.message.includes(`https://ci/${u}`), u);
+    assert.equal(h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started").length, 2);
+  });
+
   // #1065: the first run's failing tests are named in the message and filed as flaky, and filing that fails goes on.
   test("a re-run that passes names the first run's failing tests and files them as flaky through the cell API (#1065)", async () => {
     let rerun = false;

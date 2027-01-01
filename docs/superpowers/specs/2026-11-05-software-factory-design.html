@@ -2989,6 +2989,10 @@ stateDiagram-v2
 
       so a flaky check doesn't cost an attempt.
 
+      When the failed checks' logs name 3 or more failing tests between them, each counted once, the factory re-runs nothing and records no re-run, since flaky failures have named fewer.
+
+      It charges the attempt at once, sends every failed check back with its findings, and says in the stage's message how many tests failed.
+
       A check run that was cancelled is neither failed nor passed, and it is never charged.
 
       When a later push to the branch cancelled the run a stage waits on, the stage ends its wait without charging the attempt, and the item goes back to Queued at the same stage, so its next claim starts from the branch's newest commit.
@@ -3280,9 +3284,9 @@ stateDiagram-v2
 
       CI that failed on the head starts no agent session.
 
-      Its failed checks are re-run once, unless they were already re-run on that commit, and a re-run still going ends the claim through ci_pending.
+      Its failed checks are re-run once, unless they were already re-run on that commit or name 3 or more failing tests between them, and a re-run still going ends the claim through ci_pending.
 
-      Checks that fail again, or that GitHub won't re-run, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
+      Checks that fail again, that GitHub won't re-run, or that name 3 or more failing tests between them, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
 
       Any other finished CI on the head starts the agent as before.
 
@@ -3384,7 +3388,7 @@ stateDiagram-v2
 
       a pass moves on,
 
-      and a failure has its failed checks re-run once there and is charged on that commit.
+      and a failure has its failed checks re-run once there, unless they name 3 or more failing tests between them, and is charged on that commit.
 
       A person's push that cancelled CI on the waited commit still sends the item back through <code>ci_superseded</code>, from the person's commit.
 
@@ -3890,6 +3894,8 @@ stateDiagram-v2
 
       a flaky check doesn't cost the item a claim, a base merge and a PR review round.
 
+      As at stage 7, when the failed checks name 3 or more failing tests, nothing is re-run, and the same poll or delivery sends the item back with the failure as its findings.
+
       A check that passed on its re-run had a flaky first run, so each test that first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065).
 
       The re-run is recorded by run and sha with the cell's,
@@ -4083,6 +4089,8 @@ stateDiagram-v2
       as at stage 7,
 
       and only a check still red after the re-run is charged (PBI 233).
+
+      As at stage 7, 3 or more failing tests are charged at once with no re-run.
 
       CI failing on the addresser's fix goes back to stage 5,
 

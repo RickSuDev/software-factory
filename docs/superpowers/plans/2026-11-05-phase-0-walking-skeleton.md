@@ -732,9 +732,10 @@ A task that touches one of them follows this section and does not restate it.
    `actOnCi` puts it through `settleCi`, which `readCi` uses for the read after the session too:
    the failed checks are re-run once through `rerunOnce`,
    and a re-run still going ends the claim with `ciPending`, its `rerun` and `sessionAgain: true`.
+   Failed checks that name 3 or more failing tests between them aren't re-run (#907).
    A re-run an earlier claim asked for is noted as it ended, with no second one.
    A re-run that has passed by the next read starts the session.
-   Checks that failed again, that were re-run before, or that GitHub refused to re-run end the attempt `failed` with `ciFailure`,
+   Checks that failed again, that were re-run before, that GitHub refused to re-run, or that name 3 or more failing tests end the attempt `failed` with `ciFailure`,
    and the item goes back to Green with the failed checks as findings,
    or to Needs input with the base question when the base commit fails the same tests.
    Each Definition of Done line whose `ci:` check failed is stored as failed first, with no judge and no command run.
@@ -1134,6 +1135,8 @@ A task that touches one of them follows this section and does not restate it.
     Before that, `headCiFailure` re-runs the head's failed checks once through `rerunChecksOnSha`,
     recording the re-run in `ci_rerun` by run and sha, as `POST rerun-checks` does (PBI 233),
     so a commit's checks are re-run once whichever asks.
+    When `testsToChargeAtOnce` counts 3 or more failing tests over the failed checks, once every check has finished,
+    it asks for no re-run and records none, and the failure counts on that same read (#907).
     It reads the checks again and waits while a re-run check is pending or finished no later than the ask,
     whose time is kept past the old runs' finish so GitHub's old failure never reads as the re-run's.
     The wait ends at `RERUN_DEADLINE_MS`, 30 minutes after the `ci_rerun` row's `requested_at`,
@@ -1756,8 +1759,14 @@ A task that touches one of them follows this section and does not restate it.
       so while any check on the commit reads `pending` the cell keeps reading `/ci-checks` under the same pending-CI cap,
       and reads the failed set only once none does.
       A commit that turns out not to have failed after that wait goes on as it reads.
-      It then takes the checks that failed with `failedNames`,
-      and asks `POST /rerun-checks` to re-run only those,
+      It then takes the checks that failed with `failedNames`.
+      When they name 3 or more failing tests between them, each counted once by `testsToChargeAtOnce` in `src/core/ci-findings.ts`,
+      `rerunOnce` asks for no re-run,
+      and the failure is charged at once with `notRerunNote`'s sentence in the attempt's message,
+      which says the checks weren't re-run and how many tests failed (#907).
+      `headCiFailure` uses the same count for an In review item.
+      The worker prints the line in `src/worker/start-lines/907.ts` once as it starts, as its live evidence.
+      Below 3, it asks `POST /rerun-checks` to re-run only the failed checks,
       then waits on `GET /checks` again,
       with a fresh pending-CI cap,
       as for any push.

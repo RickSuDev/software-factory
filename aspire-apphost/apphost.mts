@@ -9,7 +9,9 @@ const repo = '..';
 // The factory pins its ports, the BFF on 7400 and Azurite's blobs on 7410 among them, so the egress proxy's allowlisted
 // ports and its label survive restarts (Task 13). Pinned ports are machine-wide, though, and `aspire start --isolated` doesn't move them,
 // so a test run sets FACTORY_FLOAT_PORTS=1 to let Aspire pick both, and AppHosts in different worktrees then never
-// clash. Two from the same worktree still share its named data volumes.
+// clash. Two test runs from the same worktree still share its named data volumes, egress proxy and cell network. A test
+// run's migrate seeds no board and no repo from config/sources.yml, and its Postgres has a volume of its own, so a board
+// a real start seeded isn't there for it to read either (#1597).
 const floatPorts = process.env.FACTORY_FLOAT_PORTS === '1';
 
 // Postgres 17, not Aspire's default 18. On this ARM64 Docker host, 18's async-I/O read path wedges: a backend spins
@@ -18,7 +20,9 @@ const floatPorts = process.env.FACTORY_FLOAT_PORTS === '1';
 // The tag goes before withDataVolume(), which picks 17's data path from it. 17 can't open the 18 volume, so it gets
 // its own, named per checkout like Aspire's default so worktrees still don't share one. The path is lowercased first:
 // Windows paths ignore case, but import.meta.dirname keeps whatever casing the AppHost was launched with.
-const pgVolume = `pg17-${createHash('sha256').update(import.meta.dirname.toLowerCase()).digest('hex').slice(0, 10)}-data`;
+// A test run's is apart from the real factory's, which holds the real board (#1597). cellNet in
+// src/scheduler/cell-docker.ts names a test run's egress proxy and cell network with the same hash.
+const pgVolume = `pg17-${createHash('sha256').update(import.meta.dirname.toLowerCase()).digest('hex').slice(0, 10)}${floatPorts ? '-test' : ''}-data`;
 const postgres = await builder.addPostgres('pg').withImageTag('17').withDataVolume({ name: pgVolume });
 const db = await postgres.addDatabase('factory-db', { databaseName: 'factory' });
 const dbUri = await db.uriExpression();
@@ -71,7 +75,8 @@ const secret = (name: string) => builder.addParameter(name, { secret: true });
 // The factory needs one Claude credential: a subscription's token, an API key, or both, when cells spend the key's credit
 // first. A parameter exists only once it's needed, since Aspire holds every resource that uses one until it has a value.
 // So a checkout whose user secrets hold neither is asked for the token, and one that holds the key alone is asked nothing.
-const configured = async (name: string) => Boolean(await (await builder.getConfiguration()).getConfigValue(`Parameters:${name}`));
+const configValue = async (name: string) => (await builder.getConfiguration()).getConfigValue(`Parameters:${name}`);
+const configured = async (name: string) => Boolean(await configValue(name));
 const claudeApiKey = await configured('claude-api-key') ? await secret('claude-api-key') : null;
 const claudeToken = !claudeApiKey || await configured('claude-oauth-token') ? await secret('claude-oauth-token') : null;
 // The App's key goes in as the path to its .pem. The form's inputs are one line, so a pasted key would lose its line
@@ -142,6 +147,9 @@ const worker = await builder.addNodeApp('worker', repo, runMode ? 'src/worker/re
 // The worker's own agent calls stay on the subscription when there is one. The Agent SDK would pick the key over the token.
 if (claudeToken) await worker.withEnvironment('CLAUDE_CODE_OAUTH_TOKEN', claudeToken);
 else if (claudeApiKey) await worker.withEnvironment('ANTHROPIC_API_KEY', claudeApiKey);
+// #1620: so the worker is told when cells still have a key, without its value. A worker told of none ends the waits an
+// empty key set. The apps trim the key, so a blank one counts as none.
+if ((await configValue('claude-api-key'))?.trim()) await worker.withEnvironment('CLAUDE_API_KEY_SET', '1');
 if (cellImage) await worker.waitForCompletion(cellImage, { exitCode: 0 });
 // FACTORY_BLOB: Azurite's own key under `aspire run`, as above, and Aspire's blobs connection once published.
 const runBlob = azuriteKey ? await blobConnection(azuriteKey) : null;
@@ -222,6 +230,8 @@ if (runMode) {
   // The worker and the cell API sign no one in, so they need local mode but no dev login. In local mode the cell API
   // serves PBI 2's probes (redesign step 4b).
   for (const app of [worker, cellApi]) await app.withEnvironment('FACTORY_ENV', 'local');
+  // A test run's worker sets up an egress proxy and a cell network of its own, and removes both as it stops (#1597).
+  await worker.withEnvironment('FACTORY_FLOAT_PORTS', floatPorts ? '1' : '0');
 }
 
 // Before any resource starts, the AppHost pulls main fast-forward-only and brings Docker up (PBI 205,

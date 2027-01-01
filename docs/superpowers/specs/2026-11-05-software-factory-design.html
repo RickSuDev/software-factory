@@ -2705,13 +2705,33 @@ stateDiagram-v2
 
       which says the same.
 
-      Its brief is the item's title and acceptance criteria, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
+      Its brief is the item's title and acceptance criteria,
+
+      the run's Understand notes,
+
+      the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
 
       every step definition asserts something,
 
       no scenario is pending or skipped,
 
       and no tag hides a scenario from the run.
+
+      The reviewer checks the diff against each point of the Understand notes,
+
+      and a point that still applies and that the diff doesn't cover is a finding.
+
+      When the run has no stored notes,
+
+      the brief says so.
+
+      The reviewer also finds every place in the repo that reads each state move, event kind or attempt message the diff adds,
+
+      such as the board mirror for a state move and Floor's last agent message for an attempt message,
+
+      whether or not the diff changes that place.
+
+      A reader that doesn't handle the new one as the acceptance criteria and the spec ask is a finding.
 
       The builder fixes or rebuts each finding and sends it back,
 
@@ -3598,6 +3618,12 @@ stateDiagram-v2
 
       since GitHub turns down the whole review for one line it can't place.
 
+      When such a finding is a heading with no text after it,
+
+      its bullet ends with "(this is its whole text)",
+
+      so the next attempt can tell it from a line comment's bullet when it reads the summary back (#1549).
+
       A summary finding is a new finding like any other:
 
       <code>pr-addresser</code> answers it in the same round,
@@ -3683,6 +3709,10 @@ stateDiagram-v2
       Whenever the factory writes the PR body again, it keeps a summary a person edited on the PR and updates only the parts it writes itself.
 
       Only then does the factory request reviewers and move the item to In review.
+      When it hands back a PR that address worked on, it requests a review again from each trusted person whose latest review asks for changes, since GitHub takes a reviewer off the PR's list once they submit a review.
+      It doesn't ask a person whose latest review approves the PR.
+      It does ask a person whose latest review was dismissed, as when a push dismisses an approval, since the PR needs their review again.
+      A PR the run opens after a person closed the one address worked on is new to people, so its reviewers are requested as for a first PR.
 
       A person's thread is never one of the factory's.
 
@@ -3706,6 +3736,18 @@ stateDiagram-v2
 
       A reply from someone not on the allowlist never reaches the reviewer or the addresser.
 
+      Here and at address, the addresser's brief says a finding's counterexample stands for a class of inputs: name the class, fix all of it in one commit with a test for each kind of input in it, and say in the thread reply which class it fixed.
+
+      It rules out a case, a regex branch or a word-list entry for the one input alone.
+
+      When more patterns can't cover the class, the addresser says so in its reply and changes the approach, for example by parsing the structure instead of matching words.
+
+      The brief also lists the findings already resolved on the files the current findings are on, each with its path and text, and says repeated findings on one file mean the approach needs changing.
+
+      It lists only findings by the factory's own reviewer or a person on the allowlist, and none when no such file has one.
+
+      A reply on a thread the addresser marked fixed doesn't count towards the 2 replies after which a finding still held goes to a person (#1419).
+
       So a thread an earlier claim left open is checked again at the new head,
 
       holds the stage open until it's resolved,
@@ -3713,6 +3755,24 @@ stateDiagram-v2
       and counts in the review's "earlier threads still open".
 
       Round numbers carry on from the last round any earlier claim posted on the PR (PBI 318).
+
+      A review GitHub accepted is never posted again because the lookup of its threads failed (#1549).
+
+      The factory asks for the threads again,
+
+      and when the lookup still fails as the attempt ends,
+
+      the next attempt at the same head finds the review on the PR,
+
+      takes up its threads,
+
+      and the findings only its summary holds,
+
+      and hands them to <code>pr-addresser</code> without another review of that head first.
+
+      It knows such a review by its list, which links none of its threads, and by its threads, which hold no reply from the factory.
+
+      A review GitHub refused was never on the PR, so the next attempt reviews the head and posts as usual.
 
       The stage runs again in the same cell after <code>pr-addresser</code> answers a person's review,
 
@@ -3863,6 +3923,8 @@ stateDiagram-v2
       has no fix CI could pass on,
 
       so it stays unresolved unless address also replied in it.
+
+      A thread address fixed with a commit and replied in stays unresolved until CI passes on that commit (#1419).
 
       A thread it didn't answer stays unresolved.
 
@@ -4134,9 +4196,11 @@ stateDiagram-v2
 
       with a squash merge at the head it read,
 
-      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker,
+      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker or a mention outside backticks,
 
-      when it sends the message GitHub would write with the marker taken out, so CI still runs on main's commit (#1132),
+      when it sends the message GitHub would write with each marker taken out, so CI still runs on main's commit (#1132),
+
+      and with the <code>@</code> of each mention taken out, so the commit notifies no one by accident (#1610),
 
       once GitHub reports the PR as <code>clean</code>,
 
@@ -5152,13 +5216,9 @@ Feature: Export invoices to CSV
 
     A unit test runs it with <code>--selftest</code> (#1324), and fails when the self-test does, or when it hasn't ended after 120 seconds, showing all the script printed.
 
-    CI skips the tests on a branch that changes only files such as those under <code>.claude/</code>,
+    CI skips its tests only for a branch that changes nothing but files on a short list, and no path under <code>.claude/</code> is on it,
 
-    so it doesn't run this test on a branch that changes the script alone.
-
-    The merge check runs it before the merge when the PR is behind main.
-
-    Otherwise the test first runs on such a change in CI's run on main.
+    so CI runs this test on a branch that changes the script alone.
 
     <span class="tag call">My call</span></li>
 
@@ -5467,6 +5527,24 @@ Feature: Export invoices to CSV
     and starts no other while it runs.
 
     The suite queues the <code>@serial</code> scenarios last.
+
+    CI's machines can share the scenarios out by the time each was measured to take (#1379):
+
+    the longest go out first, each to the machine with the least time so far,
+
+    so no machine's total is above the even share by more than the longest scenario.
+
+    The measured times go in <code>features/scenario-times.json</code>, which <code>scripts/scenario-times.ts</code> writes from the reports of a CI run.
+
+    The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
+
+    The times it holds now come from CI's run 53055341531, on <code>main</code> at 839f5d8 on 2026-12-31.
+
+    A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.
+
+    On a machine with more than 6 GiB of memory, up to 4 of the runs that scenarios start themselves go at once, and on any other machine 1.
+
+    The suite finds each step's definitions a faster way than cucumber-js's own, with the same outcome.
 
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
@@ -7031,6 +7109,8 @@ Feature: Export invoices to CSV
 
     so the stage tracks its own threads by id and never mistakes a person's thread for one of them.
 
+    GitHub gives those threads in a second call, which the repo host asks again by itself when it fails, without posting the review again (#1549).
+
     It also returns the review's id and the page of each of those comments,
 
     and the repo host can replace the body of a review it posted, by that id, so the stage can add the links to its list.
@@ -7648,6 +7728,8 @@ Feature: Export invoices to CSV
     so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
+    A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
+    so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 
@@ -8644,6 +8726,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     its cell checkpoints and stops,
 
     and the scheduler starts nothing new until the reset time the limit message gives.
+
+    An API key with no credit left gives no reset time,
+
+    so when no subscription takes over, it holds the scheduler for an hour.
+
+    A worker that starts with a subscription token and no API key ends that wait,
+
+    and its next tick can claim (#1620).
+
+    A wait for the subscription's own limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts.
+
+    Model billing in §11 has the detail.
 
     Flow shows limit stalls next to the WIP line.
 
@@ -9846,6 +9944,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       so an item held again while the scheduler applies the release stays on Hold (#1562).
 
+      A re-queue likewise ends only the overrides set before it,
+
+      so an item held again while the scheduler applies the re-queue,
+
+      or while the re-queue waits on GitHub's answer about the item's PR,
+
+      goes back on Hold and isn't claimed (#1602).
+
       The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
 
       An operator can set Hold or Start now by its label on GitHub:
@@ -10003,6 +10109,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     Failed,
 
     Abandoned or Split.
+
+    Each scheduler tick ends only the overrides it has read,
+
+    so a hold set on a Failed item while a tick runs is applied by the next tick,
+
+    which then ends it and leaves the item on Hold (#1642).
 
     A factory or backlog override lasts until cleared or until its expiry,
 
@@ -11001,6 +11113,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     which a restart picks up.
 
+    The watch-floor skill's restart is done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+
+    When <code>main</code> has moved on by then and Floor asks for a restart onto a newer commit,
+
+    the skill names that commit too (#1598).
+
     The build reads only the fetched commit,
 
     written from the checkout's object store into a temporary directory through an index of its own,
@@ -11695,6 +11813,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
     Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
+    With <code>-Remove &lt;name&gt;</code> the script takes one parameter out of that same file and keeps every other key, because CLI 17's own delete command changes only its <code>Development.json</code> (issue #1588).
+    A save and a removal each write a temporary file beside <code>secrets.json</code>, read it back and swap it in, so a write that stops partway or comes up short leaves the secrets as they were (issue #1588).
+    If Windows fails the swap and takes the original away, the script keeps the temporary file and names it.
 
     The one exception is the GitHub App key,
 
@@ -11779,6 +11900,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so a suite run on <code>main</code> never moves the checkout or waits on a credential prompt.
 
     It still checks Docker.
+    It seeds no board and no repo from <code>config/sources.yml</code>,
+    and its Postgres has a data volume apart from the real factory's,
+    so it never takes the real board's items.
+    Its worker sets up an egress proxy and a cell network under names of its own,
+    beside the running factory's <code>factory-egress</code> and <code>factory-cells</code>,
+    and removes both when the run stops,
+    with any cell of its own still running (#1597).
+    A docker command of that removal is killed after 10 seconds,
+    and a network that still has active endpoints is tried up to 5 times.
+    If the removal still fails,
+    the worker resource logs why and exits,
+    and what it left is removed when the next test run from that checkout stops.
 
     <code>aspire publish</code> starts nothing,
 
@@ -12573,6 +12706,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the factory claims nothing for an hour and the item goes on from the same stage without spending a retry.
 
+    The run records that the key set that wait (#1620),
+
+    so a worker that starts with the token and no key ends it and claims on its next tick.
+
+    A start with the key still set leaves it,
+
+    and a wait for the usage limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts,
+
+    which is when the last such wait ends.
+
     A per-minute rate limit holds it for five minutes.</li>
 
     <li><b>No bare mode.</b>
@@ -12919,7 +13066,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       denied_tools,
 
-      red_evidence.
+      red_evidence,
+
+      understand_notes.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -12935,7 +13084,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
-      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
+
+      with each NUL or unpaired surrogate replaced by U+FFFD.
+
+      It is null for any other attempt, and for one that passed before the column existed (#1535).</td></tr>
 
       <tr><td>readiness_check</td>
 

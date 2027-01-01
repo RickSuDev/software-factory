@@ -9,7 +9,7 @@ import { parse } from "yaml";
 const repo = process.cwd();
 
 export type Result = { status: number | null; out: string };
-type Ctx = { result?: Result; scratch?: string; doc?: unknown; cleanup: string[] };
+type Ctx = { result?: Result; scratch?: string; copy?: string; doc?: unknown; cleanup: string[] };
 
 export function ctx(world: object): Ctx {
   const w = world as { pbi5?: Ctx };
@@ -18,12 +18,10 @@ export function ctx(world: object): Ctx {
 }
 
 // These nested runs check that the scripts work, such as npm test finding a test file. FACTORY_DB_TESTS=skip keeps them
-// from also running the DB suites, which the outer npm test already runs, in CI and in a cell alike. Leaving out
-// GITHUB_ACTIONS lets the nuget.org check skip when nuget.org can't be reached, since the outer npm test already makes
-// that check on GitHub Actions, and a nuget.org hiccup here would fail a scenario about finding test files.
+// from needing the DB suites' Docker images. npm test runs in a copy of the repo that holds the scenario's own test file
+// and no other (#1379), since the outer npm test already runs them all.
 function run(command: string, cwd: string): Result {
-  const { GITHUB_ACTIONS: _, ...env } = process.env;
-  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: { ...env, FACTORY_DB_TESTS: "skip" } });
+  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: { ...process.env, FACTORY_DB_TESTS: "skip" } });
   return { status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
@@ -68,11 +66,30 @@ Then("the command exits {int}", function (code: number) {
   assert.equal(r.status, code, tail(r.out));
 });
 
-Given("a new test file {string} with one passing test named {string}", function (path: string, name: string) {
-  const file = join(repo, path);
-  const created = mkdirSync(dirname(file), { recursive: true });
+Given("a copy of the repo that holds no unit test file", function () {
+  const c = ctx(this);
+  c.copy = mkdtempSync(join(tmpdir(), "pbi5-copy-"));
+  c.cleanup.push(c.copy);
+  // What npm test reads: the script, the code it runs, and the folders it looks for test files in.
+  copyFileSync(join(repo, "package.json"), join(c.copy, "package.json"));
+  for (const d of ["scripts", "src", "web"]) cpSync(join(repo, d), join(c.copy, d), { recursive: true, filter: (from) => !from.endsWith(".test.ts") });
+  symlinkSync(join(repo, "node_modules"), join(c.copy, "node_modules"), "junction");
+});
+
+function copyOf(world: object): string {
+  const { copy } = ctx(world);
+  assert.ok(copy, "no copy of the repo");
+  return copy;
+}
+
+Given("a new test file {string} in the copy with one passing test named {string}", function (path: string, name: string) {
+  const file = join(copyOf(this), path);
+  mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `import { test } from "node:test";\ntest(${JSON.stringify(name)}, () => {});\n`);
-  ctx(this).cleanup.push(created ?? file);
+});
+
+When("I run {string} in the copy", { timeout: 10 * 60_000 }, function (command: string) {
+  ctx(this).result = run(command, copyOf(this));
 });
 
 Then("the output reports the passing test {string}", function (name: string) {

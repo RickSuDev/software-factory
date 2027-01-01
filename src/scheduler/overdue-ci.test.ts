@@ -1,0 +1,29 @@
+// #893: who has the WIP slot an item whose CI wait has ended couldn't take.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { slotReasons, type Running } from "./overdue-ci.ts";
+
+const runs = (ext: string, o: Partial<Running> = {}): Running => ({ id: ext, ext, pr: false, lentBy: null, ...o });
+const PR = { id: "a", pr: true, prWork: true };
+const NEW = { id: "g", pr: false, prWork: false };
+const policy = { wip: 2, openPrs: 1, capacity: 4 };
+
+test("a PR item names its own borrower alone, not another lender's or a PR item in its own slot", () => {
+  assert.deepEqual(slotReasons(PR, [runs("2", { lentBy: "a" }), runs("3", { pr: true })], [], policy), ["Its kept slot is lent to #2"]);
+});
+test("with no loan of its own, it names what runs without a PR, and the PR items only when nothing else does", () => {
+  assert.deepEqual(slotReasons(PR, [runs("2"), runs("3", { pr: true })], [], policy), ["Its kept slot is taken by #2"]);
+  assert.deepEqual(slotReasons(PR, [runs("3", { pr: true }), runs("4", { pr: true })], [], policy), ["Its kept slot is taken by #3 and #4"]);
+  assert.deepEqual(slotReasons(PR, [runs("2", { lentBy: "b" }), runs("4", { lentBy: "c" })], [], policy), ["Its kept slot is taken by #2 and #4"]);
+});
+test("an item the tick claimed into the last slot is ahead in the claim order", () => {
+  assert.deepEqual(slotReasons(PR, [runs("3", { pr: true }), runs("4", { pr: true })], ["4"], policy), ["#4 is ahead of it in the claim order"]);
+});
+test("an item without a PR has every slot and review capacity as reasons, and PR work isn't held by capacity", () => {
+  const full = { wip: 1, openPrs: 4, capacity: 4 };
+  assert.deepEqual(slotReasons(NEW, [runs("2")], [], full), ["Every WIP slot is taken, by #2", "The open factory PRs are at review capacity, 4 of 4"]);
+  assert.deepEqual(slotReasons({ ...NEW, prWork: true }, [runs("2")], [], full), ["Every WIP slot is taken, by #2"]);
+});
+test("a free slot is no reason", () => {
+  assert.deepEqual(slotReasons(PR, [runs("2", { lentBy: "b" })], ["2"], policy), []);
+});

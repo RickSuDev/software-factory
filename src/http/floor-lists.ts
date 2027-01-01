@@ -67,6 +67,8 @@ export type ProductionLineRow = Issue & ItemPr & {
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
+  /** #893: on a Queued row a tick didn't claim after its CI wait ended: when it ended, and what held the item back at the latest tick. */
+  ci_overdue?: { since: Date; reasons: string[] };
 };
 
 /** #1623: a Not ready item on hold, which Floor's on-hold line counts and links to in place of a "Waiting on you" row. */
@@ -101,7 +103,8 @@ function once<T extends { id: string }>(rows: T[], taken: Set<string>): T[] {
  * time isn't known last. "Production Line" takes every InProgress row, then the queued rows: `claimable` in the claim's
  * own order, each with `claimable` set, then the rest of `queue` that waits on no open dependency, such as a held item, then the rest that waits on
  * one, each in queue order. The queued rows fill what's left of PRODUCTION_LINE_ROWS, and `productionMore` counts the
- * ones that didn't fit. An item already in "Waiting on you" is left out of "Production Line".
+ * ones that didn't fit. #893: a row overdue for its CI re-check is there to be seen, so one that wouldn't fit takes the
+ * place of the last row that isn't, and the order stays. An item already in "Waiting on you" is left out of "Production Line".
  */
 export function twoLists(input: { waiting: WaitingOnYouRow[]; inProgress: ProductionLineRow[]; claimable: ProductionLineRow[]; queue: ProductionLineRow[] }): TwoLists {
   const taken = new Set<string>();
@@ -114,6 +117,8 @@ export function twoLists(input: { waiting: WaitingOnYouRow[]; inProgress: Produc
     ...input.queue.filter((r) => r.waitsOn.length > 0),
   ], taken);
   const room = Math.max(0, PRODUCTION_LINE_ROWS - inProgress.length);
-  const shown = queued.slice(0, room);
+  const overdue = queued.filter((r) => r.ci_overdue).slice(0, room);
+  const fits = new Set([...overdue, ...queued.filter((r) => !r.ci_overdue).slice(0, room - overdue.length)]);
+  const shown = queued.filter((r) => fits.has(r));
   return { waitingOnYou, productionLine: [...inProgress, ...shown], productionMore: queued.length - shown.length };
 }

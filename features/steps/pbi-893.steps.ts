@@ -68,6 +68,8 @@ type Ctx = {
   limits: GitHubRateLimits;
   /** The cell API on the scenario's clock, once a cell called it. */
   cells?: Server;
+  /** True once the person who reads Floor was added. */
+  viewer?: boolean;
   /** The `ci_wait_overdue` events the last Then counted, oldest first. */
   events: OverdueEvent[];
 };
@@ -483,7 +485,10 @@ Then(re(`none of that event's reasons names item "([^"]+)"`), long, async functi
 /** Reads Floor from the API at the scenario's clock, and draws the SPA's own page from the answer at that clock. */
 async function readFloor(world: object): Promise<void> {
   const c = p89(world);
-  await user("pbi-893-viewer", "viewer");
+  // A scenario may read Floor more than once, as the same person.
+  const m = ctx(world);
+  if (!m.viewer) await user("pbi-893-viewer", "viewer");
+  m.viewer = true;
   const r = await fetch(`${c.origin}/v1/floor`, { headers: headers("pbi-893-viewer") });
   const body = await r.text();
   assert.equal(r.status, 200, `GET /v1/floor answered ${r.status}: ${body.slice(0, 300)}`);

@@ -1484,6 +1484,18 @@ stateDiagram-v2
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
+    The item's CI wait ends once, when the last check on the commit finishes or when the limit passes, whichever comes first.
+
+    When a tick doesn't claim an item whose CI wait has ended, the scheduler logs one <code>ci_wait_overdue</code> system event for that wait,
+
+    naming the item, the commit, when the wait ended and each reason the item wasn't claimed,
+
+    such as its kept slot lent to or taken by a named item, a hold, an open dependency, a pause, a drain, a usage pause, a red <code>main</code>, or an item ahead of it in the claim order.
+
+    A later commit begins a wait of its own, with an event of its own.
+
+    "Production Line" then shows the item as overdue for its CI re-check until it's claimed, not as waiting on CI (#893).
+
     An item with an open factory PR keeps its slot while it's passed over,
 
     so its slot goes to no other item (PBI 711).
@@ -8993,6 +9005,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       so the Production Line is where the owner sees why a ready item doesn't start (PBI 237).
 
+      A Queued item that a tick didn't claim after its CI wait ended (§5) shows as overdue for its CI re-check,
+
+      with how long it has been overdue and each reason the latest tick found.
+
+      Its row is shown even when the list is full, in place of the last queued row that isn't overdue (#893).
+
       A line under the list says how many more items are queued than fit.
 
       A SignOff item whose scenarios the owner approved,
@@ -13480,6 +13498,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and <code>main</code>'s commit a restart would pick up,
 
       set only while <code>main</code> has changed code the control plane or the worker runs.</td></tr>
+
+      <tr><td>ci_wait_overdue</td>
+
+      <td>item_id,
+
+      wait_event (the <code>ci_pending</code> transition that began the wait),
+
+      sha,
+
+      ended_at,
+
+      reasons (from the latest tick that didn't claim the item).
+
+      One row per item, for its latest CI wait that ended with the item unclaimed (#893).</td></tr>
 
       <tr><td>wip_policy</td>
 

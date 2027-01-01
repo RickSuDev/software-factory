@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  age, blockedReason, bugFirstLine, claimLines, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
+  age, blockedReason, bugFirstLine, claimLines, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, overdueLine, recheckLine, restartLine, schedulerBanner,
   sentence, standing, summary,
 } from "./lines.ts";
 
@@ -19,6 +19,11 @@ test("age reads minutes, hours, then days", () => {
 test("a blocked item names what it waits on", () => {
   assert.equal(blockedReason(["12"]), "Waits on #12, which is still open. It starts once it closes.");
   assert.equal(blockedReason(["12", "13", "14"]), "Waits on #12, #13 and #14, which are still open. It starts once they close.");
+});
+
+test("overdueLine says how long an item has been overdue for its CI re-check, and each reason (#893)", () => {
+  assert.equal(overdueLine({ since: "2026-12-06T09:40:00Z", reasons: ["The factory is paused", "Its kept slot is lent to #2"] }, new Date("2026-12-06T12:40:00Z")),
+    "Overdue for its CI re-check for 3 h. The factory is paused. Its kept slot is lent to #2.");
 });
 
 test("standing names the priority, where it comes from and the final-stage group", () => {

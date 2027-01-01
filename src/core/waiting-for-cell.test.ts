@@ -43,3 +43,8 @@ test("a Queued row the factory passes over while CI still runs reads as waiting 
   assert.equal(queuedState({ state: "Queued", resumes_at: "open-pr", waiting_on_ci: true }), "Waiting on CI, resumes at open-pr");
   assert.equal(queuedState({ state: "Queued", resumes_at: "open-pr", waiting_on_ci: false }), "Queued");
 });
+
+test("a Queued row a tick didn't claim after its CI wait ended reads as overdue for its CI re-check (#893)", () => {
+  assert.equal(queuedState({ state: "Queued", resumes_at: "address", ci_overdue: {} }), "Overdue for its CI re-check, resumes at address");
+  assert.equal(queuedState({ state: "Queued", ci_overdue: {} }), "Overdue for its CI re-check");
+});

@@ -7441,6 +7441,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `headSince` keeps that in `head_wait`, one row per item: every head read and when its wait began, the item's last transition, its answer, or its recorded wait for the first head read in a wait, and the read's time for each head after it, so a push while the item waits restarts the limit.
     An item queued by a cell's hand-back of a claim it did no work in (#1408) keeps the start `head_wait` has for the same head.
     So does one whose claim recorded a `headWait` and ended with no attempt past it: none but the base merge's, or only ones stopped with no transcript and no tokens, whose agent never ran.
+    #893: each tick ends with `reportOverdueWaits` in `src/scheduler/overdue-ci.ts`, one that starts nothing or throws included.
+    For each item still Queued after its CI wait ended, it appends one `ci_wait_overdue` event, `{ sha, endedAt, reasons }`, and keeps the tick's reasons in the `ci_wait_overdue` table.
+    A wait is its `ci_pending` transition and the commit the item waits on, which at address is the PR's head once `head_wait` says it moved on.
+    `waitEndedAt` takes the latest `completedAt` of the commit's checks, or the limit when CI was still unfinished then.
+    A wait already logged isn't read from CI again, and while GitHub's rate limit holds reads back, only a wait past its limit counts as ended.
+    `floor` gives such a row `ci_overdue: { since, reasons }` in place of `waiting_on_ci`, read through `overdueItems`.
+    The worker prints the line in `src/worker/start-lines/893.ts` as it starts, as #893's live evidence.
     Once the `ci_pending_minutes` have passed, the item is claimable, and `claimNext`'s `claimDetail` hook records `headWait: { sha, since }` on the claim's `claimed` transition through `overdueHeadWait`.
     `GET context` hands that to the cell as its `ciWait` at address, with an empty `seen` and `unread: true`, when no other wait applies,
     and `GET checks` and `GET pending-checks` read that head by `unfinishedOnHead`, the same rule, so the cell asks the pending-CI question at once and names what is unfinished.

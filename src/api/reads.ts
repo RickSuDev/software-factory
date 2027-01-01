@@ -12,6 +12,7 @@ import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type OnHoldRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
+import { overdueItems } from "../store/ci-wait-overdue.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
 import { itemPrs } from "../store/item-prs.ts";
@@ -179,6 +180,8 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
   // claimable, as the scheduler skips them, and their rows say they wait on CI.
   const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date(), opts.repoHost);
+  // #893: the ones a tick didn't claim after that wait ended say so, and why, and never that they wait on CI.
+  const overdue = await overdueItems(pool);
   // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
   const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS,
     (await mainIsRed(pool)) ? { bugOnly: true, skip: onCi } : { skip: onCi, ...(prs >= capacity ? { only: work.map((w) => w.id) } : {}) });
@@ -212,7 +215,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
     badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
-    ...(onCi.has(r.id) ? { waiting_on_ci: true } : {}),
+    ...(overdue.has(r.id) ? { ci_overdue: overdue.get(r.id)! } : onCi.has(r.id) ? { waiting_on_ci: true } : {}),
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({

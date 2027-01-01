@@ -151,6 +151,8 @@ export type ProductionLineRow = Named & ItemPr & {
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
+  /** #893: on a Queued row a tick didn't claim after its CI wait ended: when it ended, and each reason at the latest tick. */
+  ci_overdue?: { since: string; reasons: string[] };
 };
 
 export type Stage = {

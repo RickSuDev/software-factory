@@ -95,6 +95,86 @@ describe("scheduler", dbTest, () => {
     assert.equal(lines.flatMap((m) => m.mock.calls).filter((c) => /passing over .* merged/.test(String(c.arguments[0]))).length, 1);
   });
 
+  // #893: an item whose CI wait has ended and that the tick didn't claim.
+  describe("an overdue CI wait (#893)", () => {
+    const min = 60_000;
+    /** An item Queued at address by `ci_pending`, waiting on CI on h1 since `since`, with CI on h1 as `conclusion`. */
+    const onCi = async (since: Date, conclusion: "pending" | "success", set = "") => {
+      const id = await atAddress("Queued", { open: true, merged: false }, set);
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h1" });
+      ci("h1", conclusion);
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: since,
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "h1", since: since.toISOString(), capMinutes: 60 } }));
+      return id;
+    };
+    const ci = (sha: string, conclusion: "pending" | "success", done = ago(5 * min)) => {
+      repoHost.checks.set(`${REPO}@${sha}`, conclusion);
+      repoHost.ciChecks.set(`${REPO}@${sha}`, [{ name: "ci", conclusion, url: "https://ci/ci", ...(conclusion === "success" ? { completedAt: done.toISOString() } : {}) }]);
+    };
+    const events = async () => (await db.pool.query<{ payload: { sha: string; endedAt: string; reasons: string[] } }>(
+      "select payload from event where kind = 'ci_wait_overdue' order by at, id")).rows.map((r) => r.payload);
+    const kept = async () => (await db.pool.query<{ sha: string; reasons: string[] }>("select sha, reasons from ci_wait_overdue")).rows;
+
+    test("a tick that throws still says so, and throws", async () => {
+      await onCi(ago(20 * min), "success");
+      repoHost.defaultBranchSha = async () => { throw new Error("no head"); };
+      await db.pool.query("update run set config_sha = null");
+      await assert.rejects(run(), /no head/);
+      assert.deepEqual(await events(), [{ sha: "h1", endedAt: ago(5 * min).toISOString(), reasons: ["The scheduler's tick failed: no head"] }]);
+    });
+
+    test("a commit pushed by someone else is a wait of its own, and an unfinished one isn't overdue", async () => {
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      await run();
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h2" });
+      ci("h2", "pending");
+      await itemsOnCi(db.pool, repoHost, NOW, repoHost);
+      await run();
+      assert.deepEqual((await events()).map((e) => e.sha), ["h1"]);
+      ci("h2", "success", new Date(NOW.getTime() + 5 * min));
+      await run(new Date(NOW.getTime() + 6 * min));
+      assert.deepEqual((await events()).map((e) => [e.sha, e.endedAt]), [["h1", ago(5 * min).toISOString()], ["h2", new Date(NOW.getTime() + 5 * min).toISOString()]]);
+    });
+
+    test("CI that runs again after the wait ended is a reason, with no second event", async () => {
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      await run();
+      await override("resume");
+      ci("h1", "pending");
+      await run();
+      assert.deepEqual(started, []);
+      assert.equal((await events()).length, 1);
+      assert.deepEqual(await kept(), [{ sha: "h1", reasons: ["CI on its commit runs again, or couldn't be read"] }]);
+    });
+
+    test("an overdue wait is read from CI once, however many paused ticks pass it over", async () => {
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      await run();
+      let reads = 0;
+      const read = repoHost.ciChecksOnSha;
+      const state = repoHost.prState;
+      repoHost.ciChecksOnSha = async (...a) => { reads++; return read.apply(repoHost, a); };
+      repoHost.prState = async (...a) => { reads++; return state.apply(repoHost, a); };
+      await run();
+      assert.equal(reads, 0);
+    });
+
+    test("while GitHub's reads are held back, a wait within its limit isn't called ended, and one past it is", async () => {
+      await onCi(ago(20 * min), "success");
+      const limits = new GitHubRateLimits({ now: () => NOW, log: () => {} });
+      limits.record("unit", { status: 200, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(NOW.getTime() / 1000 + 600), "x-ratelimit-resource": "core" } });
+      const heldTick = (now: Date) => tick({ pool: db.pool, launcher, now, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret",
+        controlUrl: "http://control:7400", sopVersion: "default@1", rateLimits: { limits, installation: "unit" } });
+      await heldTick(NOW);
+      assert.deepEqual(await events(), []);
+      await heldTick(new Date(NOW.getTime() + 40 * min));
+      assert.deepEqual((await events()).map((e) => e.endedAt), [new Date(NOW.getTime() + 40 * min).toISOString()]);
+    });
+  });
+
   for (const stage of ["green", "open-pr"]) {
     test(`an item Queued at ${stage} whose PR merged isn't claimed, and one whose PR closed without a merge is (#1340)`, async () => {
       const id = await atAddress("Queued", { open: false, merged: true }, "", stage);

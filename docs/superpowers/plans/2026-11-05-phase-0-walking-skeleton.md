@@ -9533,10 +9533,13 @@ from spec §6 rows 1 to 7:
   after the item's title and tagged acceptance criteria as fenced JSON (#413).
   After the item, every round's brief holds the run's Understand notes in full (#1535),
   in a fenced block introduced as the run's own record and as data, not instructions.
-  The reviewer says for each point where the diff covers it or why it no longer applies,
+  The reviewer says for each point, each file or code path the notes say must change included,
+  where the diff covers it or why it no longer applies,
+  such as when the signed-off scenarios or an owner's answer dropped it,
   and reports a finding for each point that still applies and that the diff doesn't cover.
   When the run has no stored notes, the brief says so and the review goes on.
-  `self-review.md` also tells the reviewer to find every place in the repo that reads each state move, event kind or attempt message the diff adds,
+  `self-review.md` also tells the reviewer to list each state move, event kind and attempt message the diff adds,
+  then to find every place in the repo that reads each of them,
   whether or not the diff changes that place,
   and to report a finding for each reader that doesn't handle the new one as the acceptance criteria and the spec ask.
   The reviewer's agent file lets it report both kinds of finding in code the diff didn't touch.

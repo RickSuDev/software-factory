@@ -13036,7 +13036,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       denied_tools,
 
-      red_evidence.
+      red_evidence,
+
+      understand_notes.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -13052,7 +13054,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
-      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
+
+      with each NUL or unpaired surrogate replaced by U+FFFD.
+
+      It is null for any other attempt, and for one that passed before the column existed (#1535).</td></tr>
 
       <tr><td>readiness_check</td>
 

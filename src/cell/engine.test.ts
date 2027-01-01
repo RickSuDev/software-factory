@@ -4659,6 +4659,8 @@ describe("runCell", () => {
       assert.match(without, /The run has no stored Understand notes/);
       assert.doesNotMatch(without, /For each point of the notes/);
     }
+    // One phrase of the notes can name two paths, so the brief asks for each of them, not only for each line.
+    assert.match(withNotes, /For each point of the notes, each file or code path they say must change included, say where the diff covers it/);
   });
 
   test("an open-pr in a later claim writes the scenario notes the run kept from self-review", async () => {

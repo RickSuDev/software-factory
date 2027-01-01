@@ -3608,7 +3608,11 @@ stateDiagram-v2
 
       It ends with each criterion of <code>pr-review.md</code> and the reviewer's verdict on it, passed or failed,
 
-      or "no verdict" for one the reviewer's answer gave none for (#1376).
+      or "no verdict" for one the reviewer's answer gave none for,
+
+      then with each of the factory's own checks the answer gave a verdict for.
+
+      Each verdict names the files the reviewer read for it, the first ten and a count of the rest, or says that it named none (#1376).
 
       The review is still posted as a comment,
 
@@ -7072,7 +7076,7 @@ Feature: Export invoices to CSV
 
     and asks for a passed or failed verdict on each <code>pr-review.md</code> criterion and on each of the factory's own checks, with the files read for it, before the last line.
 
-    The verdicts only inform the reader of the review: a failed or missing one doesn't change what <code>APPROVED</code> or <code>OPEN</code> does, and the review shows the criteria's verdicts, not the checks' (#1376).
+    The verdicts only inform the reader of the review: a failed or missing one doesn't change what <code>APPROVED</code> or <code>OPEN</code> does, and the review shows each verdict with the files read for it (#1376).
 
     An answer the stage can't read gets one restate before the item asks a person:
 

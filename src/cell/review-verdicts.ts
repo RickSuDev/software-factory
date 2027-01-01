@@ -9,7 +9,7 @@
 //   `files` are the files it read for that verdict. Any other status is no verdict.
 //
 // The review's body then says each criterion's verdict on the line that holds the criterion's text, as "passed",
-// "failed" or "no verdict".
+// "failed" or "no verdict", with the files read for it. The checks the answer gave a verdict for follow in the same way.
 
 import { fenced } from "../core/fence.ts";
 import { jsonLines, type Criterion } from "../policy/policy.ts";
@@ -47,30 +47,40 @@ export function changedFilesBrief(paths: string[]): string {
 /** A check's text, or its opening words when it's long, since the brief holds it whole under the checks' own heading. */
 const opening = (check: string) => check.length <= 120 ? check : `${check.slice(0, 120).replace(/\s+\S*$/, "")}…`;
 
+/** What a round asks a verdict on: each criterion by its own number, then each of the factory's checks, numbered on. */
+const toJudge = (criteria: Criterion[]) => [
+  ...criteria.map((c) => ({ index: c.index, criterion: c.text, check: false })),
+  ...FACTORY_CHECKS.map((check, i) => ({ index: criteria.length + i + 1, criterion: opening(check), check: true })),
+];
+
 /** The brief's ask for a verdict on each criterion, then on each of the factory's checks. */
 export function verdictsBrief(criteria: Criterion[]): string {
-  const asked = [
-    ...criteria.map((c) => ({ index: c.index, criterion: c.text })),
-    ...FACTORY_CHECKS.map((check, i) => ({ index: criteria.length + i + 1, criterion: opening(check) })),
-  ];
   return [
     VERDICTS_HEADING,
     "Judge the head against each entry below: the rubric's criteria, then the factory's checks, a long one by its opening words.",
-    asked.map((a) => JSON.stringify(a)).join("\n"),
+    toJudge(criteria).map(({ index, criterion }) => JSON.stringify({ index, criterion })).join("\n"),
     "Answer with one JSON line for each entry, `{\"index\":<n>,\"status\":\"passed|failed\",\"files\":[\"<path>\"]}`. The `status` is `passed` or `failed`, and `files` names the files you read for that verdict. Give all of these before your last line, `APPROVED` or `OPEN: <n>`, in every round.",
-    "The factory's review shows each criterion with your verdict, and names each one you gave none for. Any other status counts as no verdict. A failed verdict opens nothing by itself, so post a finding for what fails.",
+    "The factory's review shows each criterion and each factory check with your verdict and the files you read for it, says when you named no file, and names each criterion you gave no verdict for. Any other status counts as no verdict. A failed verdict opens nothing by itself, so post a finding for what fails.",
   ].join("\n\n");
 }
 
-/** A criterion with the verdict the review shows for it. */
-export type CriterionVerdict = { index: number; criterion: string; status: "passed" | "failed" | "no verdict" };
+/** A criterion, or one of the factory's checks, with the verdict the review shows for it and the files read to reach it. */
+export type ShownVerdict = { index: number; criterion: string; check: boolean; status: "passed" | "failed" | "no verdict"; files: string[] };
 
-/** The reviewer's verdict on each criterion. A failed one wins over any other for the same criterion, and passed stands only alone. */
-export function readVerdicts(text: string, criteria: Criterion[]): CriterionVerdict[] {
+/** The paths in an answer's `files`, each on one line. Anything in it that isn't a string, or is blank, is left out. */
+const filesOf = (files: unknown): string[] =>
+  (Array.isArray(files) ? files : []).flatMap((f) => typeof f === "string" ? f.replace(/[\s\x00-\x1f\x7f]+/g, " ").trim() || [] : []);
+
+/**
+ * The reviewer's verdict on each criterion, then on each of the factory's checks it gave one for. A failed one wins over
+ * any other for the same entry, and passed stands only alone. `files` holds those named by the answers that gave the
+ * verdict shown, each once.
+ */
+export function readVerdicts(text: string, criteria: Criterion[]): ShownVerdict[] {
   const answers = jsonLines(text);
-  return criteria.map((c) => {
-    const given = answers.filter((a) => a.index === c.index && "status" in a).map((a) => a.status);
-    const status = given.includes("failed") ? "failed" : given.length && given.every((s) => s === "passed") ? "passed" : "no verdict";
-    return { index: c.index, criterion: c.text, status };
-  });
+  return toJudge(criteria).map((entry): ShownVerdict => {
+    const given = answers.filter((a) => a.index === entry.index && "status" in a);
+    const status = given.some((a) => a.status === "failed") ? "failed" : given.length && given.every((a) => a.status === "passed") ? "passed" : "no verdict";
+    return { ...entry, status, files: [...new Set(given.filter((a) => a.status === status).flatMap((a) => filesOf(a.files)))] };
+  }).filter((v) => !v.check || v.status !== "no verdict");
 }

@@ -48,13 +48,18 @@ export async function currentWaits(c: pg.Pool | pg.PoolClient): Promise<CurrentW
   });
 }
 
-/** When the wait ends at the latest, CI or no CI, under a pending-CI cap of `capMs`. A run a person cancelled has its hour too (#1040). */
-export function waitLimit(w: CiWait, capMs: number): Date {
+/**
+ * When the wait ends at the latest, CI or no CI, under a pending-CI cap of `capMs`. A run a person cancelled has its hour
+ * too (#1040), but only while CI on the commit still reads cancelled: a re-run is held by the cap alone, as in heldOnCi.
+ * `ci` is what CI reads now. Without it, as when it can't be read, the limit is the later of the two.
+ */
+export function waitLimit(w: CiWait, capMs: number, ci?: CiStatus): Date {
   const cap = w.since.getTime() + capMs;
-  return new Date(w.cancelledAt ? Math.max(cap, cancelledWaitEnds(w.since, w.cancelledAt).getTime()) : cap);
+  return new Date(w.cancelledAt && (ci === undefined || ci === "cancelled") ? Math.max(cap, cancelledWaitEnds(w.since, w.cancelledAt).getTime()) : cap);
 }
 
 type EndReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks" | "prState">>;
+type CiStatus = Awaited<ReturnType<RepoHost["checksOnSha"]>>;
 type EndingWait = CiWait & Partial<Pick<CurrentWait, "headPr" | "moved">>;
 
 /**
@@ -68,8 +73,7 @@ type EndingWait = CiWait & Partial<Pick<CurrentWait, "headPr" | "moved">>;
  * read of either that GitHub's rate limit refused, rejects. The reads that download no log come first, since a wait that
  * hasn't ended is asked about again each tick.
  */
-async function ciEndedAt(w: EndingWait, repoHost: EndReader, now: Date, answered: AnsweredCi[]): Promise<Date | null> {
-  const host = readOnce(repoHost);
+async function ciEndedAt(w: EndingWait, host: EndReader, now: Date, answered: AnsweredCi[]): Promise<Date | null> {
   const status = await host.checksOnSha(w.repo, w.sha);
   // A head that moved on from the commit the stage pushed is held by the head's rule alone, which reads statuses itself.
   if (!w.moved && status === "pending") return null;
@@ -103,12 +107,15 @@ async function ciEndedAt(w: EndingWait, repoHost: EndReader, now: Date, answered
 }
 
 /**
- * When the wait ended: when CI ended it (ciEndedAt), or at `limit` once that has passed, whichever came first. Null while
- * neither has happened. CI that can't be read hasn't ended the wait, and a later tick reads it again. With no `host`, as
- * while GitHub's rate limit holds reads back, only the limit ends it. `answered` holds the pending-CI questions about
- * the commit that a person answered.
+ * When the wait ended: when CI ended it (ciEndedAt), or at its limit under a cap of `capMs` (waitLimit) once that has
+ * passed, whichever came first. Null while neither has happened. CI that can't be read hasn't ended the wait, and a
+ * later tick reads it again. With no `repoHost`, as while GitHub's rate limit holds reads back, only the limit ends it.
+ * `answered` holds the pending-CI questions about the commit that a person answered.
  */
-export async function waitEndedAt(w: EndingWait, limit: Date, host: EndReader | null, now: Date, answered: AnsweredCi[] = []): Promise<Date | null> {
+export async function waitEndedAt(w: EndingWait, capMs: number, repoHost: EndReader | null, now: Date, answered: AnsweredCi[] = []): Promise<Date | null> {
+  const host = repoHost && readOnce(repoHost);
+  // ciEndedAt makes the same read, which readOnce answers once, and logs its failure.
+  const limit = waitLimit(w, capMs, w.cancelledAt && host ? await host.checksOnSha(w.repo, w.sha).catch(() => undefined) : undefined);
   const ended = host && await ciEndedAt(w, host, now, answered).catch((e: unknown) => {
     console.error(`reading whether CI on ${w.sha} for item ${w.itemId} has finished failed, so only its limit, ${limit.toISOString()}, ends its wait:`, e);
     return null;

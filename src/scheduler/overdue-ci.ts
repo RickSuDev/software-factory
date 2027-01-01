@@ -46,9 +46,10 @@ export type Running = { id: string; ext: string; pr: boolean; lentBy: string | n
 
 /**
  * Why no WIP slot took an item that could be claimed. An item with an open factory PR (`pr`) keeps a slot of its own, so
- * its reason names who has that slot: the item it's lent to, an item the tick claimed first, or else the items running
- * without a PR, which keep no slot themselves. `prWork` is an item with a PR, or one such an item depends on, which
- * review capacity doesn't hold back. `kept` names the other items a free slot is kept for though they can't be claimed
+ * its reason names who has that slot: the item it's lent to, or else the items running without a PR, which keep no slot
+ * themselves, save one on loan from an item that isn't running, which has its lender's. The items the tick claimed first
+ * and those a free slot is kept for are reasons beside it, and the PR items running are named only when nothing else is.
+ * `prWork` is an item with a PR, or one such an item depends on, which review capacity doesn't hold back. `kept` names the other items a free slot is kept for though they can't be claimed
  * now, such as one in SignOff with its PR open. None when a slot is free for any item and review capacity isn't reached.
  */
 export function slotReasons(
@@ -61,10 +62,11 @@ export function slotReasons(
   if (item.pr) {
     const lent = full ? running.filter((r) => r.lentBy === item.id) : [];
     if (lent.length) out.push(`Its kept slot is lent to ${names(lent.map((r) => r.ext))}`);
-    else if (full && !first.length && !kept.length) {
-      const own = running.filter((r) => r.lentBy === null);
-      const taker = [own.filter((r) => !r.pr), own, running].find((rs) => rs.length > 0) ?? [];
-      out.push(`Its kept slot is taken by ${names(taker.map((r) => r.ext))}`);
+    else if (full) {
+      const inLenders = (r: Running) => r.lentBy !== null && !running.some((l) => l.id === r.lentBy);
+      let taker = running.filter((r) => !r.pr && !inLenders(r) && !first.includes(r));
+      if (!taker.length && !first.length && !kept.length) taker = [running.filter((r) => r.lentBy === null), running].find((rs) => rs.length > 0) ?? [];
+      if (taker.length) out.push(`Its kept slot is taken by ${names(taker.map((r) => r.ext))}`);
     }
   } else if (full && running.length) out.push(`${kept.length ? "The other WIP slots are" : "Every WIP slot is"} taken, by ${names(running.map((r) => r.ext))}`);
   if (full && kept.length) out.push(`The free WIP ${kept.length === 1 ? "slot is" : "slots are"} kept for ${names(kept)}, which can't be claimed now`);
@@ -149,14 +151,13 @@ export async function reportOverdueWaits(d: ReportDeps, seen: Claiming, actor: A
   // Nearly every wait records its cap. One that didn't has the repo's own, or PENDING_CI_CAP_MS while reads are held back.
   const uncapped = d.readsHeld ? [] : waits.filter((w) => isNew(w) && w.capMs === undefined).map((w) => w.repo);
   const caps = uncapped.length ? await capsOf(uncapped, d.repoHost) : new Map<string, number>();
-  const limits = new Map(waits.map((w) => [w.itemId, waitLimit(w, w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS)]));
   const ends = new Map<string, Date>();
   await Promise.all(waits.map(async (w) => {
-    const limit = limits.get(w.itemId)!;
     if (!isNew(w)) return void ends.set(w.itemId, w.overdue!.since);
-    if (d.now < limit && (d.readsHeld || held!.has(w.itemId))) return;
+    const capMs = w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS;
+    if (d.now < waitLimit(w, capMs) && (d.readsHeld || held!.has(w.itemId))) return;
     const answered = w.headPr === null ? [] : await answeredOnHead(d.pool, w.itemId, w.sha);
-    const ended = await waitEndedAt(w, limit, d.readsHeld ? null : d.repoHost, d.now, answered);
+    const ended = await waitEndedAt(w, capMs, d.readsHeld ? null : d.repoHost, d.now, answered);
     if (ended) ends.set(w.itemId, ended);
   }));
   const over = waits.filter((w) => ends.has(w.itemId));

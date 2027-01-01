@@ -4,12 +4,13 @@ import { describe, it } from "node:test";
 import { fakeRepoHost } from "../adapters/fake.ts";
 import { RateLimited, type RateLimitHold } from "../adapters/github/rate-limit.ts";
 import type { CiCheck } from "../adapters/types.ts";
-import { waitEndedAt, waitLimit } from "./ci-wait-overdue.ts";
+import { waitEndedAt } from "./ci-wait-overdue.ts";
 import type { CiWait } from "./ci-wait.ts";
 
 const at = (hhmm: string) => new Date(`2026-12-06T${hhmm}:00Z`);
 const wait: CiWait = { itemId: "1", repo: "acme/shop", sha: "c1", since: at("09:00") };
-const LIMIT = at("10:00");
+/** The cap of a repo with no `ci_pending_minutes`, which ends `wait` at 10:00. */
+const CAP = 60 * 60_000;
 const check = (name: string, conclusion: CiCheck["conclusion"], done?: string, url = `https://ci/${name}`): CiCheck =>
   ({ name, conclusion, url, ...(done ? { completedAt: at(done).toISOString() } : {}) });
 const host = (...checks: CiCheck[]) => {
@@ -19,8 +20,8 @@ const host = (...checks: CiCheck[]) => {
   if (checks.length) h.checks.set("acme/shop@c1", has("failure") ? "failure" : has("pending") ? "pending" : has("cancelled") ? "cancelled" : "success");
   return h;
 };
-const ended = async (h: ReturnType<typeof host> | null, now = at("12:00"), w: Parameters<typeof waitEndedAt>[0] = wait, limit = LIMIT) =>
-  (await waitEndedAt(w, limit, h, now))?.toISOString().slice(11, 16) ?? null;
+const ended = async (h: ReturnType<typeof host> | null, now = at("12:00"), w: Parameters<typeof waitEndedAt>[0] = wait, capMs = CAP) =>
+  (await waitEndedAt(w, capMs, h, now))?.toISOString().slice(11, 16) ?? null;
 /** The wait of an item at address with its PR open, whose head's rule holds it too. */
 const onHead = { ...wait, headPr: 7 };
 
@@ -60,9 +61,9 @@ describe("waitEndedAt", () => {
     const h = host(check("lint", "success", "09:05"));
     h.statuses.set("acme/shop@c1", [{ context: "deploy", state: "pending" }]);
     const body = "CI on c1 stayed pending for 60 minutes, so the cell stopped waiting. This check is still pending: \"deploy\". Look at why the check hasn't reported, then rerun it.";
-    assert.equal((await waitEndedAt(onHead, LIMIT, h, at("09:30"), [{ sha: "c1", body }]))?.toISOString(), at("09:05").toISOString());
+    assert.equal((await waitEndedAt(onHead, CAP, h, at("09:30"), [{ sha: "c1", body }]))?.toISOString(), at("09:05").toISOString());
     h.statuses.set("acme/shop@c1", [{ context: "deploy", state: "success", updatedAt: at("09:20").toISOString() }]);
-    assert.equal((await waitEndedAt(onHead, LIMIT, h, at("09:30"), [{ sha: "c1", body }]))?.toISOString(), at("09:05").toISOString());
+    assert.equal((await waitEndedAt(onHead, CAP, h, at("09:30"), [{ sha: "c1", body }]))?.toISOString(), at("09:05").toISOString());
   });
   it("is 10 minutes after the wait began on a commit no check reported on, and at once on a head that moved on", async () => {
     assert.equal(await ended(host()), "09:10");
@@ -123,11 +124,24 @@ describe("waitEndedAt", () => {
   });
   it("is the end of the hour a person's cancelled run waits, even under a shorter cap (#1040)", async () => {
     const w = { ...wait, cancelledAt: at("08:50") };
-    const limit = waitLimit(w, 30 * 60_000);
-    assert.equal(limit.toISOString(), at("09:50").toISOString());
-    assert.equal(await ended(host(check("ci", "cancelled", "08:50")), at("12:00"), w, limit), "09:50");
-    assert.equal(await ended(host(check("ci", "cancelled", "08:50")), at("09:49"), w, limit), null);
-    assert.equal(await ended(host(check("ci", "cancelled")), at("09:55"), w, at("10:30")), "09:50");
+    const cap = 30 * 60_000;
+    assert.equal(await ended(host(check("ci", "cancelled", "08:50")), at("12:00"), w, cap), "09:50");
+    assert.equal(await ended(host(check("ci", "cancelled", "08:50")), at("09:49"), w, cap), null);
+    assert.equal(await ended(host(check("ci", "cancelled")), at("09:55"), w, 90 * 60_000), "09:50");
+  });
+  it("is by the cap alone once a person's cancelled run is re-run, and by the later limit while CI can't be read (#1040)", async (t) => {
+    const w = { ...wait, cancelledAt: at("08:55") };
+    const cap = 30 * 60_000;
+    assert.equal(await ended(host(check("ci", "pending")), at("09:29"), w, cap), null);
+    assert.equal(await ended(host(check("ci", "pending")), at("09:30"), w, cap), "09:30");
+    assert.equal(await ended(host(check("ci", "success", "09:45")), at("09:46"), w, cap), "09:30");
+    assert.equal(await ended(host(check("ci", "success", "09:20")), at("09:46"), w, cap), "09:20");
+    t.mock.method(console, "error", () => {});
+    const broken = Object.assign(host(), { async checksOnSha(): Promise<never> { throw new Error("boom"); } });
+    for (const h of [broken, null]) {
+      assert.equal(await ended(h, at("09:54"), w, cap), null);
+      assert.equal(await ended(h, at("09:55"), w, cap), "09:55");
+    }
   });
   it("is the limit when CI can't be read, and none before the limit", async (t) => {
     t.mock.method(console, "error", () => {});

@@ -240,6 +240,17 @@ describe("scheduler", dbTest, () => {
       assert.deepEqual((await events()).map((e) => e.reasons), [["The free WIP slot is kept for #57, which can't be claimed now"]]);
     });
 
+    test("a re-run of a cancelled run is overdue at the repo's cap, not at the cancelled run's hour", async () => {
+      await onCi(ago(30 * min), "pending");
+      await db.pool.query(`update event set payload = payload || $1::jsonb where payload->>'event' = 'ci_pending'`,
+        [JSON.stringify({ capMinutes: 30, cancelledAt: ago(35 * min).toISOString() })]);
+      await override("pause");
+      await run(ago(min));
+      assert.deepEqual(await events(), []);
+      await run();
+      assert.deepEqual((await events()).map((e) => e.endedAt), [NOW.toISOString()]);
+    });
+
     test("while GitHub's reads are held back, a wait within its limit isn't called ended, and one past it is", async () => {
       await onCi(ago(20 * min), "success");
       const limits = new GitHubRateLimits({ now: () => NOW, log: () => {} });

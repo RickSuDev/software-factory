@@ -421,8 +421,10 @@ function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
     ...carriedResultsOf(v, field), ...(p.byPerson === true ? { byPerson: true } : {}) };
 }
 
+/** Text Postgres takes, whole: each NUL and unpaired surrogate becomes U+FFFD. */
+const wholeStorable = (s: string) => s.toWellFormed().replaceAll("\0", "\uFFFD");
 /** #1322: text Postgres takes, at most 60,000 characters of it. */
-const storable = (s: string) => Array.from(s.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 60_000).join("");
+const storable = (s: string) => Array.from(wholeStorable(s)).slice(0, 60_000).join("");
 
 /** #1322: reads a failed Open PR report's `evidenceBack`, why the item goes back to Green for its live evidence. */
 function evidenceBackOf(v: unknown): EvidenceBack {
@@ -1043,6 +1045,12 @@ const routes: Record<string, Route> = {
       [run.run_id],
     );
     const passedReview = lastSelfReview.rows[0]?.passed_review ?? null;
+    // #1535: the newest passed Understand attempt's notes, for the self-reviewer's brief. One that stored none leaves
+    // none, rather than an earlier attempt's.
+    const understandNotes = (await c.query<{ understand_notes: string | null }>(
+      "select understand_notes from stage_run where run_id = $1 and stage_id = 'understand' and status = 'passed' order by attempt desc limit 1",
+      [run.run_id],
+    )).rows[0]?.understand_notes ?? null;
     // #1075: the PR body's findings Open PR's or PR review's last attempt held, when it went back to Green on a line about
     // the branch or PR review went back to Open PR on lines about the body. Open PR's next brief holds them, even when a
     // new claim starts before Open PR runs again. An Open PR attempt that ended since, failed or passed, stored the ones
@@ -1316,6 +1324,7 @@ const routes: Record<string, Route> = {
       dodVerdicts: dod.rows.map((v) => ({ index: v.criterion_index, criterion: v.criterion, status: v.status, reason: v.reason ?? "" })),
       dodCheckedSha: dod.rows[0]?.checked_sha ?? null,
       scenarioNotes: run.scenario_notes ?? [],
+      ...(understandNotes !== null ? { understandNotes } : {}),
       ...(passedReview ? { passedReview } : {}),
       trustedComments,
       threadCommentCounts,
@@ -1581,6 +1590,9 @@ const routes: Record<string, Route> = {
     const evidenceLine = typeof body.evidenceLine === "string" && stageId === "green" && (status === "passed" || status === "stopped") ? storable(body.evidenceLine) : null;
     // #1202: what an attempt that wrote the PR's description wrote it from, read before anything is written.
     const prWrittenFrom = body.prWrittenFrom === undefined || status === "started" ? null : JSON.stringify(carriedPrOf(body.prWrittenFrom, "prWrittenFrom"));
+    // #1535: a passed Understand attempt's notes, whole, read before anything is written.
+    if (body.understandNotes !== undefined && typeof body.understandNotes !== "string") throw new BadRequest("understandNotes must be text");
+    const understandNotes = typeof body.understandNotes === "string" && stageId === "understand" && status === "passed" ? wholeStorable(body.understandNotes) : null;
     // PBI 840: a merge's feature change request, read before anything is written.
     const mergeRequest = body.mergeRequest === undefined ? null : JSON.stringify(await mergeRequestOf(deps, run, stageId, body.mergeRequest));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
@@ -1635,6 +1647,9 @@ const routes: Record<string, Route> = {
     if (status === "failed" && stageId === "self-review" && body.passedReview !== undefined) {
       const review = passedReviewOf(body.passedReview);
       if (review) await c.query("update stage_run set passed_review = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, JSON.stringify(review)]);
+    }
+    if (understandNotes !== null) {
+      await c.query("update stage_run set understand_notes = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, understandNotes]);
     }
     // PBI 152: a passed self-review's scenario notes stay with the run, so an open-pr in a later claim still has them.
     if (status === "passed" && stageId === "self-review") {

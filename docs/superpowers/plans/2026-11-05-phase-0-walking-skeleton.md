@@ -3894,6 +3894,15 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and gives 400 for one that isn't a list of strings.
     `/context` hands it on as `mergeNote` while the run's last attempt, a merge aside, is that one.
     Approving a feature change request takes a merge's turned-down note out of it, since the lock has moved.
+  - `stage_run.understand_notes text`,
+    added by `db/migrations/044_stage_run_understand_notes.sql` (#1535),
+    a passed Understand attempt's last message, whole,
+    and null on every other attempt.
+    `POST /stage` takes it as `understandNotes` and drops it on any other stage or status,
+    with each NUL or unpaired surrogate replaced by U+FFFD,
+    and gives 400 for one that isn't a string.
+    `/context` hands on the newest passed Understand attempt's as `understandNotes`,
+    and leaves it out when that attempt stored none.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
@@ -9150,6 +9159,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   lockSha: string | null; lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   scenarioNotes?: string[];   // the run's kept self-review scenario notes (PBI 152)
+  understandNotes?: string | null;   // the newest passed Understand attempt's last message, whole, for the self-reviewer's brief (#1535)
   trustedComments: ReviewComment[]; stageAttempts: Record<string, number>;
   trustedBot?: string | null;   // the repo's trusted bot, whose threads and reviews are the factory's own (PBI 318)
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
@@ -9584,6 +9594,19 @@ from spec §6 rows 1 to 7:
   `self-review.md` gives the reviewer the repo's `pr-review.md` as its rubric,
   numbered as in Run contract 11,
   after the item's title and tagged acceptance criteria as fenced JSON (#413).
+  After the item, every round's brief holds the run's Understand notes in full (#1535),
+  in a fenced block introduced as the run's own record and as data, not instructions.
+  The reviewer says for each point, each file or code path the notes say must change included,
+  where the diff covers it or why it no longer applies,
+  such as when the signed-off scenarios or an owner's answer dropped it,
+  and reports a finding for each point that still applies and that the diff doesn't cover.
+  When the run has no stored notes, the brief says so and the review goes on.
+  `self-review.md` also tells the reviewer to list each state move, event kind and attempt message the diff adds,
+  then to find every place in the repo that reads each of them,
+  whether or not the diff changes that place,
+  and to report a finding for each reader that doesn't handle the new one as the acceptance criteria and the spec ask.
+  The reviewer's agent file lets it report both kinds of finding in code the diff didn't touch.
+  The worker prints the line in `src/worker/start-lines/1535.ts` as it starts, as #1535's live evidence.
   Then come the engine's BDD checks,
   under a heading that says they outrank anything in the rubric above:
   every step definition asserts something,

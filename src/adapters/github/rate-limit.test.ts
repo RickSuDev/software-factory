@@ -172,6 +172,20 @@ test("githubOctokit holds before the time limit starts and records GitHub's answ
   assert.equal(limits.backgroundHold("acme")?.until.toISOString(), at("14:01", 30).toISOString());
 });
 
+test("a GraphQL request its caller gave up while it waited out a hold is never sent (#755)", async () => {
+  const giveUp = new AbortController();
+  const limits = new GitHubRateLimits({ now: () => at("14:00"), log: () => {}, sleep: async () => giveUp.abort(new Error("gave up")) });
+  limits.record("acme", { status: 429, headers: { "retry-after": "20" } });
+  let sent = 0;
+  const fake = (async () => {
+    sent++;
+    return new Response(JSON.stringify({ data: {} }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const kit = new (githubOctokit({ limits, installation: "acme", fetch: fake }))({ auth: "ghs_test" });
+  await assert.rejects(kit.graphql("mutation { x }", { request: { signal: giveUp.signal } }), /gave up/);
+  assert.equal(sent, 0);
+});
+
 test("each resource's budget is kept apart, so a GraphQL answer doesn't lift a low REST budget's hold", () => {
   const { t, limits } = tracker();
   const on = (resource: string, remaining: number) => ({ status: 200, headers: { ...budget(5000, remaining, at("14:30")).headers, "x-ratelimit-resource": resource } });

@@ -112,6 +112,14 @@ export function fakeBacklog(): ContractTarget & {
           i.status = status;
         });
       },
+      async priorityOptions() {
+        return [1, 2, 3, 4, 5];
+      },
+      async setPriority(id, priority) {
+        touch(id, (i) => {
+          i.fields.Priority = String(priority);
+        });
+      },
       async linkPr(id, prUrl) {
         touch(id, (i) => {
           i.fields.pr = prUrl;

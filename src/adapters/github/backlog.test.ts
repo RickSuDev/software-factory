@@ -335,12 +335,15 @@ describe("parseGitHubWebhook", () => {
 });
 
 describe("githubBacklog: one board read per poll (PBI 470)", () => {
-  type Node = { id: string; number: number; repo: string; labels?: string[] };
+  type Node = { id: string; number: number; repo: string; labels?: string[]; /** Left out of what the board's search finds. */ unlisted?: boolean };
   /** An org board of `nodes`, 100 a page, counting each page asked for, each REST call, and answering `noProject` on that page. */
-  function pagedBoard(nodes: Node[], noProject?: { page: number; answer: unknown }) {
+  type Field = { id: string; name: string; options?: { id: string; name: string }[] };
+  function pagedBoard(nodes: Node[], noProject?: { page: number; answer: unknown }, priority: () => Field[] = () => [], search?: (q: string) => unknown) {
+    const written: Record<string, unknown>[] = [];
     const pages: number[] = [];
     const rest: { route: string; params: Record<string, any> }[] = [];
     const sets: string[] = [];
+    const asked: string[] = [];
     const client = {
       async request(route: string, params: Record<string, any> = {}) {
         rest.push({ route, params });
@@ -355,12 +358,23 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       },
       async graphql(query: string, vars: Record<string, any> = {}) {
         if (query.includes("projectV2(number")) {
-          return { organization: { projectV2: { id: "P1", fields: { nodes: [{ id: "F1", name: "Status", options: [{ id: "O1", name: "Todo" }] }] } } } };
+          return { organization: { projectV2: { id: "P1", fields: { nodes: [{ id: "F1", name: "Status", options: [{ id: "O1", name: "Todo" }] }, ...priority()] } } } };
         }
         if (query.includes("updateProjectV2ItemFieldValue")) {
           sets.push(vars.item);
+          written.push(vars);
           if (!nodes.some((x) => x.id === vars.item)) throw new Error(`Could not resolve to a node with the global id of '${vars.item}'`);
           return {};
+        }
+        // The board's own search. It finds an issue by its number, and others whose text names it, in any repo.
+        if (query.includes("items(first: 20, query: $q)")) {
+          asked.push(vars.q);
+          if (search) return search(vars.q);
+          const found = nodes.filter((x) => `#${x.number}` === vars.q && !x.unlisted);
+          return { node: { items: { nodes: [
+            { id: "draft", content: {} }, null, { id: "mentions", content: { number: 99999, repository: { nameWithOwner: "o/a" } } },
+            ...found.map((x) => ({ id: x.id, content: { number: x.number, repository: { nameWithOwner: x.repo } } })),
+          ].slice(0, 20) } } };
         }
         const n = vars.after ? Number(vars.after) + 1 : 1;
         pages.push(n);
@@ -373,7 +387,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       },
     };
     const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
-    return { adapter, pages, rest, sets };
+    return { adapter, pages, rest, sets, written, asked };
   }
   const many = (count: number): Node[] => Array.from({ length: count }, (_, k) => ({ id: `I${k + 1}`, number: k + 1, repo: k % 2 ? "o/b" : "o/a" }));
 
@@ -471,6 +485,135 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     await adapter.setStatus("131", "Todo");
     assert.deepEqual(sets, ["I131", "J131"]);
     assert.deepEqual(pages, [1, 2, 1, 2]);
+  });
+
+  const priorityField = (...names: string[]): Field[] => [{ id: "F2", name: "Priority", options: names.map((name) => ({ id: `P-${name}`, name })) }];
+
+  test("the Priority options are the board's, in its order, without any that isn't a priority from 1 to 5 (#755)", async () => {
+    const options = (fields: Field[]) => pagedBoard(many(1), undefined, () => fields).adapter.priorityOptions();
+    assert.deepEqual(await options(priorityField("3", "1", "High", "6", " 2 ")), [3, 1, 2]);
+    assert.deepEqual(await options([{ id: "F2", name: "Priority" }]), [], "a number field has no options");
+    assert.deepEqual(await options([]), []);
+  });
+
+  test("setting a priority writes the option of that name to the item's Priority field (#755)", async () => {
+    const { adapter, written } = pagedBoard(many(3), undefined, () => priorityField("1", "2"));
+    await adapter.setPriority("2", 1);
+    assert.deepEqual(written, [{ project: "P1", item: "I2", field: "F2", option: "P-1" }]);
+  });
+
+  test("a pick on a fresh adapter searches the board for the one issue and reads no page of it, and the next pick asks nothing (#755)", async () => {
+    // #7 is in both repos, and the search finds other issues' items too.
+    const { adapter, pages, sets, asked } = pagedBoard([...many(1500), { id: "B7", number: 7, repo: "o/b" }], undefined, () => priorityField("1", "2"));
+    await adapter.setPriority("1432", 1, undefined, "o/b");
+    await adapter.setPriority("1432", 2, undefined, "o/b");
+    await adapter.setPriority("7", 1, undefined, "o/b");
+    assert.deepEqual(sets, ["I1432", "I1432", "B7"]);
+    assert.deepEqual(asked, ["#1432", "#7"]);
+    assert.deepEqual(pages, []);
+  });
+
+  test("a pick on an item added to the board, or put back on it, since the last read reads no page for it (#755)", async () => {
+    const nodes = many(150);
+    const { adapter, pages, sets } = pagedBoard(nodes, undefined, () => priorityField("1"));
+    await adapter.listEligible(null);
+    nodes.push({ id: "I900", number: 900, repo: "o/a" });
+    nodes[130] = { ...nodes[130], id: "J131" };
+    await adapter.setPriority("900", 1, undefined, "o/a");
+    await adapter.setPriority("131", 1, undefined, "o/a");
+    assert.deepEqual(sets, ["I900", "I131", "J131"]);
+    assert.deepEqual(pages, [1, 2]);
+  });
+
+  for (const [how, repo, node] of [
+    ["with no repo known", null, {}],
+    ["whose issue isn't in the repo given, as after a transfer", "o/gone", {}],
+    ["the board's search doesn't find", "o/a", { unlisted: true }],
+  ] as const) {
+    test(`a pick on a fresh adapter for an item ${how} finds it by reading the board (#755)`, async (t) => {
+      t.mock.method(console, "error", () => {});
+      const nodes = many(150);
+      nodes[130] = { ...nodes[130], ...node };
+      const { adapter, pages, sets } = pagedBoard(nodes, undefined, () => priorityField("1"));
+      await adapter.setPriority("131", 1, undefined, repo);
+      assert.deepEqual(sets, ["I131"]);
+      assert.deepEqual(pages, [1, 2]);
+    });
+  }
+
+  for (const [how, answer] of [
+    ["fails", () => { throw new Error("502"); }],
+    ["answers with no project", () => ({ node: null })],
+    ["still has the item GitHub refused", () => ({ node: { items: { nodes: [{ id: "I131", content: { number: 131, repository: { nameWithOwner: "o/a" } } }] } } })],
+  ] as const) {
+    test(`a pick on an item put back on the board reads the board when its search ${how} (#755)`, async (t) => {
+      const logged = t.mock.method(console, "error", () => {});
+      const nodes = many(150);
+      const { adapter, pages, sets, asked } = pagedBoard(nodes, undefined, () => priorityField("1"), answer);
+      await adapter.listEligible(null);
+      nodes[130] = { ...nodes[130], id: "J131" };
+      await adapter.setPriority("131", 1, undefined, "o/a");
+      assert.deepEqual(sets, ["I131", "J131"]);
+      assert.deepEqual(asked, ["#131"]);
+      assert.deepEqual(pages, [1, 2, 1, 2]);
+      assert.match(String(logged.mock.calls[0]?.arguments[0]), /o\/a#131.*the whole board is read for it/);
+    });
+  }
+
+  test("a pick given up while the board is searched for it reads no board and writes nothing (#755)", async () => {
+    const { adapter, pages, sets, asked } = pagedBoard(many(3), undefined, () => priorityField("1"));
+    const giveUp = new AbortController();
+    const push = asked.push.bind(asked);
+    asked.push = (...items) => {
+      giveUp.abort(new Error("gave up"));
+      return push(...items);
+    };
+    // The issue isn't in the repo given, so the search finds none too.
+    await assert.rejects(adapter.setPriority("2", 1, giveUp.signal, "o/gone"), /gave up/);
+    assert.equal(asked.length, 1);
+    assert.deepEqual(pages, []);
+    assert.deepEqual(sets, []);
+  });
+
+  test("a priority the board has no option for throws and writes nothing, and the next call reads the options again (#755)", async () => {
+    let fields = priorityField("1", "2");
+    const { adapter, written } = pagedBoard(many(3), undefined, () => fields);
+    await assert.rejects(adapter.setPriority("2", 5), /project 7 has no Priority option "5"/);
+    assert.equal(written.length, 0);
+    fields = priorityField("1", "2", "5");
+    assert.deepEqual(await adapter.priorityOptions(), [1, 2, 5]);
+    await adapter.setPriority("2", 5);
+    assert.deepEqual(written.map((w) => w.option), ["P-5"]);
+  });
+
+  test("the Priority options follow the board's field as it changes, with no failed write in between (#755)", async () => {
+    let fields: Field[] = [];
+    const { adapter } = pagedBoard(many(3), undefined, () => fields);
+    assert.deepEqual(await adapter.priorityOptions(), []);
+    fields = priorityField("1", "2", "3");
+    assert.deepEqual(await adapter.priorityOptions(), [1, 2, 3]);
+    fields = priorityField("1", "2");
+    assert.deepEqual(await adapter.priorityOptions(), [1, 2]);
+  });
+
+  test("a priority write given up while it's under way isn't tried again, and one given up before it goes isn't sent (#755)", async () => {
+    const nodes = many(3);
+    const { adapter, pages, sets } = pagedBoard(nodes, undefined, () => priorityField("1"));
+    await adapter.listEligible(null);
+    // The remembered project item is refused, which would be tried again with a fresh read.
+    nodes[1] = { ...nodes[1], id: "J2" };
+    const giveUp = new AbortController();
+    const write = adapter.setPriority("2", 1, giveUp.signal);
+    const push = sets.push.bind(sets);
+    sets.push = (...items) => {
+      giveUp.abort(new Error("gave up"));
+      return push(...items);
+    };
+    await assert.rejects(write, /gave up/);
+    assert.deepEqual([...sets], ["I2"]);
+    assert.deepEqual(pages, [1]);
+    await assert.rejects(adapter.setPriority("1", 1, giveUp.signal), /gave up/);
+    assert.deepEqual([...sets], ["I2"]);
   });
 
   for (const [how, answer] of [["names the project as null", { node: null }], ["leaves the project out", {}]] as const) {

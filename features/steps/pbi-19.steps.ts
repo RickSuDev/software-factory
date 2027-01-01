@@ -24,7 +24,7 @@ import type { AddressInfo } from "node:net";
 import { getRequestListener } from "@hono/node-server";
 import type pg from "pg";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
-import type { RepoHost } from "../../src/adapters/types.ts";
+import type { BacklogAdapter, RepoHost } from "../../src/adapters/types.ts";
 import { bearerVerifier, discoverJwks } from "../../src/api/auth.ts";
 import { apiApp } from "../../src/api/main.ts";
 import { createBff } from "../../src/bff/app.ts";
@@ -71,6 +71,8 @@ export type DashboardDeps = {
   cell?: CellHandler;
   /** PBI 439's board for accepting a proposed rewrite. Unset, the API accepts none and answers 503, as it does today. */
   rewrites?: RewriteDeps;
+  /** #755: the board of a backlog source, as the API reaches it. Unset, the API reaches none. */
+  backlogFor?: (sourceId: string) => BacklogAdapter;
 };
 
 async function listen(server: Server): Promise<number> {
@@ -92,7 +94,7 @@ export async function startDashboard(d: DashboardDeps): Promise<Dashboard> {
   const jwks = await discoverJwks(provider.issuer);
   const api = apiApp({
     pool: d.pool, issuer: provider.issuer, audience: AUDIENCE, webhookSecret: d.webhookSecret ?? "pbi-19-webhook-secret",
-    repoHost: d.repoHost, readBlob: d.readBlob ?? (async () => null), env: d.env ?? {}, now: d.now, rewrites: d.rewrites,
+    repoHost: d.repoHost, readBlob: d.readBlob ?? (async () => null), env: d.env ?? {}, now: d.now, rewrites: d.rewrites, backlogFor: d.backlogFor,
     verify: keying(d.pool, bearerVerifier({ issuer: provider.issuer, audience: AUDIENCE, jwks })),
   });
   const toApi = getRequestListener(api.app.fetch);

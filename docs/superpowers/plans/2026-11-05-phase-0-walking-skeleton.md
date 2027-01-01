@@ -3029,7 +3029,8 @@ Azure comes in Task 19.
     It also seeds no board and no repo from `config/sources.yml` (Task 4),
     and its worker sets up an egress proxy and a cell network of its own,
     leaves `factory-egress` and `factory-cells` alone,
-    and removes its own when the run stops (#1597,
+    and removes its own when the run stops,
+    unless Docker fails or doesn't answer in time (#1597,
     Task 13).
     `nodeStartDeps` hands the start the AppHost's `FACTORY_FLOAT_PORTS`.
     Then,
@@ -8099,6 +8100,22 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
         since Docker refuses to remove a network a container is on.
         `src/worker/restart.ts` removes them once more after the worker has stopped,
         for a worker that crashed or was waiting to be started again.
+        Each of these two removals has limits,
+        so a Docker that doesn't answer can't keep the stop waiting.
+        A docker command still running after 10 seconds (`STOP_COMMAND_MS`) is killed,
+        and that removal gives up.
+        While Docker says the network still has active endpoints,
+        the removal is tried up to 5 times (`STOP_TRIES`),
+        500 ms apart (`STOP_PAUSE_MS`).
+        Any other docker error ends it at once,
+        except one that says the thing is already gone or being removed.
+        When the supervisor's removal gives up,
+        it logs "The worker resource couldn't remove the test run's egress proxy and cell network",
+        with the reason,
+        and still exits with code 0.
+        The proxy,
+        the network or a cell may then still be there,
+        until the next test run from that checkout replaces the proxy and removes them as it stops.
         A real start's stop removes nothing.
         `src/scheduler/cell-docker.test.ts` and `features/pbi-1597-test-run-leaves-real-board-and-egress-proxy-alone.feature` cover it,
         and `src/worker/docker-wiring.test.ts` runs the worker's and the supervisor's own processes against a stand-in `docker`.

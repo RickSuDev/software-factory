@@ -289,23 +289,27 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     return owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
   };
 
-  const setItemOption = async (itemId: string, fieldName: string, name: string) => {
+  const setItemOption = async (itemId: string, fieldName: string, name: string, signal?: AbortSignal) => {
     const p = await resolve();
     const field = p.fields.find((f) => f.name === fieldName);
     const option = field?.options?.find((o) => o.name.trim() === name.trim());
     if (!field || !option) throw new Error(`project ${cfg.projectNumber} has no ${fieldName} option "${name}"`);
-    await (await board()).graphql(SET_OPTION, { project: p.id, item: itemId, field: field.id, option: option.id });
+    const gh = await board();
+    signal?.throwIfAborted();
+    // Octokit takes `request` as its own option, not as a variable of the mutation.
+    await gh.graphql(SET_OPTION, { project: p.id, item: itemId, field: field.id, option: option.id, ...(signal ? { request: { signal } } : {}) });
   };
   const setItemStatus = (itemId: string, status: string) => setItemOption(itemId, cfg.fieldMap.statusField, status);
 
   // The last read's project item goes stale when the issue is taken off the board and put back, which gives it a
-  // new one, so a write refused for a remembered one tries again with a fresh read.
-  const writeItem = async (externalId: string, write: (itemId: string) => Promise<void>) => {
+  // new one, so a write refused for a remembered one tries again with a fresh read, unless `signal` has given it up.
+  const writeItem = async (externalId: string, write: (itemId: string) => Promise<void>, signal?: AbortSignal) => {
     const remembered = seen.get(externalId);
     if (remembered) {
       try {
         return await write(remembered.itemId);
       } catch {
+        signal?.throwIfAborted();
         seen.delete(externalId);
       }
     }
@@ -526,14 +530,16 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     },
 
     // The options that are a priority, 1 to 5, as the poller reads the field (boardPriority). Any other name is left out.
+    // The project's fields are read again each time, since the owner may have changed the options on the board.
     async priorityOptions() {
+      project = undefined;
       const field = (await resolve()).fields.find((f) => f.name === PRIORITY);
       return (field?.options ?? []).map((o) => o.name.trim()).filter((n) => /^[1-5]$/.test(n)).map(Number);
     },
 
-    async setPriority(externalId, priority) {
+    async setPriority(externalId, priority, signal) {
       try {
-        await writeItem(externalId, (itemId) => setItemOption(itemId, PRIORITY, String(priority)));
+        await writeItem(externalId, (itemId) => setItemOption(itemId, PRIORITY, String(priority), signal), signal);
       } catch (e) {
         // The field's options may have changed on the board since they were read, so the next call reads them again.
         project = undefined;

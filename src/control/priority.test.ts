@@ -4,7 +4,8 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { pollOnce } from "../watcher/poller.ts";
-import { changePriority, priorityPicker } from "./priority.ts";
+import { API_TIMEOUT_MS } from "../bff/app.ts";
+import { changePriority, PRIORITY_CHANGE_MS, priorityPicker } from "./priority.ts";
 
 describe("setting an item's priority", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
@@ -66,6 +67,74 @@ describe("setting an item's priority", dbTest, () => {
     assert.deepEqual(await change(3), { outcome: "changed", from: 3 });
     assert.equal((await backlog.adapter.getItem("7"))?.fields.Priority, "3");
     assert.deepEqual(await events(), []);
+  });
+
+  /** A change whose time is up when the test calls `giveUp`. */
+  const limited = (priority: number) => {
+    const limit = new AbortController();
+    const out = changePriority(db.pool, () => backlog.adapter, { itemId: id, priority, userId: "u" }, () => limit.signal);
+    return { out, giveUp: () => limit.abort() };
+  };
+  const refusedLate = (out: Awaited<ReturnType<typeof change>>) => {
+    assert.equal(out.outcome, "refused");
+    assert.match(String((out as { error: unknown }).error), /the board didn't answer within 20 seconds/);
+  };
+  /** Runs `during` while another connection holds the lock `sql` takes on the item, once a change waits for it. */
+  const whileLocked = async (sql: string, start: () => void, during: () => Promise<void> | void) => {
+    const c = await db.pool.connect();
+    try {
+      await c.query("begin");
+      await c.query(sql, [id]);
+      start();
+      while (!(await db.pool.query("select 1 from pg_locks where not granted")).rowCount) await new Promise((r) => setImmediate(r));
+      await during();
+    } finally {
+      await c.query("rollback");
+      c.release();
+    }
+  };
+
+  test("a board that hangs is given up within the BFF's limit, and a late answer from it changes nothing", async () => {
+    assert.ok(PRIORITY_CHANGE_MS <= API_TIMEOUT_MS - 5_000);
+    let answer = () => {};
+    let given: AbortSignal | undefined;
+    const asked = new Promise<void>((resolve) => {
+      backlog.adapter.setPriority = (_id, _priority, signal) => {
+        given = signal;
+        resolve();
+        return new Promise((r) => (answer = r));
+      };
+    });
+    const { out, giveUp } = limited(1);
+    await asked;
+    giveUp();
+    refusedLate(await out);
+    assert.ok(given?.aborted, "the adapter wasn't told to send nothing more");
+    answer();
+    // The next change of the item waits for the lock the first held, so the first is over once it's through.
+    backlog.adapter.setPriority = async () => {};
+    assert.deepEqual(await change(2), { outcome: "changed", from: 3 });
+    assert.deepEqual(await events(), [{ from: 3, to: 2 }]);
+  });
+
+  test("a change given up while it waits for an earlier one of the item never reaches the board", async () => {
+    const sent: number[] = [];
+    backlog.adapter.setPriority = async (_id, priority) => void sent.push(priority);
+    let first!: ReturnType<typeof limited>;
+    await whileLocked("select pg_advisory_xact_lock(755, hashtext($1))", () => (first = limited(1)), async () => {
+      first.giveUp();
+      refusedLate(await first.out);
+    });
+    assert.equal((await change(2)).outcome, "changed");
+    assert.deepEqual(sent, [2]);
+    assert.equal(await own(), 2);
+  });
+
+  test("a change the board took in time is seen through, though the item's row is locked past the limit", async () => {
+    let picked!: ReturnType<typeof limited>;
+    await whileLocked("select 1 from item where id = $1 for update", () => (picked = limited(1)), () => picked.giveUp());
+    assert.deepEqual(await picked.out, { outcome: "changed", from: 3 });
+    assert.equal(await own(), 1);
   });
 
   test("an unknown item is answered as one", async () => {

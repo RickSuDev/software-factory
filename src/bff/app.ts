@@ -44,7 +44,7 @@ class SessionStoreFailure extends Error {
 /** An access token with this long or less left is refreshed before a call goes to the API. */
 export const REFRESH_WITHIN_MS = 60_000;
 /** How long the API has to answer an ordinary call. A stream of server-sent events only has this long to start. */
-const API_TIMEOUT_MS = 30_000;
+export const API_TIMEOUT_MS = 30_000;
 /** GitHub caps a delivery at 25 MB, so a bigger body, which needs no session to send, gets 413 before it's buffered. */
 export const MAX_WEBHOOK = 25 * 1024 * 1024;
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);

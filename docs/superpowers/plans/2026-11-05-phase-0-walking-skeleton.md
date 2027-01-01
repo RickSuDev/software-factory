@@ -4289,7 +4289,7 @@ export interface BacklogAdapter {
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
   labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
-  priorityOptions(): Promise<number[]>; setPriority(externalId: string, priority: number): Promise<void>; // the board's Priority options, in its order, and setting the field to one; throws when the board doesn't take it (#755)
+  priorityOptions(): Promise<number[]>; setPriority(externalId: string, priority: number, signal?: AbortSignal): Promise<void>; // the board's Priority options now, in its order, and setting the field to one; throws when the board doesn't take it, and sends nothing once `signal` aborts (#755)
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
   fileItem(p: { title: string; body: string; labels: string[]; repo: string | null }, dedupeKey: string): Promise<string>; // files a new item, once per key (PBI 255)
@@ -4466,10 +4466,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `setStatus` also reads the board again when GitHub refuses the project item the last read saw,
       as it does once an issue is taken off the board and put back with a new project item,
       and writes the one the fresh read finds.
-      `setPriority` does the same for the `Priority` field (#755).
+      `setPriority` does the same for the `Priority` field (#755),
+      but once its `signal` aborts it sends no change,
+      neither that second try nor a request that was waiting out a rate-limit hold.
       `priorityOptions` lists that field's options that are a whole number from 1 to 5,
-      from the project's fields as first read,
-      which a failed `setPriority` drops so the next call reads them again.
+      and reads the project's fields again on each call,
+      so the picker follows a change to the board's options.
+      A failed `setPriority` drops the remembered fields too.
       The issue number is the item's `externalId`,
       so a board holding one number from two repos resolves it to its first copy,
       in the adapter's writes and in the poller's lookups alike.
@@ -8277,6 +8280,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     then writes `board_priority` and `priority_set_at` and logs a `priority` event with its `from` and `to`,
     in one transaction that holds an advisory lock on the item.
     A board that doesn't take the change leaves all three as they were.
+    So does one that hasn't taken it within `PRIORITY_CHANGE_MS`,
+    20 seconds,
+    which is under the 30 the BFF waits for the API,
+    so the page says the priority didn't change.
+    Nothing is sent to the board after that.
+    A request already on its way may still reach the board,
+    and the next poll then reads the board's priority.
     A poll that began before `priority_set_at` leaves `board_priority` alone,
     since its board read may be older than the change,
     and the next poll writes the board's again.

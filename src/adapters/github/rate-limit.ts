@@ -425,6 +425,8 @@ export function githubOctokit(opts: {
         // store: a cell API call asks GitHub inside a transaction that holds a pool client, so a read here could wait on
         // a client that never frees. Each process refreshes outside its transactions instead (`refresh`, `share`).
         await limits.hold(installation);
+        // #755: a caller that gave up while the request waited out the hold has it never sent.
+        (options.request as { signal?: AbortSignal } | undefined)?.signal?.throwIfAborted();
         let res: Awaited<ReturnType<HookRequest>>;
         try {
           res = await (limits.counts ? routes.run(routeTemplate(String(options.method ?? "GET"), String(options.url ?? "")), () => request(options)) : request(options));

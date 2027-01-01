@@ -11,26 +11,44 @@ export type PriorityChanged =
   | { outcome: "refused"; error: unknown };
 
 /**
+ * How long a change may take until the board has it. It's under the 30 seconds the BFF waits for the API (API_TIMEOUT_MS
+ * in src/bff/app.ts), so the page hears that the priority didn't change.
+ */
+export const PRIORITY_CHANGE_MS = 20_000;
+
+/**
  * Sets the item's Priority field on its board, then the priority the claims are ordered by, and logs a `priority` event
  * with who changed it, from what and to what. A board that doesn't take the change leaves all of it as it was. Two
  * changes of one item go one after the other, so the board, the item and the log end on the same one. The item's row
  * isn't locked while the board answers, so a poll or a claim never waits on it. `priority_set_at` is taken after the
  * board has the change, so a poll that began before then doesn't put back the priority it read. Picking the priority
  * the item has still sets the board's field, which may have changed since the last poll, but logs nothing.
+ * A change the board hasn't taken within PRIORITY_CHANGE_MS, the wait for a connection and for an earlier change of the item
+ * included, is refused, and nothing is sent to the board after that. A request already on its way then may still reach
+ * the board, and the next poll reads what the board has. A change the board took in time is always seen through.
+ * `timeout` makes the limit's signal, AbortSignal.timeout by default; a test passes one it aborts itself.
  */
 export async function changePriority(
   pool: pg.Pool, backlogFor: (sourceId: string) => BacklogAdapter, a: { itemId: string; priority: number; userId: string },
+  timeout: (ms: number) => AbortSignal = (ms) => AbortSignal.timeout(ms),
 ): Promise<PriorityChanged> {
-  return withTx(pool, async (c) => {
+  const signal = timeout(PRIORITY_CHANGE_MS);
+  const tooLate = new Error(`the board didn't answer within ${PRIORITY_CHANGE_MS / 1000} seconds`);
+  const late = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(tooLate), { once: true }));
+  let taken = false;
+  const change = withTx<PriorityChanged>(pool, async (c) => {
     await c.query("select pg_advisory_xact_lock(755, hashtext($1))", [a.itemId]);
     const item = (await c.query<{ source_id: string; external_id: string; own: number }>(
       "select source_id, external_id, coalesce(board_priority, 3)::int as own from item where id = $1", [a.itemId],
     )).rows[0];
     if (!item) return { outcome: "unknown" };
     try {
-      await backlogFor(item.source_id).setPriority(item.external_id, a.priority);
+      signal.throwIfAborted();
+      // Raced too, so a board that hangs doesn't keep the transaction and its connection open.
+      await Promise.race([backlogFor(item.source_id).setPriority(item.external_id, a.priority, signal), late]);
+      taken = true;
     } catch (error) {
-      return { outcome: "refused", error };
+      return { outcome: "refused", error: signal.aborted ? tooLate : error };
     }
     await c.query("update item set board_priority = $2, priority_set_at = clock_timestamp() where id = $1", [a.itemId, a.priority]);
     if (item.own !== a.priority) {
@@ -38,6 +56,7 @@ export async function changePriority(
     }
     return { outcome: "changed", from: item.own };
   });
+  return Promise.race([change, late.catch((error: unknown) => (taken ? change : { outcome: "refused" as const, error }))]);
 }
 
 /**

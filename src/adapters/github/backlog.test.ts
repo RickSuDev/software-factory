@@ -502,6 +502,36 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     assert.deepEqual(written.map((w) => w.option), ["P-5"]);
   });
 
+  test("the Priority options follow the board's field as it changes, with no failed write in between (#755)", async () => {
+    let fields: Field[] = [];
+    const { adapter } = pagedBoard(many(3), undefined, () => fields);
+    assert.deepEqual(await adapter.priorityOptions(), []);
+    fields = priorityField("1", "2", "3");
+    assert.deepEqual(await adapter.priorityOptions(), [1, 2, 3]);
+    fields = priorityField("1", "2");
+    assert.deepEqual(await adapter.priorityOptions(), [1, 2]);
+  });
+
+  test("a priority write given up while it's under way isn't tried again, and one given up before it goes isn't sent (#755)", async () => {
+    const nodes = many(3);
+    const { adapter, pages, sets } = pagedBoard(nodes, undefined, () => priorityField("1"));
+    await adapter.listEligible(null);
+    // The remembered project item is refused, which would be tried again with a fresh read.
+    nodes[1] = { ...nodes[1], id: "J2" };
+    const giveUp = new AbortController();
+    const write = adapter.setPriority("2", 1, giveUp.signal);
+    const push = sets.push.bind(sets);
+    sets.push = (...items) => {
+      giveUp.abort(new Error("gave up"));
+      return push(...items);
+    };
+    await assert.rejects(write, /gave up/);
+    assert.deepEqual([...sets], ["I2"]);
+    assert.deepEqual(pages, [1]);
+    await assert.rejects(adapter.setPriority("1", 1, giveUp.signal), /gave up/);
+    assert.deepEqual([...sets], ["I2"]);
+  });
+
   for (const [how, answer] of [["names the project as null", { node: null }], ["leaves the project out", {}]] as const) {
     for (const page of [1, 2]) {
       test(`a board page ${page} whose answer ${how} fails the read naming the board, not with a TypeError`, async () => {

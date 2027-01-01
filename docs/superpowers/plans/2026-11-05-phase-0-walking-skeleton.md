@@ -5775,8 +5775,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     #1646: in an entry that names a policy file by its full path, `rulesInWords` also gives each rule named in words as a rule of its own,
     such as `the state machine` in `policy/pr-review.md and the state machine` or `policy/pr-review.md, the state machine`.
     Only the rules `dor.md` names in words count, so words that tell of the file, such as `the review rubric`, name none.
-    A stage, or spec section 5 or 6 written without its `§`, counts only when it's listed beside the path, as after a comma or "and",
+    Words that say which line, rubric, criterion, heading, bullet or wording of the file changes name none either, such as `policy/dor.md, the line about leases and red proof`.
+    There a rule joined to the line's own rule by "and" or "or", or in the same brackets, is part of what the line is about, and one after a comma is a rule of its own.
+    A stage, or spec section 5 or 6 written without its `§`, counts only when it's listed beside the path, as after a comma, "and" or a slash with spaces round it,
     since `policy/pr-review.md (PR review stage)` tells of the file.
+    A list such as `sections 5 and 6` gives each of the two as a rule of its own.
+    `coversRule` takes an entry for the spec section that holds such a rule as its cover:
+    §5 for the state machine, §5 or §6 for a state or a lease, since both sections give rules on them, the section itself for `section 5` or `section 6`, and §6 for any other.
+    Words that name rules of both sections need both.
+    A rule given in words with no policy file's full path beside it has no such cover, as before.
     Words in the same part of the list as a `§N` belong to that section.
     The worker prints the line in `src/worker/start-lines/1646.ts` as it starts, as #1646's live evidence.
     After the judge,

@@ -741,6 +741,42 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     }
   });
 
+  test("#1646: a spec section that holds a rule in words beside a covered policy file covers that rule", async () => {
+    const text = "A review reads the whole diff.";
+    const check = async (places: string[], rules: string[]) => {
+      const entries = places.map((p) => `### ${p}\n**Before**\n> ${text}\n\n**After**\n> A review reads every file.\n`);
+      const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n${entries.join("\n")}` });
+      const out = await gate(s.item, s.ctx(reply(rules), { factoryRules: async (p) => p.endsWith(".html") ? [5, 6].map((n) => `<section><h2><span class="n">0${n}</span>S</h2><p>${text}</p></section>`).join("\n") : text }));
+      assert.ok(!out.results.some((r) => r.criterion === "rule change"), JSON.stringify(out.results));
+      return out.results.find((r) => r.index === 2)!;
+    };
+    const path = "policy/pr-review.md";
+    for (const [places, ...rules] of [
+      [["Spec §5"], `${path} and the state machine`],
+      [["Spec §5"], `§5, ${path} and the state machine`],
+      [["Spec §5"], `${path} and leases`],
+      [["Spec §6"], `${path} and leases`],
+      [["Spec §6"], `${path}, red proof and the address stage`],
+      [["Spec §5", "Spec §6"], `${path} and sections 5 and 6`],
+      [[], `${path}, the line about leases`],
+    ] as [string[], ...string[]][]) {
+      const line = await check([path, ...places], rules);
+      assert.equal(line.status, "passed", `${rules}: ${line.reason}`);
+    }
+    for (const [places, named, ...rules] of [
+      [["Spec §6"], "the state machine", `${path} and the state machine`],
+      [["Spec §5"], "red proof", `${path} and red proof`],
+      [["Spec §5"], "section 6", `${path} and sections 5 and 6`],
+      [["Spec §5"], "red proof in the state machine", `${path}, red proof in the state machine`],
+      // The same words as an entry of their own still have no section that covers them.
+      [["Spec §5"], "the state machine", `${path} and the state machine`, "the state machine"],
+    ] as [string[], string, ...string[]][]) {
+      const line = await check([path, ...places], rules);
+      assert.equal(line.status, "failed", String(rules));
+      assert.ok(line.reason.includes(`The item changes ${named}, so`), line.reason);
+    }
+  });
+
   test("#1581: a section that covers a policy file covers its bare name standing alone, and no entry with other text", async () => {
     const check = async (path: string, rules: string[]) => {
       const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n### ${path}\n**Before**\n> The item fits one Sprint.\n\n**After**\n> It fits half a Sprint.\n` });

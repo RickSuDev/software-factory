@@ -42,7 +42,7 @@ Run the same command each time you start the factory. Ctrl+C stops it. Postgres 
 
 Aspire keeps the AppHost's parameters per checkout, in that checkout's user secrets, so each new clone or worktree asks for them once. On a start with any missing, the Aspire dashboard shows **Unresolved parameters**. Select **Enter values**, fill in the form, and tick **Save to user secrets** so the next start asks nothing. The factory's resources wait until every value is in. The form hides secret values. After pasting a token copied with `Set-Clipboard`, clear it with `Set-Clipboard -Value $null`, and remove it from clipboard history (Win+V) if that's on. To change one later, run `pwsh scripts/set-local-secrets.ps1` and press Enter to keep the ones you don't change.
 
-The factory reads the App's `.pem` from its path on every start, so keep the file where `github-app-key-path` points. A checkout set up before this took the key itself as `github-app-key`, which nothing reads now. Remove that copy of the key with `aspire secret delete Parameters:github-app-key`.
+The factory reads the App's `.pem` from its path on every start, so keep the file where `github-app-key-path` points. A checkout set up before this took the key itself as `github-app-key`, which nothing reads now. Remove that copy of the key with `pwsh scripts/set-local-secrets.ps1 -Remove github-app-key`.
 
 | Parameter | What to enter |
 |---|---|
@@ -69,11 +69,11 @@ An agent session stays on the account it started on, because Anthropic can refus
 
 Leave auto-reload off in the Console, and buy no credit there you want to keep. The factory can't tell credit you bought from the credit in your plan, so it spends both. The readiness judge, Retros and splits run in the worker and stay on the subscription while there is one.
 
-The cell API's log says at start which credentials are set. With a key, it also says which account pays for each cell session, and why when the key can't pay. To stop using the key, run `aspire secret delete Parameters:claude-api-key` and start the factory again. If the factory was waiting because the key had no credit left, that wait ends at the start.
+The cell API's log says at start which credentials are set. With a key, it also says which account pays for each cell session, and why when the key can't pay. To stop using the key, run `pwsh scripts/set-local-secrets.ps1 -Remove claude-api-key` and start the factory again. If the factory was waiting because the key had no credit left, that wait ends at the start.
 
 #### Run on the API key alone
 
-With `claude-api-key` set, run `aspire secret delete Parameters:claude-oauth-token` and start the factory again. Cells and the worker then use only the key. The factory stops waiting on your subscription's usage limit, one it was already waiting on included, because the key has no such limit.
+With `claude-api-key` set, run `pwsh scripts/set-local-secrets.ps1 -Remove claude-oauth-token` and start the factory again. Cells and the worker then use only the key. The factory stops waiting on your subscription's usage limit, one it was already waiting on included, because the key has no such limit.
 
 When the key runs out of credit or reaches a spend limit, no subscription takes over. The factory claims nothing for an hour, then tries again, and spends no retry on the wait. Floor says until when no item starts, and the cell API's log says why. A key that Anthropic refuses, such as a revoked one, fails the attempts that use it, so replace it before you start the factory again. If auto-reload is on in the Console, the factory goes on spending your money instead.
 

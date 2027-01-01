@@ -2079,6 +2079,21 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await state(stuck), { state: "Queued", held: false });
   });
 
+  test("a Failed item's overrides set after a re-queue that is still to apply stay, and the ones before it end (#1602)", async () => {
+    const stuck = await item("1", "Failed", "held = true");
+    await openRun(stuck, `pr_number = 9, repo_id = '${repoId}', config_sha = 'x'`);
+    const other = await item("2", "Failed");
+    const kinds = async (id: string) =>
+      (await db.pool.query("select kind from override where target_id = $1 and cleared_at is null order by created_at, id", [id])).rows.map((r) => r.kind);
+    await override("hold", stuck);
+    await override("requeue", stuck); // prState throws: the fake holds no PR 9
+    await override("hold", stuck);
+    await override("hold", other);
+    await run();
+    assert.deepEqual(await kinds(stuck), ["requeue", "hold"]);
+    assert.deepEqual(await kinds(other), [], "with no re-queue to apply, a Failed item's overrides end");
+  });
+
   test("an expired item whose cell exited gets the exit code and output on its started attempt, and one still running doesn't (PBI 719)", async () => {
     await db.pool.query("update wip_policy set current_wip = 0");
     const attempts: Record<string, string> = {};

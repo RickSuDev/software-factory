@@ -2414,7 +2414,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
   Machine 1 runs `npm test` as well, so the file also holds what those `<seconds>` count as in scenarios' time, and machine 1 starts from it and gets that much less of the suite.
   Even so, no machine's scenarios go above the even share by more than the longest one.
-  The file the repo holds was timed in a factory cell on 2026-12-31, not on CI, whose artifacts need a GitHub credential to download.
+  The times the repo holds come from CI's run 53055341531, on `main` at 839f5d8 on 2026-12-31.
+  Downloading a run's artifacts needs a GitHub credential.
   The script can write it again from a CI run's reports.
   A scenario with no time in it counts as the mean of those that have one.
   With no times file, or one that can't be read, the scenarios are dealt out in turn.
@@ -2928,7 +2929,14 @@ Azure comes in Task 19.
     Aspire CLI 17 answers `aspire secret path` with `<profile>\.aspire\secrets\aspire-<hash>\Development.json`,
     so the script saves to `<appdata>\Microsoft\UserSecrets\aspire-<hash>\secrets.json`,
     the file the AppHost reads, and keeps the file's other keys (issue #483).
+    With `-Remove <name>` it asks nothing and takes that one parameter out of the same file,
+    because CLI 17's `aspire secret delete` changes only its own `Development.json` (issue #1588).
     It refuses a path inside the checkout and writes nothing then.
+    A save and a removal each write a temporary file beside `secrets.json`,
+    read it back and swap it in,
+    so a write that stops partway or comes up short leaves the secrets as they were (issue #1588).
+    If Windows fails the swap and takes the original away,
+    the script keeps the temporary file and names it.
   - A `migrate` Node resource,
     `addNodeApp("migrate", "..", "spike/db-probe.ts")`,
     that waits for the database with `waitFor`.
@@ -7919,6 +7927,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so an image holding uncommitted edits has no label.
   Floor then says the commit is not known because the image carries no commit label.
   `src/worker/cell-image.test.ts` covers it.
+  The watch-floor skill's `watch-floor.mjs --restart` answers Floor's request for a restart.
+  It's done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+  When Floor by then asks for a restart onto a newer commit,
+  it also names that commit and still exits with code 0 (#1598).
+  A worker that isn't on the commit after 10 minutes ends it on a STOP line.
 
 **Interfaces:**
 - Consumes:
@@ -8195,6 +8208,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and leaves the item on hold when an operator has held it again since,
     even after the tick read the overrides (#1562).
     The worker prints the line in `src/worker/start-lines/1562.ts` once as it starts, as its live evidence.
+    `applyRequeue(c, itemId, requeueId, now)` does the same for a `requeue`,
+    and ends every kind of override set before it (#1602).
+    While a `requeue` waits to be applied,
+    as when GitHub's answer about the item's PR was an error,
+    the tick also keeps the overrides set after it,
+    though the item is still Failed or Abandoned.
+    The worker prints the line in `src/worker/start-lines/1602.ts` once as it starts, as its live evidence.
     `start_now`,
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
@@ -8884,6 +8904,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **Re-queue.**
     A `requeue` item override clears `held` and moves a Failed or Abandoned item to Queued through `requeued`,
     so a stopped run can be restarted.
+    A hold set after the `requeue` stands,
+    so the item is Queued and on hold (#1602).
     Four variants:
     - An Abandoned item whose question is still open goes back to SignOff or NeedsInput,
       through `reopened_signoff` or `reopened_question`,

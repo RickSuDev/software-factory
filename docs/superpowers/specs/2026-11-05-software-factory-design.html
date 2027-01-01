@@ -11865,6 +11865,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     It seeds no board and no repo from <code>config/sources.yml</code>,
     and its Postgres has a data volume apart from the real factory's,
     so it never takes the real board's items.
+    Its Azurite has a data volume of its own too,
+    named after the checkout's path,
+    so its stored files never mix with the real factory's,
+    and a real start's keeps the name Aspire gives it.
+    With no board,
+    a test run's worker logs that it's a test run that takes no item,
+    where a real start's says to add <code>config/sources.yml</code> (#1647).
     Its worker sets up an egress proxy and a cell network under names of its own,
     beside the running factory's <code>factory-egress</code> and <code>factory-cells</code>,
     and removes both when the run stops,

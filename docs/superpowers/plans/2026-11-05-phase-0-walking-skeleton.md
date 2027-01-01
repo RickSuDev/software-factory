@@ -2905,6 +2905,10 @@ Azure comes in Task 19.
   - The storage emulator with a data volume and blobs:
     `addAzureStorage("storage").runAsEmulator({ configureContainer: async (azurite) => { await azurite.withDataVolume(); } }).addBlobs("blobs")`,
     which runs Azurite ([aspire.dev](https://aspire.dev/integrations/cloud/azure/azure-storage-blobs/azure-storage-blobs-host/)).
+    A real start leaves the volume's name to Aspire.
+    A test run names it `azurite-<hash>-test-data`,
+    with the hash of the checkout's path that its Postgres volume has,
+    so its files never mix with the real factory's or another checkout's (#1647).
   - Secret parameters:
     `claude-oauth-token`,
     `github-project-token`,
@@ -3117,6 +3121,9 @@ Azure comes in Task 19.
   The worker gets `FACTORY_FLOAT_PORTS` as `1` or `0` as well,
   which tells it whether to set up an egress proxy and a cell network of its own (#1597,
   Task 13).
+  A worker that finds no board logs `noBoardLine` from `src/worker/main.ts`:
+  a test run's says it's a test run that takes no item,
+  and a real start's says to add `config/sources.yml` (#1647).
 
   `control` also gets:
   - `FACTORY_BLOB` from the blob resource's `ConnectionString`.

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import { act, type ReactElement } from "react";
 import { createServer, type ViteDevServer } from "vite";
+import { waitFor } from "../../src/testing/wait.ts";
 import type { Call } from "./api.ts";
 
 // ---- the stand-in DOM ----
@@ -143,18 +144,12 @@ async function openFloor(t: TestContext) {
   const close = () => act(async () => root.unmount());
   t.after(close);
   await act(async () => root.render(createElement(App, { call, path: "/" })));
-  await until(() => div.textContent.includes("Controls"), "Floor never drew its first read");
+  await waitFor("Floor draws its first read", () => div.textContent.includes("Controls"), letReactDraw);
   return { div, close };
 }
 
-/** Waits, letting React draw, until `done` holds. */
-async function until(done: () => boolean, otherwise: string) {
-  const giveUp = Date.now() + 30_000;
-  while (!done()) {
-    assert.ok(Date.now() < giveUp, otherwise);
-    await act(() => new Promise<void>((r) => setTimeout(r, 10)));
-  }
-}
+/** Lets React draw between two checks of a wait. */
+const letReactDraw = { between: () => act(() => new Promise<void>((r) => setTimeout(r, 10))) };
 
 /** Presses one of the Controls form's buttons, with a reason, as a browser's submit event reaches React. */
 async function press(div: FakeNode, name: string) {
@@ -168,7 +163,7 @@ async function press(div: FakeNode, name: string) {
   await act(async () => {
     for (const l of div.listeners) if (l.type === "submit" && !l.capture) l.fn(event);
   });
-  await until(() => sent.length > before, `${name} was never sent`);
+  await waitFor(`${name} is sent`, () => sent.length > before, letReactDraw);
 }
 
 test("Floor's page watches each floor it draws for a drain that finishes, until the page goes", async (t) => {
@@ -178,16 +173,16 @@ test("Floor's page watches each floor it draws for a drain that finishes, until 
   assert.equal(doc.title, "Usual");
   floor = draining(0);
   events.enqueue(new TextEncoder().encode("data: {}\n\n"));
-  await until(() => div.textContent.includes("Drain done"), "Floor never drew the live read");
+  await waitFor("Floor draws the live read", () => div.textContent.includes("Drain done"), letReactDraw);
   assert.equal(doc.title, "Drain done - Usual", "a live read reaches the watch");
   assert.deepEqual(seen.shown, ["Drain done"], "so did the first read, which had a cell running");
   floor = lifted;
   await press(div, "Resume");
-  await until(() => !div.textContent.includes("Drain done"), "Floor never drew the read after Resume");
+  await waitFor("Floor draws the read after Resume", () => !div.textContent.includes("Drain done"), letReactDraw);
   assert.equal(doc.title, "Usual", "an accepted form's read reaches the watch");
   floor = draining(0);
   await press(div, "Drain");
-  await until(() => div.textContent.includes("Drain done"), "Floor never drew the read after Drain");
+  await waitFor("Floor draws the read after Drain", () => div.textContent.includes("Drain done"), letReactDraw);
   assert.equal(doc.title, "Drain done - Usual");
   await close();
   assert.equal(doc.title, "Usual", "the watch stops with the page");

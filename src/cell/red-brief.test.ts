@@ -110,4 +110,8 @@ test("a transcript's test runs are its Bash calls that execute tests, each call 
   ].join("\n");
   assert.equal(testRunsIn(transcript), 2);
   assert.equal(testRunsIn(""), 0);
+  const own = { bdd: "npm run bdd", test: "./ci/unit.sh && npm run lint" };
+  assert.equal(testRunsIn(call("1", { command: "npm run lint" }), own), 0);
+  assert.equal(testRunsIn(call("1", { command: "./ci/unit.sh" }), own), 1);
+  assert.equal(testRunsIn(call("1", { command: 'npm run bdd -- --tags "@pbi-524" -d' }), own), 0);
 });

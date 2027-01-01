@@ -13346,7 +13346,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and its <code>wall_ms</code> is its wall time in milliseconds on the cell's clock.
 
-      Both are null for any other stage's attempt, and for one that ended before the columns existed (#524).
+      Each is null on an attempt whose cell never reported it:
+
+      any other stage's attempt,
+
+      a Red attempt the control plane ended, as when it stalled, its cell's lease ran out or its item left InProgress,
+
+      and one that ended before the columns existed (#524).
 
       A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
 

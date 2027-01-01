@@ -2303,7 +2303,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
       // #524: what a Red attempt cost beside its tokens, so a later Retro can tell whether the red brief helped.
-      ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, [config.bdd.run, config.commands.test]),
+      ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, { bdd: config.bdd.run, test: config.commands.test }),
         ...(c.startedAt === undefined ? {} : { wallMs: Math.max(0, d.now().getTime() - c.startedAt) }) } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address

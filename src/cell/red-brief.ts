@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
-import { executesTests, shellBackgroundedTestRun } from "../agent/run.ts";
+import { executesTests, shellBackgroundedTestRun, type OwnTestCommands } from "../agent/run.ts";
 import { undefinedSteps, type StepEnvelope } from "../bdd/ambiguous-steps.ts";
 import { codeSpan, fenced } from "../core/fence.ts";
 import { featurePickles } from "./already-passing.ts";
@@ -121,7 +121,7 @@ export function redBrief(b: { scenarios: Listed[]; dry: DryRunFacts | { error: s
  * run executes none. A call the cell refused, since it sent the run to the background itself, ran nowhere. `own` is the
  * repo's own test commands, which count whatever program they run.
  */
-export function testRunsIn(transcript: string, own: string[] = []): number {
+export function testRunsIn(transcript: string, own: OwnTestCommands = {}): number {
   const ran = new Set<string>();
   for (const line of transcript.split("\n")) {
     if (!line.includes('"tool_use"')) continue;

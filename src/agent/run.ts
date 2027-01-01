@@ -314,24 +314,80 @@ export function isTestRun(command: string): boolean {
 /** A here-document, from its `<<` to its closing word: text handed to a program, not commands of its own. */
 const HEREDOC = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n(?:[\s\S]*?\n)?[ \t]*\2(?=\n|$|\))/g;
 
+/** Programs that only prepare, filter or end a command line, so a part running one is never the repo's test command. */
+const SHELL_WORK = new Set(["true", ":", "cd", "pushd", "popd", "export", "unset", "set", "source", ".", "echo", "printf", "test", "[", "[[", "}", "exit", "sleep", "wait",
+  "mkdir", "rm", "cp", "mv", "touch", "chmod", "cat", "tee", "grep", "tail", "head", "sed", "awk", "sort"]);
+/** A name that says a part of a longer command checks or prepares the code, as `npm run lint` does, rather than testing it. */
+const OTHER_WORK = /(^|[^a-z0-9])(lint|eslint|prettier|format|fmt|build|compile|tsc|typecheck|install|setup|clean|up|down|pull|migrate)([^a-z0-9]|$)/i;
+/** A cucumber program, or a script named for one. */
+const CUCUMBER = /(^|[^a-z0-9])(bdd|cucumber)([^a-z0-9]|$)/i;
+/** Words a package manager takes before the script or program it runs. */
+const LAUNCHERS = new Set(["run", "run-script", "exec", "dlx", "x"]);
+
+/** #524: the repo's own test commands: its config's `bdd.run`, which takes cucumber's arguments, and `commands.test`. */
+export type OwnTestCommands = { bdd?: string; test?: string };
+
+/** A simple command from its own program on, past any loop word and prefix. */
+function bodyOf(seg: string[]): string[] {
+  const from = seg.findIndex((w) => !LOOPS.has(w) && w !== "!" && w !== "{");
+  const words = from < 0 ? [] : seg.slice(from);
+  return words.slice(programAt(words));
+}
+
+/**
+ * The parts of one of the repo's test commands that run its tests, each as the words a run of it starts with. In
+ * `cd web && ./ci/unit.sh && npm run lint` that is `./ci/unit.sh`. A command whose every part is named for other work
+ * is known by its last one, since the repo says it's the test command.
+ */
+function testParts(command: string | undefined): string[][] {
+  const parts = segments(command ?? "").map((seg) => {
+    const body = bodyOf(seg);
+    const redirect = body.findIndex((w) => /^\d*[<>]/.test(w));
+    return redirect < 0 ? body : body.slice(0, redirect);
+  }).filter((w) => w.length > 0 && !SHELL_WORK.has(w[0]!));
+  const tests = parts.filter((w) => {
+    if (/^(npm|pnpm|yarn|bun)$/.test(w[0]!) && (w.length === 1 || w[1] === "ci" || w[1] === "i")) return false;
+    // A script run by its path is judged by its own name, not by its folder's or its arguments'.
+    const names = w[0]!.includes("/") ? [w[0]!.split("/").pop()!] : w.filter((x) => !x.startsWith("-"));
+    return !names.some((x) => OTHER_WORK.test(x));
+  });
+  return tests.length ? tests : parts.slice(-1);
+}
+
+/** The words of a simple command that reach cucumber as its arguments, or null when it isn't known to run cucumber. */
+function cucumberArgs(body: string[], bddParts: string[][]): string[] | null {
+  const prog = (body[0] ?? "").split("/").pop()!;
+  let at = bddParts.find((k) => k.every((w, i) => body[i] === w))?.length;
+  if (at === undefined) {
+    if (prog === "cucumber" || prog === "cucumber-js") return body.slice(1);
+    if (!/^(npm|pnpm|yarn|bun|npx|pnpx|bunx)$/.test(prog)) return null;
+    let i = 1;
+    while (i < body.length && (body[i]!.startsWith("-") || LAUNCHERS.has(body[i]!))) i += PM_VALUE_OPTIONS.has(body[i]!) ? 2 : 1;
+    if (!CUCUMBER.test(body[i] ?? "")) return null;
+    at = i + 1;
+  }
+  // npm keeps an option before `--` for itself, so `npm run bdd -d` is a real run.
+  if (prog !== "npm" || body.slice(0, at).includes("--")) return body.slice(at);
+  const dashes = body.indexOf("--", at);
+  return dashes < 0 ? [] : body.slice(dashes + 1);
+}
+
 /**
  * #524: whether a command executes scenarios or unit tests, for the count of an attempt's test runs. It differs from
  * isTestRun in three ways: a dry run executes none, a loop that runs tests does, and a test command inside a
- * here-document is only text. `own` is the repo's own test commands, each known by its words when isTestRun doesn't
- * know its program.
+ * here-document is only text. A dry run has `--dry-run`, or for cucumber its short form `-d`, which can mean something
+ * else to another runner. `own` is the repo's own test commands, whose parts that run tests are each known by their
+ * words when isTestRun doesn't know the program.
  */
-export function executesTests(command: string, own: string[] = []): boolean {
-  const bodyOf = (words: string[]) => words.slice(programAt(words));
-  const known = own.flatMap((c) => {
-    const words = bodyOf(segments(c).at(-1) ?? []);
-    // A repo with no unit tests may set `true`, which also ends many a command that runs nothing.
-    return words.length && words[0] !== "true" && words[0] !== ":" ? [words] : [];
-  });
+export function executesTests(command: string, own: OwnTestCommands = {}): boolean {
+  const bddParts = testParts(own.bdd);
+  const known = [...bddParts, ...testParts(own.test)];
   return segments(command.replace(HEREDOC, "$3")).some((seg) => {
-    const words = seg.slice(seg.findIndex((w) => !LOOPS.has(w) && w !== "!" && w !== "{"));
-    if (words.includes("--dry-run")) return false;
-    const body = bodyOf(words);
-    return runsTests(words) || known.some((k) => k.every((w, i) => body[i] === w));
+    const body = bodyOf(seg);
+    if (body.includes("--dry-run")) return false;
+    // `-b` is cucumber's only other short option without a value, so `-bd` is a dry run too.
+    if (cucumberArgs(body, bddParts)?.some((w) => /^-b*d/.test(w))) return false;
+    return runsTests(body) || known.some((k) => k.every((w, i) => body[i] === w));
   });
 }
 

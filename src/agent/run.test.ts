@@ -633,7 +633,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   });
 
   test("a command executes tests unless it's a dry run or only names one in a here-document (#524)", () => {
-    const own = ["./ci/scenarios.sh --all", "true"];
+    const own = { bdd: "./ci/scenarios.sh --all", test: "true" };
     for (const c of ["npm test", `npm run bdd -- --tags "not @local" --tags "@pbi-482"`, "npm run bdd -- --dry-run && npm test", "for i in 1 2 3; do npm test; done",
       "if ! npm test; then echo failed; fi", `bash -c "npm run bdd"`, "cat > a.ts <<'EOF'\nit's text\nEOF\nnpm test", "CI=1 timeout 900 ./ci/scenarios.sh --all --tags '@pbi-482'"])
       assert.ok(executesTests(c, own), c);
@@ -641,6 +641,30 @@ describe("a test run the call starts in the background (PBI 437)", () => {
       "cat > notes.md <<'EOF'\nnpm test\nEOF", "git commit -m \"$(cat <<'EOF'\nit's done\n\nnpm test\nEOF\n)\"", `until grep -q "^exit" /tmp/bdd.log; do sleep 5; done`,
       "grep x y || true", "cat ./ci/scenarios.sh --all", "./ci/scenarios.sh --all --dry-run", ""])
       assert.ok(!executesTests(c, own), c);
+  });
+
+  test("each part of the repo's own test command that runs tests counts, and its other parts don't (#524)", () => {
+    const cases: [string, string[], string[]][] = [
+      ["./ci/unit.sh && npm run lint", ["./ci/unit.sh", "./ci/unit.sh && npm run lint", "./ci/unit.sh --only a"], ["npm run lint", "./ci/other.sh"]],
+      ["npm run lint && ./ci/unit.sh", ["./ci/unit.sh"], ["npm run lint"]],
+      ["cd web && npm ci && ./ci/unit.sh && ./ci/api.sh", ["./ci/unit.sh", "cd web && ./ci/api.sh"], ["cd web && ls", "npm ci"]],
+      ["./ci/unit.sh 2>&1 | tee unit.log", ["./ci/unit.sh"], ["tee unit.log"]],
+      ["if [ -d web ]; then ./ci/unit.sh; fi", ["./ci/unit.sh"], ["if [ -d web ]; then ls; fi"]],
+      ["./ci/build.sh", ["./ci/build.sh"], ["./ci/unit.sh"]], // its only part, so the repo says it's the test command
+    ];
+    for (const [command, runs, others] of cases) for (const own of [{ test: command }, { bdd: command }]) {
+      for (const c of runs) assert.ok(executesTests(c, own), `${c} with ${command}`);
+      for (const c of others) assert.ok(!executesTests(c, own), `${c} with ${command}`);
+    }
+  });
+
+  test("-d is a dry run for cucumber alone, and only where it reaches cucumber (#524)", () => {
+    const own = { bdd: "npm run scenarios", test: "./ci/unit.sh" };
+    for (const c of [`npm run bdd -- --tags "@pbi-524" -d`, "npx cucumber-js -d", "cucumber-js -bd", "npm --prefix web run bdd -- -d", "yarn bdd -d", "npm exec -- cucumber-js -d",
+      `bash -c "npm run bdd -- -d"`, "npm run scenarios -- -d"])
+      assert.ok(!executesTests(c, own), c);
+    for (const c of ["npm run bdd -d", "npm -d run bdd", "pytest -d", "npx jest bdd -d", "./ci/unit.sh -d", "npm test -- -d", `npm run bdd -- --tags "a -d"`, "npm run scenarios", "npm run bdd -- -d && npm test"])
+      assert.ok(executesTests(c, own), c);
   });
 
   test("a test suite run inside bash -c, sh -c or zsh -c is a test run, by its quoted command's program (PBI 509)", () => {

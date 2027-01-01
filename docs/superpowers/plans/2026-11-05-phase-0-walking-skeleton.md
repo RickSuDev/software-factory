@@ -3975,7 +3975,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and gives 400 for one that isn't a whole number from 0 to 2147483647.
     `testRunsIn` in `src/cell/red-brief.ts` counts the attempt's Bash calls that execute scenarios or unit tests (`executesTests` in `src/agent/run.ts`).
     A dry run, a test command that is only text in a here-document and a call the cell refused don't count.
+    A dry run has `--dry-run`, or `-d` where it reaches cucumber, since `-d` can mean something else to another runner.
     A command that starts with the repo's `bdd.run` or `commands.test` counts whatever program it runs.
+    When one of those is made of several commands, each part counts by itself,
+    except a part that is shell work such as `cd` or is named for other work, such as `npm run lint`.
+    Both columns stay null on a Red attempt the control plane ended, since its cell never reported them.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,

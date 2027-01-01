@@ -25,6 +25,7 @@ import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn, everSummaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
+import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
 import { unfinishedReview, type UnfinishedReview } from "./unfinished-review.ts";
 import { evidenceBackNote, evidenceFinding, evidenceLineIn, needsNote, needsOf, sinceEvidenceBackNote, type CarriedEvidenceBack, type EvidenceBack } from "./live-evidence-back.ts";
 import { branchGives, checkLiveEvidenceFindable, startLineNote, startLineRule } from "./live-evidence-check.ts";
@@ -43,7 +44,7 @@ import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } 
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
-import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults, type HeldAnswers } from "../core/ci-wait.ts";
+import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults, type HeldAnswers, type StoredResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
@@ -202,6 +203,13 @@ export type CellContext = {
    * the summary the factory wrote. Absent while the run's PR has no description the factory wrote.
    */
   prWrittenFrom?: CarriedPr;
+  /**
+   * #1674: each of the item's scenarios with its result in the reports the run stored when Red and Green last passed, for
+   * the PR's description. A list is empty when its report is missing. Absent when both are.
+   */
+  storedResults?: StoredResults;
+  /** #1674: the self-review rounds the run's earlier claims recorded. This claim's rounds count on from it. Absent for none. */
+  selfReviewRounds?: number;
   /**
    * PBI 564: a break stands on the run's base, and this run's item is that break's bug item (PBI 255, PBI 562). The
    * base fails the tests because main is red, and making them pass is the item's job, so the base check is skipped: a
@@ -1519,6 +1527,20 @@ export function gateNote(g: GateRun | null, tag: string): string {
 }
 
 /**
+ * The fix pass's note on the full suite (#1686): its agent runs none, since CI runs it on the commit Self-review pushes,
+ * and checks a fix with single scenarios or single test files. It reads the same wherever Green's gate passed, as the
+ * fix is a new commit that no earlier pass covers.
+ */
+export function fixPassSuiteNote(bddRun: string, tag: string): string {
+  return [
+    "## The full suite",
+    "Don't run the full suite, in one run or split into shards: CI runs it on the commit Self-review pushes. That holds even when a finding asks for a full run.",
+    `To check a fix, run a single scenario with the repo's tag filter added to its bdd.run, such as \`${itemRun(bddRun, `${tag} and @ac-1`)}\`.`,
+    "You may also run single test files to check a fix.",
+  ].join("\n\n");
+}
+
+/**
  * Green's note on its gate on CI (PBI 958): with a Definition of Done that names a CI check, CI runs the repo's
  * `bdd.run`, `commands.test` and `commands.lint`, named as `commands` gives them, after Green hands over, so Green runs
  * only the scenarios and unit tests its change touches, not the full suite; a scenario CI finds failing elsewhere comes back
@@ -2007,16 +2029,48 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Attempts number on from the run's highest, so a later claim or a second pass after "back to green" writes new
   // attempt rows and blobs, never over an earlier one's.
   const lastAttempt = new Map(Object.entries(ctx.stageAttempts));
-  let reviewRounds = 0;
+  let reviewRounds = ctx.selfReviewRounds ?? 0;
   // The approving self-review round's `SCENARIO NOTE:` lines, for the PR body (PBI 152). The run keeps them, so an
   // open-pr in a later claim, after a usage limit, a stop, a block or a requeue, still writes them.
   let scenarioNotes: string[] = ctx.scenarioNotes ?? [];
-  // The item's scenarios with their verdicts, for the PR body.
-  const redResults = new Map<string, string>();
-  const greenResults = new Map<string, string>();
+  // The item's scenarios with their verdicts, for the PR body: the run's stored ones until this claim runs the stage (#1674).
+  const redResults = new Map<string, string>(ctx.storedResults?.red);
+  const greenResults = new Map<string, string>(ctx.storedResults?.green);
   const keep = (into: Map<string, string>, report: string) => {
     into.clear();
     for (const r of classify(report).values()) if (r.tags.includes(tag)) into.set(r.name, r.verdict);
+  };
+  // #1674: whether greenResults holds a report's own results, the run's stored ones or this claim's gate's, rather than
+  // what an earlier claim handed on, which may only point at the report.
+  let greenRead = greenResults.size > 0;
+  const dropGreen = () => {
+    greenResults.clear();
+    greenRead = false;
+  };
+  // #1674: fills the Green column before a description is written. When CI ran the gate of the run's newest Green
+  // attempt, no report is stored, and CI's pass is the result: every scenario of the item that bdd.run selects passed
+  // there. Whatever gave the results, each of the item's scenarios that bdd.parse lists and they lack, such as one
+  // bdd.run leaves out, is listed too and points at the report, so none drops out of the table.
+  const fillGreen = async () => {
+    await takeCiPass();
+    const parse = await bdd("parse");
+    if (parse.code !== 0) console.error("the PR's description may leave out a scenario with no green result:", failedRun("bdd.parse", config.bdd.parse, parse));
+    for (const r of classify(parse.report).values())
+      if (r.tags.includes(tag) && !greenResults.has(r.name)) greenResults.set(r.name, "in the run's green report");
+  };
+  const takeCiPass = async () => {
+    if (greenRead) return;
+    const gate = gateRun ?? ctx.gateRuns?.findLast((g) => g.attempt !== undefined && g.attempt === lastAttempt.get("green"));
+    if (gate?.ci?.length && gate.failed === 0) {
+      const dry = await selected("the PR's description");
+      const names = "results" in dry ? [...dry.results.values()].filter((r) => r.tags.includes(tag)).map((r) => r.name) : [];
+      if ("findings" in dry) console.error("listing the scenarios CI passed failed, so the PR's description points at the green report:", dry.findings.join("\n"));
+      if (names.length) {
+        greenResults.clear();
+        for (const name of names) greenResults.set(name, "green");
+        greenRead = true;
+      }
+    }
   };
 
   // Checks the generation before every push and transition. A stop reply ends the run here.
@@ -2287,7 +2341,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
   // to send a note. A resumed session has read that already.
   const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote"> = {}): Promise<AgentResult> => {
-    const briefed = tools.itemNote && !resume ? brief(prompt, ITEM_NOTE_NOTE) : prompt;
+    // #1556: every call can read the repo's issues, and its brief says so. A resumed session has heard it already.
+    const { readIssue, searchIssues } = api;
+    const issues = readIssue && searchIssues ? { read: readIssue, search: searchIssues } : undefined;
+    const briefed = resume ? prompt : brief(prompt, issues ? ISSUE_TOOL_NOTE : "", tools.itemNote ? ITEM_NOTE_NOTE : "");
     let next = briefed;
     let session = resume;
     let rebriefed = false;
@@ -2346,7 +2403,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
           signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}),
-          ...tools }).finally(() => { over = true; clearInterval(watch); }));
+          ...(issues ? { issues } : {}), ...tools }).finally(() => { over = true; clearInterval(watch); }));
         // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied, and #843: the results
         // its session gave before it.
         if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)],
@@ -3409,6 +3466,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         current.notes = [...(current.notes ?? []), `Red ran \`${command}\`: the repo's bdd.run with the item's tag filter added, so only the item's own scenarios ran, and CI runs the rest of the suite.`];
       }
       keep(redResults, run.report);
+      // #1674: the scenarios may have changed since Green last passed, so its results go until it runs again.
+      dropGreen();
       // A run that didn't finish proves nothing red: its unfinished scenarios neither failed nor crashed (PBI 399).
       const cut = bddRunUnfinished(run, command, limitMinutes);
       if (cut) return [cut];
@@ -3427,6 +3486,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const run = await bdd("run");
     if (current) current.report = run.report;
     keep(greenResults, run.report);
+    greenRead = greenResults.size > 0;
     const classified = classify(run.report);
     // A run that didn't finish is one finding, in place of the gate's verdicts on its unfinished scenarios, and the
     // scenarios it did finish keep theirs, so a finished red one still shows (PBI 399).
@@ -3495,6 +3555,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const passed = checks.filter((c) => gateChecks.includes(c.name) && c.conclusion === "success");
     if (!passed.length) return inCell(`CI passed on Green's commit ${short} without a run of ${gateChecks.map((n) => `"${n}"`).join(" or ")}, the check the Definition of Done names`);
     gateRun = { sha, commands: gateCommands(), passed: 0, failed: 0, ci: passed.map((c) => ({ name: c.name, url: c.url })) };
+    // #1674: an earlier attempt's results aren't this pass's, which fillGreen takes from CI.
+    dropGreen();
     return [];
   };
 
@@ -3571,6 +3633,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     gateRun = null;
     if (findings.length) return { gate, passed: false, findings };
     gateRun = gate;
+    // #1674: as in ciGate, a pass on CI replaces what an earlier attempt's report held.
+    if (gate.ci?.length) dropGreen();
     if (current) {
       current.gate = gateLines(gate);
       current.gateRun = gate;
@@ -3860,6 +3924,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         lockedNote(),
         await commitNote(),
         undoneNote(),
+        fixPassSuiteNote(config.bdd.run, tag),
         retryNote(verdicts.filter((v) => v.status === "failed").map((v) => `rubric criterion ${v.index} failed: ${v.criterion}: ${v.reason}`)),
       ), undefined, undefined, undefined, noteTool());
       // PBI 741: a fix pass that reworded, squashed or dropped a pushed commit is never pushed, and its attempt fails.
@@ -3902,8 +3967,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const lines = dodVerdicts.map((v) => v.status === "person"
       ? `- [ ] ${v.criterion} *(for the person who merges to check)*`
       : `- [x] ${v.criterion}`);
-    // Spec §6 row 7: each scenario with its red and green result, and the review rounds. A cell resumed after red
-    // has no red report of its own, so that column points at the run's evidence instead.
+    // Spec §6 row 7: each scenario with its red and green result, and the review rounds. A scenario the run's
+    // stored red report doesn't hold points at that report instead (#1674).
     const cell = (s: string) => s.replace(/\|/g, "\\|");
     const rows = [...greenResults].map(([name, green]) => `| ${cell(name)} | ${redResults.get(name) ?? "in the run's red report"} | ${green} |`);
     const scenarios = rows.length ? `## Scenarios\n\n| Scenario | Red | Green |\n|---|---|---|\n${rows.join("\n")}` : "";
@@ -4021,12 +4086,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // review rounds and scenario results that claim carried on its wait, so its body is written as that claim would
   // have. Without them it has no summary in this cell, and its tier is read again only when it's handed to people.
   let opened: { number: number; url: string; summary: string | null; risk: { tier: Tier; reasons: string[] } | null } | null = null;
-  // The self-review rounds and scenario results an earlier claim handed on, for the body this one writes.
+  // The self-review rounds and scenario results an earlier claim handed on, for the body this one writes. #1674: they
+  // only fill in what this claim doesn't hold, since an earlier claim may have handed on no more than a pointer at a report.
   const takeResults = (r: CarriedResults) => {
-    reviewRounds = r.selfReviewRounds;
+    reviewRounds = Math.max(reviewRounds, r.selfReviewRounds);
+    const listed = greenResults.size > 0;
     for (const [name, red, green] of r.scenarios) {
-      greenResults.set(name, green);
-      if (red !== null) redResults.set(name, red);
+      if (!listed) greenResults.set(name, green);
+      if (red !== null && !redResults.has(name)) redResults.set(name, red);
     }
   };
   const riskOf = async (pr: NonNullable<typeof opened>) => (pr.risk ??= await shadowTier());
@@ -4474,11 +4541,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       attempt = await begin("open-pr", last);
     }
-    // A cell resumed after green has no green report of its own, so the table lists the names and points at the evidence.
-    if (!greenResults.size) {
-      const parse = await bdd("parse");
-      for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
-    }
+    await fillGreen();
     const head = await git.head();
     const risk = await shadowTier();
     const pr = await writeDescription(text, risk);
@@ -4612,6 +4675,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const handOverOpened = async () => {
     const pr = opened!;
     const risk = await riskOf(pr);
+    if (pr.summary !== null) await fillGreen();
     if (pr.summary !== null) prSummary = pr.summary = (await writeDescription(pr.summary, risk)).summary;
     await askPeople(pr.number);
     await end("passed");
@@ -4991,11 +5055,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the check. Address and PR review both write it. #1637: `described` is as writeDescription takes it, from address.
   const describe = async (summary: string, described?: Record<string, number>): Promise<string[]> => {
     const was = lastWritten;
-    if (was && !greenResults.size) takeResults(was);
-    if (!greenResults.size) {
-      const parse = await bdd("parse");
-      for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
-    }
+    if (was) takeResults(was);
+    await fillGreen();
     const n = opened?.number ?? ctx.prNumber!;
     const risk = opened?.risk ?? (was ? { tier: was.tier, reasons: was.reasons } : await shadowTier());
     await takeUpEarlierClaims(n);

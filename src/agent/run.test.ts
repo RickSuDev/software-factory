@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, isTestRun, ITEM_NOTE_TOOL, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, issueTools, isTestRun, ITEM_NOTE_TOOL, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
+import { READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL } from "../cell/issue-tool.ts";
 import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
 import { pipefailed } from "../core/pipefail.ts";
 
@@ -744,6 +745,27 @@ describe("the CI status tool (#701)", () => {
     assert.ok(server);
     const tools = Object.keys(server.instance._registeredTools ?? {});
     assert.deepEqual(tools.sort(), ["background_output", "ci_status"]);
+  });
+});
+
+describe("the issue tool (#1556)", () => {
+  const issues = { read: async (q: object) => `read ${JSON.stringify(q)}`, search: async (q: object) => `search ${JSON.stringify(q)}` };
+
+  test("its two actions are read-only and answer with what the cell API answered", async () => {
+    const [read, search] = issueTools(issues) as any[];
+    assert.deepEqual([read.name, search.name], ["read_issue", "search_issues"]);
+    for (const t of [read, search]) assert.equal(t.annotations.readOnlyHint, true);
+    assert.deepEqual(await read.handler({ number: 12 }, {}), { content: [{ type: "text", text: 'read {"number":12}' }] });
+    assert.deepEqual(await search.handler({ text: "VAT" }, {}), { content: [{ type: "text", text: 'search {"text":"VAT"}' }] });
+  });
+
+  test("an agent that limits its tools gets both, and a call given none, or a judge, gets neither", () => {
+    const base: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+    const agent = "factory-pr-reviewer";
+    const tools = agentOptions({ ...base, agent, issues }).agents?.[agent]?.tools ?? [];
+    for (const t of [READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL, "Bash"]) assert.ok(tools.includes(t), t);
+    assert.ok(!agentOptions({ ...base, agent }).agents?.[agent]?.tools?.includes(READ_ISSUE_TOOL));
+    assert.equal(agentOptions({ ...base, mode: "judge", issues }).mcpServers, undefined);
   });
 });
 

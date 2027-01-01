@@ -13,7 +13,7 @@ import type { GateRun, ResumeStop } from "../cell/engine.ts";
 import type { CarriedEvidenceBack, EvidenceBack } from "../cell/live-evidence-back.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { answeredThreads, asksAboutThreads, type AnsweredThread } from "../cell/thread-answers.ts";
-import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults, type HeldAnswers } from "../core/ci-wait.ts";
+import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults, type HeldAnswers, type StoredResults } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
@@ -23,6 +23,7 @@ import { ITEM_NOTES_PER_ATTEMPT, noteRefusal } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { itemResults } from "../bdd/item-report.ts";
 import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
 import { approvedRulesHash } from "../store/rule-changes.ts";
 import { appendEvent } from "../store/events.ts";
@@ -42,6 +43,7 @@ import type { FailedCheck } from "../scheduler/main-break.ts";
 import { GatewayUnavailable, handleModelRequest, type ApiKeyFirst, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
 import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
+import { issueAnswer, searchAnswer, strangersIssue, trustedAuthors } from "./issue-answer.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
 // #1638: when the run's present PR was first recorded. A later report of the same PR keeps the time. It's the database's
@@ -62,6 +64,12 @@ export type CellApiDeps = {
   stageAfter: (sopVersion: string | null, stageId: string) => string | null;
   /** A write-only URL for a blob path, valid for 15 minutes. `blobUploadUrl` makes one from Azurite. */
   uploadUrl: (path: string) => Promise<string>;
+  /**
+   * #1674: opens a stored blob by its path, such as `reports/<run>/red-1.ndjson`, or gives null when none is stored
+   * there, for the red and green results of the run's stored reports. It gives the blob in chunks, since a report can be
+   * too large to hold. `blobOpener` makes one. Without it a claim's context holds none.
+   */
+  openBlob?: (path: string) => Promise<AsyncIterable<Uint8Array> | null>;
   gateway: { upstream: string; ownerToken: () => string | null; apiKey?: ApiKeyFirst };
   /** The web tools a repo config allows: `(text) => parseRepoConfig(text).webTools` from Task 9. Throws on a bad config. */
   webToolsOf: (configYaml: string | null) => WebTool[];
@@ -697,6 +705,48 @@ export function prTextNumber(query: URLSearchParams): number {
   return Number(raw);
 }
 
+/** #1556: the issue number and the offset of a `GET /issue`, the start of the issue when it names no offset. */
+export function issueReadOf(query: URLSearchParams): { number: number; offset: number } {
+  const number = query.get("number") ?? "";
+  if (!/^[1-9][0-9]{0,9}$/.test(number)) throw new BadRequest("number must be an issue number");
+  const offset = query.get("offset") ?? "0";
+  if (!/^[0-9]{1,9}$/.test(offset)) throw new BadRequest("offset must be a whole number, 0 or more");
+  return { number: Number(number), offset: Number(offset) };
+}
+
+/** #1556: the text, state and label of a `GET /issues`. */
+export function issueSearchOf(query: URLSearchParams): { text: string; state?: "open" | "closed"; label?: string } {
+  const text = query.get("text") ?? "";
+  if (!/[^\s"\\]/.test(text)) throw new BadRequest("text must hold a word to search for");
+  const state = query.get("state");
+  const label = query.get("label");
+  // GitHub's search has no sure way to write either character inside a label.
+  if (label !== null && (!label.trim() || /["\\]/.test(label))) throw new BadRequest("label must be a label's name, without a double quote or a backslash");
+  return { text, ...(state === null ? {} : { state: oneOf(state, "state", ["open", "closed"] as const) }), ...(label === null ? {} : { label }) };
+}
+
+/** #1556: the authors whose issues and comments the issue tool hands over: allowlisted users and the repo's trusted bot. */
+async function issueAuthors(c: pg.PoolClient, run: Run): Promise<(author: string) => boolean> {
+  const users = await c.query<{ github_login: string }>(`select github_login from "user" where github_login is not null`);
+  return trustedAuthors(users.rows.map((u) => u.github_login), run.trusted_bot);
+}
+
+/**
+ * #1556: the issue tool's answer, or, when GitHub refuses the read, fails or is held back for its rate limit, one saying
+ * that `what` couldn't be read now. The tool answers at once either way, since the agent can go on without the issue.
+ */
+async function issueToolAnswer(run: Run, what: string, read: () => Promise<string>): Promise<{ answer: string }> {
+  try {
+    return { answer: await read() };
+  } catch (e) {
+    const limited = rateLimited(e);
+    if (!limited && !githubFailed(e) && (e as { name?: unknown } | null)?.name !== "HttpError") throw e;
+    console.error(`cell API: the issue tool couldn't read ${what} for run ${run.run_id}: ${(e as Error).message}`);
+    const why = limited ? `GitHub's rate limit is reached until ${e.hold.until.toISOString()}` : "GitHub refused the read or didn't answer it";
+    return { answer: `${what} couldn't be read now: ${why}. Go on without it, or ask again later.` };
+  }
+}
+
 /**
  * The waits, in ms, between asks about a commit the run's branch doesn't show yet, 30 seconds in all (PBI 617). GitHub
  * can take a few seconds to show a commit that was just pushed, and a 400 is never retried.
@@ -970,6 +1020,45 @@ async function isHeadWaitOfClaim(c: pg.PoolClient, run: { item_id: string; next_
   return (await headWaitOfClaim(c, run))?.sha === sha;
 }
 
+/**
+ * #1674: each of the item's scenarios with its result in the run's stored Red and Green reports, for the PR's
+ * description. A stage's report is that of its newest attempt that passed, or whose gate did. A Green attempt that
+ * passed on an earlier attempt's gate run stored no report, so the one stored with that gate run at the same commit
+ * stands in. A Red attempt since leaves Green's out, since the scenarios may have changed. A report is read as it
+ * arrives, since one of the whole suite is too large to hold. One that's missing, past a limit or unreadable leaves its
+ * stage's list empty, so the description points at the report and the claim still starts.
+ */
+async function storedResults(deps: CellApiDeps, c: pg.PoolClient, run: { run_id: string; external_id: string }): Promise<StoredResults> {
+  const out: StoredResults = { red: [], green: [] };
+  const { openBlob } = deps;
+  if (!openBlob) return out;
+  const refs = (await c.query<{ stage_id: "red" | "green"; ref: string | null }>(
+    `select distinct on (s.stage_id) s.stage_id, coalesce(s.report_ref,
+         (select g.report_ref from stage_run g where g.run_id = s.run_id and g.stage_id = s.stage_id and g.report_ref is not null
+            and g.gate_run->>'sha' = s.gate_run->>'sha' order by g.attempt desc limit 1)) as ref
+     from stage_run s
+     where s.run_id = $1 and (s.stage_id = 'red' and s.status = 'passed'
+       or s.stage_id = 'green' and (s.status = 'passed' or s.gate_run is not null)
+         and not exists (select from stage_run r where r.run_id = s.run_id and r.stage_id = 'red' and r.started_at > s.started_at))
+     order by s.stage_id, s.attempt desc`,
+    [run.run_id],
+  )).rows;
+  const tag = `@pbi-${run.external_id}`;
+  // A cell can send any path as its reportRef, so only a file straight in this run's own folder is read, as POST
+  // upload-url names them. A prefix check alone would let `..` through, which the blob store's URL resolves.
+  const own = new RegExp(`^reports/${run.run_id}/[a-z0-9-]+\\.ndjson$`);
+  await Promise.all(refs.map(async ({ stage_id, ref }) => {
+    if (ref === null || !own.test(ref)) return;
+    try {
+      const report = await openBlob(ref);
+      if (report) out[stage_id] = (await itemResults(report, tag)).map((r) => [r.name, r.verdict]);
+    } catch (e) {
+      console.error(`reading the stored report ${ref} failed, so the PR's description points at it:`, e);
+    }
+  }));
+  return out;
+}
+
 const routes: Record<string, Route> = {
   "POST lease": async (deps, { c, run, now }) => {
     await renewLease(c, run.item_id, run.generation, now);
@@ -1116,6 +1205,12 @@ const routes: Record<string, Route> = {
        order by coalesce(ended_at, started_at) desc, started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.pr_written_from ?? null;
+    // #1674: each scenario's stored red and green result, and the self-review rounds the run recorded, whichever claim
+    // ran them. Each round's verdicts carry its number, which a claim counts on from.
+    const stored = await storedResults(deps, c, run);
+    const selfReviewRounds = (await c.query<{ rounds: number | null }>(
+      "select max(attempt) as rounds from policy_result where run_id = $1 and file = 'pr-review' and stage_id = 'self-review'", [run.run_id],
+    )).rows[0]?.rounds ?? 0;
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
@@ -1387,6 +1482,8 @@ const routes: Record<string, Route> = {
       ...(evidenceBack ? { evidenceBack } : {}),
       ...(sentBack?.line ? { evidenceLine: sentBack.line } : {}),
       ...(prWrittenFrom ? { prWrittenFrom } : {}),
+      ...(stored.red.length || stored.green.length ? { storedResults: stored } : {}),
+      ...(selfReviewRounds ? { selfReviewRounds } : {}),
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),
@@ -1520,6 +1617,38 @@ const routes: Record<string, Route> = {
     if (pr !== run.pr_number) throw new BadRequest(`PR ${pr} isn't this run's PR`);
     const { title, body } = await deps.repoHost.prText(repoOf(run), pr);
     return { title, body };
+  },
+
+  // #1556: the issue tool's read of one issue of the run's repo, and its search below. Each answers the text the agent
+  // reads, and only ever sends GitHub a GET. No other method has a route, so nothing here can change an issue.
+  "GET issue": async (deps, { c, run, query }) => {
+    const { number, offset } = issueReadOf(query);
+    const repo = repoOf(run);
+    const asked = query.get("repo");
+    if (asked !== null && loginKey(asked) !== loginKey(repo)) return { answer: `This tool reads issues of ${repo} only, so it can't give an issue of another repo.` };
+    const { repoHost } = deps;
+    if (!repoHost.issue || !repoHost.issueComments) throw new BadRequest("the repo host has no issues to read");
+    const trusted = await issueAuthors(c, run);
+    return issueToolAnswer(run, `Issue ${number}`, async () => {
+      const issue = await repoHost.issue!(repo, number);
+      if (!issue) return `${number} is no issue of ${repo}.`;
+      if (!trusted(issue.author)) return strangersIssue(number);
+      return issueAnswer(repo, issue, await repoHost.issueComments!(repo, number), trusted, offset);
+    });
+  },
+  "GET issues": async (deps, { c, run, query }) => {
+    const q = issueSearchOf(query);
+    const { repoHost } = deps;
+    if (!repoHost.searchIssues) throw new BadRequest("the repo host has no issues to search");
+    const trusted = await issueAuthors(c, run);
+    return issueToolAnswer(run, "The issues", async () => {
+      try {
+        return searchAnswer(q.text, await repoHost.searchIssues!(repoOf(run), q), trusted);
+      } catch (e) {
+        if ((e as { status?: unknown } | null)?.status !== 422) throw e;
+        return "GitHub couldn't run this search. Its text may be too long: search for fewer words.";
+      }
+    });
   },
 
   // PBI 233: re-runs the named checks that failed on one of the run's own commits, once, before the cell charges a red
@@ -2045,7 +2174,7 @@ export function cellApi(given: CellApiDeps): Handler {
 /**
  * #826: `deps` whose repo host, backlogs and flaky tracker send GitHub nothing once it has said the installation's
  * limit is reached, or a board's token's, throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
- * running cell's work isn't starved by the background reads. Without a tracker, `deps` as they are.
+ * running cell's work isn't starved by the background reads. A used-up search budget stops searchIssues alone (#1556). Without a tracker, `deps` as they are.
  */
 function paced(deps: CellApiDeps): CellApiDeps {
   const scope = deps.rateLimits;
@@ -2058,7 +2187,7 @@ function paced(deps: CellApiDeps): CellApiDeps {
       if (typeof v !== "function") return v;
       return (...args: unknown[]) => {
         for (const key of keys) {
-          const hold = scope.limits.limitReached(key);
+          const hold = scope.limits.limitReached(key, k === "searchIssues");
           if (hold) throw new RateLimited(hold);
         }
         return (v as (...a: unknown[]) => unknown).apply(t, args);

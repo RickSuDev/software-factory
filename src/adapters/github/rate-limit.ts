@@ -10,6 +10,9 @@
 //   is reached (a refusal with nothing left, or a retry-after), until the reset or the retry-after time.
 // - hold: what a request through githubOctokit waits on before it goes. Its time doesn't count toward
 //   GITHUB_REQUEST_TIMEOUT_MS, which starts once the request goes to GitHub.
+// The search budget, some 30 requests a minute under the resource "search", is apart from all this (#1556): with it used
+// up only searches are held, and the installation's other requests, its background reads and the hold store go on as if
+// nothing happened. A search refused for the secondary rate limit still holds them all.
 // A refusal that names no time to wait, a 429 or the secondary rate limit's message without a retry-after, holds for a
 // minute, as GitHub's docs ask. hold waits out a hold of a minute or less. A longer one throws RateLimited and sends
 // nothing, since a request parked for an hour helps nobody and GitHub may ban an integration that keeps asking.
@@ -105,10 +108,13 @@ export function refusal(answer: RateLimitAnswer): boolean {
 /**
  * What the tracker keeps of an installation's last answers. GitHub keeps a separate budget per resource, named by
  * x-ratelimit-resource (REST's "core", "graphql", "search" ...), so each is kept apart: one resource's answer never
- * overwrites another's count. A retry-after holds the whole installation.
+ * overwrites another's count. A retry-after holds the whole installation, save one on a search that ran out of its budget.
  */
 type Count = { limit: number | null; remaining: number; reset: Date | null };
 type Budget = { counts: Map<string, Count>; retryUntil: Date | null; shared: { remaining: number | null; limit: number | null } | null };
+
+/** #1556: the resource of GitHub's small budget for searches, which holds searches alone once it is used up. */
+const SEARCH = "search";
 
 /** Background reads hold once this share of the budget, or less, is left. */
 export const LOW_BUDGET_SHARE = 0.1;
@@ -221,19 +227,27 @@ export class GitHubRateLimits {
     const remaining = num(header(answer.headers, "x-ratelimit-remaining"));
     const reset = num(header(answer.headers, "x-ratelimit-reset"));
     const resource = header(answer.headers, "x-ratelimit-resource") ?? "core";
-    const count = remaining === null ? null : { limit, remaining, reset: reset === null ? null : new Date(reset * 1000) };
+    const count: Count | null = remaining === null ? null : { limit, remaining, reset: reset === null ? null : new Date(reset * 1000) };
     if (count) b.counts.set(resource, count);
     const refused = refusal(answer);
     // #1318: the stop, limit and reset lines are about an installation's budget, not the owner's board token's.
     if (this.counts && !installation.startsWith(BOARD_PREFIX)) {
-      this.counts.answered(installation, { resource, limit, remaining, reset: count?.reset ?? null, refused });
+      // #1556: a search's count says nothing of the budget those lines are about.
+      this.counts.answered(installation, { resource, limit, remaining: resource === SEARCH ? null : remaining, reset: count?.reset ?? null, refused });
     }
     if (!refused) return;
     const retryAfter = num(header(answer.headers, "retry-after"));
+    if (resource === SEARCH && count?.remaining === 0 && !/secondary rate limit/i.test(answer.message ?? "")) {
+      // #1556: the search budget is used up, so the wait, whichever way GitHub names it, holds searches alone.
+      const wait = retryAfter !== null ? retryAfter * 1000 : count.reset && count.reset > now ? 0 : DEFAULT_RETRY_MS;
+      count.reset = later(count.reset, new Date(now.getTime() + wait));
+      return;
+    }
     if (retryAfter !== null) {
       b.retryUntil = later(b.retryUntil, new Date(now.getTime() + retryAfter * 1000));
-    } else if (!(count?.remaining === 0 && count.reset && count.reset > now)) {
-      // A refusal that names no time to wait, nor a reset still to come, waits a minute.
+    } else if (resource === SEARCH || !(count?.remaining === 0 && count.reset && count.reset > now)) {
+      // A refusal that names no time to wait, nor a reset still to come, waits a minute. So does a search's that gets
+      // here, even with a reset to come: its empty count holds searches alone, and this refusal holds every request.
       b.retryUntil = later(b.retryUntil, new Date(now.getTime() + DEFAULT_RETRY_MS));
     }
     const hold = this.store ? this.reached(installation, b, now) : null;
@@ -278,18 +292,21 @@ export class GitHubRateLimits {
     return hold;
   }
 
-  /** The hold every request on `installation` keeps to now, since GitHub said its limit was reached, or null. */
-  limitReached(installation: string): RateLimitHold | null {
+  /**
+   * The hold every request on `installation` keeps to now, since GitHub said its limit was reached, or null. With
+   * `search`, the hold a search keeps to, which a used-up search budget makes as well (#1556).
+   */
+  limitReached(installation: string, search = false): RateLimitHold | null {
     const b = this.budgets.get(installation);
-    return b ? this.reached(installation, b, this.now()) : null;
+    return b ? this.reached(installation, b, this.now(), search) : null;
   }
 
   /**
    * Waits until a request on `installation` may go to GitHub: out a hold of MAX_HOLD_MS or less. A longer hold throws
-   * RateLimited, and the request isn't sent.
+   * RateLimited, and the request isn't sent. `search` says the request is a search.
    */
-  async hold(installation: string): Promise<void> {
-    const h = this.limitReached(installation);
+  async hold(installation: string, search = false): Promise<void> {
+    const h = this.limitReached(installation, search);
     if (!h) return;
     const ms = h.until.getTime() - this.now().getTime();
     if (ms > MAX_HOLD_MS) throw new RateLimited(h);
@@ -297,8 +314,8 @@ export class GitHubRateLimits {
   }
 
   /** The hold since GitHub said the limit is reached: a retry-after, or a resource with nothing left until its reset. */
-  private reached(installation: string, b: Budget, now: Date): RateLimitHold | null {
-    const empty = this.latest(installation, b, now, (c) => c.remaining === 0);
+  private reached(installation: string, b: Budget, now: Date, search = false): RateLimitHold | null {
+    const empty = this.latest(installation, b, now, (c) => c.remaining === 0, search);
     const retry = b.retryUntil && b.retryUntil > now ? b.retryUntil : null;
     if (retry && (!empty || retry > empty.until)) {
       const core = b.counts.get("core");
@@ -310,10 +327,14 @@ export class GitHubRateLimits {
     return empty;
   }
 
-  /** The hold of the resource `low` picks whose reset is still to come, the latest if several, or null. */
-  private latest(installation: string, b: Budget, now: Date, low: (c: Count) => boolean): RateLimitHold | null {
+  /**
+   * The hold of the resource `low` picks whose reset is still to come, the latest if several, or null. The search budget
+   * is looked at only with `search`.
+   */
+  private latest(installation: string, b: Budget, now: Date, low: (c: Count) => boolean, search = false): RateLimitHold | null {
     let hold: RateLimitHold | null = null;
-    for (const c of b.counts.values()) {
+    for (const [resource, c] of b.counts) {
+      if (resource === SEARCH && !search) continue;
       if (!c.reset || c.reset <= now || !low(c)) continue;
       if (!hold || c.reset > hold.until) hold = { installation, until: c.reset, remaining: c.remaining, limit: c.limit };
     }
@@ -336,6 +357,15 @@ function appRequest(input: Parameters<typeof fetch>[0]): boolean {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   try {
     return /^\/app(\/|$)|^\/repos\/[^/]+\/[^/]+\/installation$/.test(new URL(url, "https://api.github.com").pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** #1556: True for a search, which spends the search budget. */
+function searchRequest(url: string): boolean {
+  try {
+    return new URL(url, "https://api.github.com").pathname.startsWith("/search/");
   } catch {
     return false;
   }
@@ -400,10 +430,10 @@ export function githubOctokit(opts: {
     return res;
   };
   /** The hold GitHub's answer announced, as a RateLimited, when it refused, or null. */
-  const refused = (status: number, headers: Record<string, string | number | undefined>, data: unknown): RateLimited | null => {
+  const refused = (url: string, status: number, headers: Record<string, string | number | undefined>, data: unknown): RateLimited | null => {
     const message = refusalMessage(data);
     if (!refusal({ status, headers, ...(message === undefined ? {} : { message }) })) return null;
-    const hold = limits.limitReached(installation);
+    const hold = limits.limitReached(installation, searchRequest(url));
     return hold ? new RateLimited(hold) : null;
   };
   const cache = opts.cache ?? (opts.fetch ? etagCache() : GITHUB_ETAG_CACHE);
@@ -424,16 +454,16 @@ export function githubOctokit(opts: {
         // The hold comes before timedFetch, whose limit starts only as the request goes. The hook never reads the hold
         // store: a cell API call asks GitHub inside a transaction that holds a pool client, so a read here could wait on
         // a client that never frees. Each process refreshes outside its transactions instead (`refresh`, `share`).
-        await limits.hold(installation);
+        await limits.hold(installation, searchRequest(url));
         let res: Awaited<ReturnType<HookRequest>>;
         try {
           res = await (limits.counts ? routes.run(routeTemplate(String(options.method ?? "GET"), String(options.url ?? "")), () => request(options)) : request(options));
         } catch (e) {
           const r = (e as { response?: { status: number; headers: Record<string, string | number | undefined>; data: unknown } }).response;
-          const limited = r ? refused(r.status, r.headers, r.data) : null;
+          const limited = r ? refused(url, r.status, r.headers, r.data) : null;
           throw limited ?? e;
         }
-        const limited = res.status === 200 && /\/graphql$/.test(url) ? refused(res.status, res.headers, res.data) : null;
+        const limited = res.status === 200 && /\/graphql$/.test(url) ? refused(url, res.status, res.headers, res.data) : null;
         if (limited) throw limited;
         return res;
       }) as never);

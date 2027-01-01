@@ -9,7 +9,7 @@ import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
 import { plainMentions } from "../../core/mentions.ts";
 import { type PostClient, type PostOptions, safePosts } from "./safe-posts.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, type ReportedCheck, RerunRefused, type RefusedCheck, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type IssueComment, type MergeState, type RepoIssue, type RepoHost, type ReportedCheck, RerunRefused, type RefusedCheck, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -108,6 +108,30 @@ const split = (repo: string) => {
   return { owner, repo: name };
 };
 const notFound = (e: unknown) => (e as { status?: number }).status === 404;
+
+type GitHubIssue = {
+  number: number; title: string; state: string; body: string | null; user: { login: string } | null; created_at: string;
+  labels: (string | { name?: string | null })[]; repository_url: string; pull_request?: unknown;
+};
+
+/**
+ * #1556: GitHub's issue, or null when it's a PR or an issue of another repo. GitHub redirects a moved issue's number to
+ * the repo it moved to, which the item's agent has no business reading.
+ */
+function issueOf(repo: string, i: GitHubIssue): RepoIssue | null {
+  if (i.pull_request || !i.repository_url.toLowerCase().endsWith(`/repos/${repo.toLowerCase()}`)) return null;
+  return { number: i.number, title: i.title, state: i.state, body: i.body ?? "", author: i.user?.login ?? "", createdAt: i.created_at,
+    labels: i.labels.map((l) => (typeof l === "string" ? l : l.name ?? "")).filter(Boolean) };
+}
+
+/** #1556: a value of a GitHub search as a quoted phrase, in which no qualifier or operator is read. */
+const phrase = (s: string) => `"${s.replace(/["\\]/g, " ").trim()}"`;
+
+/** #1556: the `q` of a search of `repo`'s issues for each word of `text`, and each phrase it has in double quotes. */
+export function issueQuery(repo: string, q: { text: string; state?: "open" | "closed"; label?: string }): string {
+  const words = [...q.text.matchAll(/"([^"]*)"|[^\s"]+/g)].map((m) => phrase(m[1] ?? m[0])).filter((w) => w !== '""');
+  return [...words, `repo:${repo}`, "is:issue", ...(q.state ? [`state:${q.state}`] : []), ...(q.label ? [`label:${phrase(q.label)}`] : [])].join(" ");
+}
 
 type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "requestReviewFrom" | "replyToThread" | "commentOnPr" | "prState"
   | "openReviewComments" | "resolvedFindings" | "prReviews" | "postReview" | "resolveThread" | "diffLines"> & Required<Pick<RepoHost, "editReview">>;
@@ -777,6 +801,35 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     async prText(repo, prNumber) {
       const pr = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}", { ...split(repo), pull_number: prNumber })).data;
       return { title: pr.title as string, body: (pr.body as string | null) ?? "" };
+    },
+
+    async issue(repo, number) {
+      try {
+        return issueOf(repo, (await (await client()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", { ...split(repo), issue_number: number })).data);
+      } catch (e) {
+        // GitHub answers 410 for an issue someone deleted.
+        if (notFound(e) || (e as { status?: number }).status === 410) return null;
+        throw e;
+      }
+    },
+
+    async issueComments(repo, number) {
+      const gh = await client();
+      const out: IssueComment[] = [];
+      for (let page = 1; ; page++) {
+        const data = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...split(repo), issue_number: number, per_page: 100, page }))
+          .data as { user: { login: string } | null; body?: string | null; created_at: string }[];
+        out.push(...data.map((c) => ({ author: c.user?.login ?? "", body: c.body ?? "", createdAt: c.created_at })));
+        if (data.length < 100) return out;
+      }
+    },
+
+    // ponytail: the first 100 matches, one request, since GitHub allows few searches a minute. The answer says how many there are.
+    async searchIssues(repo, q) {
+      const data = (await (await client()).request("GET /search/issues", { q: issueQuery(repo, q), per_page: 100 }))
+        .data as { total_count: number; incomplete_results: boolean; items: GitHubIssue[] };
+      const issues = data.items.map((i) => issueOf(repo, i)).filter((i) => i !== null);
+      return { issues, total: data.total_count - (data.items.length - issues.length), incomplete: data.incomplete_results };
     },
 
     async branchCommits(repo, branch, prNumber) {

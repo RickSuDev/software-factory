@@ -176,6 +176,33 @@ test("the Configuration page offers an operator a form for each setting they can
   assert.match(render(data(false, null), { message: "Review capacity must be a whole number of at least 1." }), /role="alert"[\s\S]*Review capacity must be a whole number of at least 1./);
 });
 
+test("Floor names an item's PR between its number and its title in each list, once in the row, and leaves out a PR it can't link (#717)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const url = (n: number) => issueUrl("acme/widgets", String(n))!.replace("issues", "pull");
+  const row = (n: number, pr: object) => ({ id: `i${n}`, external_id: String(n), repo: "acme/widgets", title: `Item ${n}`, since: null, partOf: null, ...pr });
+  const line = { state: "InProgress", stage: "green", cost: "0", message: null, ci_failure: null, badges: [], waitsOn: [] };
+  const data = {
+    waitingOnYou: [
+      { ...row(1, { pr_number: 11, pr_url: url(11) }), state: "InReview", why: "review" },
+      { ...row(2, { pr_number: 12, pr_url: null }), state: "InReview", why: "review" },
+    ],
+    productionLine: [{ ...row(3, { pr_number: 13, pr_url: url(13) }), ...line }, { ...row(4, { pr_number: null, pr_url: null }), ...line }],
+    failed: [{ ...row(5, { pr_number: 15, pr_url: url(15) }), failed_at: null, event: null }, { ...row(6, {}), failed_at: null, event: null }],
+    productionMore: 0, waitingCount: 2, capacity: 3, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null,
+  };
+  const html = renderToString(createElement(Floor, { data, zone: "UTC", now: new Date() })).replace(/<!-- -->/g, "");
+  const shown = html.replace(/<[^>]+>/g, "");
+  for (const n of [1, 3, 5]) {
+    assert.ok(shown.includes(`#${n} / PR #1${n} Item ${n}`), `item ${n}'s row doesn't name its PR: ${shown}`);
+    assert.equal(html.match(new RegExp(`<a [^>]*href="${url(10 + n)}"[^>]*>PR #1${n}</a>`, "g"))?.length, 1);
+  }
+  for (const n of [2, 4, 6]) assert.ok(shown.includes(`#${n} Item ${n}`), `item ${n}'s row names a PR: ${shown}`);
+  assert.doesNotMatch(shown, /PR #12/);
+  assert.equal(shown.match(/Waits on your review of its PR\./g)?.length, 2);
+});
+
 test("Run detail shows a proposed rewrite beside the current body, the changed words marked, and only an owner who may accept it gets its Accept rewrite button (PBI 439)", async () => {
   const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
   const { createElement } = await import("react");

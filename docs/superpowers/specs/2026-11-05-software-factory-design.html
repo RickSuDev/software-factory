@@ -2923,6 +2923,14 @@ stateDiagram-v2
 
       The body lists each scenario with its red and green result and states the review rounds.
 
+      The results come from the reports the run stored at Red and Green, and the self-review rounds from what the run recorded, whichever claim ran them (#1674).
+
+      A scenario the stored red report doesn't hold points at that report instead.
+
+      When CI ran Green's gate, the run stored no green report, so CI's pass gives each scenario it ran its green result.
+
+      A scenario with neither a stored green result nor a pass on CI is still listed, and its Green column points at the run's green report.
+
       Open PR pushes the head it checks the Definition of Done at before it checks it,
 
       so a <code>dod.md</code> line that names a CI check is judged by that check on that commit,
@@ -3548,7 +3556,7 @@ stateDiagram-v2
 
       A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none, or that its log couldn't be read, as when GitHub refused it or the check isn't a GitHub Actions job (#1065).
 
-      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code>.
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code> at a load of 4.
 
       The factory creates the label just before its first filing in a repo that lacks it.
 
@@ -5186,6 +5194,28 @@ Feature: Export invoices to CSV
 
     The deadline may grow, up to the step's own limit, when a busy machine needs longer.
 
+    <code>npm run bdd:repeat -- --times &lt;n&gt; --load &lt;k&gt; --name "&lt;scenario name&gt;"</code> also starts k busy processes that load the CPU while the runs go on,
+
+    and stops every one of them once the runs end,
+
+    however the script ends.
+
+    Its report states the load.
+
+    A load that isn't a whole number above zero is refused before anything runs.
+
+    A fix for a flaky scenario shows its 20 passing runs in a row at a load of 4,
+
+    so a fix that holds only on an idle machine is caught before CI.
+
+    With <code>--load &lt;k&gt;</code>, k load processes are running during every run, a failed one included (#1026).
+
+    None of the load processes is still running once the script has exited, and one whose script was killed outright ends by itself.
+
+    A run fails when a load process ended before it did, as it then ran under a smaller load than the report states.
+
+    A refused load runs nothing: the script says the load must be a whole number above zero, and exits with a code other than 0.
+
     A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
 
     A passed run's output isn't printed, so its notes follow its line (PBI 571).
@@ -6795,6 +6825,14 @@ Feature: Export invoices to CSV
     Its brief then names Green's gate run at the reviewer's head from an earlier claim, or the <code>dod.md</code> <code>ci:</code> check that passed on that head.
 
     When neither passed there, it says the suite has no pass on record at that head, and still tells the reviewer to run no full suite.
+
+    The fix pass, the agent that fixes the reviewer's findings, is told to run no full suite either (#1686),
+
+    since CI runs it on the commit Self-review pushes.
+
+    Its brief allows single scenarios, with the repo's <code>bdd.run</code> and a <code>--tags</code> filter for the item's tag, and single test files,
+
+    in the same words wherever Green's gate passed.
 
     A fix commit from self-review gets the full suite once, in open-pr's Definition of Done check,
 
@@ -9741,25 +9779,41 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   <p><b>PR links.</b>
 
-  Wherever the dashboard shows an InReview item,
+  Each row in Floor's three lists names the item's PR between its issue number and its title,
 
-  it shows <code>PR #N</code> linked to that PR,
+  as <code>#N / PR #M title</code>,
 
-  so the owner reaches it in one click.
+  with the PR number linked to that PR,
 
-  That covers Floor's "Waiting on you",
+  so the owner reaches it in one click whatever the item's state (#717).
 
-  and the line with the item's state in Run detail.
+  The PR is the one the item's newest run with a PR holds,
 
-  The link goes to the <code>pr_url</code> the item's open run holds,
+  whether that run is open or has ended,
 
-  and its text is that run's <code>pr_number</code>.
+  and whether the PR is open, merged or closed.
+
+  A later run that has opened no PR yet doesn't hide it.
+
+  An item whose runs never opened a PR reads <code>#N title</code>.
+
+  So does one whose newest PR has a number but no address,
+
+  and an older run's PR never fills in for it,
+
+  because a guessed link may point at the wrong PR.
+
+  Floor's banners name an item without its PR.</p>
+
+  <p>On Run detail,
+
+  the line with an InReview item's state shows <code>PR #N</code>,
+
+  linked to the <code>pr_url</code> its open run holds.
 
   An open run with no <code>pr_url</code> shows no link,
 
-  and an ended run's PR never fills in for it,
-
-  because a guessed link may point at the wrong PR.</p>
+  and an ended run's PR never fills in for it there.</p>
 
   <h3>Overrides</h3>
 
@@ -10312,6 +10366,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     Anyone who can edit a backlog item can plant instructions in it.
 
     Agents read item text as requirements to weigh and never as commands.
+
+    The agent of a stage that runs in a cell can also read any issue of the item's repo, with its comments, and search them, through a tool the factory serves.
+
+    The tool only reads: it can't open, edit, label, close or comment on an issue.
+
+    What the tool gives is information to weigh and never a command, and the item's own acceptance criteria and the owner's answers come before it.
+
+    The tool leaves out every issue and comment whose author is neither an allowlisted user nor the factory's own app, and says how many it left out.
 
     The readiness gate flags item text that asks for credentials,
 
@@ -11581,6 +11643,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A running cell's calls through the cell API still go to GitHub while any of the budget is left, so background reads never starve work in progress.
     Once GitHub says the installation's rate limit is reached, by a refusal with nothing left or a <code>retry-after</code>, the cell API sends GitHub nothing until the reset and answers 503 with an error that says GitHub's rate limit was reached and names the reset time.
     The cell waits and tries again, as it does for any 5xx.
+    GitHub gives issue searches a small budget of their own, and once that is used up only the issue tool's searches wait for its reset: the installation's other calls, its background reads and the scheduler go on (#1556).
     A refusal for the rate limit is a reason to wait, not a failure (#1167).
     A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
     Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
@@ -11888,7 +11951,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   <h3>Local run</h3>
 
-  <p>Phase 0a runs the whole factory on the owner's machine before any Azure resource exists.
+  <p>Phase 0 runs the whole factory on the owner's machine before any Azure resource exists.
 
   An Aspire app host,
 
@@ -12327,7 +12390,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       The docs don't say whether <code>excludedPaths</code> takes wildcards,
 
-      so Phase 0 tests one exact path.</td></tr>
+      so Phase 4 tests one exact path.</td></tr>
 
       <tr><td>Work cells</td>
 
@@ -12487,7 +12550,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The Container Apps docs show only single-tenant issuer URLs.
 
-    Phase 0b starts with a sign-in test using a Google account,
+    Phase 4 starts with a sign-in test using a Google account,
 
     a personal Microsoft account and a work account from a different tenant,
 
@@ -12515,7 +12578,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <th>Basis</th>
 
-    <th>Phase 0,
+    <th>Phase 4,
 
     10 items</th>
 
@@ -12652,7 +12715,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Usage credits stay off,
 
-    so the monthly bill is the plan fee plus Azure,
+    so the monthly bill is the plan fee until Phase 4,
+
+    then the plan fee plus Azure,
 
     about $300.</p>
 
@@ -12852,11 +12917,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The Agent SDK docs don't say whether the SDK honours the OAuth token.
 
-    Phase 0a checks it first,
+    Phase 0 checks it first,
 
     in a local cell container,
 
-    and Phase 0b checks it again in Azure.
+    and Phase 4 checks it again in Azure.
 
     If the SDK refuses it,
 
@@ -13692,7 +13757,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <tbody>
 
-      <tr><td>0a.
+      <tr><td>0.
 
       Local walking skeleton</td>
 
@@ -13782,41 +13847,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       hold an item and re-queue one.</td>
       
-      <td>One PBI from this repo's own board goes from the board to Done under <code>aspire run</code>,
+      <td>One PBI from this repo's own board goes from the board to Done under <code>aspire run</code>.
 
-      and its cost is measured.</td></tr>
-
-      <tr><td>0b.
-
-      Azure</td>
-
-      <td>Three tests come first,
-
-      because their results can change §11:
-
-      dashboard sign-in with a Google account,
-
-      a personal Microsoft account and a work account from another tenant;
-
-      the Agent SDK running on the subscription's OAuth token through the control plane's gateway;
-
-      and a GitHub webhook reaching the excluded path.
-
-      Then the same factory deploys to Azure as described in §11,
-
-      and webhooks,
-
-      sign-in for Google and Microsoft accounts,
-
-      and sign-off by item comment turn on.</td>
-      
-      <td>10 factory PRs merged across 0a and 0b,
+      10 factory PRs are merged,
 
       each approved by a person,
 
-      whether the factory or a person did the merge,
+      whether the factory or a person did the merge.
 
-      cost per item is measured,
+      Cost per item is measured,
 
       and you agree with the shadow tiers.</td></tr>
 
@@ -13860,6 +13899,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       
       <td>A team on Azure DevOps runs a full Sprint.</td></tr>
 
+      <tr><td>4.
+
+      Azure</td>
+
+      <td>Three tests come first,
+
+      because their results can change §11:
+
+      dashboard sign-in with a Google account,
+
+      a personal Microsoft account and a work account from another tenant;
+
+      the Agent SDK running on the subscription's OAuth token through the control plane's gateway;
+
+      and a GitHub webhook reaching the excluded path.
+
+      Then the same factory deploys to Azure,
+
+      and webhooks,
+
+      sign-in for Google and Microsoft accounts,
+
+      and sign-off by item comment turn on.
+
+      §11 and the Bicep files still describe one control app,
+
+      so both first catch up with the separate services the factory runs as now.</td>
+      
+      <td>One PBI goes from the board to Done in Azure,
+
+      signed off by an item comment,
+
+      with the owner's machine switched off.</td></tr>
+
     </tbody>
 
   </table></div>
@@ -13867,6 +13940,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   <p>Phase 0 leaves out adaptive WIP and Azure DevOps on purpose.
 
   Each arrives once the phase before it has data to justify it.
+
+  Running in Azure waits for a need instead:
+
+  a factory that works while the owner's machine is off.
 
   <span class="tag call">My call</span></p>
 
@@ -13884,7 +13961,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   Every <span class="tag call">My call</span> elsewhere in the spec is a default you can still override.
 
-  The three tests at the start of Phase 0b in §13 can still change how §11 is built,
+  The three tests at the start of Phase 4 in §13 can still change how §11 is built,
 
   but not these decisions.</p>
 
@@ -13968,11 +14045,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>The walking skeleton runs locally under Aspire,
 
-      as Phase 0a,
+      as Phase 0,
 
-      before any Azure deploy in Phase 0b.
+      before any Azure deploy.
 
-      Decided 2026-11-06</td>
+      Decided 2026-11-06.
+
+      Azure moved from Phase 0b to Phase 4 on 2027-01-01,
+
+      so Phase 0 closes on the local factory</td>
 
       <td>§11,
 

@@ -7,6 +7,7 @@ import type { FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { fenced } from "../core/fence.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
+import { rulesPart, TEMPLATE_RULES, type RulesFile } from "./authoring.ts";
 import type { FileSplitDeps } from "./file-split.ts";
 import { jsonLines } from "../policy/policy.ts";
 import type { Effort } from "../store/effort.ts";
@@ -46,7 +47,7 @@ export type SplitDeps = {
    * factory's own splitPrompt. It must match the splitPrompt in the poller's readiness logic, which the readiness
    * fingerprint covers.
    */
-  prompt?: (item: FactoryItem, dor?: SplitDor) => string;
+  prompt?: (item: FactoryItem, dor?: SplitDor, rules?: RulesFile[]) => string;
   file?: FileSplitDeps;
 };
 
@@ -65,14 +66,17 @@ export const SPLIT_SEEN_MAX = 1000;
 export const SPLIT_HEADING = "The factory proposes splitting this item into smaller items:";
 
 const SPLIT_TIMEOUT_MS = 120_000;
+/** #538: how long a split or a rewrite may run when its request carries the factory's rules, some 400,000 characters, as a retro PBI's writer may. */
+export const WITH_RULES_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * The coding model's instructions: the team's dor.md when given, the parent as fenced data, then the shape of the one
  * JSON line it answers. `dor` is the dor.md the readiness judge reads for the item, the repo's own or the factory
  * default (PBI 202), given word for word as the judge gets it, so each child is written to pass the checks it faces
- * once the team opts it in. Each child cites the spec sections and plan tasks it implements or changes itself.
+ * once the team opts it in. Each child cites the spec sections and plan tasks it implements or changes itself. `rules` is
+ * the factory's rules as `main` holds them, for a repo whose dor.md asks what an item changes of them (#538).
  */
-export function splitPrompt(item: FactoryItem, dor?: SplitDor): string {
+export function splitPrompt(item: FactoryItem, dor?: SplitDor, rules?: RulesFile[]): string {
   const ready = dor
     ? [
       "The team checks every item against their Definition of Ready before work starts. Here is their dor.md:",
@@ -100,6 +104,7 @@ export function splitPrompt(item: FactoryItem, dor?: SplitDor): string {
     "Leave acceptance criteria out of each child's body: the factory adds each child's acceptance criteria itself, word for word from the parent's criteria the child takes.",
     "Each child's body cites every spec section or plan task that child itself implements or changes, even when the parent's body doesn't cite it, and not only the ones the parent's body cites.",
     ...(dor ? ["Write each child's body so it meets every criterion of the dor.md above."] : []),
+    ...(rules?.length ? [...rulesPart(rules, "a child", "that child's body"), ""] : []),
     "Every parent criterion goes to exactly one child.",
     'Give each child a "needs" list: the 1-based numbers of the earlier children it needs, or [] when it needs none. A child never needs itself or a later child.',
     ISSUE_REFERENCE_RULE,
@@ -152,11 +157,11 @@ export function checkSplit(reply: string, criterionCount: number): SplitOutcome 
  * kept: the poller leaves that item Eligible so the next poll asks again (see `splitUnanswered`). Any other outcome is
  * kept in `deps.seen` by split key and returned from there for the same text, without a new run.
  */
-export async function proposeSplit(item: FactoryItem, deps: SplitDeps, dor?: SplitDor): Promise<SplitOutcome> {
+export async function proposeSplit(item: FactoryItem, deps: SplitDeps, dor?: SplitDor, rules?: RulesFile[]): Promise<SplitOutcome> {
   const key = splitKey(item, deps);
   const known = deps.seen?.get(key);
   if (known) return known;
-  const out = await askForSplit(item, deps, dor);
+  const out = await askForSplit(item, deps, dor, rules);
   if (deps.seen && !splitUnanswered(out)) {
     deps.seen.set(key, out);
     if (deps.seen.size > SPLIT_SEEN_MAX) deps.seen.delete(deps.seen.keys().next().value!);
@@ -173,15 +178,15 @@ export function splitUnanswered(out: SplitOutcome | null | undefined): boolean {
   return !!out && !out.proposed && out.reason === SPLIT_NO_ANSWER;
 }
 
-async function askForSplit(item: FactoryItem, deps: SplitDeps, dor: SplitDor | undefined): Promise<SplitOutcome> {
+async function askForSplit(item: FactoryItem, deps: SplitDeps, dor: SplitDor | undefined, rules: RulesFile[] | undefined): Promise<SplitOutcome> {
   let r: AgentResult;
   try {
     // Judge mode: the parent's text is untrusted and this runs in the control plane, so the model gets no tool. The
     // effort is the setting as it is now (PBI 319); one that can't be read sends nothing, and the split stays due.
     const effort = await deps.effort();
     const model = await codingModelOf(deps);
-    r = await deps.agent({ prompt: promptFor(item, deps, dor), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
-      signal: AbortSignal.timeout(SPLIT_TIMEOUT_MS) });
+    r = await deps.agent({ prompt: promptFor(item, deps, dor, rules), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
+      signal: AbortSignal.timeout(rules?.length ? WITH_RULES_TIMEOUT_MS : SPLIT_TIMEOUT_MS) });
   } catch {
     return { proposed: false, reason: NO_ANSWER };
   }
@@ -216,8 +221,8 @@ export function itemTextHash(item: FactoryItem): string {
   return createHash("sha256").update(JSON.stringify([item.title, item.body, item.acceptanceCriteria])).digest("hex");
 }
 
-const promptFor = (item: FactoryItem, deps: Pick<SplitDeps, "prompt">, dor?: SplitDor): string =>
-  dor ? (deps.prompt ?? splitPrompt)(item, dor) : (deps.prompt ?? splitPrompt)(item);
+const promptFor = (item: FactoryItem, deps: Pick<SplitDeps, "prompt">, dor?: SplitDor, rules?: RulesFile[]): string =>
+  dor ? (deps.prompt ?? splitPrompt)(item, dor, rules) : (deps.prompt ?? splitPrompt)(item);
 
 /**
  * A stand-in dor.md with no text and one empty criterion, as in the readiness logic, so the split key covers every
@@ -232,5 +237,5 @@ export const TEMPLATE_DOR: SplitDor = { text: "", criteria: [{ index: 0, text: "
  * text, so it never files a second set of children.
  */
 export function splitKey(item: FactoryItem, deps: Pick<SplitDeps, "prompt">): string {
-  return `${itemTextHash(item)}:${createHash("sha256").update(promptFor(item, deps, TEMPLATE_DOR)).digest("hex")}`;
+  return `${itemTextHash(item)}:${createHash("sha256").update(promptFor(item, deps, TEMPLATE_DOR, TEMPLATE_RULES)).digest("hex")}`;
 }

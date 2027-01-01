@@ -5,12 +5,13 @@ import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind } from "../store/
 import { jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { tmpdir } from "node:os";
+import { authoringFaults, RULES_LINE, rulesOnMain, type RulesFile } from "./authoring.ts";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
-import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
+import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type FoundBy, type RewriteOf } from "./repair.ts";
 import { proposedBody } from "./propose.ts";
 import { checkRuleChanges, coversRule, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
-import { codingModelOf, itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
+import { codingModelOf, itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, WITH_RULES_TIMEOUT_MS, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
 export type GateContext = {
   readinessSha: string;
@@ -168,8 +169,9 @@ function spending(agent: SplitDeps["agent"], spent: (s: JudgeSpend) => void): Sp
 }
 
 /** Asks for a split through `recorded`, so the coding model's call is a `split` readiness check. A cached split asks nothing. */
-function recordedSplit(item: FactoryItem, ctx: GateContext, deps: SplitDeps): Promise<SplitOutcome> {
-  return recorded(item, ctx, "split", (spent) => proposeSplit(item, { ...deps, agent: spending(deps.agent, spent) }, ctx.dor ?? undefined));
+async function recordedSplit(item: FactoryItem, ctx: GateContext, deps: SplitDeps): Promise<SplitOutcome> {
+  const rules = await rulesFor(ctx.dor, ctx);
+  return recorded(item, ctx, "split", (spent) => proposeSplit(item, { ...deps, agent: spending(deps.agent, spent) }, ctx.dor ?? undefined, rules));
 }
 
 /**
@@ -219,8 +221,12 @@ async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, 
   return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable" };
 }
 
-/** The dor.md line about the factory's own rules, as the repo words it: the one that names "the factory's rules". */
-export const RULES_LINE = /factory['’]s\s+(own\s+)?rules/i;
+export { RULES_LINE };
+
+/** #538: the factory's rules as `main` holds them, for a writer whose `dor` asks what an item changes of them. Undefined for any other. */
+async function rulesFor(dor: Policy | null, ctx: GateContext): Promise<RulesFile[] | undefined> {
+  return ctx.factoryRules && dor?.criteria.some((c) => RULES_LINE.test(c.text)) ? rulesOnMain(ctx.factoryRules) : undefined;
+}
 
 const names = (places: string[]) => (places.length <= 1 ? places.join("") : `${places.slice(0, -1).join(", ")} and ${places.at(-1)}`);
 
@@ -294,16 +300,43 @@ const REWRITE_TIMEOUT_MS = 120_000;
  * PBI 687: `whole` is the item's whole body as it stands or would be filed, which `subject` may hold only part of. When
  * it has no rules section and passed dor.md's rules line, it needs none: the coding model isn't given that line to
  * meet, and a section it adds anyway is dropped from the body returned, or null when nothing else is left.
+ * #538: the new body is held to `main` by sendBack before it's returned, with what still fails.
  */
-async function rewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict[], dor: Policy, ctx: GateContext, deps: SplitDeps, of: RewriteOf = "child", whole = subject.body): Promise<string | null> {
+async function rewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict[], dor: Policy, ctx: GateContext, deps: SplitDeps, of: RewriteOf = "child", whole = subject.body): Promise<Written | null> {
   const rulesLine = dor.criteria.find((c) => RULES_LINE.test(c.text));
   const needsNoRules = !!rulesLine && rulesSection(whole) === null && !failed.some((r) => r.index === rulesLine.index);
-  const asked = needsNoRules ? withoutCriterion(dor, rulesLine) : dor;
+  const body = await askRewrite(subject, owner, failed, dor, ctx, deps, of, needsNoRules, "judge");
+  return body === null ? null : sendBack({ ...subject, body }, owner, dor, ctx, deps, of, needsNoRules);
+}
+
+/** #538: a body the coding model wrote, with what the check before Readiness still finds wrong with it, if anything. */
+type Written = { body: string; faults: Verdict[] };
+
+/**
+ * #538: holds `subject`'s body, which the coding model wrote, to `main` and to what dor.md asks an item to name, before
+ * the judge is asked about it or its issue is edited. One that fails goes back to the coding model once, with the
+ * reasons. The body it answers with is returned, or the one sent when its reply carries none, with what still fails.
+ */
+async function sendBack(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext, deps: SplitDeps, of: RewriteOf, needsNoRules = false): Promise<Written> {
+  // The factory drops a criteria section the model wrote, so what stands only there doesn't count.
+  const heading = deps.file?.criteriaHeading ?? "Acceptance criteria";
+  const faultsOf = (body: string) => authoringFaults(withoutSection(body, heading), dor, ctx.factoryRules);
+  const faults = await faultsOf(subject.body);
+  if (faults.length === 0) return { body: subject.body, faults };
+  const again = await askRewrite(subject, owner, faults, dor, ctx, deps, of, needsNoRules, "check");
+  return again === null ? { body: subject.body, faults } : { body: again, faults: await faultsOf(again) };
+}
+
+/** One rewrite request to the coding model, for `failed` as `by` found it, and the body in its reply. `needsNoRules` is rewrite's. */
+async function askRewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict[], dor: Policy, ctx: GateContext, deps: SplitDeps, of: RewriteOf, needsNoRules: boolean, by: FoundBy): Promise<string | null> {
+  const rulesLine = dor.criteria.find((c) => RULES_LINE.test(c.text));
+  const asked = needsNoRules && rulesLine ? withoutCriterion(dor, rulesLine) : dor;
+  const rules = await rulesFor(asked, ctx);
   const effort = await deps.effort();
   const model = await codingModelOf(deps);
   const r = await recorded(owner, ctx, "split", (spent) => spending(deps.agent, spent)({
-    prompt: rewritePrompt(subject, asked, failed, of), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
-    signal: AbortSignal.timeout(REWRITE_TIMEOUT_MS),
+    prompt: rewritePrompt(subject, asked, failed, of, rules, by), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
+    signal: AbortSignal.timeout(rules ? WITH_RULES_TIMEOUT_MS : REWRITE_TIMEOUT_MS),
   }));
   if (!r.ok) throw new Error(`the coding model gave no answer for the rewrite of "${subject.title}"`);
   const text = readRewrite(r.text);
@@ -326,6 +359,8 @@ const rewritable = (failed: Verdict[]) => failed.length > 0 && failed.every((v) 
  * be filed as. A child that fails only dor.md lines gets one rewrite of its body, given the judge's reasons, and is
  * judged again. A child's "Changes the factory's rules" section is held to `main` and to the rules the judge finds, as
  * an item's is, but its wait for the owner's approval doesn't fail it: that's asked for once it's filed (PBI 444).
+ * #538: each body the coding model wrote is first held to `main` by sendBack, and one that still fails after it went back
+ * fails the child on that, without asking the judge.
  * Returns the children, rewritten where they were, and for each one that still fails, its failed lines.
  */
 async function checkChildren(parent: FactoryItem, children: SplitChild[], dor: Policy, ctx: GateContext, deps: SplitDeps, heading: string):
@@ -342,13 +377,14 @@ async function checkChildren(parent: FactoryItem, children: SplitChild[], dor: P
     return (await ruleVerdicts(subject, ctx, results, rules, outside, readable, false)).results.filter((r) => r.status !== "passed");
   };
   for (const [i, child] of children.entries()) {
-    let ch = child;
-    let failed = await failedOf(ch, i + 1);
-    if (rewritable(failed)) {
-      const body = await rewrite({ ...asFiled(ch, i + 1), body: ch.body }, parent, failed, dor, ctx, deps, "child", asFiled(ch, i + 1).body);
-      if (body !== null) {
-        ch = { ...ch, body };
-        failed = await failedOf(ch, i + 1);
+    const first = await sendBack({ ...asFiled(child, i + 1), body: child.body }, parent, dor, ctx, deps, "child");
+    let ch = { ...child, body: first.body };
+    let failed = first.faults.length > 0 ? first.faults : await failedOf(ch, i + 1);
+    if (first.faults.length === 0 && rewritable(failed)) {
+      const again = await rewrite({ ...asFiled(ch, i + 1), body: ch.body }, parent, failed, dor, ctx, deps, "child", asFiled(ch, i + 1).body);
+      if (again !== null) {
+        ch = { ...ch, body: again.body };
+        failed = again.faults.length > 0 ? again.faults : await failedOf(ch, i + 1);
       }
     }
     out.push(ch);
@@ -361,7 +397,8 @@ async function checkChildren(parent: FactoryItem, children: SplitChild[], dor: P
  * Rewrites a filed child that failed dor.md lines once (PBI 264), keeping its criteria section and the line saying
  * where it came from word for word, and returns it as edited. Null when the factory may not edit it: the board can't
  * say who wrote it, it isn't an issue the App opened with a split marker and nobody has edited since, an engine rule
- * or flag failed beside the lines, or the coding model's reply carries no body.
+ * or flag failed beside the lines, the coding model's reply carries no body, or the body still fails the check before
+ * Readiness after it went back (#538).
  */
 async function repairChild(item: FactoryItem, failed: Verdict[], ctx: GateContext): Promise<FactoryItem | null> {
   const deps = ctx.split;
@@ -371,8 +408,8 @@ async function repairChild(item: FactoryItem, failed: Verdict[], ctx: GateContex
   if (!factoryFiled(item)) return null;
   if (!mayRewrite(item, await board.authorship(item.externalId))) return null;
   const heading = deps.file!.criteriaHeading;
-  const text = await rewrite({ ...item, body: leadOf(item.body, heading) }, item, failed, ctx.dor, ctx, deps, "child", item.body);
-  const kept = text === null ? null : keepingCriteria(item.body, text, heading);
+  const written = await rewrite({ ...item, body: leadOf(item.body, heading) }, item, failed, ctx.dor, ctx, deps, "child", item.body);
+  const kept = written === null || written.faults.length > 0 ? null : keepingCriteria(item.body, written.body, heading);
   if (kept === null) return null;
   // #1560: editBody posts a body as given, and this one is the factory's own text, so it's made safe as createIssue did.
   const body = safeMentions(kept);
@@ -394,15 +431,16 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   const asked = await ctx.rewrites.asked(item);
   if (asked !== null || !ctx.rewrites.fresh) return asked === "standing";
   const heading = deps.file?.criteriaHeading ?? "Acceptance criteria";
-  const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, ctx.dor, ctx, deps, "item", item.body);
+  const written = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, ctx.dor, ctx, deps, "item", item.body);
   // #1560: accepting posts the proposal as given, so each name the person didn't mention is put in code here. The owner
   // then sees the text that gets posted.
-  const proposed = text === null ? null : safeMentions(proposedBody(item.body, item.acceptanceCriteria, text, failed), mentionsIn(item.body));
+  const proposed = written === null ? null : safeMentions(proposedBody(item.body, item.acceptanceCriteria, written.body, failed), mentionsIn(item.body));
   // PBI 880: the proposed body's rules section is held to main as the item's own is. One entry that fails keeps no
   // proposal, so the owner is never offered a rules section to approve with one click that doesn't hold. The attempt
-  // is still kept, so this version of the text doesn't ask the coding model again.
-  const body = proposed !== null && (await rulesHold(proposed, ctx)) ? proposed : null;
-  if (proposed !== null && body === null) (ctx.log ?? console.error)(`readiness: the rewrite proposed for item ${item.externalId} quotes a rule that doesn't hold against main, so it isn't kept`);
+  // is still kept, so this version of the text doesn't ask the coding model again. #538: nor is one that still fails the
+  // check before Readiness after it went back.
+  const body = proposed !== null && written!.faults.length === 0 && (await rulesHold(proposed, ctx)) ? proposed : null;
+  if (proposed !== null && body === null) (ctx.log ?? console.error)(`readiness: the rewrite proposed for item ${item.externalId} ${written!.faults.length > 0 ? `still fails after it went back (${written!.faults.map((f) => f.reason).join(" ")})` : "quotes a rule that doesn't hold against main"}, so it isn't kept`);
   await ctx.rewrites.keep(item, body);
   return body !== null;
 }

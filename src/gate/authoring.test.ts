@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { parseCriteria } from "../policy/policy.ts";
+import { authoringFaults, FACTORY_POLICY_FILES, namesWhatItImplements, rulesOnMain, rulesPart } from "./authoring.ts";
+import { RULES_HEADING, SPEC_PATH } from "./rule-changes.ts";
+
+const RULES = "An item that changes the factory's own rules says so under a `## Changes the factory's rules` section.";
+const NAMES = "The item names the plan task or spec section it implements.";
+const dor = (...lines: string[]) => ({ criteria: parseCriteria(lines.map((l) => `- [ ] ${l}`).join("\n")) });
+const spec = '<section><h2><span class="n">06</span> Engine</h2><p>A lease lasts <b>ten</b> minutes.</p></section>';
+const main = async (path: string) => (path === SPEC_PATH ? spec : path === "policy/dor.md" ? "- [ ] The item fits one Sprint.\n" : null);
+const entry = (heading: string, before: string | null, after: string | null) =>
+  `### ${heading}\n\n${before === null ? "" : `**Before**\n> ${before}\n\n`}${after === null ? "" : `**After**\n> ${after}\n`}`;
+const body = (...entries: string[]) => `Implements spec §6.\n\n${RULES_HEADING}\n\n${entries.join("\n")}`;
+
+describe("authoringFaults (#538)", () => {
+  test("a body whose entries hold against main and that names a spec section has none", async () => {
+    const b = body(entry("Spec §6", "A lease lasts ten minutes.", "A lease lasts five."), entry("policy/dor.md", "The item fits one Sprint.", "It fits half."));
+    assert.deepEqual(await authoringFaults(b, dor(RULES, NAMES), main), []);
+  });
+
+  test("each entry that fails is a fault of its own on dor.md's rules line, naming its heading", async () => {
+    const b = body(entry("Spec §6", "A lease lasts two minutes.", "x"), entry("policy/dor.md", null, "x"), entry("README.md", "x", "y"), entry("Spec §6", "A lease lasts ten minutes.", null));
+    const faults = await authoringFaults(b, dor(RULES, NAMES), main);
+    assert.ok(faults.every((f) => f.index === 1 && f.criterion === RULES && f.status === "failed"));
+    assert.deepEqual(faults.map((f) => f.reason), [
+      "The Before quoted for spec section §6 doesn't match main word for word.",
+      "The entry for policy/dor.md gives no Before.",
+      "README.md isn't a spec section or a policy file of the factory.",
+      "The entry for spec section §6 gives no After.",
+    ]);
+  });
+
+  test("a dor.md with no rules line still holds the entries to main, on an engine rule", async () => {
+    const [f] = await authoringFaults(body(entry("Spec §6", "Nope.", "x")), dor(), main);
+    assert.deepEqual([f.index, f.criterion], [0, "rule change"]);
+  });
+
+  test("a body that names nothing it implements fails only where dor.md asks for it", async () => {
+    const [f, ...rest] = await authoringFaults("It does what #426 asks.", dor(RULES, NAMES), main);
+    assert.equal(rest.length, 0);
+    assert.deepEqual([f.index, f.criterion], [2, NAMES]);
+    assert.match(f.reason, /names nothing it implements/);
+    assert.deepEqual(await authoringFaults("It does what #426 asks.", dor(RULES), main), []);
+  });
+});
+
+describe("namesWhatItImplements (#538)", () => {
+  for (const b of ["Implements spec §6.", "See §§5, 6", "spec section 6", 'the spec section "Login"', "Task 9 of docs/plan.md", 'plan task "Sign in"', `${RULES_HEADING}\n\n### Spec §6`]) {
+    test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
+  }
+  for (const b of ["", "As #426 asks.", "features/pbi-426-task-list.feature", "It names no plan task or spec section it implements.", "Task #12",
+    `${RULES_HEADING}\n\n### policy/dor.md\n\n**Before**\n> Cites §6.\n\n**After** > Cites §5.`]) {
+    test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));
+  }
+  test("a quote outside the rules section counts", () => assert.equal(namesWhatItImplements(`${RULES_HEADING}\n\n## Why\n\n> Spec §6 says so.`), true));
+});
+
+describe("rulesPart (#538)", () => {
+  test("gives nothing without rules", () => {
+    assert.deepEqual(rulesPart(undefined, "the fix"), []);
+    assert.deepEqual(rulesPart([], "the fix"), []);
+  });
+
+  test("says which changes are rule changes, gives #426 as its example, and carries each file of main", async () => {
+    const files = await rulesOnMain(main);
+    assert.deepEqual(files.map((f) => f.path), [SPEC_PATH, "policy/dor.md"]);
+    assert.ok(FACTORY_POLICY_FILES.includes("policy/dor.md"));
+    const p = rulesPart(files, "the item").join("\n");
+    assert.match(p, /what a stage in the §6 stage table does, and the policy file format/);
+    assert.match(p, /§7 and the dashboard in §8 aren't among the factory's own rules/);
+    assert.match(p, /#426 asked that a split parent/);
+    assert.ok(p.includes(`<factory-rules path="${SPEC_PATH}">\n§6 Engine\nA lease lasts ten minutes.\n</factory-rules>`), p);
+  });
+});

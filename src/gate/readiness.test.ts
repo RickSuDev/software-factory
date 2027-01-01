@@ -539,6 +539,27 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     assert.doesNotMatch(proposal.split("### 2.")[0], /§6/);
   });
 
+  test("a child that fails the check before Readiness goes back once, and the judge sees only the corrected one (#538)", async () => {
+    const s = await setup("- [ ] Has a title\n- [ ] An item that changes the factory's rules says so\n", { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const asked: string[] = [];
+    const corrected = `b\n\n## Changes the factory's rules\n\n### Spec §6\n**Before**\n> A lease lasts ten minutes.\n\n**After**\n> A lease lasts five minutes.`;
+    const agent = async (a: AgentArgs) => {
+      asked.push(a.prompt);
+      return answer(a.prompt.startsWith("Rewrite") ? JSON.stringify({ body: corrected }) : withRules("A lease lasts eight minutes."));
+    };
+    const judged: string[] = [];
+    const judge = async (i: FactoryItem, d: Policy) => (judged.push(i.body), ruleJudge(i, d));
+    const b = board(new Map());
+    const out = await gate(s.item, s.ctx("", { split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: b.file }, judge, factoryRules: mainRules }));
+    assert.equal(out.filed, true);
+    assert.equal(asked.length, 2, "the split, then child B's correction");
+    assert.ok(asked.every((p) => p.includes(`<factory-rules path="${SPEC_PATH}">`)), "each request holds the rules on main");
+    assert.match(asked[1], /the factory's check before the readiness judge/);
+    assert.match(asked[1], /"reason":"The Before quoted for spec section §6 doesn't match main word for word\."/);
+    assert.ok(!judged.some((x) => x.includes("eight minutes")), "the judge was asked about the faulty child");
+    assert.equal(judged.filter((x) => x.includes("ten minutes")).length, 1);
+  });
+
   test("a permission the App lacks fails the item as an engine rule, and the comment says what the owner has to do", async () => {
     const s = await setup("- [ ] Has a title\n");
     const out = await gate(s.item, s.ctx(passAll(1), { missingPermissions: ["issues: write"] }));

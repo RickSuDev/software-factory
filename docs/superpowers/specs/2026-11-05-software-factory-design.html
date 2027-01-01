@@ -2224,11 +2224,25 @@ stateDiagram-v2
 
     The worker prints one line as it starts saying it checks each claim before it's filed, which is the change's live evidence.
 
-    Another agent call on the coding model writes a retro PBI's title,
+    A claim that holds is written up as a retro PBI before it is filed.
+
+    Another agent call on the coding model writes its title,
 
     body and acceptance criteria against that repo's Definition of Ready,
 
     its <code>.factory/dor.md</code> or the factory's default from <code>main</code>.
+
+    When the PBI changes any of the factory's own rules, that call adds an entry for each to its <code>## Changes the factory's rules</code> section,
+
+    with the Before read from the file on main.
+
+    Before the PBI is filed, the factory holds each entry to main as the readiness check does,
+
+    and an entry that fails goes back to that call once with the reason.
+
+    A PBI whose entries still fail is filed as written, and its readiness check fails it as before.
+
+    A PBI that names no plan task or spec section it implements goes back the same way, in a repo whose Definition of Ready asks for one (#538).
 
     A retro PBI for the factory's own repo is written with the factory's rules as <code>main</code> holds them when it is filed (PBI 752):
 
@@ -2240,7 +2254,7 @@ stateDiagram-v2
 
     A spec that can't be read from <code>main</code> fails that filing with an error naming the spec's path,
 
-    and a writer reply that still holds a "To be filled in" placeholder isn't filed.
+    and a writer reply that still holds a "To be filled in" placeholder isn't filed, on either draft.
 
     The factory adds the problem's text,
 
@@ -7507,7 +7521,11 @@ Feature: Export invoices to CSV
 
     Before a new split is saved or filed,
 
-    the readiness judge checks each proposed child,
+    each child is held to <code>main</code> and to what it implements,
+
+    and one that fails goes back to the coding model once before the judge is asked about it (#538).
+
+    Then the readiness judge checks each proposed child,
 
     as the issue it would be filed as,
 
@@ -7524,6 +7542,8 @@ Feature: Export invoices to CSV
     criteria and needs stay as proposed.
 
     A child that still fails,
+
+    either check,
 
     or that the judge flags,
 
@@ -7566,6 +7586,8 @@ Feature: Export invoices to CSV
     edits the issue and gates it again at once,
 
     and that result stands.
+
+    A rewritten body that still fails the check before Readiness after it went back is dropped, and the issue isn't edited (#538).
 
     It edits only an issue its own App opened,
 
@@ -7633,7 +7655,11 @@ Feature: Export invoices to CSV
 
     such as a Before that isn't on <code>main</code> word for word
 
-    or a heading that names no spec section or policy file.
+    or a heading that names no spec section or policy file,
+
+    nor one that names nothing it implements where <code>dor.md</code> asks for it,
+
+    once the rewrite has gone back to the coding model with the reason and still fails (#538).
 
     A proposal nobody accepted stays until the text changes.
 
@@ -7720,6 +7746,28 @@ Feature: Export invoices to CSV
     <li><b>Changing the factory's own rules.</b>
 
     An item says it changes the factory's own rules under the heading <code>## Changes the factory's rules</code> (PBI 395).
+
+    When the factory writes an item itself, as a retro PBI, a split's child or a proposed rewrite,
+
+    it decides whether the item changes any of the factory's own rules,
+
+    and for each one it does, it adds an entry to that section with the Before read from the file on main.
+
+    Before the item goes to Readiness, the factory holds the section to main as the readiness check does.
+
+    An entry that fails sends the item back to its writer with the reason and uses no readiness round.
+
+    The same check holds the item to the Definition of Ready's criterion that it names the plan task or spec section it implements,
+
+    and an item that names neither goes back to its writer the same way.
+
+    The request to write an item lists which changes are changes to the factory's rules, with #426 as its example,
+
+    and holds the rules as <code>main</code> has them (#538).
+
+    A retro PBI's request does so for the factory's own repo, and a split's or a rewrite's for a repo whose <code>dor.md</code> has a line about the factory's rules.
+
+    An item goes back once each time it is written.
 
     Each rule it changes gets a <code>### Spec §N</code> heading,
 

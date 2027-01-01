@@ -5501,7 +5501,7 @@ Feature: Export invoices to CSV
 
     The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
 
-    The times it holds now were measured in a factory cell on 2026-12-31, not on CI.
+    The times it holds now come from CI's run 53055341531, on <code>main</code> at 839f5d8 on 2026-12-31.
 
     A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.
 
@@ -7691,6 +7691,8 @@ Feature: Export invoices to CSV
     so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
+    A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
+    so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 
@@ -11052,6 +11054,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     which a restart picks up.
 
+    The watch-floor skill's restart is done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+
+    When <code>main</code> has moved on by then and Floor asks for a restart onto a newer commit,
+
+    the skill names that commit too (#1598).
+
     The build reads only the fetched commit,
 
     written from the checkout's object store into a temporary directory through an index of its own,
@@ -11746,6 +11754,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
     Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
+    With <code>-Remove &lt;name&gt;</code> the script takes one parameter out of that same file and keeps every other key, because CLI 17's own delete command changes only its <code>Development.json</code> (issue #1588).
+    A save and a removal each write a temporary file beside <code>secrets.json</code>, read it back and swap it in, so a write that stops partway or comes up short leaves the secrets as they were (issue #1588).
+    If Windows fails the swap and takes the original away, the script keeps the temporary file and names it.
 
     The one exception is the GitHub App key,
 

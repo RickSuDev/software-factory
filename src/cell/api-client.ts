@@ -71,6 +71,11 @@ export type StageReport = {
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
   scenarioNotes?: string[];
   /**
+   * #1535: a passed Understand attempt's last message, whole, where `message` is cut. The next claim's context hands the
+   * newest passed attempt's back as `understandNotes`, for the self-reviewer's brief.
+   */
+  understandNotes?: string;
+  /**
    * #713: on a self-review report, the review its attempt rests on once the self-reviewer answered APPROVED: its own,
    * or the earlier attempt's it reused. A failed one hands it to the retry through the context's `passedReview`, with
    * `ref`, the side ref on GitHub its reviewed commit was kept on, and `tip`, the last commit it knew the branch held.

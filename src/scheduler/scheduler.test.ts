@@ -54,8 +54,8 @@ describe("scheduler", dbTest, () => {
     stopped = launcher.stopped;
   });
 
-  const run = (now = NOW, killFlag = false, flakyTracker?: FlakyTracker) =>
-    tick({ pool: db.pool, launcher, now, killFlag, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", flakyTracker });
+  const run = (now = NOW, killFlag = false, flakyTracker?: FlakyTracker, pool = db.pool) =>
+    tick({ pool, launcher, now, killFlag, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", flakyTracker });
   async function item(externalId: string, state: string, set = ""): Promise<string> {
     await backlog.seed({ externalId, repo: REPO, acceptanceCriteria: ["it works", "it's fast"] });
     const id = (await db.pool.query<{ id: string }>(
@@ -2093,6 +2093,39 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await kinds(stuck), ["requeue", "hold"]);
     assert.deepEqual(await kinds(other), [], "with no re-queue to apply, a Failed item's overrides end");
   });
+
+  for (const ended of ["Done", "Failed", "Abandoned", "Split"]) {
+    test(`a tick ends only the overrides it has read on a ${ended} item, whatever their kind, and the next tick ends the rest (#1642)`, async () => {
+      const id = await item("1", ended);
+      const kinds = async () =>
+        (await db.pool.query("select kind from override where target_id = $1 and cleared_at is null order by created_at, id", [id])).rows.map((r) => r.kind);
+      await override("start_now", id);
+      // The operator sets these once the tick has its answer about the overrides, and before it sees it.
+      let read = false;
+      const pool = new Proxy(db.pool, {
+        get(target, key) {
+          const value: unknown = Reflect.get(target, key, target);
+          if (typeof value !== "function") return value;
+          if (key !== "query") return value.bind(target);
+          return async (...args: unknown[]) => {
+            const answer: unknown = await value.apply(target, args);
+            if (!read && /^\s*select\b[^]*\bfrom override\b/.test(String(args[0]))) {
+              read = true;
+              await override("move_up", id);
+              await override("hold", id);
+            }
+            return answer;
+          };
+        },
+      });
+      await run(NOW, false, undefined, pool);
+      assert.deepEqual(await kinds(), ["move_up", "hold"]);
+      assert.deepEqual(await state(id), { state: ended, held: false });
+      await run();
+      assert.deepEqual(await kinds(), []);
+      assert.deepEqual(await state(id), { state: ended, held: true });
+    });
+  }
 
   test("an expired item whose cell exited gets the exit code and output on its started attempt, and one still running doesn't (PBI 719)", async () => {
     await db.pool.query("update wip_policy set current_wip = 0");

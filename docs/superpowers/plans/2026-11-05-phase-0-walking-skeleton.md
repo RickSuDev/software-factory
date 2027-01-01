@@ -2797,6 +2797,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   It sums each scenario's time from its `testCaseStarted` to its `testCaseFinished`, prints a `::warning::` line for the suite and for each scenario over its limit, and always exits 0.
   When `GITHUB_REF_NAME` is `main`, and no tag, and the suite is over its limit, it opens one issue labelled `factory` through GitHub's REST API with `GH_TOKEN`, which needs `issues: write`,
   and opens none while an open issue holds `ISSUE_MARK`.
+  Runs on main can overlap, so after opening one it lists the open issues again,
+  and closes its own as a duplicate when one with a lower number holds the mark.
   Its GitHub client is `githubOctokit` from `src/adapters/github/rate-limit.ts` (#1168), loaded only at that point,
   so a job without `npm ci` still gets the warnings, and one that should open the issue runs `npm ci` first.
   It counts a report with no end of run as one it can't read, since a part of a run would read as a faster suite.

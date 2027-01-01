@@ -65,7 +65,7 @@ describe("the check", () => {
   const over = report([{ name: "slow: 50%", attempts: [SUITE_LIMIT_MS + MINUTE] }]);
 
   /** Runs the check on `text` with GitHub's answers given by `answer`. */
-  async function check(t: TestContext, text: string, env: NodeJS.ProcessEnv, answer: (method: string, url: URL) => Response) {
+  async function check(t: TestContext, text: string, env: NodeJS.ProcessEnv, answer: (method: string, url: URL, body: string) => Response | Promise<Response>) {
     const dir = mkdtempSync(join(tmpdir(), "time-check-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const file = join(dir, "bdd.ndjson");
@@ -77,7 +77,7 @@ describe("the check", () => {
       fetch: async (url, init) => {
         const method = init?.method ?? "GET";
         calls.push(`${method} ${new URL(String(url)).search}`);
-        return answer(method, new URL(String(url)));
+        return answer(method, new URL(String(url)), String(init?.body ?? ""));
       },
     });
     return { code, out: lines.join("\n"), calls };
@@ -96,6 +96,45 @@ describe("the check", () => {
     assert.equal(code, 0);
     assert.equal(calls.length, 1);
     assert.match(out, /::warning::.*couldn't open an issue.*403/);
+  });
+
+  test("of two runs that each find no issue and open one, the later issue is closed", async (t) => {
+    const issues: { number: number; body: string; state: string; state_reason?: string }[] = [];
+    // Both runs' first looks are held until both have asked, so neither sees the other's issue there.
+    let looks = 0;
+    let release = () => {};
+    const bothLooked = new Promise<void>((r) => { release = r; });
+    const github = async (method: string, url: URL, body: string): Promise<Response> => {
+      if (method === "POST") {
+        const issue = { number: issues.length + 1, body: JSON.parse(body).body, state: "open" };
+        issues.push(issue);
+        return Response.json(issue, { status: 201 });
+      }
+      if (method === "PATCH") return Response.json(Object.assign(issues.find((i) => url.pathname.endsWith(`/issues/${i.number}`))!, JSON.parse(body)));
+      const open = issues.filter((i) => i.state === "open");
+      if (++looks === 2) release();
+      await bothLooked;
+      return Response.json(open);
+    };
+    const runs = await Promise.all([check(t, over, ENV, github), check(t, over, { ...ENV, GITHUB_RUN_ID: "8" }, github)]);
+    assert.deepEqual(runs.map((r) => r.code), [0, 0]);
+    assert.deepEqual(issues.map((i) => [i.number, i.state, i.state_reason]), [[1, "open", undefined], [2, "closed", "duplicate"]]);
+    assert.match(runs.map((r) => r.out).join("\n"), /closed issue #2 again, since another run had opened issue #1/);
+  });
+
+  test("when the look after opening an issue fails, the check says which issue it opened and exits 0", async (t) => {
+    let opened = false;
+    const { code, out } = await check(t, over, ENV, (method) => {
+      if (method === "POST") {
+        opened = true;
+        return Response.json({ number: 9 }, { status: 201 });
+      }
+      return opened ? new Response("no", { status: 403 }) : Response.json([]);
+    });
+    assert.equal(code, 0);
+    assert.match(out, /it opened issue #9/);
+    assert.match(out, /::warning::.*couldn't make sure issue #9 is the only one.*403/);
+    assert.doesNotMatch(out, /couldn't open an issue/);
   });
 
   test("when GitHub can't be reached, the check says so and exits 0", async (t) => {

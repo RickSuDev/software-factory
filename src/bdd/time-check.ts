@@ -3,6 +3,8 @@
 // machines' reports joined into one file. It never fails a run: the same scenario takes longer on a busy machine, so a
 // slow run isn't the item's fault. On main it also opens an issue when the suite's total is over its limit, since a
 // warning on a green run is easy to miss. It needs GH_TOKEN for that, with the right to write issues.
+// Runs on main can overlap, and GitHub can't open an issue only if none is open. So a run that opened one looks again,
+// and closes its own when an older one is open: of the issues opened at once, the one with the lowest number stays.
 // It loads the GitHub client only to open the issue, so without npm ci it still prints its warnings and exits 0.
 import { readFileSync } from "node:fs";
 
@@ -119,8 +121,8 @@ function refusedBy(e: unknown): string {
 
 type Deps = { print(line: string): void; fetch: typeof fetch };
 
-/** Opens the issue about the suite's total unless one is open, and gives back what it did. */
-async function openIssue(scenarios: ScenarioTime[], totalMs: number, env: NodeJS.ProcessEnv, token: string, http: typeof fetch): Promise<string> {
+/** Opens the issue about the suite's total unless one is open, and prints what it did. Throws when it opened none. */
+async function openIssue(scenarios: ScenarioTime[], totalMs: number, env: NodeJS.ProcessEnv, token: string, { print, fetch: http }: Deps): Promise<void> {
   const repo = env.GITHUB_REPOSITORY;
   if (!repo) throw new Error("GITHUB_REPOSITORY isn't set");
   // #1168: every GitHub client comes from the rate-limit tracker's module, so this one stops at a refusal too.
@@ -128,17 +130,36 @@ async function openIssue(scenarios: ScenarioTime[], totalMs: number, env: NodeJS
   const Octokit = githubOctokit({ limits: new GitHubRateLimits(), installation: "time-check", fetch: http });
   const github = new Octokit({ auth: token, ...(env.GITHUB_API_URL ? { baseUrl: env.GITHUB_API_URL } : {}) });
   const [owner = "", name = ""] = repo.split("/");
-  for (let page = 1; ; page++) {
-    const { data: open } = await github.request("GET /repos/{owner}/{repo}/issues", { owner, repo: name, state: "open", labels: "factory", per_page: PAGE, page });
-    const known = open.find((i) => i.body?.includes(ISSUE_MARK));
-    if (known) return `issue #${known.number} about the suite's time is still open, so it opened no other`;
-    if (open.length < PAGE) break;
+  /** The lowest number among the open issues about the suite's time. */
+  const oldestOpen = async (): Promise<number | undefined> => {
+    const numbers: number[] = [];
+    for (let page = 1; ; page++) {
+      const { data: open } = await github.request("GET /repos/{owner}/{repo}/issues", { owner, repo: name, state: "open", labels: "factory", per_page: PAGE, page });
+      numbers.push(...open.filter((i) => i.body?.includes(ISSUE_MARK)).map((i) => i.number));
+      if (open.length < PAGE) return numbers.length ? Math.min(...numbers) : undefined;
+    }
+  };
+  const known = await oldestOpen();
+  if (known !== undefined) {
+    print(`time check: issue #${known} about the suite's time is still open, so it opened no other.`);
+    return;
   }
   const runUrl = `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
   const { data: made } = await github.request("POST /repos/{owner}/{repo}/issues", {
     owner, repo: name, title: ISSUE_TITLE, body: issueBody(scenarios, totalMs, runUrl), labels: ["factory"],
   });
-  return `it opened issue #${made.number} about the suite's time`;
+  print(`time check: it opened issue #${made.number} about the suite's time.`);
+  try {
+    // Another run may have opened one between the look above and this run's own.
+    const oldest = await oldestOpen();
+    if (oldest === undefined || oldest >= made.number) return;
+    await github.request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
+      owner, repo: name, issue_number: made.number, state: "closed", state_reason: "duplicate",
+    });
+    print(`time check: it closed issue #${made.number} again, since another run had opened issue #${oldest}.`);
+  } catch (e) {
+    print(warning(`time check: it couldn't make sure issue #${made.number} is the only one about the suite's time: ${refusedBy(e)}`));
+  }
 }
 
 /** Runs the time check on the report `argv` names, and gives back its exit code, which is always 0. */
@@ -173,7 +194,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: Deps = 
     return 0;
   }
   try {
-    print(`time check: ${await openIssue(scenarios, totalMs, env, env.GH_TOKEN, deps.fetch)}.`);
+    await openIssue(scenarios, totalMs, env, env.GH_TOKEN, deps);
   } catch (e) {
     print(warning(`time check: it couldn't open an issue about the suite's time: ${refusedBy(e)}`));
   }

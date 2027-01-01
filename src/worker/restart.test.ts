@@ -28,7 +28,7 @@ function fakeRun() {
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-function supervised(o: { throws?: () => boolean } = {}) {
+function supervised(o: { throws?: () => boolean; takeDown?: () => Promise<void> } = {}) {
   const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
   const lines: string[] = [];
   const line = (...a: unknown[]) => void lines.push(format(...a));
@@ -37,6 +37,7 @@ function supervised(o: { throws?: () => boolean } = {}) {
   const sup = superviseWorker({
     clock,
     log: { log: line, warn: line, error: line },
+    ...(o.takeDown ? { takeDown: o.takeDown } : {}),
     async start() {
       startsAt.push(clock.now().getTime());
       if (o.throws?.()) throw new Error("connect ECONNREFUSED");
@@ -166,6 +167,26 @@ describe("superviseWorker (PBI 377)", () => {
     await clock.advance(60 * 60_000);
     assert.equal(startsAt.length, 1);
     assert.equal(clock.pending(), 0);
+  });
+
+  test("stop() takes down a test run's proxy and network last, once the worker has stopped (#1597)", async () => {
+    const seen: boolean[] = [];
+    const { runs, sup } = supervised({ takeDown: async () => void seen.push(runs[0]!.stopped) });
+    await flush();
+    assert.deepEqual(seen, []);
+    await sup.stop();
+    assert.deepEqual(seen, [true]);
+  });
+
+  test("stop() while waiting to start again takes them down too, and a failure is logged, not thrown (#1597)", async () => {
+    let calls = 0;
+    const { lines, runs, sup } = supervised({ takeDown: async () => { calls++; throw new Error("docker went away"); } });
+    await flush();
+    runs[0].fail();
+    await flush();
+    await sup.stop();
+    assert.equal(calls, 1);
+    assert.ok(lines.some((l) => /couldn't remove/.test(l) && /docker went away/.test(l)), lines.join("\n"));
   });
 });
 

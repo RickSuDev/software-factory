@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { runToken } from "../../src/control/cell-api.ts";
+import { testRunNet } from "./pbi-6.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 600_000 };
@@ -39,6 +40,8 @@ const FAKE_ASPIRE = String.raw`
 import { writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 const PUBLISHED_KEY = ${JSON.stringify(PUBLISHED_KEY)};
+// The checkout's user secrets by parameter name, or null when the reader names none and every parameter counts as set.
+const SETTINGS = JSON.parse(process.env.FAKE_SETTINGS || 'null');
 const resources = [];
 const pending = [];
 const info = new WeakMap();
@@ -51,6 +54,7 @@ function stub(meta) {
         if (prop === 'build') return { run: async () => { await Promise.all(pending); writeFileSync(process.env.WIRING_OUT, JSON.stringify(dump())); } };
         if (prop === 'isRunMode') return process.env.FAKE_RUN_MODE === '1';
         if (prop === 'isPublishMode') return process.env.FAKE_RUN_MODE !== '1';
+        if (prop === 'getConfigValue' && SETTINGS) return SETTINGS[String(args[0]).replace('Parameters:', '')] ?? '';
         if (prop === 'withEnvironment' && meta.resource) {
           if (typeof args[0] === 'string') meta.resource.env[args[0]] = args[1];
           return p;
@@ -81,6 +85,7 @@ function standIn(name) {
   return createHash('sha256').update('stand-in for parameter ' + name).digest().toString('base64') + createHash('sha256').update(name).digest().toString('base64').slice(0, 44);
 }
 function paramValue(meta) {
+  if (SETTINGS && typeof SETTINGS[meta.name] === 'string') return SETTINGS[meta.name];
   for (const a of meta.args) {
     if (typeof a === 'string') return a;
     if (a && typeof a === 'object') {
@@ -120,9 +125,10 @@ function ac1(world: object): Ac1 {
 
 /**
  * Runs the real apphost.mts against the stand-in, as `aspire run` would (run mode), or as `aspire publish` would when
- * `runMode` is false (PBI 485), and returns what it wired up.
+ * `runMode` is false (PBI 485), and returns what it wired up. `settings`, when given, is what the checkout's user
+ * secrets hold, by parameter name, so a parameter it leaves out isn't configured (#1620).
  */
-export function readWiring(floatPorts: boolean, runMode = true): Wiring {
+export function readWiring(floatPorts: boolean, runMode = true, settings?: Record<string, string>): Wiring {
   const dir = mkdtempSync(join(tmpdir(), "pbi-84-apphost-"));
   try {
     const hostDir = join(dir, "aspire-apphost");
@@ -138,7 +144,8 @@ export function readWiring(floatPorts: boolean, runMode = true): Wiring {
     const r = spawnSync(process.execPath, [join(hostDir, "apphost.mts")], {
       cwd: hostDir,
       encoding: "utf8",
-      env: { ...process.env, WIRING_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FACTORY_FLOAT_PORTS: floatPorts ? "1" : "" },
+      env: { ...process.env, WIRING_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FACTORY_FLOAT_PORTS: floatPorts ? "1" : "",
+        FAKE_SETTINGS: settings ? JSON.stringify(settings) : "" },
     });
     assert.equal(r.status, 0, `apphost.mts failed against the stand-in for Aspire:\n${r.stderr}${r.stdout}`);
     return JSON.parse(readFileSync(out, "utf8")) as Wiring;
@@ -263,7 +270,6 @@ Then("none of them carries the published development key", function () {
 // the URL to a factory-cell:local container, which sends it through the egress proxy as a cell would.
 
 const APPHOST = "--apphost . --non-interactive --nologo";
-const EGRESS_PROXY = "http://factory-egress:3128";
 
 type Local = {
   /** Control's real FACTORY_BLOB, from `aspire describe`. */
@@ -334,11 +340,11 @@ function cellBlobEndpoint(world: object): string | undefined {
   return u.toString().replace(/\/$/, "");
 }
 
-/** Waits until the worker has started the egress proxy, for up to two minutes. */
-function egressUp(): boolean {
+/** Waits until the worker has started the egress proxy `name`, for up to two minutes. */
+function egressUp(name: string): boolean {
   const end = Date.now() + 120_000;
   while (Date.now() < end) {
-    const r = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", "factory-egress"], { encoding: "utf8" });
+    const r = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", name], { encoding: "utf8" });
     if ((r.stdout ?? "").trim() === "true") return true;
     spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 2000)"]);
   }
@@ -347,10 +353,12 @@ function egressUp(): boolean {
 
 /** curl in a factory-cell:local container on the cell network, through the egress proxy. Returns status and body. */
 function curlInCell(args: string[]): { status: number | null; body: string } {
-  if (!egressUp()) return { status: null, body: "" };
+  const net = testRunNet();
+  if (!egressUp(net.proxy)) return { status: null, body: "" };
+  const proxy = `http://${net.proxy}:3128`;
   const r = spawnSync("docker", [
-    "run", "--rm", "--network", "factory-cells",
-    "-e", `http_proxy=${EGRESS_PROXY}`, "-e", `HTTP_PROXY=${EGRESS_PROXY}`, "-e", `https_proxy=${EGRESS_PROXY}`, "-e", `HTTPS_PROXY=${EGRESS_PROXY}`,
+    "run", "--rm", "--network", net.network,
+    "-e", `http_proxy=${proxy}`, "-e", `HTTP_PROXY=${proxy}`, "-e", `https_proxy=${proxy}`, "-e", `HTTPS_PROXY=${proxy}`,
     "factory-cell:local", "curl", "-s", "-w", "\n%{http_code}", ...args,
   ], { encoding: "utf8" });
   const out = (r.stdout ?? "").replace(/\r?\n$/, "");

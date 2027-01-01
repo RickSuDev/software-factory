@@ -71,6 +71,11 @@ export type StageReport = {
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
   scenarioNotes?: string[];
   /**
+   * #1535: a passed Understand attempt's last message, whole, where `message` is cut. The next claim's context hands the
+   * newest passed attempt's back as `understandNotes`, for the self-reviewer's brief.
+   */
+  understandNotes?: string;
+  /**
    * #713: on a self-review report, the review its attempt rests on once the self-reviewer answered APPROVED: its own,
    * or the earlier attempt's it reused. A failed one hands it to the retry through the context's `passedReview`, with
    * `ref`, the side ref on GitHub its reviewed commit was kept on, and `tip`, the last commit it knew the branch held.
@@ -221,6 +226,8 @@ export type TransitionBody = {
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
     pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } }; scenariosSha?: string; lockedFiles?: string[];
+  /** #1620: on `usage_limited`, that an API key with no credit left set the wait `resumeAt` ends. */
+  noCredit?: true;
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];

@@ -81,6 +81,8 @@ export type FloorData = {
   restart: { running: number; reason?: string } | null;
   /** The cells still running, while a drain or a restart is in force. Absent when the factory gives no count. */
   running?: number;
+  /** #1620: when the last wait of an open run ends, before which no item starts, or null while none waits. Absent from an older API. */
+  runWaitsUntil?: string | null;
   cellImage: { started?: string; built: string | null; restart: string | null } | null;
   canOperate: boolean;
   claudeToken: { createdAt: string; ageDays: number; banner: string | null } | null;

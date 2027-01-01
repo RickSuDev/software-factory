@@ -68,6 +68,20 @@ test("Floor ages the worker's heartbeat against the API's time, not the viewer's
   assert.match(render(new Date(at.getTime() - 90_000), slow), /Scheduler not ticking/, "nor does one running 90 s slow hide it");
 });
 
+test("Floor says until when no item starts while a run waits, in the viewer's zone, and nothing when none does (#1620)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2026-12-05T13:20:00Z");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, waitingCount: 0, capacity: 1, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null, at: at.toISOString(),
+  };
+  const render = (d: object) => renderToString(createElement(Floor, { data: d, zone: "Australia/Sydney", now: at })).replace(/<!-- -->/g, "");
+  assert.match(render({ ...data, runWaitsUntil: "2026-12-05T14:00:00Z" }), /No item starts until 2026-12-06 01:00, when the run&#x27;s wait ends/);
+  assert.doesNotMatch(render({ ...data, runWaitsUntil: null }), /No item starts/);
+  assert.doesNotMatch(render(data), /No item starts/, "an API older than #1620 gives no time");
+});
+
 test("Floor links an item in FeatureChangeRequest to its request on Run detail, and no other item (PBI 366)", async () => {
   const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
   const { createElement } = await import("react");

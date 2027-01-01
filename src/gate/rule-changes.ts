@@ -87,11 +87,42 @@ function onlyFiller(words: string): boolean {
 }
 
 /**
- * The factory's rules dor.md's rules line names in words: the state machine and its states, leases, the scenario lock,
- * red proof, approval counting, path floors, a stage, and a policy file or its format. Text naming one names a rule.
- * "State" counts only as a noun, as in "the NotReady state" or "a state", so "The item states it ..." names no rule.
+ * The factory's rules dor.md's rules line names in words, but for a stage and a policy file: the state machine and its
+ * states, leases, the scenario lock, red proof, approval counting and path floors. "State" counts only as a noun, as in
+ * "the NotReady state" or "a state", so "The item states it ..." names no rule.
  */
-const RULE_WORDS = /\bstages?\b|\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|each|every|which|what|another|one)\s+states?\b|\bstates?\s+(?:transitions?|changes?)\b|\b(?:NotReady|InProgress|SignOff|NeedsInput|InReview|FeatureChangeRequest)\b|\b(?:Eligible|Queued|Accepted|Done|Failed|Abandoned|Split)\s+states?\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy\b|\.factory\b/i;
+const ENGINE_RULES = /\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|each|every|which|what|another|one)\s+states?\b|\bstates?\s+(?:transitions?|changes?)\b|\b(?:NotReady|InProgress|SignOff|NeedsInput|InReview|FeatureChangeRequest)\b|\b(?:Eligible|Queued|Accepted|Done|Failed|Abandoned|Split)\s+states?\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b/i;
+/** Every rule dor.md's rules line names in words: ENGINE_RULES, a stage, and a policy file or its format. Text naming one names a rule. */
+const RULE_WORDS = new RegExp(String.raw`\bstages?\b|${ENGINE_RULES.source}|\bpolicy\b|\.factory\b`, "i");
+
+/** #1646: what names a rule beside a policy file's path, whether listed beside it or describing it. "Policy" alone may only describe the file, so the format has to be named. */
+const RULE_BESIDE_PATH = new RegExp(String.raw`${ENGINE_RULES.source}|\bstates\b(?!\s+\w)|\bpolicy[\s-]+(?:files?[\s-]+)?format\b|\bformat\s+of\s+(?:(?:a|the)\s+)?policy\b`, "i");
+/** #1646: what names a rule only when it's listed beside the path: "policy/pr-review.md (PR review stage)" and "policy/pr-review.md section 5" tell of the file. */
+const RULE_LISTED = /\bstages?\b(?!['’]s)|\bsection\s+[56]\b(?!\.?\d)/i;
+/** What parts one listed name from the next in an entry. */
+const LIST_JOINER = /[,;&+\n]|\b(?:and|or|plus|as\s+well\s+as|along\s+with)\b/i;
+/** A listed part that opens with one of these tells of the file before it, as in "policy/pr-review.md, for the PR review stage". */
+const TELLS_OF_FILE = /^[\s(]*(?:on|in|for|of|at|under|about|from)\b/i;
+/** What stands at either end of a rule's words without being part of its name. */
+const WORDS_EDGE = /^(?:[^\p{L}\p{N}§]|\b(?:on|in|for|of|at|under|about|from|with|to)\b)+|(?:[^\p{L}\p{N}]|\b(?:on|in|for|of|at|under|about|from|with|to)\b)+$/giu;
+
+/**
+ * #1646: each rule `text`, an entry that names a policy file by its full path, also names in words, such as "the state
+ * machine" in "policy/pr-review.md and the state machine". Only the rules dor.md's rules line names count, so words that
+ * tell of the file, such as "the review rubric", name none. Words beside a "§N" belong to that section.
+ */
+function rulesInWords(text: string): string[] {
+  const out: string[] = [];
+  // "\0" stands where a policy file's path stood, so a part that holds one is about that file.
+  for (const part of withoutPaths(text.replace(POLICY_IN_TEXT, "\0")).split(LIST_JOINER)) {
+    if (part.includes("§")) continue;
+    const listed = !part.includes("\0") && !TELLS_OF_FILE.test(part);
+    for (const words of part.split("\0")) {
+      if (RULE_BESIDE_PATH.test(words) || (listed && RULE_LISTED.test(words))) out.push(words.replace(WORDS_EDGE, "").replace(/\s+/g, " "));
+    }
+  }
+  return out;
+}
 
 /** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
 type EntryPlace = { key: string; match?: string };
@@ -103,7 +134,8 @@ type EntryPlace = { key: string; match?: string };
  * words, such as "the state machine" or "section 5", still needs cover. #857: unless what it names is a path no rule
  * change can name, such as `sop/default.yml`, with only filler around it. That gives none. Any other word beside the
  * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
- * own path with no "§N": it names a rule change without saying which section.
+ * own path with no "§N": it names a rule change without saying which section. #1646: a rule named in words beside a
+ * policy file's full path, as in "policy/pr-review.md and the state machine", is a place of its own too.
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];
@@ -115,7 +147,9 @@ function entryPlaces(entry: string): EntryPlace[] {
   }
   const paths = entry.replace(JOINING_SLASH, " ");
   for (const m of paths.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
+  const named = out.some((p) => !p.key.startsWith("§")) ? rulesInWords(paths) : [];
   for (const m of paths.matchAll(BARE_MD_IN_TEXT)) if (!out.some((o) => o.key.endsWith(`/${m[1]}`))) add({ key: m[1] });
+  for (const key of named) add({ key });
   if (out.length === 0) {
     const words = withoutPaths(entry);
     if (words === entry || !onlyFiller(words)) add({ key: entry.trim().replace(/^`|`$/g, "") });
@@ -123,7 +157,7 @@ function entryPlaces(entry: string): EntryPlace[] {
   return out;
 }
 
-/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, each policy file in it, and the text of one naming a rule only in words (PBI 687). */
+/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, each policy file in it, each rule in words beside one (#1646), and the text of one naming a rule only in words (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];

@@ -5772,6 +5772,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
     and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
+    #1646: in an entry that names a policy file by its full path, `rulesInWords` also gives each rule named in words as a rule of its own,
+    such as `the state machine` in `policy/pr-review.md and the state machine` or `policy/pr-review.md, the state machine`.
+    Only the rules `dor.md` names in words count, so words that tell of the file, such as `the review rubric`, name none.
+    A stage, or spec section 5 or 6 written without its `§`, counts only when it's listed beside the path, as after a comma or "and",
+    since `policy/pr-review.md (PR review stage)` tells of the file.
+    Words in the same part of the list as a `§N` belong to that section.
+    The worker prints the line in `src/worker/start-lines/1646.ts` as it starts, as #1646's live evidence.
     After the judge,
     an entry with no Before,
     no After or a Before off `main` adds a failed `rule change` verdict naming its section.
@@ -5832,7 +5839,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     PBI 687's pass for a §7 or §8 item is one too,
     so PBI 687 raised `READINESS_VERSION` to 6.
     Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
-    so `READINESS_VERSION` is 7,
+    so PBI 857 raised `READINESS_VERSION` to 7.
+    Holding the section to a rule named in words beside a policy file's path (#1646) is one too,
+    so `READINESS_VERSION` is 8,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,

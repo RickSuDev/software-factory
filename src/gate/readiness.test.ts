@@ -728,6 +728,19 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     }
   });
 
+  test("#1646: a rule in words beside a covered policy file fails the rules line, and the finding names only that rule", async () => {
+    const rules = async (path: string) => (path === "policy/pr-review.md" ? "- [ ] A review reads the whole diff.\n" : null);
+    const b = "Lead.\n\n## Changes the factory's rules\n\n### policy/pr-review.md\n**Before**\n> A review reads the whole diff.\n\n**After**\n> A review reads every file.\n";
+    for (const [rule, status] of [["policy/pr-review.md and the state machine", "failed"], ["policy/pr-review.md, the state machine", "failed"], ["policy/pr-review.md", "passed"], ["policy/pr-review.md (the review rubric)", "passed"]]) {
+      const s = await setup(DOR, { body: b });
+      const out = await gate(s.item, s.ctx(reply([rule]), { factoryRules: rules }));
+      const line = out.results.find((r) => r.index === 2)!;
+      assert.equal(line.status, status, rule);
+      if (status === "failed") assert.ok(line.reason.startsWith("The item changes the state machine, so"), line.reason);
+      assert.equal(out.results.some((r) => r.criterion === APPROVAL_CRITERION), status === "passed", rule);
+    }
+  });
+
   test("PBI 414: an unreadable judge reply leaves the rules line failed as unreadable, even with a valid section", async () => {
     const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
     const out = await gate(s.item, s.ctx("garbage", { factoryRules }));

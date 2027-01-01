@@ -7687,6 +7687,8 @@ Feature: Export invoices to CSV
     Of the paths it names, the section is held only to policy files and this spec, since a rule change can name no other file (PBI 857),
     so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
+    So an entry such as <code>policy/pr-review.md and the state machine</code> names two rules, and a section that covers only the file fails the line, its finding naming the state machine (#1646).
+    Words that only tell of the policy file, such as <code>policy/pr-review.md (the review rubric)</code>, name no rule of their own.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,

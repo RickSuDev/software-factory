@@ -55,9 +55,9 @@ It checks the change from the commit the services run to `origin/main` first, th
 1. Fast-forwards the main checkout to the `origin/main` it checked.
 2. Restarts `migrate` and `spa-build` and waits for a clean exit, when `main` changed `db/migrations/` or `web/`.
 3. Restarts `api`, `cell-api`, `bff` and `worker` through Aspire.
-4. Waits for the worker to run that commit.
+4. Waits for the worker to run that commit and for Prepare restart to clear.
 
-Done when it prints `done: the factory runs <sha>`. Any `STOP:` line ends it and goes to the owner as written. A STOP before the drain posts nothing:
+Done when it prints `done: the factory runs <sha>`. When `main` gained another commit during the wait and the Floor asks for a restart onto it, a second line names that commit, `main has moved on to <sha>, which still needs a restart: run --restart again`. Run it again then. Any `STOP:` line ends it and goes to the owner as written. A STOP before the drain posts nothing:
 - `package-lock.json`, `web/package-lock.json` or `aspire-apphost/` changed, which needs an npm install or an AppHost restart by hand.
 - `package.json` or `web/package.json` changed in more than its `scripts`, such as a dependency, which needs an npm install by hand. The line names the file and each top-level key that differs. A change to only the `scripts` needs no install, so the restart goes on.
 - `package.json` or `web/package.json` can't be read as JSON at the commit the services run or on `main`, or `main` adds or deletes it.

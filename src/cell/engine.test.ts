@@ -19,7 +19,7 @@ import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
 import { stallFindings } from "../scheduler/stall.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread, earlierFindingsBrief } from "./engine.ts";
 import { reviewBody, reviewFirstLine } from "./review-summary.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
@@ -828,6 +828,16 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     assert.equal(done, true);
   });
 });
+
+/** #1419: the addresser may drop an approach more patterns can't save, even on a file's first finding. */
+function asksForNewApproach(prompts: string[]) {
+  assert.ok(prompts.length > 0, "the PR addresser ran");
+  for (const prompt of prompts) {
+    assert.ok(!prompt.includes("## Earlier findings"), "the brief lists no earlier finding");
+    assert.match(prompt, /Don't just add a case, a regex branch or a word-list entry for the one input\./);
+    assert.match(prompt, /When more patterns can't cover the class, say so in your reply and change the approach/);
+  }
+}
 
 describe("runCell", () => {
   test("every agent call, the risk classifier's included, and every stage report name the effort the cell started with (PBI 319)", async () => {
@@ -2705,6 +2715,56 @@ describe("runCell", () => {
     assert.equal(await next.run(), "done");
     assert.deepEqual(next.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
     assert.deepEqual(next.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t2"], "the fixed thread, once CI passed, not t3");
+  });
+
+  // #1419: a fix comes with a reply that names the class it covers, which is no reason to resolve its thread early.
+  const fixedAndReplied = () => harness({ nextStage: "address", ctx: { prNumber: 7, threadCommentCounts: { t1: 1 }, trustedBot: "factory[bot]",
+    trustedComments: [{ threadId: "t1", path: "app.txt", line: 1, author: "owner", body: "-0.5 is shown as 0" }] },
+    script: (a, stage) => {
+      const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
+      if (stage !== "address" || !file) return;
+      writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+      writeFileSync(file, '{"threadId":"t1","fixed":true,"body":"Fixed for every negative total."}\n');
+    } });
+  const resolvedIds = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId);
+  const repliedIds = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId);
+
+  test("the address brief asks for a new approach when more patterns can't cover the class, with no earlier finding (#1419)", async () => {
+    const h = fixedAndReplied();
+    assert.equal(await h.run(), "done");
+    asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
+  test("a thread address fixed and replied in is resolved once CI passes (#1419)", async () => {
+    const h = fixedAndReplied();
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(repliedIds(h), ["t1"]);
+    assert.deepEqual(resolvedIds(h), ["t1"]);
+  });
+
+  test("a thread address fixed and replied in stays open while CI runs, and the next claim gets it as fixed (#1419)", async () => {
+    const h = fixedAndReplied();
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(repliedIds(h), ["t1"]);
+    assert.deepEqual(resolvedIds(h), []);
+    assert.deepEqual(stopReport(h, "address").ciPending.fixed, { t1: 2 }, "the reply is counted");
+  });
+
+  test("a thread address fixed and replied in stays open when CI fails on the fix and the run goes back to Green (#1419)", async () => {
+    const h = fixedAndReplied();
+    const failed = new Set<string>();
+    // CI fails on the addresser's commit. Its retry leaves that head as it was, so the run goes back to Green.
+    h.deps.api.checks = async (sha: string) => {
+      if (h.started().includes("green")) return { status: "success", failedChecks: [] };
+      failed.add(sha);
+      return { status: "failure", failedChecks: [] };
+    };
+    await h.run();
+    assert.equal(failed.size, 1);
+    assert.ok(h.started().includes("green"), "the run went back to Green");
+    assert.deepEqual(repliedIds(h), ["t1"]);
+    assert.deepEqual(resolvedIds(h), []);
   });
 
   test("address's next claim answers a trusted comment left while CI ran before it passes, and resolves the earlier fix too (#808)", async () => {
@@ -6800,6 +6860,56 @@ describe("the PR review stage", () => {
     return { text: next ? next(a.prompt) : "APPROVED" };
   };
   const threadIn = (prompt: string) => /"threadId": "([^"]+)"/.exec(prompt)?.[1];
+
+  // #1419: `max_replies` counts replies given instead of a fix.
+  const heldEachRound = (line: (id: string) => object) => {
+    let fixes = 0;
+    const answer = reviewer([() => '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1',
+      ...[1, 2].map(() => (p: string) => `{"thread":"${threadIn(p)}","settled":false,"reason":"Refunds still miss it."}\nOPEN: 1`),
+      (p) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`]);
+    return harness({ nextStage: "open-pr", script: async (a, stage) => {
+      if (a.agent !== "factory-pr-addresser") return answer(a, stage);
+      writeFileSync(join(a.cwd, "app.txt"), `fixed ${++fixes}\n`);
+      writeFileSync(/The reply file is `([^`]+)`/.exec(a.prompt)![1]!, `${JSON.stringify(line(threadIn(a.prompt)!))}\n`);
+    } });
+  };
+
+  test("every round's addresser brief asks for a new approach when more patterns can't cover the class, with no earlier finding (#1419)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
+    assert.equal(await h.run(), "done");
+    asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
+  test("a reply that names the class a fix covers doesn't count against max_replies (#1419)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, fixed: true, body: "Fixed for every total with VAT." }));
+    assert.equal(await h.run(), "done");
+    assert.equal(h.calls.filter((c) => c.route === "/repo/replyToThread" && /^Fixed for/.test(c.body.body)).length, 3);
+  });
+
+  test("a reply on a thread not marked fixed still counts against max_replies (#1419)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, body: "It's right as it is." }));
+    await h.run();
+    assert.match(JSON.stringify(h.transitions()), /after the addresser replied 2 times/);
+  });
+
+  test("the addresser still runs, with no earlier finding, when the resolved threads can't be read (#1419)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
+    h.deps.repoHost.resolvedFindings = async () => { throw new Error("502 Bad Gateway"); };
+    assert.equal(await h.run(), "done");
+    assert.ok(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").every((a) => !a.prompt.includes("## Earlier findings")));
+  });
+
+  test("earlierFindingsBrief lists trusted findings on the current files only (#1419)", () => {
+    const c = (path: string | null, author: string, body: string) => ({ threadId: body, path, line: 1, author, body });
+    const resolved = [c("a.ts", "Octo", "by a person"), c("a.ts", "factory[bot]", "by the bot"), c("a.ts", "mallory", "by a stranger"),
+      c("a.ts", "factory", "by the bot's namesake"), c("lib/a.ts", "octo", "elsewhere"), c(null, "octo", "a summary")];
+    const text = earlierFindingsBrief(resolved, [{ path: "a.ts" }, { path: null }], "factory[bot]", ["octo"]);
+    assert.deepEqual(JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)![1]!), [{ path: "a.ts", finding: "by a person" }, { path: "a.ts", finding: "by the bot" }]);
+    assert.match(text, /Repeated findings on one file mean the approach needs changing/);
+    assert.equal(earlierFindingsBrief(resolved, [{ path: "b.ts" }], "factory[bot]", ["octo"]), "");
+    assert.equal(earlierFindingsBrief(resolved, [{ path: null }], "factory[bot]", ["octo"]), "", "a summary is on no file");
+    assert.equal(earlierFindingsBrief(resolved, [{ path: "a.ts" }], null), "", "nobody is trusted");
+  });
 
   test("a finding is posted, fixed by the addresser in the same cell, resolved, and the PR body states 2 rounds", async () => {
     const answers = [() => '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1',

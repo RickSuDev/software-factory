@@ -17,6 +17,8 @@ moves it to Azure.
 Since 2027-01-01 that's Phase 4 in spec §13,
 so Phase 0 closes without Tasks 19 and 20,
 and each "Phase 0b" below means Phase 4.
+Phase 0's exit is read from the local `/phase0` report and the owner's verdict on the shadow tiers,
+and the runbook records both.
 One personal GitHub repo,
 which is this repo,
 and one personal Project as its backlog,
@@ -12619,7 +12621,7 @@ now on the platform Task 19 built.
      so remove the `factory` label from any you don't want started first.
   2. Record the local `/phase0` report in the runbook:
      merged factory PRs and cost per item.
-     That's Phase 0a's share of the exit count,
+     It stays Phase 0's record,
      because Azure's `/phase0` reads only Azure's database.
   3. Stop `aspire run`.
   4. Delete every remote `factory/pbi-*` branch.
@@ -12645,11 +12647,7 @@ now on the platform Task 19 built.
 - [ ] **Step 4:
   Extend the runbook** with the Azure deploy,
   the migrate job,
-  the cutover above and the exit criteria:
-  10 merged factory PRs,
-  counted as the 0a figure from Step 2 plus Azure's `/phase0`,
-  cost per item,
-  and your verdict on the shadow tiers.
+  the cutover above and the run that meets Phase 4's exit in spec §13.
 - [ ] **Step 5:
   Commit** `docs: phase 0b runbook and first Azure live run`.
 

@@ -12285,7 +12285,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       The docs don't say whether <code>excludedPaths</code> takes wildcards,
 
-      so Phase 0 tests one exact path.</td></tr>
+      so Phase 4 tests one exact path.</td></tr>
 
       <tr><td>Work cells</td>
 
@@ -12473,7 +12473,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <th>Basis</th>
 
-    <th>Phase 0,
+    <th>Phase 4,
 
     10 items</th>
 
@@ -12610,7 +12610,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Usage credits stay off,
 
-    so the monthly bill is the plan fee plus Azure,
+    so the monthly bill is the plan fee until Phase 4,
+
+    then the plan fee plus Azure,
 
     about $300.</p>
 
@@ -13808,7 +13810,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and a GitHub webhook reaching the excluded path.
 
-      Then the same factory deploys to Azure as described in §11,
+      Then the same factory deploys to Azure,
 
       and webhooks,
 
@@ -13816,9 +13818,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and sign-off by item comment turn on.
 
-      The Bicep files still describe one control app,
+      §11 and the Bicep files still describe one control app,
 
-      so they first catch up with the separate services the factory runs as now.</td>
+      so both first catch up with the separate services the factory runs as now.</td>
       
       <td>One PBI goes from the board to Done in Azure,
 
@@ -13830,9 +13832,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   </table></div>
 
-  <p>Phase 0 leaves out adaptive WIP, Azure DevOps and running in Azure on purpose.
+  <p>Phase 0 leaves out adaptive WIP and Azure DevOps on purpose.
 
   Each arrives once the phase before it has data to justify it.
+
+  Running in Azure waits for a need instead:
+
+  a factory that works while the owner's machine is off.
 
   <span class="tag call">My call</span></p>
 

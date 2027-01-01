@@ -31,6 +31,7 @@ import type { LineComment } from "../../src/adapters/types.ts";
 import { headFromFiles } from "../../src/cell/git.ts";
 import { branchesOf } from "../support/starting-repo.ts";
 import { commitWork, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi1637 } from "./pbi-1637.steps.ts";
 
 const REPO = "acme/app";
 const BRANCH = "factory/pbi-482-r1";
@@ -828,6 +829,8 @@ Then("the PR addresser replied on that thread {int} times", function (n: number)
 });
 
 Then("the item moves to NeedsInput, with a question that names the thread for {string}", function (body: string) {
+  // #1637 says it of a person's thread.
+  if (pbi1637.active(this)) return pbi1637.questionNames(this, body);
   const { c, run } = done(this);
   threadFor(c, body);
   const q = question(run);
@@ -835,6 +838,7 @@ Then("the item moves to NeedsInput, with a question that names the thread for {s
 });
 
 Then("the question doesn't name the thread for {string}", function (body: string) {
+  if (pbi1637.active(this)) return pbi1637.questionLeavesOut(this, body);
   const { c, run } = done(this);
   const t = threadFor(c, body);
   const q = question(run);

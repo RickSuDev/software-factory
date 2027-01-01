@@ -44,6 +44,7 @@ import { addRule, ctx as ci292, keyOf } from "./pbi-292.steps.ts";
 import { pbi515 } from "./pbi-515.steps.ts";
 import { pbi980 } from "./pbi-980.steps.ts";
 import { pbi1202 } from "./pbi-1202.steps.ts";
+import { pbi1637 } from "./pbi-1637.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const ADDRESSER = "factory-pr-addresser";
@@ -522,6 +523,7 @@ function describeAddresser(m: Mine): string {
 Then(/^the PR addresser ran (\d+) times? in (address|pr-review)'s first attempt$/, function (n: string, stage: string) {
   // #1202 says it of its own run.
   if (pbi1202.active(this)) return pbi1202.addresserRan(this, Number(n), stage);
+  if (pbi1637.active(this)) return pbi1637.ranInFirstAttempt(this, Number(n));
   settled(this);
   const m = mine(this);
   const got = m.addresser.filter((a) => a.stage === stage && a.attempt === 1).length;
@@ -579,6 +581,7 @@ Then(/^the PR addresser's (\w+) brief doesn't name Definition of Done line (\d+)
 
 Then(/^the PR addresser's (\w+) brief holds "((?:[^"\\]|\\.)*)"$/, function (which: string, quoted: string) {
   const text = quoted.replace(/\\"/g, '"');
+  if (pbi1637.active(this)) return pbi1637.briefHolds(this, which, text);
   const t = brief(this, which);
   assert.ok(t.includes(text), `the PR addresser's ${which} brief doesn't hold ${JSON.stringify(text)}:\n${t}`);
 });
@@ -597,6 +600,7 @@ Then("address ran {int} attempt(s)", function (n: number) {
   // #980 says it of its own run.
   if (pbi980.active(this)) return pbi980.ranAttempts(this, n);
   if (pbi1202.active(this)) return pbi1202.ranAttempts(this, n);
+  if (pbi1637.active(this)) return pbi1637.ranAttempts(this, n);
   const run = settled(this);
   const started = new Set(run.calls.filter((x) => x.route === "/stage" && x.body.stageId === "address" && x.body.status === "started").map((x) => Number(x.body.attempt)));
   assert.equal(started.size, n, `address ran attempts ${[...started].join(", ") || "none"}`);

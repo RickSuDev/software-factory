@@ -28,6 +28,7 @@ import { ctx as pbi12, polled, REPO as REPO12 } from "./pbi-12.steps.ts";
 import { factoryResolvedThread } from "./pbi-318.steps.ts";
 import { pbi808 } from "./pbi-808.steps.ts";
 import { pbi1202 } from "./pbi-1202.steps.ts";
+import { pbi1637 } from "./pbi-1637.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 
 // ---- the poller and the webhook ----
@@ -441,6 +442,7 @@ Then("the factory posted the reply {string} in the thread {string}", function (r
 });
 
 Then("the factory resolved the thread {string} after posting that reply", function (body: string) {
+  if (pbi1637.active(this)) return pbi1637.resolvedAfterReply(this, body);
   done(this);
   const p = personByBody(this, body);
   const t = track(this);
@@ -456,6 +458,7 @@ Then("the factory resolved the thread {string} after posting that reply", functi
 Then("the factory resolved the thread {string}", function (body: string) {
   if (pbi808.active(this)) return pbi808.resolvedThread(this, body);
   if (pbi1202.active(this)) return pbi1202.resolvedThread(this, body);
+  if (pbi1637.active(this)) return pbi1637.resolvedThread(this, body);
   if (!(this as { pbi258cell?: Track }).pbi258cell) return factoryResolvedThread(this, body);
   done(this);
   const p = personByBody(this, body);

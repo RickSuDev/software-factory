@@ -24,6 +24,7 @@ import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
+import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
 import { unfinishedReview, type UnfinishedReview } from "./unfinished-review.ts";
 import { evidenceBackNote, evidenceFinding, evidenceLineIn, needsNote, needsOf, sinceEvidenceBackNote, type CarriedEvidenceBack, type EvidenceBack } from "./live-evidence-back.ts";
 import { branchGives, checkLiveEvidenceFindable, startLineNote, startLineRule } from "./live-evidence-check.ts";
@@ -2269,7 +2270,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
   // to send a note. A resumed session has read that already.
   const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote"> = {}): Promise<AgentResult> => {
-    const briefed = tools.itemNote && !resume ? brief(prompt, ITEM_NOTE_NOTE) : prompt;
+    // #1556: every call can read the repo's issues, and its brief says so. A resumed session has heard it already.
+    const { readIssue, searchIssues } = api;
+    const issues = readIssue && searchIssues ? { read: readIssue, search: searchIssues } : undefined;
+    const briefed = resume ? prompt : brief(prompt, issues ? ISSUE_TOOL_NOTE : "", tools.itemNote ? ITEM_NOTE_NOTE : "");
     let next = briefed;
     let session = resume;
     let rebriefed = false;
@@ -2328,7 +2332,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
           signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}),
-          ...tools }).finally(() => { over = true; clearInterval(watch); }));
+          ...(issues ? { issues } : {}), ...tools }).finally(() => { over = true; clearInterval(watch); }));
         // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied, and #843: the results
         // its session gave before it.
         if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)],

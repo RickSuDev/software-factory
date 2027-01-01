@@ -1,0 +1,1 @@
+export const line = "worker: a stage's agent in a cell can read and search the issues of the item's repo with a read-only tool, which leaves out every issue and comment by an author who isn't trusted (#1556)";

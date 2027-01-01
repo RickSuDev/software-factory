@@ -8854,6 +8854,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Item overrides end when the item reaches Done,
     Failed,
     Abandoned or Split (PBI 225).
+    A tick ends only the overrides `activeOverrides` gave it,
+    so one set on a finished item after that read stays active until the next tick,
+    which applies it and then ends it (#1642).
+    The worker prints the line in `src/worker/start-lines/1642.ts` once as it starts, as its live evidence.
   - **Timeouts.**
     SignOff and NeedsInput items whose open question is older than 5 days move to Abandoned through `timed_out`.
   - **Reminders.**

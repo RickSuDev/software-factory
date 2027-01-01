@@ -54,7 +54,7 @@ function pausingPool(pool: pg.Pool, reached: () => void, go: Promise<void>): pg.
 
 // This runs before #1548's After, which closes the control plane: a scenario that failed before its tick ran to its end
 // lets it end here, so nothing uses the database after it.
-After({ tags: "@pbi-1562 or @pbi-1602", ...long }, async function () {
+After({ tags: "@pbi-1562 or @pbi-1602 or @pbi-1642", ...long }, async function () {
   const { parked } = ctx(this);
   parked?.go();
   await parked?.tick.catch(() => {});

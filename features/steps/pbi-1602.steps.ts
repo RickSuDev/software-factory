@@ -90,12 +90,17 @@ When(/^GitHub answers the question about item "([^"]+)"'s PR with an error$/, fu
   answer(this, name, "error");
 });
 
-// The scenarios set nothing after that tick, so any override of the item still active was set before it.
-Then(/^no override of item "([^"]+)" set before that tick is still active$/, async function (name: string) {
+/** Checks that the item has no override that is neither cleared nor expired. */
+export async function assertNoneActive(world: object, name: string): Promise<void> {
   const active = await need().pool.query<{ kind: string; reason: string }>(
     `select kind::text as kind, reason from override
      where scope = 'item' and target_id = $1 and cleared_at is null and (expires_at is null or expires_at > now()) order by created_at, id`,
-    [itemOf(this, name).id],
+    [itemOf(world, name).id],
   );
   assert.deepEqual(active.rows, [], `item "${name}"'s overrides still active`);
+}
+
+// The scenarios set nothing after that tick, so any override of the item still active was set before it.
+Then(/^no override of item "([^"]+)" set before that tick is still active$/, async function (name: string) {
+  await assertNoneActive(this, name);
 });

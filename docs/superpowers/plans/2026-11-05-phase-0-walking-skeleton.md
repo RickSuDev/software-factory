@@ -9590,8 +9590,11 @@ from spec §6 rows 1 to 7:
   and every cell counts its self-review rounds on from `ctx.selfReviewRounds` (#1674).
   What an earlier claim handed on with a CI wait or `prWrittenFrom` only fills in what those don't hold.
   A scenario the stored red report doesn't hold points at the run's red report.
-  With no stored green result,
-  as when CI ran Green's gate and the attempt stored no report,
+  When CI ran the gate of the run's newest Green attempt,
+  the attempt stored no report,
+  so the cell shows each of the item's scenarios that `bdd.run` selects as green on CI's pass,
+  in that claim or a later one.
+  With no green result from either,
   the cell takes the scenario names from `bdd.parse` and points at the run's green report.
   A Red run in the claim drops the green results,
   since the scenarios may have changed.

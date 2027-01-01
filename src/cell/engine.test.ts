@@ -3837,7 +3837,9 @@ describe("runCell", () => {
         }
       } });
       const mark = (name: string) => `touch "${fwd(join(h.root, name))}"`;
-      h.deps.config.bdd.run = `${mark("bdd-ran")} && ${h.deps.config.bdd.run}`;
+      // A dry run only lists the scenarios, as the PR's description does after a pass on CI (#1674), so it leaves no mark.
+      const script = join(h.root, "fx", "run.sh");
+      writeFileSync(script, `[ "$1" = --dry-run ] || ${mark("bdd-ran")}\n${readFileSync(script, "utf8")}`);
       h.deps.config.commands = { test: mark("test-ran"), lint: mark("lint-ran") };
       h.deps.policies.dod = policy("dod", o.dod ?? "- [ ] Tests pass. `run: true` `ci: ci`\n");
       const ran = () => ["bdd-ran", "test-ran", "lint-ran"].filter((f) => existsSync(join(h.root, f)));
@@ -3878,8 +3880,57 @@ describe("runCell", () => {
       ciAnswers(h, () => "success");
       assert.equal(await h.run(), "done");
       assert.ok(!ran().includes("test-ran"), "Green's gate ran in the cell");
-      assert.match(h.prs[0].body, /\| Criterion 1 holds \| red \| in the run's green report \|/);
+      assert.match(h.prs[0].body, /\| Criterion 1 holds \| red \| green \|/);
+      assert.doesNotMatch(h.prs[0].body, /\| Old \||in the run's (red|green) report/);
+    });
+
+    test("a claim that passes Green on CI takes its result from CI, not from an older attempt's stored report (#1674)", async () => {
+      const { h } = onCi({ ctx: { storedResults: { red: [["Criterion 1 holds", "red"]], green: [["Old", "green"]] } } });
+      ciAnswers(h, () => "success");
+      assert.equal(await h.run(), "done");
+      assert.match(h.prs[0].body, /\| Criterion 1 holds \| red \| green \|/);
       assert.doesNotMatch(h.prs[0].body, /\| Old \|/);
+    });
+
+    describe("a description written in a later claim than the Green CI passed (#1674)", () => {
+      const red: [string, string][] = [["Criterion 1 holds", "red"], ["Criterion 2 holds", "red"]];
+      const ciPass = { sha: "c0ffee1", commands: ["bdd"], passed: 0, failed: 0, ci: [{ name: "ci", url: RUN_URL }], attempt: 2 };
+      const later = (o: Partial<CellContext> = {}) => ({ prNumber: null, stageAttempts: { red: 1, green: 2 }, gateRuns: [ciPass], storedResults: { red, green: [] }, ...o });
+      const pointers = red.map(([name]): [string, string | null, string] => [name, null, "in the run's green report"]);
+
+      test("Open PR shows each scenario bdd.run selects as green", async () => {
+        const h = harness({ nextStage: "open-pr", ctx: later() });
+        assert.equal(await h.run(), "done");
+        assert.match(h.prs[0].body, /\| Criterion 1 holds \| red \| green \|\n\| Criterion 2 holds \| red \| green \|/);
+        assert.doesNotMatch(h.prs[0].body, /in the run's (red|green) report/);
+      });
+
+      test("results an earlier claim handed on that only point at the report give way to CI's", async () => {
+        const h = harness({ nextStage: "open-pr", ctx: later({
+          ciWait: { stageId: "open-pr", sha: "HEAD", since: new Date().toISOString(), sessionAgain: true, results: { selfReviewRounds: 1, scenarios: pointers } },
+        }) });
+        assert.equal(await h.run(), "done");
+        assert.match(h.prs[0].body, /\| Criterion 1 holds \| red \| green \|/);
+        assert.doesNotMatch(h.prs[0].body, /in the run's (red|green) report/);
+      });
+
+      test("PR review's rewrite replaces a description that only pointed at the report", async () => {
+        const was = { summary: "The change.", tier: "Low" as const, reasons: ["small"], selfReviewRounds: 1, scenarios: pointers };
+        const h = harness({ nextStage: "pr-review", ctx: later({ prNumber: 57, prWrittenFrom: was,
+          ciWait: { stageId: "pr-review", sha: "HEAD", since: new Date().toISOString(), pr: was } }) });
+        assert.equal(await h.run(), "done");
+        assert.ok(h.prs.length > 0, "the description was written again");
+        for (const { body } of h.prs) {
+          assert.match(body, /\| Criterion 1 holds \| red \| green \|/);
+          assert.doesNotMatch(body, /in the run's (red|green) report/);
+        }
+      });
+
+      test("an older attempt's CI pass stands for nothing once Green ran again", async () => {
+        const h = harness({ nextStage: "open-pr", ctx: later({ stageAttempts: { red: 1, green: 3 } }) });
+        assert.equal(await h.run(), "done");
+        assert.match(h.prs[0].body, /\| Criterion 1 holds \| red \| in the run's green report \|/);
+      });
     });
 
     test("a DoD that names its CI check on a later line moves the gate to CI too", async () => {

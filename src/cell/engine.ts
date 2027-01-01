@@ -2009,6 +2009,34 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     into.clear();
     for (const r of classify(report).values()) if (r.tags.includes(tag)) into.set(r.name, r.verdict);
   };
+  // #1674: whether greenResults holds a report's own results, the run's stored ones or this claim's gate's, rather than
+  // what an earlier claim handed on, which may only point at the report.
+  let greenRead = greenResults.size > 0;
+  const dropGreen = () => {
+    greenResults.clear();
+    greenRead = false;
+  };
+  // #1674: fills the Green column before a description is written. When CI ran the gate of the run's newest Green
+  // attempt, no report is stored, and CI's pass is the result: every scenario of the item that bdd.run selects passed
+  // there. Otherwise, with no result at all, the table lists the names bdd.parse gives and points at the report.
+  const fillGreen = async () => {
+    if (greenRead) return;
+    const gate = gateRun ?? ctx.gateRuns?.findLast((g) => g.attempt !== undefined && g.attempt === lastAttempt.get("green"));
+    if (gate?.ci?.length && gate.failed === 0) {
+      const dry = await selected("the PR's description");
+      const names = "results" in dry ? [...dry.results.values()].filter((r) => r.tags.includes(tag)).map((r) => r.name) : [];
+      if ("findings" in dry) console.error("listing the scenarios CI passed failed, so the PR's description points at the green report:", dry.findings.join("\n"));
+      if (names.length) {
+        greenResults.clear();
+        for (const name of names) greenResults.set(name, "green");
+        greenRead = true;
+        return;
+      }
+    }
+    if (greenResults.size) return;
+    const parse = await bdd("parse");
+    for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
+  };
 
   // Checks the generation before every push and transition. A stop reply ends the run here.
   const guard = async () => {
@@ -3396,7 +3424,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       keep(redResults, run.report);
       // #1674: the scenarios may have changed since Green last passed, so its results go until it runs again.
-      greenResults.clear();
+      dropGreen();
       // A run that didn't finish proves nothing red: its unfinished scenarios neither failed nor crashed (PBI 399).
       const cut = bddRunUnfinished(run, command, limitMinutes);
       if (cut) return [cut];
@@ -3415,6 +3443,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const run = await bdd("run");
     if (current) current.report = run.report;
     keep(greenResults, run.report);
+    greenRead = greenResults.size > 0;
     const classified = classify(run.report);
     // A run that didn't finish is one finding, in place of the gate's verdicts on its unfinished scenarios, and the
     // scenarios it did finish keep theirs, so a finished red one still shows (PBI 399).
@@ -3483,6 +3512,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const passed = checks.filter((c) => gateChecks.includes(c.name) && c.conclusion === "success");
     if (!passed.length) return inCell(`CI passed on Green's commit ${short} without a run of ${gateChecks.map((n) => `"${n}"`).join(" or ")}, the check the Definition of Done names`);
     gateRun = { sha, commands: gateCommands(), passed: 0, failed: 0, ci: passed.map((c) => ({ name: c.name, url: c.url })) };
+    // #1674: an earlier attempt's results aren't this pass's, which fillGreen takes from CI.
+    dropGreen();
     return [];
   };
 
@@ -3559,6 +3590,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     gateRun = null;
     if (findings.length) return { gate, passed: false, findings };
     gateRun = gate;
+    // #1674: as in ciGate, a pass on CI replaces what an earlier attempt's report held.
+    if (gate.ci?.length) dropGreen();
     if (current) {
       current.gate = gateLines(gate);
       current.gateRun = gate;
@@ -4460,11 +4493,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       attempt = await begin("open-pr", last);
     }
-    // With no green result of this claim's and none stored, the table lists the names and points at the evidence.
-    if (!greenResults.size) {
-      const parse = await bdd("parse");
-      for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
-    }
+    await fillGreen();
     const head = await git.head();
     const risk = await shadowTier();
     const pr = await writeDescription(text, risk);
@@ -4598,6 +4627,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const handOverOpened = async () => {
     const pr = opened!;
     const risk = await riskOf(pr);
+    if (pr.summary !== null) await fillGreen();
     if (pr.summary !== null) prSummary = pr.summary = (await writeDescription(pr.summary, risk)).summary;
     await askPeople(pr.number);
     await end("passed");
@@ -4967,10 +4997,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const describe = async (summary: string): Promise<string[]> => {
     const was = lastWritten;
     if (was) takeResults(was);
-    if (!greenResults.size) {
-      const parse = await bdd("parse");
-      for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
-    }
+    await fillGreen();
     const n = opened?.number ?? ctx.prNumber!;
     const risk = opened?.risk ?? (was ? { tier: was.tier, reasons: was.reasons } : await shadowTier());
     await takeUpEarlierClaims(n);

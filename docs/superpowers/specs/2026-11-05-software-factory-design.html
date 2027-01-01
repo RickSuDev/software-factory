@@ -2705,13 +2705,33 @@ stateDiagram-v2
 
       which says the same.
 
-      Its brief is the item's title and acceptance criteria, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
+      Its brief is the item's title and acceptance criteria,
+
+      the run's Understand notes,
+
+      the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
 
       every step definition asserts something,
 
       no scenario is pending or skipped,
 
       and no tag hides a scenario from the run.
+
+      The reviewer checks the diff against each point of the Understand notes,
+
+      and a point that still applies and that the diff doesn't cover is a finding.
+
+      When the run has no stored notes,
+
+      the brief says so.
+
+      The reviewer also finds every place in the repo that reads each state move, event kind or attempt message the diff adds,
+
+      such as the board mirror for a state move and Floor's last agent message for an attempt message,
+
+      whether or not the diff changes that place.
+
+      A reader that doesn't handle the new one as the acceptance criteria and the spec ask is a finding.
 
       The builder fixes or rebuts each finding and sends it back,
 
@@ -3712,6 +3732,18 @@ stateDiagram-v2
 
       A reply from someone not on the allowlist never reaches the reviewer or the addresser.
 
+      Here and at address, the addresser's brief says a finding's counterexample stands for a class of inputs: name the class, fix all of it in one commit with a test for each kind of input in it, and say in the thread reply which class it fixed.
+
+      It rules out a case, a regex branch or a word-list entry for the one input alone.
+
+      When more patterns can't cover the class, the addresser says so in its reply and changes the approach, for example by parsing the structure instead of matching words.
+
+      The brief also lists the findings already resolved on the files the current findings are on, each with its path and text, and says repeated findings on one file mean the approach needs changing.
+
+      It lists only findings by the factory's own reviewer or a person on the allowlist, and none when no such file has one.
+
+      A reply on a thread the addresser marked fixed doesn't count towards the 2 replies after which a finding still held goes to a person (#1419).
+
       So a thread an earlier claim left open is checked again at the new head,
 
       holds the stage open until it's resolved,
@@ -3887,6 +3919,8 @@ stateDiagram-v2
       has no fix CI could pass on,
 
       so it stays unresolved unless address also replied in it.
+
+      A thread address fixed with a commit and replied in stays unresolved until CI passes on that commit (#1419).
 
       A thread it didn't answer stays unresolved.
 
@@ -13035,7 +13069,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       denied_tools,
 
-      red_evidence.
+      red_evidence,
+
+      understand_notes.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -13051,7 +13087,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
-      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
+
+      with each NUL or unpaired surrogate replaced by U+FFFD.
+
+      It is null for any other attempt, and for one that passed before the column existed (#1535).</td></tr>
 
       <tr><td>readiness_check</td>
 

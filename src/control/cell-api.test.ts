@@ -428,6 +428,25 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(body.scenarioNotes, notes);
   });
 
+  test("the newest passed Understand attempt's notes reach a later claim's context whole (#1535)", async () => {
+    const cell = await claimed("understand");
+    const stage = async (body: object) => assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "understand", ...body })).status, 200);
+    const handed = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.understandNotes;
+    assert.equal(await handed(), undefined);
+    await stage({ attempt: 1, status: "passed", understandNotes: "the first notes" });
+    assert.equal(await handed(), "the first notes");
+    // Past every cap on other stored text, with a NUL and an unpaired surrogate, which Postgres or JSON refuses.
+    const long = "@ac-1: é😀 ".repeat(10_000);
+    await stage({ attempt: 2, status: "passed", understandNotes: `${long}\0\ud800` });
+    await stage({ attempt: 3, status: "failed", understandNotes: "a failed attempt's text" });
+    await stage({ attempt: 4, status: "started" });
+    assert.equal(await handed(), `${long}\uFFFD\uFFFD`);
+    // A newer passed attempt that stored none leaves none, not an earlier attempt's.
+    await stage({ attempt: 5, status: "passed" });
+    assert.equal(await handed(), undefined);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "understand", attempt: 6, status: "passed", understandNotes: 1 })).status, 400);
+  });
+
   test("a failed self-review's passed review goes to the retry's context, and a later attempt leaves none (#713)", async () => {
     const cell = await claimed("self-review");
     const review = { attempt: 1, sha: "b".repeat(40), scenarioNotes: ["the export scenario covers the empty list"], ref: "refs/factory/factory/pbi-1-r1/self-review-1" };

@@ -1,3 +1,4 @@
+import { gitHubSquash, type PrCommit } from "../core/skip-ci.ts";
 import { CLAIM_MARKER, OPT_IN_LABEL, type ContractTarget } from "./contract.ts";
 import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CommitStatus, type CloseReason, type DiffRange, type LineComment, type LabelChange, type RepoHost, type ReviewComment } from "./types.ts";
 
@@ -181,15 +182,18 @@ type FakePr = {
   mergeAs?: string;
   /** PBI 181: GitHub's messages for the next merges it refuses, the first one first. */
   refusals?: string[];
-  /** #1132: each of the PR's commits' messages, oldest first, with no merge commit. */
-  commits?: string[];
+  /** #1610: the login that opened the PR. Unset, `factory[bot]`. */
+  author?: string;
+  /** #1132: each of the PR's commits, oldest first, with no merge commit. One given as its message alone names no author. */
+  commits?: (string | PrCommit)[];
   /**
    * #1132: the squash commit's whole message once merged: the commit title the merge sent, or GitHub's own, the PR's
    * title and number, then a blank line and the commit message the merge sent, or GitHub's own, each commit's message
-   * as a `* ` item. GitHub's own for a PR with one commit is that commit's subject and number, then the rest of it.
+   * as a `* ` item, and the co-author credits. GitHub's own for a PR with one commit is that commit's subject and number, then the rest of it.
    */
   mergeMessage?: string;
 };
+const commitsOf = (p: FakePr): PrCommit[] => (p.commits ?? []).map((c) => typeof c === "string" ? { message: c, author: null } : c);
 /** A merge mergePr was asked for, and what it answered. */
 type MergeCall = {
   repo: string; prNumber: number; method: string; headSha: string | null; merged: boolean;
@@ -484,10 +488,10 @@ export function fakeRepoHost(): RepoHost & {
         if (r.state !== "commented") latest.set(loginKey(r.author), r);
       }
       const approvedBy = [...latest.values()].filter((r) => r.state === "approved").map((r) => r.author);
-      return { mergeState: p.mergeState ?? "unknown", headSha: p.headSha, body: p.body, approvedBy, title: p.title };
+      return { mergeState: p.mergeState ?? "unknown", headSha: p.headSha, body: p.body, approvedBy, title: p.title, author: p.author ?? "factory[bot]" };
     },
-    async prCommitMessages(repo, n) {
-      return [...(pr(repo, n).commits ?? [])];
+    async prCommits(repo, n) {
+      return commitsOf(pr(repo, n));
     },
     // Merges any open PR it isn't told to refuse, as an admin's token could, so only the factory's own checks hold one.
     async mergePr(repo, n, { method, headSha, commitTitle, commitMessage }) {
@@ -497,11 +501,10 @@ export function fakeRepoHost(): RepoHost & {
       const sent = { ...(commitTitle !== undefined ? { commitTitle } : {}), ...(commitMessage !== undefined ? { commitMessage } : {}) };
       mergeCalls.push({ repo, prNumber: n, method, headSha, merged: refusal === null, ...sent });
       if (refusal !== null) return { merged: false, reason: refusal };
-      // GitHub's own: a PR with one commit reads as that commit, with the PR's number; otherwise the PR's title, then
-      // each commit as a `* ` item. `commits` holds no merge commit, as prCommitMessages returns none.
-      const only = p.commits?.length === 1 ? p.commits[0].split("\n") : null;
-      const subject = commitTitle ?? (only ? `${only[0]} (#${n})` : `${p.title} (#${n})`);
-      const body = commitMessage ?? (only ? only.slice(1).join("\n").trim() : (p.commits ?? []).map((m) => `* ${m}`).join("\n\n"));
+      // GitHub adds its co-author credits only to a message of its own, never to one the merge sent (#1610).
+      const own = gitHubSquash(p.title, n, commitsOf(p), p.author ?? "factory[bot]");
+      const subject = commitTitle ?? own.commitTitle;
+      const body = commitMessage ?? own.commitMessage;
       Object.assign(p, { open: false, merged: true, mergeSha: p.mergeAs ?? `merge-${n}`, mergeMessage: body ? `${subject}\n\n${body}` : subject });
       return { merged: true, sha: p.mergeSha! };
     },

@@ -1063,7 +1063,7 @@ async function mergeIfReady(
   // about to go ahead, so a poll of a PR that isn't ready costs no extra request. They're read before the attempt is
   // logged and outside the row lock, so a failed read leaves no open attempt and holds no lock, and the next poll
   // tries again.
-  const message = squashMessage(view.title ?? "", prNumber, await host.prCommitMessages(repo, prNumber));
+  const message = squashMessage(view.title ?? "", prNumber, await host.prCommits(repo, prNumber), view.author ?? null);
   const mayMerge = async (c: pg.PoolClient) => {
     const cur = (await c.query<{ state: ItemState; held: boolean }>("select state, held from item where id = $1 for update", [row.id])).rows[0];
     return !!cur && cur.state === row.state && !cur.held;

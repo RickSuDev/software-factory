@@ -1897,14 +1897,14 @@ describe("pollOnce", dbTest, () => {
     test("a failed read of the PR's commit messages logs no attempt, so a person's later merge isn't the factory's (#1132)", async () => {
       await allow("octo");
       const { ext, p } = await ready();
-      const prCommitMessages = host.prCommitMessages.bind(host);
-      host.prCommitMessages = async () => {
+      const prCommits = host.prCommits.bind(host);
+      host.prCommits = async () => {
         throw new Error("502 Bad Gateway");
       };
       try {
         await poll();
       } finally {
-        host.prCommitMessages = prCommitMessages;
+        host.prCommits = prCommits;
       }
       assert.deepEqual(host.mergeCalls, []);
       assert.deepEqual(await events("factory_merge_attempt"), []);

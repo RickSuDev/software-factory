@@ -20,6 +20,7 @@ import type { FloorData } from "../../web/src/api.ts";
 import { startDrainWatch, type DrainTab, type DrainWatch, type Notifications } from "../../web/src/drain-done.ts";
 import { EVENTS_PATH, POLL_MS, startLiveFloor, type LiveFloor } from "../../web/src/live.ts";
 import { fakeClock, type FakeClock } from "../../src/clock.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 import { banners, ctx as pbi279, floorRoot, open, override, render, role, submit, text, type El } from "./pbi-279.steps.ts";
 import { long } from "./pbi-8.steps.ts";
 
@@ -187,12 +188,13 @@ async function refresh(world: object): Promise<void> {
   const c = ctx(world);
   const before = c.drawn;
   await c.clock.advance(POLL_MS);
-  const giveUp = Date.now() + WAIT_MS;
-  while (c.drawn === before) {
-    if (Date.now() > giveUp) throw new Error("Floor never drew the floor it read again");
-    await tick();
-    await c.drawing;
-  }
+  await waitFor("Floor has drawn the floor it read again", () => c.drawn !== before, {
+    limitMs: WAIT_MS,
+    between: async () => {
+      await tick();
+      await c.drawing;
+    },
+  });
 }
 
 // ---- the factory's floor ----

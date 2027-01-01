@@ -102,7 +102,10 @@ Then("the renewal tells the cell to end its claim at the next stage boundary", f
 
 // ---- the cell engine against a fake control plane ----
 
-Given("the factory is draining", function () {
+Given("the factory is draining", long, async function () {
+  // #893's scenarios drain the factory the real scheduler runs, through `drainFactory`.
+  const own = (this as { drainFactory?: () => Promise<void> }).drainFactory;
+  if (own) return own();
   const c = p301(this);
   assert.ok(c.stage, "no run was set up");
   assert.equal(c.ran, false, "the cell already ran");

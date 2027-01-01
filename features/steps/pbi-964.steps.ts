@@ -354,6 +354,9 @@ async function waitingOnYou(world: object): Promise<Record<string, unknown>[]> {
 }
 
 When("Floor is read", long, async function () {
+  // #893's scenarios read Floor's page at their own clock, through `readFloor`.
+  const own = (this as { readFloor?: () => Promise<void> }).readFloor;
+  if (own) return own();
   mine(this).floor = await waitingOnYou(this);
 });
 

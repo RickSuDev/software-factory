@@ -839,8 +839,8 @@ Given("a run for item {int} that is at green's first attempt", function (_item: 
   newEngine(this, "uncommitted");
 });
 
-Given("the factory is preparing to restart", function () {
-  const own = (this as { preparingRestart?: () => void }).preparingRestart;
+Given("the factory is preparing to restart", long, function () {
+  const own = (this as { preparingRestart?: () => void | Promise<void> }).preparingRestart;
   if (own) return own();
   // The cell learns of it only through its lease renewals: from now on each one says stop, unless a later step
   // scripts another answer, such as a lost lease, which the control plane's 409 gives ahead of the stop.

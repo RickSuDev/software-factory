@@ -2,7 +2,7 @@
 Feature: npm run bdd:repeat can prove a scenario steady under load, with a --load option
   `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (#376) runs one scenario n times, one run after another.
   On an idle machine a timing-sensitive scenario can pass all of its runs and still fail on a busy CI runner. With this
-  item, `--load <m>` keeps m load processes running beside the runs, so such a scenario is proven on a busy machine
+  item, `--load <k>` keeps k load processes running beside the runs, so such a scenario is proven on a busy machine
   before its PR opens.
   A load process is a process bdd:repeat starts only to keep a processor busy. It is no part of a run. The scenarios
   count only the load processes started by the bdd:repeat they run, never those of another bdd:repeat on the machine.
@@ -124,7 +124,7 @@ Feature: npm run bdd:repeat can prove a scenario steady under load, with a --loa
     @ac-5
     Scenario: Spec §6 describes the --load option
       When a reader reads the "Proving a scenario steady" part of spec §6 of the design spec
-      Then it says `--load <m>` keeps m load processes running while each run goes on
+      Then it says `--load <k>` keeps k load processes running while each run goes on
       And it says none of those load processes is still running once the script has exited
       And it says a load that isn't a whole number above zero is refused and runs nothing
 

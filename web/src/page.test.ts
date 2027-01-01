@@ -51,6 +51,27 @@ test("App shows the page its address names, before its one read comes back", () 
   assert.match(renderToString(pageFor({ kind: "app" }, call, "/settings")), /No such page/);
 });
 
+test("the header's menu links to Floor, Activity, Phase 0 Report and Configuration, in that order, on every page (#722)", () => {
+  for (const path of ["/", "/runs/482", "/runs/482/transcripts/green/1", "/activity", "/phase0", "/configuration", "/settings"]) {
+    const nav = /<nav\b[^>]*>([\s\S]*?)<\/nav>/.exec(renderToString(pageFor({ kind: "app" }, call, path)))?.[1] ?? "";
+    const links = [...nav.matchAll(/<a\b[^>]*\bhref="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map(([, href, name]) => [name, href]);
+    assert.deepEqual(links, [["Floor", "/"], ["Activity", "/activity"], ["Phase 0 Report", "/phase0"], ["Configuration", "/configuration"]], path);
+  }
+});
+
+test("Floor's waiting line ends after its counts, with no link (#722)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2026-11-20T12:00:00Z");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, waitingCount: 3, openPrs: 2, capacity: 5, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false,
+    claudeToken: null, workerHeartbeat: at.toISOString(), outboxSetAside: 0, at: at.toISOString(),
+  };
+  const html = renderToString(createElement(Floor, { data, zone: "UTC", now: at })).replace(/<!-- -->/g, "");
+  assert.match(html, /<p>3 waiting\. 2 of 5 open factory PRs\.<\/p>/);
+});
+
 test("Floor ages the worker's heartbeat against the API's time, not the viewer's clock", async () => {
   const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
   const { createElement } = await import("react");
@@ -153,16 +174,6 @@ test("the Configuration page offers an operator a form for each setting they can
   assert.doesNotMatch(operator, /value="mode"/, "the WIP mode has no form");
   assert.doesNotMatch(render(data(true, "2026-11-19T00:00:00Z")), /value="usage_pause"/, "a pause that has passed has no button");
   assert.match(render(data(false, null), { message: "Review capacity must be a whole number of at least 1." }), /role="alert"[\s\S]*Review capacity must be a whole number of at least 1./);
-});
-
-test("Floor links to the Configuration page (PBI 175)", async () => {
-  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
-  const { createElement } = await import("react");
-  const data = {
-    waitingOnYou: [], productionLine: [], productionMore: 0, failed: [], waitingCount: 0, capacity: 1, factory: [], keys: {},
-    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null,
-  };
-  assert.match(renderToString(createElement(Floor, { data, zone: "UTC", now: new Date() })), /<a [^>]*href="\/configuration"[^>]*>Configuration<\/a>/);
 });
 
 test("Floor names an item's PR between its number and its title in each list, once in the row, and leaves out a PR it can't link (#717)", async () => {

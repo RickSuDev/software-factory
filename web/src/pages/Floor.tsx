@@ -12,8 +12,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { CiFailure, ClaimKey, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
 import { failedLine, localTime } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
+import { drainDone } from "../drain-done.ts";
 import { FLOOR_KINDS } from "../forms.ts";
-import { PATHS, runPath } from "../routes.ts";
+import { runPath } from "../routes.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
 import { A, Banner, CostCell, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, Standing, WaitsOnOwner } from "./parts.tsx";
 
@@ -157,7 +158,7 @@ function Banners({ f, now, zone }: { f: FloorData; now: Date; zone: string }) {
         </Banner>
       )}
       {f.factory.map((o, i) => o.kind === "drain"
-        ? <Banner key={i}>{drainLine(o.reason, f.running)}</Banner>
+        ? <Banner key={i} done={drainDone(f)}>{drainLine(o.reason, f.running)}</Banner>
         : FACTORY_STATE[o.kind] ? <Banner key={i}>{FACTORY_STATE[o.kind]}: {o.reason}</Banner> : null)}
       {f.runWaitsUntil && <Banner>No item starts until {localTime(new Date(f.runWaitsUntil), zone)}, when the run's wait ends.</Banner>}
       {f.restart && <Banner>{restartLine(f.restart)}</Banner>}
@@ -209,7 +210,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <Banners f={f} now={now} zone={zone} />
       <WorkerLine f={f} now={now} />
       <p>
-        {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs. <A href={PATHS.activity}>Activity</A> <A href={PATHS.phase0}>Phase 0 report</A> <A href={PATHS.configuration}>Configuration</A>
+        {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs.
       </p>
       <H2>Waiting on you</H2>
       <List empty="Nothing waits on you." rows={f.waitingOnYou.map((w) => (

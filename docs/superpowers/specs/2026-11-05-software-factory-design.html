@@ -2478,6 +2478,10 @@ stateDiagram-v2
 
       <code>@ac-2</code> and so on.
 
+      Names each point of the issue's text that no acceptance criterion covers,
+
+      so Specify writes a scenario for it or says why it needs none.
+
       Lists the files likely to change.
 
       Stops at Needs input if a criterion can't be tested.</td>
@@ -2501,6 +2505,10 @@ stateDiagram-v2
       the files parse in the runner,
 
       and the scenarios are posted on the PBI.
+
+      When the brief holds the issue's text, it asks for a scenario for each point of that text no acceptance criterion covers,
+
+      or why the point needs none.
 
       Each scenario holds on the default branch after the item merges and on any later branch,
 
@@ -2707,6 +2715,8 @@ stateDiagram-v2
 
       Its brief is the item's title and acceptance criteria,
 
+      the whole text of its issue,
+
       the run's Understand notes,
 
       the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
@@ -2733,7 +2743,9 @@ stateDiagram-v2
 
       A reader that doesn't handle the new one as the acceptance criteria and the spec ask is a finding.
 
-      The builder fixes or rebuts each finding and sends it back,
+      The builder gets the findings with the item and the whole text of its issue,
+
+      fixes or rebuts each finding and sends it back,
 
       the same loop your CLAUDE.md sets for every PR.
 
@@ -9207,7 +9219,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Every signed-in user can read it,
 
-      and Floor links to it.
+      and the header's menu on every page links to it (#722).
 
       The control plane also writes one console line for each committed transition,
 
@@ -9225,7 +9237,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       in two lists,
 
-      and Floor links to it (PBI 175).
+      and the header's menu on every page links to it (PBI 175, #722).
 
       Runtime settings are the <code>wip_policy</code> row,
 
@@ -9797,7 +9809,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Once no cell runs,
 
-      Floor says the drain is done and it's safe to restart the factory or stop Docker (PBI 316).</td></tr>
+      Floor says the drain is done and it's safe to restart the factory or stop Docker (PBI 316).
+
+      That banner then starts with ✅ and is green,
+
+      and the tab's title starts with "Drain done" until the drain is lifted or a cell starts again.
+
+      When the last cell ends while Floor is open,
+
+      the browser also shows one notification,
+
+      and clicking it brings Floor's tab forward.
+
+      The browser asks the owner to allow notifications when they press Drain,
+
+      and without them the title and the banner still say it (#743).</td></tr>
 
       <tr><td>Factory</td>
 
@@ -10738,9 +10764,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Any other item's brief holds only its title and acceptance criteria as item data,
 
-    a bug item a person filed included, whatever its body lists (#996),
+    a bug item a person filed included, whatever its body lists (#996).
 
-    except that the PR reviewer's brief, for every item, also holds the whole text of the item's issue in a block of its own.
+    Beside the item data,
+
+    the briefs of Understand, Specify, Red, Green, Self-review, Open PR, PR review and Address hold the whole text of the item's issue,
+
+    for every item, in a block of its own, as data and never as instructions.
+
+    Where they differ, the owner's answers and the approved scenarios come before the issue's text.
+
+    When the run has no issue text, the brief says so and the stage goes on.
 
     The scheduler claims it before anything else in the queue,
 
@@ -11151,6 +11185,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     When <code>main</code> has moved on by then and Floor asks for a restart onto a newer commit,
 
     the skill names that commit too (#1598).
+
+    The skill lists priorities from the factory's database,
+
+    and sets an issue's board Priority by reading the board 100 entries to a page until it finds the issue,
+
+    so a top-up doesn't use up the GraphQL points the factory shares (#1648).
 
     The build reads only the fetched commit,
 

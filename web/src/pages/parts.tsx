@@ -60,9 +60,9 @@ export function Standing({ k, waiting = false }: { k: ClaimKey | undefined; wait
 }
 
 /** A banner: the factory's state, or something that needs attention. Its whole text is what it says. */
-export function Banner({ children, id }: { children: ReactNode; id?: string }) {
+export function Banner({ children, id, done }: { children: ReactNode; id?: string; done?: boolean }) {
   return (
-    <Alert id={id} className="mb-3 border-amber-500/50">
+    <Alert id={id} className={done ? "done mb-3 border-green-600/50 bg-green-500/10" : "mb-3 border-amber-500/50"}>
       <AlertDescription className="text-foreground">{children}</AlertDescription>
     </Alert>
   );

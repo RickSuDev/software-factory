@@ -133,7 +133,12 @@ Given("the owner is signed in to a dashboard that has an item with a finished st
     if (path === `/bff/v1/blobs/${TRANSCRIPT}`) return new Response("");
     return undefined;
   };
-  await shell(c);
+  const call = await shell(c);
+  // The shell doesn't throw on a 401 or 403: it sends the browser to sign in, or shows the no-access page.
+  assert.deepEqual(c.shown, [{ kind: "app" }], "the owner isn't signed in to the dashboard");
+  const { stages } = await readItem(call, named(c, ITEM).id);
+  const stage = stages.find((s) => s.stage_id === "green" && s.attempt === 1);
+  assert.ok(stage?.ended_at, `the dashboard has no finished stage attempt for ${ITEM}`);
 });
 
 Given(/^(\d+) items wait on a person, and (\d+) factory PRs are open against a review capacity of (\d+)$/, function (waiting: string, open: string, capacity: string) {

@@ -790,3 +790,75 @@ test("a dry run that printed nothing says nothing of the real run (#820)", () =>
     "The dry run was clean. The real run printed no output.",
   ]) assert.equal(couldNotRead(text), true, text);
 });
+
+test("a question the agent answers itself right after asking it asks nothing (#1480)", () => {
+  const F = "Step definitions are in place; the scenarios fail on their Then.";
+  for (const said of [
+    "Why does it fail? Because the stub returns an empty list.",
+    // The three headings that stopped finished work: #413, #1533 and #371.
+    "**Can they go green?** Yes. A throwaway implementation made all 33 scenarios pass, and I reverted it before committing.",
+    "- **Can the steps pass?** I wrote a throwaway implementation, and all 30 scenarios passed against it. I then discarded it, so it isn't in the commit.",
+    "**Can they pass?** Yes. I wrote a throwaway implementation, ran the scenarios against it twice and all 31 passed, then discarded it.",
+    "**Do any pass already?** No. All three fail on their Then.",
+    "Why does it fail? The stub returns an empty list.",
+    "**Why does it fail**? The stub returns an empty list.",
+    "So why does it fail? Because the\nstub returns an empty list.",
+    "## Can they pass?\n\nYes. A throwaway implementation made all three pass.",
+    "Why does it fail?\nBecause the stub returns an empty list.",
+    "What does the stub return? `[]`.",
+    "Where does the tax rate come from? It comes from the order.",
+    "How do I know they can pass? I wrote a throwaway implementation.",
+    "Do they fail? Yes, as they should.",
+    "Any crashes? None.",
+    "Why does it fail? Because the total should be 20 and the stub returns 0.",
+    "Why does it fail? Because the page doesn't say \"Paid\" yet.",
+    "Why does it fail? Because the stub returns an empty list. Can they pass? Yes, a throwaway implementation made them pass.",
+  ]) assert.equal(redEndQuestion(`${F}\n\n${said}`), null, said);
+});
+
+test("a question that asks the owner to choose, confirm or allow something asks, whatever the agent adds (#1480)", () => {
+  for (const said of [
+    "Should I stub the service? I think so, but please confirm.",
+    "Can you confirm that the totals round half up? I believe they do.",
+    "Which service should I stub, totals or refunds? I'd go with totals.",
+    "May I add a test-only route to the service? I'd say yes, since nothing else reaches it.",
+    "**Should I stub the totals service?** Yes, I think that's best.",
+    "Can I add a route? Yes, nothing else reaches it.",
+    "Is it OK to stub the service? Yes, Green replaces it.",
+    "Does the rate come from the order or the customer? It comes from the order.",
+    "Stub the service? Yes, it's the smallest change.",
+    "Do we stub the service? Yes.",
+    "The totals round half up, is that right? Yes, the spec says so.",
+    "Why are there two tax rates? Because the spec has one per region. Please confirm.",
+  ]) assert.match(redEndQuestion(said) ?? "", /asked how to go on/, said);
+});
+
+test("a question the agent leaves open asks, whatever follows or comes before it (#1480)", () => {
+  for (const said of [
+    "Why does it fail? Because the stub returns an empty list.\n\nWhere does the tax rate come from?",
+    "**Can they go green?** Yes. A throwaway implementation made all three scenarios pass.\n\nThe spec gives two tax rates. Which one do the scenarios expect?",
+    "Where does the tax rate come from? The spec doesn't say.",
+    "Where does the tax rate come from? I couldn't find it in the spec.",
+    "**Which tax rate applies?** The spec gives two.",
+    "Which tax rate applies? I used 20% for now.",
+    "Can the steps pass? They should.",
+    "Who decides the rate? I left it open.",
+    "Does the total round half up? I believe it does.",
+    "Does the total round half up? Yes, unless you know better.",
+    "Does the total round half up? Yes. Correct me if I'm wrong.",
+    "Where does the tax rate come from? All three scenarios fail on their Then.",
+    "Where does the tax rate come from?\n\nNo scenario crashed.",
+    "Where does the tax rate come from?\n\n- The order\n- The customer",
+    "Where does the tax rate come from? Is it the order?",
+    "One question: why are there two tax rates? The spec has one per region.",
+    "## Open questions\n\n- Why are there two tax rates? The spec has one per region.",
+    "Why does it fail? Because the stub returns an empty list. I need your decision on the tax rate.",
+  ]) assert.match(redEndQuestion(said) ?? "", /asked how to go on/, said);
+});
+
+test("a QUESTION: line asks even when the agent answers it or adds its own recommendation (#1480)", () => {
+  for (const said of [
+    "QUESTION: Does the tax rate come from the order or the customer? I recommend the order, since it holds the date.",
+    "QUESTION: Why are there two tax rates? Because the spec gives one for each region. I recommend using both.",
+  ]) assert.match(redEndQuestion(`The step definitions are written.\n\n${said}`) ?? "", /asked how to go on/, said);
+});

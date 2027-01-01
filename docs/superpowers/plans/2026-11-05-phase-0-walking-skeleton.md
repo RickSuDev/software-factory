@@ -6376,6 +6376,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     with a `?` or a plain request such as "let me know how",
     pushes the attempt's work and blocks the item in Needs input with the message whole,
     whatever the report holds.
+    Since #1480, a `?` whose question the agent answers itself right after it asks nothing,
+    such as the heading "Can they pass?" with "Yes." after it.
+    The answer stands on the same line, or opens with "Yes", "No" or "Because" on a later one.
+    A question that asks the owner to choose, confirm or allow something still asks, whatever view the agent adds,
+    and so does one followed only by a tentative answer, such as "I believe it does", or by one that leaves it open, such as "The spec doesn't say".
+    The worker prints the line in `src/worker/start-lines/1480.ts` as it starts.
     Saying the work is stopped until the owner answers, such as "waiting for your go-ahead", asks too.
     So does leaving a choice to the owner, such as "I'm not sure how to go on" or "it's up to you whether I stub it",
     unless the agent goes on to say what it did about it.

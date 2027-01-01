@@ -131,10 +131,71 @@ const LEFT_TO_YOU = new RegExp(String.raw`(?:\b(?:I|we)(?:['’](?:m|re)|\s+(?:a
   + String.raw`|(?:\b(?:it|that|this)(?:['’]s|\s+is)|\bwhether\b[^.!?\n]*\bis|(?:^|[.!?]\s|\n)[\s*_>-]*)\s*(?:(?:still|now|really|entirely)\s+)*your\s+(?:call|decision|choice)(?=\s*(?:[.,;:!)*_—–]|$|\n)|\s+(?:whether|how|which|what|if)\b)`
   + String.raw`|\b(?:the|that|this)\s+(?:choice|decision|call)\s+is\s+(?:yours\b|with\s+you\b)|\b(?:I|we)(?:['’]ll|\s+will|['’]d|\s+would)?\s+(?:rather\s+)?leave\s+(?:it|that|this|the\s+(?:choice|decision|call))\s+(?:up\s+)?to\s+you\b`, "i");
 
-/** Whether a message asks something, on any line of it, outside code and quoted text: a `?` that ends a sentence, or a plain request such as "let me know how" "I need your decision" or "please allow the read", a stop until the owner answers, or a choice left to the owner. */
+// #1480: a question the agent answers itself right after asking it, "**Can they pass?** Yes.", asks the owner nothing. Both
+// halves must be clear, since a question missed here lets Red pass without the owner's answer, so any doubt leaves it asked.
+const QUESTION_MARK = String.raw`\?(?=[\s*_)"'»”’!]|$)`;
+// One that asks the owner to choose, confirm or allow something stays the owner's, whatever view the agent adds: it says
+// "you", asks what the agent should or may do, offers a choice with "or", or asks whether something is all right.
+const ASKS_OWNER = new RegExp(String.raw`\b(?:you|your|yours|or|should|shall|may|questions?|ok|okay|fine|alright|all\s+right|acceptable|worth|better|best|simpler|prefer\w*|preferences?|objections?|concerns?|thoughts?|confirm\w*|choose|choice|pick|decide|decision|agree\w*|approv\w*|allow\w*|permi\w*|make\s+sense)\b`
+  + String.raw`|\b(?:can|could|might|must|would|do|are|am|what\s+if|how\s+about)\s+(?:I|we)\b(?!\s+(?:know|sure|certain)\b)|\bhow\s+about\b|\b(?:right|correct)\s*$`, "i");
+const ASKING_WORD = String.raw`(?:why|how|what|where|which|who|whose|when|is|are|was|were|do|does|did|can|could|will|would|has|have|had|any|anything|(?:is|are|was|were|do|does|did|can|could|will|would|has|have|had)n['’]t)`;
+// A proper question opens its clause with one of these. "Stub the service?" puts a proposal to the owner.
+const PROPER = new RegExp(String.raw`(?:^|[:;,—–(]\s*)[\s*_#>\d.)-]*(?:(?:and|so|but|then|now)\s+)*${ASKING_WORD}\b`, "i");
+// Where the sentence that holds a question starts: after another sentence, a blank line, or the start of a list item or heading.
+const SENTENCE_START = /[.!?][*_)"'»”’]*\s|\n\s*\n|\n(?=\s*(?:[-*+#>]|\d+[.)])\s)/g;
+// A line that introduces questions for the owner, "## Open questions" or "Two questions:".
+const QUESTIONS_HEADING = /^[ \t>*_#\d.)-]*(?:[\w'’-]+[ \t]+){0,3}questions?\b[^.!?\n]*$/im;
+// An answer that opens by saying so may stand on the next line or in the next paragraph too, as under a heading.
+const YES_OR_NO = /^(?:(?:yes|no|yep|nope|none|nothing|neither|not\s+yet)(?=\s*(?:[.,;:!*—–]|-\s|$)))/i;
+const BECAUSE = /^(?:(?:it['’]s|that['’]s|(?:it|that)\s+is)\s+)?(?:because|since)\b/i;
+// A view rather than an answer, or a question the agent found no answer to.
+const TENTATIVE = new RegExp(String.raw`\b(?:left\s+(?:it|this|that)\s+open|you|your|maybe|perhaps|probably|possibly|presumably|likely|might|unclear|ambiguous|undecided|unsure|uncertain|no\s+idea|recommend\w*|suggest\w*)\b`
+  + String.raw`|\b(?:I|we)\s+(?:(?:still|also|just|only|do|really)\s+)*(?:think|believe|guess|assumed?|suspect|hope|expect\s+(?:so|not|it|they|that|the)|lean|prefer|propose)\b|\b(?:I|we)(?:['’]d|\s+would)\s+(?:(?:rather|just|also)\s+)*(?:go|say|pick|choose|use|guess|lean|like|stub|keep|leave|take|add)\b`
+  + String.raw`|(?:\bnot|n['’]t)\s+(?:(?:entirely|quite|really|yet|at\s+all)\s+)*(?:sure|certain|clear|specified|stated|documented|settled)\b|\b(?:I|we)\s+(?:do\s+not|don['’]t)\s+(?:(?:really|yet)\s+)*know\b`
+  + String.raw`|\b(?:spec|feature(?:\s+file)?|items?|issue|brief|docs?|criteri(?:a|on)|scenarios?|steps?)\s+(?:(?:do|does|did)(?:n['’]t|\s+not)|never)\s+(?:say|specify|state|define|mention|name|give|tell|cover|settle)\b|\b(?:nothing|nowhere|no\s+one|none)\b[^.!?\n]*\b(?:says?|states?|settles?|specifies|tells?)\b`
+  + String.raw`|\b(?:I|we)\s+(?:(?:still|also)\s+)*(?:(?:couldn|can|didn)['’]t|(?:could|can|did)\s*not)\s+(?:\w+\s+)?(?:find|tell|see|work\s+out|decide|determine|figure)\b`
+  + String.raw`|\b(?:is|are|was|were)(?:n['’]t|\s+not)\s+in\s+the\s+(?:spec|feature|item|issue|brief|docs?)\b`, "i");
+// "They should" is an expectation, and "as they should" isn't. In the answer to a "why", what should happen explains the failure.
+const SHOULD = /(?<!\bas\s+(?:it|they)\s+)\bshould\b/i;
+// What takes back or opens up an answer in the sentences after it.
+const TAKEN_BACK = /\b(?:correct\s+me|unless\s+you|(?:I['’]m|I\s+am)\s+(?:(?:only|just)\s+)?(?:guessing|assuming|not\s+(?:\w+\s+)?(?:sure|certain)|unsure)|(?:I|we)\s+(?:don['’]t|do\s+not)\s+know|you\s+(?:may|might|would|can)\s+(?:prefer|want|rather|decide|choose)|you['’]d\s+(?:prefer|rather))\b/i;
+// "The spec gives two" only says why "which" was asked, and so does an answer with an "or". A stand-in settles nothing either.
+const SEVERAL = /\b(?:(?:gives?|has|have|names?|lists?|holds?|says?|mentions?|there\s+(?:are|were))\s+(?:two|three|both|several|many|\d+)|or|either|contradict\w*|conflict\w*|disagree\w*|for\s+now|placeholder)\b/i;
+const WHICH = /\b(?:which|what|where|who|whose|when)\b/i;
+// How the work stands, "All three scenarios fail on their Then", answers only a question about that.
+const STATUS = /\b(?:fail(?:s|ed|ing)?|red|written|in\s+place|done|finished|committed|ready|unfinished|incomplete|(?:scenarios?|steps?|tests?|they)\s+(?:all\s+)?(?:needs?|depends?|uses?))\b/i;
+const ABOUT_STATUS = /\b(?:fail\w*|pass\w*|red|green|crash\w*|scenarios?|steps?|tests?|run|ran|ready|done|finished|left|change[ds]?|work\w*)\b/i;
+
+/** Whether the question whose `?` is at `at` in `said` is one its agent answers itself right after it. `text` is the message `said` blanks, so an answer in code or quotes still counts as words. */
+const answersItself = (said: string, text: string, at: number): boolean => {
+  const before = said.slice(0, at);
+  const start = [...before.matchAll(SENTENCE_START)].at(-1);
+  const question = start ? before.slice(start.index + start[0].length) : before;
+  if (ASKS_OWNER.test(question) || !PROPER.test(question) || QUESTIONS_HEADING.test(before.slice(0, before.length - question.length))) return false;
+
+  const lead = /^[\s*_)>"'»”’!:#—–-]*/.exec(said.slice(at + 1))![0];
+  const sameLine = /^[*_)"'»”’!]*[^\S\n]*[^\s*_)"'»”’!]/.test(text.slice(at + 1));
+  const para = said.slice(at + 1 + lead.length).split(/\n\s*\n/)[0]!;
+  const first = /^(?:[^.!?]|[.!?](?=[^\s*_)"'»”’]))*[.!?]?/.exec(para)![0];
+  if (first.endsWith("?")) return false;
+  const rest = para.slice(first.length).split(new RegExp(QUESTION_MARK))[0]!;
+  if (TENTATIVE.test(first) || TAKEN_BACK.test(rest)) return false;
+
+  const why = /\b(?:why|how)\b/i.test(question);
+  if (!why && SHOULD.test(first)) return false;
+  if (why ? BECAUSE.test(first) : !WHICH.test(question) && YES_OR_NO.test(first)) return true;
+  if (!sameLine) return false;
+  if (!why && WHICH.test(question) && SEVERAL.test(first)) return false;
+  return why || !STATUS.test(first) || ABOUT_STATUS.test(question);
+};
+/** The text with the `?` of each question its agent answers itself read as a full stop, so what else it says still counts. */
+const withoutAnswered = (said: string, text: string): string =>
+  said.replace(new RegExp(QUESTION_MARK, "g"), (m: string, at: number) => answersItself(said, text, at) ? "." : m);
+
+/** Whether a message asks something, on any line of it, outside code and quoted text: a `?` that ends a sentence, or a plain request such as "let me know how" "I need your decision" or "please allow the read", a stop until the owner answers, or a choice left to the owner. A question the agent answers itself right after it asks nothing (#1480). */
 export const asks = (text: string): boolean => {
-  const said = prose(text);
-  return /\?(?=[\s*_)"'»”’!]|$)/.test(said) || REQUEST.test(said) || IMPERATIVE.test(said) || NEED.test(said) || UNBLOCK.test(said) || NEEDED_ON.test(said) || STOPPED.test(said) || LEFT_TO_YOU.test(said);
+  const said = withoutAnswered(prose(text), text);
+  return new RegExp(QUESTION_MARK).test(said) || REQUEST.test(said) || IMPERATIVE.test(said) || NEED.test(said) || UNBLOCK.test(said) || NEEDED_ON.test(said) || STOPPED.test(said) || LEFT_TO_YOU.test(said);
 };
 
 const CANNOT = String.raw`(?:couldn['’]t|could not|can['’]t|cannot|can not|(?:(?:was|were|am|are|is|been)\s+)?(?:still\s+)?unable to|(?:(?:wasn|weren|haven|hadn|isn|aren)['’]t|(?:was|were|am|are|have|had)? ?not)\s+(?:been\s+)?(?:able|allowed|permitted) to|(?:(?:didn|haven|hadn)['’]t|(?:did|have|had)\s+not|never)\s+managed?\s+to|failed to|(?:have|had)\s+no\s+way\s+to|(?:(?:don|didn)['’]t|(?:do|did)\s+not)\s+have\s+(?:a|any)\s+way\s+to)`;

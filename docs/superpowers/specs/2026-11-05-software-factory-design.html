@@ -4966,6 +4966,16 @@ Feature: Export invoices to CSV
 
     and nor does a failure in which the product, not the agent, couldn't read something.
 
+    A question the agent answers itself right after asking it,
+
+    such as "Why does it fail?
+
+    Because the stub returns an empty list.",
+
+    asks nothing either,
+
+    unless it asks the owner to choose, confirm or allow something.
+
     An empty output from the command under test isn't an unread result either.
 
     A plain request, such as "let me know how you'd like to go on", asks as a question does.

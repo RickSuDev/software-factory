@@ -23,6 +23,7 @@ import { startFactory, type Factory } from "../../src/e2e.ts";
 import { cellApiHandler } from "../../src/cell-api/main.ts";
 import { fakeLauncher } from "../../src/scheduler/launcher.ts";
 import { tick, TICK_MS } from "../../src/scheduler/scheduler.ts";
+import { openHeld } from "../../src/testing/held-blobs.ts";
 import { workOutbox } from "../../src/worker/outbox.ts";
 import { recordOpened, recordSignIn } from "../support/sign-ins.ts";
 import { renderPage, type Page } from "../support/split-services.ts";
@@ -215,7 +216,7 @@ export async function startControlPlane(world: object): Promise<void> {
     rewrites: (world as { controlRewrites?: RewriteDeps }).controlRewrites,
     // The board as the API itself reaches it, which a feature whose API writes to the board (#755) asks for with `apiReachesBoard`.
     backlogFor: (world as { apiReachesBoard?: boolean }).apiReachesBoard ? () => c.fake!.adapter : undefined,
-    cell: cellApiHandler({ pool: pool(), sources, repoHost: c.host, secret: CELL_SECRET, claudeToken: "unused", modelUpstream: "http://127.0.0.1:9", uploadUrl }),
+    cell: cellApiHandler({ pool: pool(), sources, repoHost: c.host, secret: CELL_SECRET, claudeToken: "unused", modelUpstream: "http://127.0.0.1:9", uploadUrl, openBlob: openHeld(blobs) }),
   });
   running = c.dash;
   c.server = c.dash.server;

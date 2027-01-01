@@ -3979,6 +3979,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     A command that starts with the repo's `bdd.run` or `commands.test` counts whatever program it runs.
     When one of those is made of several commands, each part counts by itself,
     except a part that is shell work such as `cd` or is named for other work, such as `npm run lint`.
+    A part that also asks for tests, such as `mvn clean test`, counts.
+    When every part is named for other work, only the last one that could run tests counts, such as `mvn clean install` before `npm run lint`,
+    or the last one when none could.
     Both columns stay null on a Red attempt the control plane ended, since its cell never reported them.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),

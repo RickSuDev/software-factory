@@ -319,6 +319,14 @@ const SHELL_WORK = new Set(["true", ":", "cd", "pushd", "popd", "export", "unset
   "mkdir", "rm", "cp", "mv", "touch", "chmod", "cat", "tee", "grep", "tail", "head", "sed", "awk", "sort"]);
 /** A name that says a part of a longer command checks or prepares the code, as `npm run lint` does, rather than testing it. */
 const OTHER_WORK = /(^|[^a-z0-9])(lint|eslint|prettier|format|fmt|build|compile|tsc|typecheck|install|setup|clean|up|down|pull|migrate)([^a-z0-9]|$)/i;
+/** The names of OTHER_WORK that never run tests. The rest can, as `mvn clean install` and `docker compose up tests` do. */
+const NEVER_TESTS = /(^|[^a-z0-9])(lint|eslint|prettier|format|fmt|compile|tsc|typecheck|down|pull)([^a-z0-9]|$)/i;
+/** Programs whose arguments are each a task to run, so `mvn clean test` runs the tests after cleaning. */
+const TASK_RUNNERS = new Set(["mvn", "gradle", "make", "gmake", "ant", "sbt", "rake", "just", "task"]);
+/** Options of those programs whose next word is no task to run, such as `-x test`, which leaves Gradle's tests out. */
+const TASK_VALUE_OPTIONS = new Set(["-x", "--exclude-task", "-C", "-f", "-p", "-pl"]);
+/** A task that runs tests without TEST_NAME's words in its name, such as Maven's `verify` or Gradle's `integrationTest`. */
+const TEST_TASK = /^(.*:)?(verify|check|test(?!Classes)[A-Z]\w*|\w+Tests?)$/;
 /** A cucumber program, or a script named for one. */
 const CUCUMBER = /(^|[^a-z0-9])(bdd|cucumber)([^a-z0-9]|$)/i;
 /** Words a package manager takes before the script or program it runs. */
@@ -334,10 +342,17 @@ function bodyOf(seg: string[]): string[] {
   return words.slice(programAt(words));
 }
 
+/** Whether a simple command asks a task runner for tests, whatever else it asks for. */
+function asksForTests(words: string[]): boolean {
+  return TASK_RUNNERS.has(words[0]!) && words.some((w, i) => i > 0 && !w.startsWith("-") && !TASK_VALUE_OPTIONS.has(words[i - 1]!)
+    && (TEST_NAME.test(w) || TEST_TASK.test(w)) && !OTHER_WORK.test(w));
+}
+
 /**
  * The parts of one of the repo's test commands that run its tests, each as the words a run of it starts with. In
- * `cd web && ./ci/unit.sh && npm run lint` that is `./ci/unit.sh`. A command whose every part is named for other work
- * is known by its last one, since the repo says it's the test command.
+ * `cd web && ./ci/unit.sh && npm run lint` that is `./ci/unit.sh`. A part known to run tests is one whatever else
+ * it names, as `mvn clean test` is. A command whose every part is named for other work is known by its last one that
+ * could run tests, or else by its last one, since the repo says it's the test command.
  */
 function testParts(command: string | undefined): string[][] {
   const parts = segments(command ?? "").map((seg) => {
@@ -346,12 +361,15 @@ function testParts(command: string | undefined): string[][] {
     return redirect < 0 ? body : body.slice(0, redirect);
   }).filter((w) => w.length > 0 && !SHELL_WORK.has(w[0]!));
   const tests = parts.filter((w) => {
+    if (runsTests(w) || asksForTests(w)) return true;
     if (/^(npm|pnpm|yarn|bun)$/.test(w[0]!) && (w.length === 1 || w[1] === "ci" || w[1] === "i")) return false;
     // A script run by its path is judged by its own name, not by its folder's or its arguments'.
     const names = w[0]!.includes("/") ? [w[0]!.split("/").pop()!] : w.filter((x) => !x.startsWith("-"));
     return !names.some((x) => OTHER_WORK.test(x));
   });
-  return tests.length ? tests : parts.slice(-1);
+  if (tests.length) return tests;
+  const last = parts.findLast((w) => !w.some((x) => NEVER_TESTS.test(x))) ?? parts.at(-1);
+  return last ? [last] : [];
 }
 
 /** The words of a simple command that reach cucumber as its arguments, or null when it isn't known to run cucumber. */

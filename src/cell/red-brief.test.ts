@@ -114,4 +114,7 @@ test("a transcript's test runs are its Bash calls that execute tests, each call 
   assert.equal(testRunsIn(call("1", { command: "npm run lint" }), own), 0);
   assert.equal(testRunsIn(call("1", { command: "./ci/unit.sh" }), own), 1);
   assert.equal(testRunsIn(call("1", { command: 'npm run bdd -- --tags "@pbi-524" -d' }), own), 0);
+  const maven = { bdd: "npm run bdd", test: "mvn clean test && npm run lint" };
+  assert.equal(testRunsIn(call("1", { command: "mvn clean test" }), maven), 1);
+  assert.equal(testRunsIn(call("1", { command: "npm run lint" }), maven), 0);
 });

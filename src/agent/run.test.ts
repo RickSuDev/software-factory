@@ -650,6 +650,17 @@ describe("a test run the call starts in the background (PBI 437)", () => {
       ["cd web && npm ci && ./ci/unit.sh && ./ci/api.sh", ["./ci/unit.sh", "cd web && ./ci/api.sh"], ["cd web && ls", "npm ci"]],
       ["./ci/unit.sh 2>&1 | tee unit.log", ["./ci/unit.sh"], ["tee unit.log"]],
       ["if [ -d web ]; then ./ci/unit.sh; fi", ["./ci/unit.sh"], ["if [ -d web ]; then ls; fi"]],
+      ["mvn clean test && npm run lint", ["mvn clean test", "mvn clean test -q"], ["npm run lint", "mvn clean"]],
+      ["npm run lint && mvn clean test", ["mvn clean test"], ["npm run lint"]],
+      ["mvn clean test && ./ci/api.sh", ["mvn clean test", "./ci/api.sh"], ["mvn clean"]],
+      ["mvn clean verify && npm run lint", ["mvn clean verify"], ["npm run lint"]],
+      ["gradle clean integrationTest && ./ci/api.sh", ["gradle clean integrationTest", "./ci/api.sh"], ["gradle clean"]],
+      ["gradle clean build -x test && ./ci/unit.sh", ["./ci/unit.sh"], ["gradle clean build -x test"]],
+      ["mvn clean test-compile && ./ci/unit.sh", ["./ci/unit.sh"], ["mvn clean test-compile"]],
+      ["npx eslint src test && ./ci/unit.sh", ["./ci/unit.sh"], ["npx eslint src test"]], // `test` is a folder to lint
+      ["mvn clean install && npm run lint", ["mvn clean install"], ["npm run lint"]], // named for other work, but it can run tests
+      ["docker compose up tests && docker compose down", ["docker compose up tests"], ["docker compose down"]],
+      ["npm run lint", ["npm run lint"], ["npm run build"]],
       ["./ci/build.sh", ["./ci/build.sh"], ["./ci/unit.sh"]], // its only part, so the repo says it's the test command
     ];
     for (const [command, runs, others] of cases) for (const own of [{ test: command }, { bdd: command }]) {

@@ -4,7 +4,7 @@
 // held to `main` as the readiness check does, and its body to dor.md's line that it names the plan task or spec section
 // it implements. One that fails goes back to its writer once, with the reasons, and that uses no readiness round.
 import type { Policy, Verdict } from "../policy/policy.ts";
-import { checkRuleChanges, parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "./rule-changes.ts";
+import { checkRuleChanges, parseRuleChanges, RULES_HEADING, rulesSection, SPEC_PATH, specSections } from "./rule-changes.ts";
 
 /** The dor.md line about the factory's own rules, as the repo words it: the one that names "the factory's rules". */
 export const RULES_LINE = /factory['’]s\s+(own\s+)?rules/i;
@@ -85,17 +85,38 @@ export function namesWhatItImplements(body: string): boolean {
   });
 }
 
+/** A line meant as a Markdown heading: one GitHub renders, or one of three marks or more with no space after them. An issue such as "#426" isn't one. */
+const HEADING = /^ {0,3}(?:#{1,2}(?:\s|$)|#{3})/;
+
+/** A "###" heading as parseRuleChanges reads an entry's. */
+const ENTRY_HEADING = /^###\s+\S/;
+
 /**
- * What's wrong with `body`, an item the factory wrote, before the readiness judge is asked about it: each entry of its
- * rules section that doesn't hold against `main`, as checkRuleChanges reads it, and a body that names nothing it
+ * What keeps `body`'s rules section from being read: each heading in it that parseRuleChanges skips, such as
+ * "#### Leases", or a section with no entry at all. None for a body with no such section.
+ */
+function unreadEntries(body: string): string[] {
+  const lines = rulesSection(body);
+  if (lines === null) return [];
+  const skipped = lines.filter((l) => HEADING.test(l) && !ENTRY_HEADING.test(l));
+  const form = 'Each rule changed needs a "### Spec §N" heading for a spec section, or a "### <path>" heading for a policy file.';
+  if (skipped.length > 0) return skipped.map((l) => `The heading "${l.trim()}" in the "${RULES_HEADING}" section can't be read as an entry. ${form}`);
+  return lines.some((l) => ENTRY_HEADING.test(l)) ? [] : [`The "${RULES_HEADING}" section has no entry. ${form}`];
+}
+
+/**
+ * What's wrong with `body`, an item the factory wrote, before the readiness judge is asked about it: each heading of its
+ * rules section that can't be read as an entry, or a section with none, each entry that doesn't hold against `main`, as
+ * checkRuleChanges reads it, and a body that names nothing it
  * implements where `dor` asks for it. Each is a failed verdict on dor.md's line about it, or on an engine rule when
  * dor.md has no line about the factory's rules. None when the body holds.
  */
 export async function authoringFaults(body: string, dor: Pick<Policy, "criteria">, read: ReadRules | undefined): Promise<Verdict[]> {
   const rulesLine = dor.criteria.find((c) => RULES_LINE.test(c.text));
   const on = rulesLine ? { index: rulesLine.index, criterion: rulesLine.text } : { index: 0, criterion: "rule change" };
-  const faults = (await checkRuleChanges(parseRuleChanges(body), read))
-    .flatMap((c): Verdict[] => (c.problem ? [{ ...on, status: "failed", reason: c.problem }] : []));
+  const entries = await checkRuleChanges(parseRuleChanges(body), read);
+  const faults = [...unreadEntries(body), ...entries.flatMap((c) => c.problem ?? [])]
+    .map((reason): Verdict => ({ ...on, status: "failed", reason }));
   const implementsLine = dor.criteria.find((c) => asksWhatItImplements(c.text));
   if (implementsLine && !namesWhatItImplements(body)) {
     faults.push({

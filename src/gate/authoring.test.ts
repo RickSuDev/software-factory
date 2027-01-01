@@ -31,6 +31,31 @@ describe("authoringFaults (#538)", () => {
     ]);
   });
 
+  const good = entry("Spec §6", "A lease lasts ten minutes.", "A lease lasts five.");
+  const quoted = "\n\n**Before**\n> A lease lasts ten minutes.\n\n**After**\n> A lease lasts five.\n";
+  for (const heading of ["#### Spec §6", "#### Leases", "###### Leases", "###Leases", "###", " ### Leases", " ## Leases"]) {
+    test(`a heading in the section written ${JSON.stringify(heading)} is a fault that names it, alone or beside an entry that holds`, async () => {
+      for (const b of [body(`${heading}${quoted}`), body(good, `${heading}${quoted}`)]) {
+        const faults = await authoringFaults(b, dor(RULES, NAMES), main);
+        assert.equal(faults.length, 1);
+        assert.deepEqual([faults[0].index, faults[0].status], [1, "failed"]);
+        assert.ok(faults[0].reason.includes(`The heading "${heading.trim()}"`), faults[0].reason);
+      }
+    });
+  }
+
+  test("a section with no entry is a fault, whether it's empty or its rule stands in bold", async () => {
+    for (const b of [body(), body("It changes how long a lease lasts."), body(`**Spec §6**${quoted}`)]) {
+      const faults = await authoringFaults(b, dor(RULES, NAMES), main);
+      assert.deepEqual(faults.map((f) => f.index), [1], b);
+      assert.match(faults[0].reason, /section has no entry/);
+    }
+  });
+
+  test("a line that opens with an issue's number, and a heading after the section, are no faults", async () => {
+    assert.deepEqual(await authoringFaults(`${body(good)}\n#426 asked for it.\n\n## Notes\n\n#### More\n`, dor(RULES, NAMES), main), []);
+  });
+
   test("a dor.md with no rules line still holds the entries to main, on an engine rule", async () => {
     const [f] = await authoringFaults(body(entry("Spec §6", "Nope.", "x")), dor(), main);
     assert.deepEqual([f.index, f.criterion], [0, "rule change"]);

@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
-import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, nestedArgs, nestedRun, nestedRunToEnd, NestedRunUnfinished, SUITE_RUN_CAP_MS, suiteRunMs, WITHOUT_HELPER } from "./nested-run.ts";
+import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, linesOf, nestedArgs, nestedRun, nestedRunToEnd, NestedRunUnfinished, SUITE_RUN_CAP_MS, suiteRunMs, WITHOUT_HELPER } from "./nested-run.ts";
 import { DEFAULT_IDLE_SECONDS, IDLE_SETTING } from "./watchdog.ts";
 import { running } from "./scenario-processes.ts";
 import { REGISTRY_ENV } from "../store/test-db-registry.ts";
@@ -164,6 +164,24 @@ test("a nested run records its test servers in a registry of its own inside the 
   const nested = /registry (\S+)/.exec(r.out)?.[1] ?? "";
   assert.ok(nested.startsWith(`${outer}/`), r.out);
   assert.equal(existsSync(nested), false);
+});
+
+test("a run's readReport gets the report's lines, and the report given back is empty", async () => {
+  const bin = join(scratch, "report.mjs");
+  writeFileSync(bin, `import { writeFileSync } from "node:fs"; writeFileSync(process.argv.find((a) => a.startsWith("message:")).slice(8), "one\\ntwo\\n");`);
+  const read: string[] = [];
+  const options = { bin, cwd: scratch, paths: ["a.feature"], env: process.env, slot: false };
+  assert.equal((await nestedRun({ ...options, readReport: (lines) => read.push(...lines) })).report, "");
+  assert.deepEqual(read, ["one", "two"]);
+  assert.equal((await nestedRun(options)).report, "one\ntwo\n");
+});
+
+test("linesOf gives each line whole, across the pieces it reads and a character split between two", () => {
+  const file = join(scratch, "lines.ndjson");
+  // The 3 bytes of "…" lie across the end of the first 1 MiB piece.
+  const lines = [`${"a".repeat((1 << 20) - 1)}…b`, "", "c".repeat(3 << 20), "last"];
+  writeFileSync(file, lines.join("\n"));
+  assert.deepEqual([...linesOf(file)], lines);
 });
 
 test("a nested run loads features/support and the chosen step files, in one worker, with its report in the file given", () => {

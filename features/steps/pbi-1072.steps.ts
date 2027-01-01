@@ -62,7 +62,7 @@ const whole = { timeout: WHOLE_LIMIT_MS + 5 * 60_000 };
 
 /** One scenario's outcome in a nested run's report. */
 type Verdict = { name: string; uri: string; status: string; failure?: string; ambiguousSteps: string[] };
-type Nested = { status: number | null; stopped: boolean; out: string; report: string; verdicts: Verdict[] };
+type Nested = { status: number | null; stopped: boolean; out: string; verdicts: Verdict[] };
 
 type Ctx = {
   /** The spec's text, with the change the Given made, for the scratch copy. */
@@ -92,15 +92,19 @@ function isAncestor(a: string, b: string): boolean {
 
 // ---- the report ----
 
-/** Each scenario's last attempt in a Cucumber Messages report: its status, its first failure, its ambiguous steps. */
-export function verdicts(report: string): Verdict[] {
+/** The kinds of message `verdicts` reads. It parses no other, since a dry run of the whole suite reports about 690,000. */
+const READ = /^\{"(pickle|testCase|testCaseStarted|testStepFinished)":/;
+
+/** Each scenario's last attempt in the lines of a Cucumber Messages report: its status, its first failure, its ambiguous steps. */
+export function verdicts(lines: Iterable<string>): Verdict[] {
   const pickles = new Map<string, { name: string; uri: string; steps: Map<string, string> }>();
   const cases = new Map<string, { pickleId: string; ambiguous: string[] }>();
   const last = new Map<string, string>();
   const started = new Map<string, string>();
-  const results = new Map<string, { status: string; message?: string }[]>();
-  for (const line of report.split("\n")) {
-    if (!line.trim()) continue;
+  // Of each attempt's step results, only the first that isn't a pass, or the first pass while there's none.
+  const results = new Map<string, { status: string; message?: string } | undefined>();
+  for (const line of lines) {
+    if (!READ.test(line)) continue;
     let m: Record<string, any>;
     try {
       m = JSON.parse(line);
@@ -120,18 +124,19 @@ export function verdicts(report: string): Verdict[] {
       started.set(m.testCaseStarted.id, m.testCaseStarted.testCaseId);
       const tc = cases.get(m.testCaseStarted.testCaseId);
       if (tc) last.set(tc.pickleId, m.testCaseStarted.id);
-      results.set(m.testCaseStarted.id, []);
+      results.set(m.testCaseStarted.id, undefined);
     } else if (m.testStepFinished) {
-      results.get(m.testStepFinished.testCaseStartedId)?.push(m.testStepFinished.testStepResult);
+      const { testCaseStartedId: id, testStepResult: result } = m.testStepFinished;
+      const kept = results.get(id);
+      if (results.has(id) && (!kept || (kept.status === "PASSED" && result.status !== "PASSED"))) results.set(id, { status: result.status, message: result.message });
     }
   }
   const out: Verdict[] = [];
   for (const [pickleId, startedId] of last) {
     const p = pickles.get(pickleId)!;
     const tc = cases.get(started.get(startedId)!)!;
-    const rs = results.get(startedId) ?? [];
-    const bad = rs.find((r) => r.status !== "PASSED");
-    out.push({ name: p.name, uri: p.uri, status: rs.length === 0 ? "NO RESULT" : bad ? bad.status : "PASSED", failure: bad?.message, ambiguousSteps: tc.ambiguous });
+    const result = results.get(startedId);
+    out.push({ name: p.name, uri: p.uri, status: result?.status ?? "NO RESULT", failure: result?.status === "PASSED" ? undefined : result?.message, ambiguousSteps: tc.ambiguous });
   }
   return out;
 }
@@ -144,9 +149,9 @@ async function runSuite(world: object, run: { paths: string[]; args: string[] },
   const dir = scratchRepo(world);
   if (c.spec !== undefined) writeFileSync(join(dir, SPEC), c.spec);
   const args = [...run.args, "--parallel", workers ?? String(DEFAULT_WORKERS)];
-  const out = await startNestedRun({ cwd: dir, paths: run.paths, args, env: cleanEnv(workers), timeoutMs: limitMs });
-  const report = out.report;
-  const n: Nested = { status: out.status, stopped: out.stopped, out: out.out, report, verdicts: verdicts(report) };
+  let read: Verdict[] = [];
+  const out = await startNestedRun({ cwd: dir, paths: run.paths, args, env: cleanEnv(workers), timeoutMs: limitMs, readReport: (lines) => { read = verdicts(lines); } });
+  const n: Nested = { status: out.status, stopped: out.stopped, out: out.out, verdicts: read };
   console.log(`[pbi-1072] nested run of ${[...args, ...run.paths].join(" ")}: ${out.stopped ? "killed at its time limit" : `exit ${out.status}`}, ` +
     (n.verdicts.length <= 10 ? n.verdicts.map((v) => `"${v.name}" ${v.status}`).join("; ")
       : [...Map.groupBy(n.verdicts, (v) => v.status)].map(([s, vs]) => `${vs.length} ${s}`).join(", ")));
@@ -315,7 +320,7 @@ Then("the run exits 0, with no scenario failed, ambiguous, undefined or pending"
   const r = pbi990(this).suite;
   assert.ok(r, "the suite didn't run");
   const t = tally(r.report);
-  const bad = verdicts(r.report).filter((v) => v.status !== "PASSED" && v.status !== "SKIPPED");
+  const bad = verdicts(r.report.split("\n")).filter((v) => v.status !== "PASSED" && v.status !== "SKIPPED");
   assert.deepEqual(bad.map((v) => `${v.uri}: ${describe(v)}`), [], `${bad.length} scenarios didn't pass (${t.passed} passed, ${t.failed} failed)`);
   assert.equal(r.status, 0, `the run exited ${r.status}:\n${tail(r.out)}`);
 });

@@ -7,8 +7,8 @@
 // only the page and its change requests go through src.
 //
 // The page's contract these steps read:
-// - The Configuration page is the SPA's /configuration, drawn from GET /v1/configuration, and Floor links to it with an
-//   <a> whose text is "Configuration". Its <h1> is "Configuration".
+// - The Configuration page is the SPA's /configuration, drawn from GET /v1/configuration, and the header's menu links
+//   to it with an <a> whose text is "Configuration". Its <h1> is "Configuration".
 // - Runtime settings sit under <h2>Runtime settings</h2>, env-backed ones under <h2>Env-backed settings</h2>; each
 //   section runs to the next <h2>. A setting is one <tr>: its first <td> or <th> holds its name ("review capacity",
 //   case aside, or the env name such as "GITHUB_APP_ID"). Its value is the text of another cell, or the value of an
@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import { apiApp } from "../../src/api/main.ts";
 import { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import { NO_ACCESS_TEXT } from "../../web/src/shell.ts";
-import { callApi, renderNoAccess, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page } from "../support/split-services.ts";
+import { callApi, renderHeader, renderNoAccess, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page } from "../support/split-services.ts";
 import { long, need, ownDb, testDb } from "./pbi-8.steps.ts";
 import { ctx as schedulerCtx, newItem, tick } from "./pbi-17.steps.ts";
 import { browserOf, ctx as pbi19, openSpa, recordResponse } from "./pbi-19.steps.ts";
@@ -350,21 +350,22 @@ When(/^the factory's WIP policy changes (.+) to (.+)$/, long, async function (na
 // ---- opening the page ----
 
 // PBI 19's "{string} opens Floor" opens the SPA through the BFF, as the person signs in, and its page is the SPA's
-// Floor drawn from GET /v1/floor. The link steps read that Floor, and follow a link there through the same BFF.
-function floorPage(world: object): string {
+// Floor drawn from GET /v1/floor. The link steps read that Floor under the header every page has (#722), and follow a
+// link there through the same BFF.
+async function floorPage(world: object): Promise<string> {
   const f = pbi19(world);
   assert.ok(f.status !== undefined && f.page !== undefined, "Floor didn't load");
   assert.equal(f.status, 200, `Floor answered ${f.status}: ${f.page.slice(0, 300)}`);
-  return f.page;
+  return await renderHeader("/") + f.page;
 }
 
-Then("Floor has a link named {string}", function (name: string) {
-  const links = [...floorPage(this).matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)].map((m) => text(m[1]));
+Then("Floor has a link named {string}", long, async function (name: string) {
+  const links = [...(await floorPage(this)).matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)].map((m) => text(m[1]));
   assert.ok(links.includes(name), `Floor has no link named "${name}": ${links.join(", ")}`);
 });
 
 When("{string} follows the {string} link", long, async function (login: string, name: string) {
-  const floor = floorPage(this);
+  const floor = await floorPage(this);
   const link = [...floor.matchAll(/<a\b[^>]*\bhref\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi)].find((m) => text(m[2]) === name);
   // With no such link, the page that comes back is the one without it, and the heading's Then fails on that.
   if (!link) return;

@@ -17,7 +17,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # The scenario suite, split across machines that run at once: cucumber-js's --shard deals the scenarios out in turn.
+  # The scenario suite, split across machines that run at once: `npm run bdd -- --shard` shares the scenarios out by the
+  # time each was measured to take (src/bdd/shares.ts).
   # The `ci` job below turns their results into the one required check. Every shard's failure shows, not just the first.
   # How many machines is the repository variable CI_MACHINES, 1 to 8, under Settings, Secrets and variables, Actions.
   # Unset, or anything else, it's 4. GitHub caps the jobs an account runs at once, at 20 on Free, and the rest wait.
@@ -36,17 +37,17 @@ jobs:
         with:
           # The whole history, so the next step can diff the branch against main.
           fetch-depth: 0
-      # A branch that touches only files no test reads skips every step after this one, and the job still passes, so
-      # the required `ci` check reports at once. A workflow-level `paths` filter can't do this: GitHub leaves a required
+      # A branch that touches only files no test reads skips every step after this one, and the job still passes, so the
+      # required `ci` check reports at once. A workflow-level `paths` filter can't do this: GitHub leaves a required
       # check of a filtered-out workflow Pending and blocks the merge. The list below is what may skip. Any other path,
-      # a new kind of file included, runs everything. The tests read README.md, the plan, the spikes, the spec and
-      # .factory/, so none of those is on it. One scenario (features/pbi-294) prose-lints every tracked .md, the
-      # listed files included; prose.yml runs that same lint as the required `lint` check on every push except those to
-      # merge-check/ branches, so keep it running on every path while this list stands. The branch is diffed against its
-      # merge base with main, all of its commits, so a docs-only push on top of a code change still runs everything.
-      # main always runs everything: the factory clears a red main, and marks a merged item Done, on the first green run
-      # on main at or after a commit (greenSince in src/scheduler/scheduler.ts), and a skipped run would vouch for code
-      # it never tested.
+      # a new kind of file included, runs everything. The tests read README.md, the plan, the spikes, the spec,
+      # .factory/ and .claude/skills/watch-floor/, so none of those is on it. One scenario (features/pbi-294)
+      # prose-lints every tracked .md, the listed files included; prose.yml runs that same lint as the required `lint`
+      # check on every push except those to merge-check/ branches, so keep it running on every path while this list
+      # stands. The branch is diffed against its merge base with main, all of its commits, so a docs-only push on top of
+      # a code change still runs everything. main always runs everything: the factory clears a red main, and marks a
+      # merged item Done, on the first green run on main at or after a commit (greenSince in
+      # src/scheduler/scheduler.ts), and a skipped run would vouch for code it never tested.
       - id: scope
         run: |
           skip=false
@@ -60,7 +61,7 @@ jobs:
               skip=true
               while IFS= read -r f; do
                 case "$f" in
-                  CLAUDE.md|AGENTS.md|.claude/*|docs/superpowers/runbooks/*) ;;
+                  CLAUDE.md|AGENTS.md|docs/superpowers/runbooks/*) ;;
                   *) skip=false ;;
                 esac
               done <<< "$files"

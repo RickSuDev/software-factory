@@ -11,8 +11,8 @@ import type { SplitChildView } from "../store/splits.ts";
 /** The issue an item is: its number, and its GitHub repo as owner/name, or null when the factory can't tell (PBI 131). */
 export type Issue = { external_id: string; repo: string | null };
 
-/** The PR an item's open run holds (PBI 145). A row with no open run, or a run with no PR yet, leaves these null. */
-export type OpenPr = { pr_number?: number | null; pr_url?: string | null };
+/** The PR the item's newest run with one holds (#717), whether that run is open or has ended. Null or absent without one. */
+export type ItemPr = { pr_number?: number | null; pr_url?: string | null };
 
 /** PBI 292: a CI failure on a commit one of the run's stages pushed, as the cell reported it for Green to fix. */
 export type CiFailure = { sha: string; checks: { name: string; url: string; failingTests: string[] }[] };
@@ -123,7 +123,7 @@ export type Phase0Row = Issue & { item_id: string; title: string; pr_url: string
 
 /** One event as the activity log reads it: only `from`, `to` and `event` come out of the payload, and a setting change's own fields. */
 export type ActivityRow = { at: Date; external_id: string | null; repo: string | null; title: string | null; kind: string; from: string | null; to: string | null; event: string | null;
-  /** Who made a `setting` change, the setting's name (PBI 175), and why (PBI 176). */
+  /** Who made a `setting` or `priority` (#755) change, the setting's name (PBI 175), and why (PBI 176). */
   actor?: string | null; setting?: string | null; reason?: string | null;
   /** #1404: a `setting` change that cleared the coding model. */
   cleared?: boolean };

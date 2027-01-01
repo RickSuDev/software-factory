@@ -22,9 +22,10 @@
 // that names the run by the feature files and tags it was started with. A run whose workers are still running isn't
 // killed for it, and a coordinator that ends within the time limit isn't killed. The run's test servers go in a
 // registry of its own, and those its scenarios left running are stopped once it has ended.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { inNestedSlot } from "../../features/support/nested-runs.ts";
 import { startNestedRun } from "./nested-runs.ts";
@@ -58,6 +59,12 @@ export type NestedRunOptions = {
   slot?: boolean;
   /** The cucumber-js bin to start; the one under `cwd`'s node_modules when unset. A test sets a stand-in. */
   bin?: string;
+  /**
+   * Reads the report's lines, which come one at a time, in place of `report`, which is then empty. For a run whose
+   * report is too large to hold: a dry run of the whole suite wrote 230 MB on 2026-12-31, over 440 MiB as one string,
+   * more than a scenario may grow the test process by (NESTED_GROWTH_THRESHOLD_MIB in src/bdd/memory.ts, #1379).
+   */
+  readReport?: (lines: Iterable<string>) => void;
 };
 
 /** How long a run may take when its caller sets no limit. */
@@ -79,7 +86,7 @@ export type NestedRun = {
   stopped: boolean;
   /** Its stdout and stderr together. */
   out: string;
-  /** Its Cucumber Messages report, as ndjson. */
+  /** Its Cucumber Messages report, as ndjson; empty when the run's `readReport` read it. */
   report: string;
   /** The step files under features/steps it loaded, relative to `cwd`. */
   stepFiles: string[];
@@ -230,6 +237,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "A @local step that runs `npm run bdd -- --tags \"not @local\"` over the whole suite in a scratch copy of the repo, through PBI 390's runInScratch, as CI runs it; CI never runs that step.",
   },
   {
+    file: "features/steps/pbi-1026.steps.ts",
+    reason: "It checks `npm run bdd:repeat`'s own --load option, its load processes and its report, so it starts bdd:repeat through PBI 376's repeat; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
+  },
+  {
     file: "features/steps/pbi-1197.steps.ts",
     reason: "It checks that `npm test` and `npm run bdd` fetch the suite's Docker images before their first test, so it starts `npm run bdd` itself, in a scratch copy with a stand-in `docker`.",
   },
@@ -248,6 +259,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
   {
     file: "features/steps/pbi-1347.steps.ts",
     reason: "A run of one practice feature in an empty temp directory, with a practice step file whose Then throws and nothing from features/steps or features/support, only to read the failing report the practice repo's Red needs, as PBI 503 reads its dry-run report.",
+  },
+  {
+    file: "features/steps/pbi-1379.steps.ts",
+    reason: "It checks which scenarios `npm run bdd -- --shard` itself runs on each machine, so it starts `npm run bdd` over a practice suite of its own.",
   },
 ];
 
@@ -308,6 +323,26 @@ async function startRun(options: NestedRunOptions, stepFiles: string[]): Promise
   } finally {
     await stopRegistered(registry);
     rmSync(registry, { recursive: true, force: true });
+  }
+}
+
+/** The lines of the file at `path`, reading it a piece at a time. */
+export function* linesOf(path: string): Generator<string> {
+  const fd = openSync(path, "r");
+  try {
+    const piece = Buffer.alloc(1 << 20);
+    // A character can lie across two pieces.
+    const decoder = new StringDecoder("utf8");
+    let rest = "";
+    for (let n = readSync(fd, piece); n > 0; n = readSync(fd, piece)) {
+      const lines = (rest + decoder.write(piece.subarray(0, n))).split("\n");
+      rest = lines.pop()!;
+      yield* lines;
+    }
+    rest += decoder.end();
+    if (rest) yield rest;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -385,9 +420,13 @@ function coordinate(options: NestedRunOptions, stepFiles: string[], env: NodeJS.
   const done = () => {
     clearTimeout(timer);
     clearTimeout(coordinatorTimer);
-    const text = existsSync(report) ? readFileSync(report, "utf8") : "";
-    rmSync(dir, { recursive: true, force: true });
-    return text;
+    try {
+      if (!options.readReport) return existsSync(report) ? readFileSync(report, "utf8") : "";
+      options.readReport(existsSync(report) ? linesOf(report) : []);
+      return "";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   };
   return nested.ended.then(
     ({ code, signal, out }) => {

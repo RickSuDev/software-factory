@@ -156,7 +156,29 @@ describe("judgeUnchanged", () => {
     const j = judge([outline, one("B", 2)], ran, [["In <c>", { passes: true, why: "x" }]]);
     assert.deepEqual(j.findings, []);
     assert.equal(j.want.get("f")!.get(9), true);
+    assert.deepEqual(j.notes, [
+      '"In Norway" was observed passing before any change.',
+      `In "In <c>", "In France" can't be run yet. "In <c>" was tagged @regression because what ran of it passed, and the rest is expected to pass before the change: x`,
+    ]);
     assert.match(judge([outline, one("B", 2)], ran).findings[0]!, /needs a reason/);
+  });
+
+  test("only the rows that didn't run are noted as such, each with its own cause", () => {
+    const word = (passes: boolean): [string, Word][] => [["In <c>", { passes, why: "x" }]];
+    const leftOut = judge([outline, one("B", 2)], results(["In Norway", "green"], ["B", "red"]), word(true));
+    assert.equal(leftOut.notes[0], '"In Norway" was observed passing before any change.');
+    assert.ok(leftOut.notes[1]!.startsWith(`In "In <c>", "In France" can't be run, since bdd.run's tag filter leaves it out. `));
+
+    const red = judge([outline], results(["In Norway", "red"], ["In France", "crash"]), word(false));
+    assert.deepEqual(red.notes, [`In "In <c>", "In France" can't be run yet, and fails before the change: x`]);
+
+    const mixed = judge([outline], results(["In Norway", "crash"]), word(false));
+    assert.deepEqual(mixed.notes, [`In "In <c>", "In Norway" can't be run yet; "In France" can't be run, since bdd.run's tag filter leaves it out, and fails before the change: x`]);
+
+    const same: ItemScenario = { ...outline, title: "Same", names: ["Same", "Same"] };
+    const shared = judge([same, one("B", 2)], results(["Same", "green"], ["Same", "crash"], ["B", "red"]), [["Same", { passes: true, why: "x" }]]);
+    assert.equal(shared.notes[0], 'one of the 2 named "Same" was observed passing before any change.');
+    assert.ok(shared.notes[1]!.startsWith(`In "Same", one of the 2 named "Same" can't be run yet. `));
   });
 
   test("an item whose every scenario passes, or is expected to, proves nothing at Red", () => {

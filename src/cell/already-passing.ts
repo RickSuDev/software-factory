@@ -150,7 +150,19 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
     const any = (v: ScenarioResult["verdict"]) => rows.some((r) => r.verdict === v);
     const stuck = rows.find((r) => r.verdict === "crash");
     const word = stuck && o.words.get(s.title);
-    const cant = stuck?.reason === LEFT_OUT ? `can't be run, since ${LEFT_OUT}` : "can't be run yet";
+    const label = (r: ScenarioResult) => {
+      const same = rows.filter((x) => x.name === r.name).length;
+      return same > 1 ? `one of the ${same} named "${r.name}"` : `"${r.name}"`;
+    };
+    const cant = (r: ScenarioResult) => r.reason === LEFT_OUT ? `can't be run, since ${LEFT_OUT}` : "can't be run yet";
+    // The whole scenario when no row ran and all for one cause, else only the rows that didn't run, each with its own.
+    const ranSome = rows.some((r) => r.verdict !== "crash");
+    const cantRun = () => !ranSome && rows.every((r) => cant(r) === cant(stuck!))
+      ? `${named} ${cant(stuck!)}`
+      : `In ${named}, ${rows.filter((r) => r.verdict === "crash").map((r) => `${label(r)} ${cant(r)}`).join("; ")}`;
+    const notePassed = (why: string) => {
+      for (const r of rows) if (r.verdict === "green") notes.push(`${label(r)} was observed passing before any change${why}.`);
+    };
     const split = (what: string) => findings.push(s.outline
       ? `${named}: some of its rows ${what} before any change and others don't, so one ${REGRESSION_TAG} tag can't fit them all: split it into one outline for the rows that pass and one for the rows that fail`
       : `more than one scenario is named ${named}, and only some of them ${what} before any change: give each a name of its own`);
@@ -160,11 +172,13 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
     } else if (stuck && word!.passes && !any("red")) {
       if (counts) passing++;
       set(true);
-      notes.push(`${named} ${cant}. ${named} was tagged ${REGRESSION_TAG} because it is expected to pass before the change: ${word!.why}`);
+      notePassed("");
+      const because = ranSome ? "what ran of it passed, and the rest is" : "it is";
+      notes.push(`${cantRun()}. ${named} was tagged ${REGRESSION_TAG} because ${because} expected to pass before the change: ${word!.why}`);
     } else if (any("green") && (any("red") || stuck)) {
       if (stuck || !rows.every((r) => tagged(r) === (r.verdict === "green"))) split("already pass");
       // Each of an outline's Examples already carries the tag its rows need.
-      else for (const r of rows) if (r.verdict === "green") notes.push(`"${r.name}" was observed passing before any change, and is tagged ${REGRESSION_TAG}.`);
+      else notePassed(`, and is tagged ${REGRESSION_TAG}`);
     } else if (stuck && word!.passes) {
       split("are expected to pass");
     } else if (any("green")) {
@@ -173,7 +187,7 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
       notes.push(`${named} was observed passing before any change, so it is tagged ${REGRESSION_TAG}.`);
     } else {
       set(false);
-      if (stuck) notes.push(`${named} ${cant}, and fails before the change: ${word!.why}`);
+      if (stuck) notes.push(`${cantRun()}, and fails before the change: ${word!.why}`);
       if (rows.some(tagged)) notes.push(`${named} ${stuck ? "is said to fail" : "fails on a Then"} before the change, so its ${REGRESSION_TAG} tag was removed.`);
     }
   }

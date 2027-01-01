@@ -1,7 +1,8 @@
 // #1560: GitHub reads an `@name` outside code as a mention, so it links and notifies whoever has that login, and the
 // factory's texts are full of tags such as `@ac-1` and `@pbi-7`. Every text the factory posts goes through safeMentions
 // in the GitHub adapters' client (src/adapters/github/safe-posts.ts), which puts each such name in a code span. A commit
-// message has no code spans, so plainMentions takes the `@` off instead, in the commits a cell pushes (src/cell/git.ts).
+// message has no code spans, so plainMentions takes the `@` off instead, in the commits a cell pushes (src/cell/git.ts)
+// and in the squash commit the poller merges a PR with (#1610, src/core/skip-ci.ts).
 //
 // safeMentions reads just enough of GitHub's Markdown to tell where a name already stands in code, an HTML comment, a
 // URL or an email address. That takes knowing where a paragraph, a table cell and a fenced block end, since a code span
@@ -360,4 +361,14 @@ export function plainMentions(message: string): string {
   if (!message.includes("@")) return message;
   return message.split("\n").map((line) => /^\s*co-authored-by:/i.test(line) ? line
     : line.replace(COMMIT_PART, (all: string, name: string | undefined, at: number) => name === undefined || inWord(line, at) ? all : name)).join("\n");
+}
+
+/** A code span on one line: a run of backticks, up to the next run of the same length. */
+const LINE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
+
+/** Whether a commit message, or a PR's title, holds a name plainMentions would change outside backticks (#1610). */
+export function holdsBareMention(message: string): boolean {
+  if (!message.includes("@")) return false;
+  const bare = message.replace(LINE_SPAN, "``");
+  return plainMentions(bare) !== bare;
 }

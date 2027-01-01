@@ -860,17 +860,20 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       return {
         mergeState: (pr.mergeable_state ?? "unknown") as MergeState, headSha: pr.head?.sha ?? null, body: pr.body ?? "",
         approvedBy: [...latest.values()].filter((v) => v.state === "APPROVED").map((v) => v.login),
-        title: pr.title ?? "",
+        title: pr.title ?? "", author: pr.user?.login ?? null,
       };
     },
 
-    // #1132: each commit's message, which GitHub's squash commit carries, so a skip-CI marker in one can be kept out of
+    // #1132: each commit's message and author, which GitHub's squash commit carries, so a skip-CI marker in one can be kept out of
     // main. Read only just before a merge, so a poll pays no extra request. ponytail: one page of 100 commits, as the
     // reviews; a PR with more misses the newest.
-    async prCommitMessages(repo, prNumber) {
-      const data = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...split(repo), pull_number: prNumber, per_page: 100 })).data as { commit: { message: string }; parents?: unknown[] }[];
+    async prCommits(repo, prNumber) {
+      const data = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...split(repo), pull_number: prNumber, per_page: 100 })).data as { commit: { message: string; author?: { name?: string; email?: string } | null }; author?: { login?: string } | null; parents?: unknown[] }[];
       // GitHub's squash message leaves out merge commits, such as a cell's merge of the base.
-      return data.filter((c) => (c.parents?.length ?? 0) < 2).map((c) => c.commit.message);
+      return data.filter((c) => (c.parents?.length ?? 0) < 2).map((c) => {
+        const by = c.commit.author;
+        return { message: c.commit.message, author: by?.email ? { name: by.name ?? "", email: by.email, login: c.author?.login ?? null } : null };
+      });
     },
 
     // GitHub answers a merge it refuses with 405 (not mergeable), 409 (the head moved) or 422, and its message says why.

@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { RateLimited } from "../adapters/github/rate-limit.ts";
-import { codeSpan, fileFlaky, flakyIssue, flakyMarker, FLAKY_LABEL, FLAKY_LABEL_DEF, namesTest, type FlakyIssue, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
+import { codeSpan } from "../core/fence.ts";
+import { fileFlaky, flakyIssue, flakyMarker, FLAKY_LABEL, FLAKY_LABEL_DEF, namesTest, type FlakyIssue, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
 type Issue = FlakyIssue & { comments: string[] };
 

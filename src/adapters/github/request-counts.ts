@@ -43,7 +43,8 @@
 // - a cell's own requests, which it sends on its own client with the installation's token and which spend the same
 //   budget, but go through no process's tracker.
 // And `POST /graphql`, every GraphQL query under that one route, counts as used, but GitHub takes it off a budget of
-// its own (the "graphql" resource), not the REST limit the background-read stop watches.
+// its own (the "graphql" resource), not the REST limit the background-read stop watches. So does `GET /search/issues`,
+// on the "search" resource, whose count logs no stop, limit or reset line (#1556).
 import type { EtagCache } from "./etag.ts";
 
 /** The processes that count their GitHub requests, as their lines name them. */

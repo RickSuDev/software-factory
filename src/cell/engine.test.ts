@@ -1,5 +1,6 @@
 // Engine cases from plan Task 14 Step 3 that the PBI 14 scenarios don't already pin. Each runs in a real temporary
 // git repo cloned from a bare origin, with a scripted agent, a recording cell API and a fake repo host.
+import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
 import type { FlakyRerun } from "../control/flaky-filing.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -7538,6 +7539,19 @@ describe("the PR review stage", () => {
     assert.match(h.prs.at(-1)!.body, /PR review took 1 round\./);
   });
 
+  test("the restate asks for the verdicts again, and the posted review shows the restated ones (#1376)", async () => {
+    const verdict = (status: string) => JSON.stringify({ index: 1, status, files: ["app.txt"] });
+    const { h, reviewerCalls } = restating(`${verdict("failed")}\nLooks fine to me overall.`, `${verdict("passed")}\nAPPROVED`);
+    assert.equal(await h.run(), "done");
+    assert.match(reviewerCalls()[1].prompt, /one JSON line per verdict your brief asks for, with its index, status and files/);
+    const [posted, ...more] = h.calls.filter((c) => c.route === "/repo/postReview").map((c) => String(c.body.body));
+    assert.deepEqual(more, []);
+    const line = posted.split("\n").filter((l) => l.includes("Code is readable."));
+    assert.equal(line.length, 1, posted);
+    assert.match(line[0], /\bpassed\b/);
+    assert.doesNotMatch(line[0], /\bfailed\b|no verdict/);
+  });
+
   test("a restate that is still unreadable blocks with the restated answer's reason, and the second ask is logged", async () => {
     const { h, reviewerCalls, report } = restating("Looks fine to me overall.", "Sorry, it looks fine.");
     assert.equal(await h.run(), "waiting");
@@ -8132,6 +8146,24 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
     assert.equal(next.prompt, BACKGROUND_STOPPED(["tail -f build.log"]));
     assert.equal(next.resume, "s-green");
+  });
+
+  test("a call's brief names the issue tool once, and a resumed session keeps the tool without hearing of it again (#1556)", async () => {
+    let first = true;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !first) return;
+      first = false;
+      return { ok: true, text: "I'll wait for the build.", sessionId: "s-green", backgroundStopped: ["tail -f build.log"] };
+    } });
+    h.deps.api.readIssue = async (q) => `issue ${q.number}`;
+    h.deps.api.searchIssues = async (q) => `matches of ${q.text}`;
+    await h.run();
+    const [brief, next] = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    assert.equal(brief!.prompt.split(ISSUE_TOOL_NOTE).length, 2);
+    assert.equal(next!.resume, "s-green");
+    assert.ok(!next!.prompt.includes(ISSUE_TOOL_NOTE));
+    assert.equal(await next!.issues!.read({ number: 12 }), "issue 12");
+    assert.equal(await next!.issues!.search({ text: "VAT" }), "matches of VAT");
   });
 
   test("stoppedTasksNote says the cell stopped each command, in one paragraph (#1173)", () => {

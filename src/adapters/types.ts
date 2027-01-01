@@ -186,6 +186,12 @@ export function notApprovedOver<T extends { author: string; submittedAt: string 
   return requests.filter((r) => Date.parse(r.submittedAt) > (approved.get(loginKey(r.author)) ?? -Infinity));
 }
 
+/** #1556: an issue as the repo host holds it. `author` is "" when its account is gone, and `createdAt` an ISO time. */
+export type RepoIssue = { number: number; title: string; state: string; labels: string[]; body: string; author: string; createdAt: string };
+export type IssueComment = { author: string; body: string; createdAt: string };
+/** #1556: the first matches of a search, how many the host found in all, and whether it stopped before it had looked everywhere. */
+export type IssueMatches = { issues: RepoIssue[]; total: number; incomplete: boolean };
+
 export type Review = {
   id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string;
   /** #1549: the commit the review was posted at. Only prReviews gives it, and only from a host that names one. */
@@ -441,6 +447,15 @@ export interface RepoHost {
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   /** PBI 838: a PR's title and body as the repo host has them now, word for word, with an empty body as "". */
   prText(repo: string, prNumber: number): Promise<{ title: string; body: string }>;
+  /** #1556: issue `number` of `repo`, or null when the repo has no such issue, as for a PR's number or a moved issue's. */
+  issue?(repo: string, number: number): Promise<RepoIssue | null>;
+  /** #1556: every comment on an issue, oldest first. */
+  issueComments?(repo: string, number: number): Promise<IssueComment[]>;
+  /**
+   * #1556: the repo's issues that hold every word of `text`, and every phrase it has in double quotes, PRs left out. No
+   * part of `text` or `label` is read as a search qualifier, so neither can reach another repo.
+   */
+  searchIssues?(repo: string, q: { text: string; state?: "open" | "closed"; label?: string }): Promise<IssueMatches>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
   /**
    * PBI 365: commits `files` to `branch` in one commit on top of the branch's head, each file's text its whole new

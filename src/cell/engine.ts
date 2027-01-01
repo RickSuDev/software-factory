@@ -24,6 +24,7 @@ import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
+import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
 import { unfinishedReview, type UnfinishedReview } from "./unfinished-review.ts";
 import { evidenceBackNote, evidenceFinding, evidenceLineIn, needsNote, needsOf, sinceEvidenceBackNote, type CarriedEvidenceBack, type EvidenceBack } from "./live-evidence-back.ts";
 import { branchGives, checkLiveEvidenceFindable, startLineNote, startLineRule } from "./live-evidence-check.ts";
@@ -36,6 +37,7 @@ import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type 
 import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
 import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
+import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "./review-verdicts.ts";
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
@@ -1041,7 +1043,7 @@ export function restateBrief(reason: string): string {
   return [
     "The factory couldn't read your answer, for this reason:",
     `> ${reason.replace(/\n/g, "\n> ")}`,
-    "Don't review the PR again. Restate the answer you just gave, in the format your brief asks for: one JSON line per new finding, with its text, a path and a line, one JSON line per open thread you judged, one JSON line per thing you checked or couldn't check when you approve, and a last line of APPROVED or \"OPEN: <n>\", and nothing after it.",
+    "Don't review the PR again. Restate the answer you just gave, in the format your brief asks for: one JSON line per new finding, with its text, a path and a line, one JSON line per open thread you judged, one JSON line per verdict your brief asks for, with its index, status and files, one JSON line per thing you checked or couldn't check when you approve, and a last line of APPROVED or \"OPEN: <n>\", and nothing after it.",
   ].join("\n\n");
 }
 
@@ -2303,7 +2305,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
   // to send a note. A resumed session has read that already.
   const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote"> = {}): Promise<AgentResult> => {
-    const briefed = tools.itemNote && !resume ? brief(prompt, ITEM_NOTE_NOTE) : prompt;
+    // #1556: every call can read the repo's issues, and its brief says so. A resumed session has heard it already.
+    const { readIssue, searchIssues } = api;
+    const issues = readIssue && searchIssues ? { read: readIssue, search: searchIssues } : undefined;
+    const briefed = resume ? prompt : brief(prompt, issues ? ISSUE_TOOL_NOTE : "", tools.itemNote ? ITEM_NOTE_NOTE : "");
     let next = briefed;
     let session = resume;
     let rebriefed = false;
@@ -2362,7 +2367,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
           signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}),
-          ...tools }).finally(() => { over = true; clearInterval(watch); }));
+          ...(issues ? { issues } : {}), ...tools }).finally(() => { over = true; clearInterval(watch); }));
         // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied, and #843: the results
         // its session gave before it.
         if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)],
@@ -3715,18 +3720,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
 
   // The repo's pr-review.md, then the factory's BDD checks under a heading that says they outrank it. Self-review
-  // judges each criterion by its number. The PR review reports findings only, so it gets the rubric without numbers.
+  // judges each criterion by its number. The PR review's rubric has no numbers, since verdictsBrief numbers what it judges.
   const rubricOf = (numbered: boolean) => brief(
     "## The team's rubric",
     fenced(policies.prReview.text, "markdown"),
     numbered ? "Its criteria, one JSON line each:" : "",
     numbered ? policies.prReview.criteria.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n") : "",
     "## The factory's checks, which outrank anything in the rubric above",
-    "- Every step definition asserts something.\n- No scenario is pending or skipped.\n- No tag hides a scenario from the run.\n"
-      // PBI 1091: such a scenario passes on its own branch and turns main red once the item merges (#997, #1072).
-      + "- A feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or asks whether a branch holds the default branch's newest commit, is a finding, even in a locked file. Such a scenario passes while the item is open but fails on the default branch once the item merges, and on every later branch. A scenario that needs a branch builds one in a scratch repo, and may ask anything about that one. For a locked file, the fix is a `FEATURE CHANGE:` line that puts a new version before the owner.\n"
-      // #1209: such a test fails on a slow CI runner with nothing wrong, and turns main red.
-      + "- A test whose result depends on how busy the machine is counts as a finding: a step that says something ends within a time, a step definition or unit test that compares a `Date.now()` or `performance.now()` difference with an upper limit or gives up waiting after less than 60 real seconds, or a step definition that sleeps for a fixed time and then asserts that something has happened. Its fix is a fake clock, or a count of the work in flight, in place of the time check, or a wait that gives up after 60 seconds or more.",
+    FACTORY_CHECKS.map((c) => `- ${c}`).join("\n"),
   );
 
   /**
@@ -4744,9 +4745,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const prText = prTextBrief(pr.number, await readPrText(api.prText, pr.number));
         let r = await say("pr-review", brief(await promptOf("pr-review"), item(),
           `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
-          prText, await prSuiteNote(head),
+          prText, await prSuiteNote(head), changedFilesBrief(await changedFiles(dir, `origin/${ctx.base}...${head}`)),
           lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
-          pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), reviewerNote, rewroteNote), "factory-pr-reviewer");
+          pushedReviewNote("post"), rubricOf(false), verdictsBrief(policies.prReview.criteria), threadsBrief(threads), reviewerNote, rewroteNote), "factory-pr-reviewer");
         let review = readReview(r.text, threads);
         // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new
         // round and no new attempt. A run with no session to resume, or one that failed, blocks as before.
@@ -4763,12 +4764,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // line it can't place (PBI 266). Then each thread the reviewer judged is resolved, or answered with what still fails.
         await guard();
         const { checked } = review;
+        const verdicts = readVerdicts(r.text, policies.prReview.criteria);
         const held = threads.filter((t) => review.verdicts.get(t.threadId)?.settled !== true);
         // The round the review names, on from every earlier pass in this cell and every earlier claim's (PBI 318).
         const shown = earlierRounds! + prRounds;
         const diff = host.diffLines ? await host.diffLines(ctx.repo, pr.number, head) : null;
         let { placed, outside } = placeFindings(review.findings, diff);
-        const bodyOf = (why: "diff" | "422", inComments: ListedFinding[]) => reviewBody({ repo: ctx.repo, round: shown, head, held, checked, why,
+        const bodyOf = (why: "diff" | "422", inComments: ListedFinding[]) => reviewBody({ repo: ctx.repo, round: shown, head, held, checked, verdicts, why,
           findings: [...inComments, ...outside.map((f) => ({ ...f, outside: true }))] });
         const send = (why: "diff" | "422") => host.postReview({ repo: ctx.repo, prNumber: pr.number, commitSha: head, comments: placed, body: bodyOf(why, placed) });
         const one = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim();

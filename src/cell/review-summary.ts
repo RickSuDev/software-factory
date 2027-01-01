@@ -1,5 +1,6 @@
 // #1533: the body of the factory's PR review: its first line, then a bullet for each finding, the most severe first,
-// each thread the reviewer still holds, or each thing an approving reviewer says it checked.
+// each thread the reviewer still holds, or each thing an approving reviewer says it checked. #1376: the repo's pr-review.md
+// criteria close it, each with the reviewer's verdict and the files read for it, then the factory's checks it judged.
 //
 // - A finding is in the layout when its text opens with `### <icon> <kind> · <title>`, the heading the PR review's prompt
 //   asks for, with one of SEVERITY_ICONS as its icon.
@@ -7,7 +8,9 @@
 // - A comment's page is known only once the review is posted, so the engine posts the body without the new findings'
 //   links and then edits it to add them.
 import type { LineComment, OpenedThread } from "../adapters/types.ts";
+import { codeSpan } from "../core/fence.ts";
 import { safeMentions } from "../core/mentions.ts";
+import type { ShownVerdict } from "./review-verdicts.ts";
 
 /** How bad a finding is, the worst first. */
 export type Severity = "High" | "Medium" | "Low";
@@ -35,6 +38,20 @@ const WHY_IN_FULL = {
   diff: "Each finding given in full below names a line outside the PR's diff, so GitHub can't place it as a line comment.",
   "422": "GitHub turned down this review with its line comments, so every new finding is here in full instead.",
 };
+
+/** What opens each list of verdicts, at the body's end. Every line of a finding after its first is indented or blank, so none can be one of these. */
+const VERDICTS_INTRO = "The reviewer's verdict on each `pr-review.md` criterion:";
+const CHECKS_INTRO = "The reviewer's verdict on each of the factory's own checks it judged:";
+
+/** How many of a verdict's files its line names. GitHub turns down a body over 65,536 characters, and a PR may change hundreds of files. */
+const FILES_SHOWN = 10;
+
+/** A verdict's line: its number, the verdict, what it's on, and the files read for it, or that the reviewer named none. */
+function verdictLine({ index, status, criterion, files }: ShownVerdict): string {
+  const more = files.length - FILES_SHOWN;
+  const read = files.length ? `read ${files.slice(0, FILES_SHOWN).map(codeSpan).join(", ")}${more > 0 ? ` and ${more} more` : ""}` : "no file named";
+  return `${index}. **${status}** · ${criterion}${status === "no verdict" ? "" : ` · ${read}`}`;
+}
 
 const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
@@ -110,9 +127,11 @@ function bySeverity<F extends LineComment>(findings: F[]): F[] {
  * The body of the factory's review for a round: its first line, then a bullet for each new finding and each thread still
  * held, or, when nothing is open, for each thing the reviewer checked. A finding GitHub can't place as a line comment is
  * whole under its bullet, and `why` says why it's there: its line is outside the diff, or GitHub's 422 (PBI 266).
+ * Last, whatever is open, comes each criterion with its verdict, or with "no verdict", then each of the factory's checks
+ * that has a verdict (#1376).
  */
 export function reviewBody(p: {
-  repo: string; round: number; head: string; findings: ListedFinding[]; held: HeldFinding[]; checked: string[]; why: "diff" | "422";
+  repo: string; round: number; head: string; findings: ListedFinding[]; held: HeldFinding[]; checked: string[]; verdicts?: ShownVerdict[]; why: "diff" | "422";
 }): string {
   const first = reviewFirstLine({ ...p, findings: p.findings.length, held: p.held.length });
   const bullets = p.findings.length || p.held.length ? [
@@ -120,7 +139,11 @@ export function reviewBody(p: {
     ...bySeverity(p.held).map((t) => `${bullet(t)}${t.inSummary ? IN_EARLIER : " (still open)"}`),
   ] : p.checked.map((c) => `- ${c.trim().replace(/\s*\n\s*/g, " ")}`);
   const why = !p.findings.some((f) => f.outside) ? [] : [WHY_IN_FULL[p.why]];
-  return [first, ...why, ...(bullets.length ? [bullets.join("\n")] : [])].join("\n\n");
+  const verdicts = [{ intro: VERDICTS_INTRO, check: false }, { intro: CHECKS_INTRO, check: true }].flatMap(({ intro, check }) => {
+    const own = (p.verdicts ?? []).filter((v) => v.check === check);
+    return own.length ? [intro, own.map(verdictLine).join("\n")] : [];
+  });
+  return [first, ...why, ...(bullets.length ? [bullets.join("\n")] : []), ...verdicts].join("\n\n");
 }
 
 /**
@@ -139,7 +162,10 @@ export function summaryFindings(body: string, earlier: string[]): LineComment[] 
 function readBullets(body: string): { whole: LineComment[]; held: string[] } {
   const whole: LineComment[] = [];
   const held: string[] = [];
-  const text = body.replace(/\r\n/g, "\n");
+  // The verdicts after the last bullet are no part of it (#1376).
+  const flat = body.replace(/\r\n/g, "\n");
+  const ends = [VERDICTS_INTRO, CHECKS_INTRO].map((intro) => flat.indexOf(`\n\n${intro}\n`)).filter((i) => i >= 0);
+  const text = flat.slice(0, Math.min(flat.length, ...ends));
   for (const item of text.split(/\n(?=- )/).slice(1)) {
     const [first = ""] = item.split("\n", 1);
     const rest = item.slice(first.length).replace(/\n {2}/g, "\n").trim();

@@ -1,6 +1,67 @@
 # Phase 0 runbook
 
-Plan Task 18 writes this runbook. Step 6 adds how to start the factory, set its parameters, sign in, add users, rotate the keys and tokens, and use the kill switch. For now it holds only the live runs that Step 3 asks to record. "Getting started" in the README covers starting the factory locally.
+How to run the factory day to day, and the record of what Phase 0 proved. ["Getting started" in the README](../../../README.md#getting-started) covers installing it, `aspire run`, the secrets it asks for and signing in.
+
+## Controls
+
+Floor has Pause, Drain, Resume, Prepare restart and the kill switch. An item's page has Hold, Stop the run and Re-queue. Each one asks for a reason.
+
+| To do this | Press | What happens |
+|---|---|---|
+| Stop taking new work, and let running stages finish | Drain | Each cell ends at its next stage boundary. Press Resume to go on |
+| Stop at once, for a short while | Pause | Each cell stops in the middle of its stage and nothing new starts. After Resume, an item that was running can wait up to 5 minutes for its old claim to run out, then starts that stage again |
+| Stop everything in an emergency | Kill switch | The worker stops every cell itself, without waiting for the cell to answer. Resume ends it, with the same wait as Pause |
+| Stop one item | Stop the run | Its cell stops, and the item goes to Failed and on hold. Its branch and PR stay. Re-queue carries on with the same run, and uses up the item's hold and Start now |
+| Keep one item from starting | Hold | It stays on hold until you release it |
+| Load merged code the services run | Prepare restart | Cells end at their next stage boundary, then you restart the services. Floor asks for this when `main` needs it |
+
+With `FACTORY_KILL=1` set when the worker starts, it stops every cell and starts none, even when the dashboard can't be reached.
+
+### Tested live on 2027-01-01
+
+Pressed through the dashboard's own route on the running factory, each one a few seconds into a stage. The time is from the press until the container had stopped, or until the item was Queued again. All times are UTC.
+
+| Control | Pressed | On | Took | Limit |
+|---|---|---|---|---|
+| Pause | 10:15:59 | #717, address | 15.4 s | 30 s |
+| Stop the run | 10:22:10 | #1674, pr-review | 8.3 s | 30 s |
+| Re-queue | 10:22:19 | #1674 | 25.8 s | 30 s |
+| Kill switch | 10:23:06 | #717, address | 12.2 s | 60 s |
+
+No cell ran during the pause or the kill switch, checked 45 seconds after each cell had stopped. The factory took up work again after both.
+
+Drain and Hold were checked against the factory's own records instead. Across 92 drains and 137 holds since 2026-11-13, no item was claimed more than 30 seconds into a drain, and no held item was claimed more than 30 seconds after its hold.
+
+## Replace a key or token
+
+Stop the factory first, with Drain and then Ctrl+C on `aspire run`. `pwsh scripts/set-local-secrets.ps1` asks for each value in turn, and Enter keeps the current one. Then run `aspire run` again.
+
+- **The GitHub App's key.** Generate a new private key on the App's settings page, save the `.pem`, and give its path at `github-app-key-path`. Delete the old key on the same page once the factory has started.
+- **The Claude token.** Run `claude setup-token`, then enter the token at `claude-oauth-token` and today's date at `claude-token-created-at`, which drives the expiry banner.
+- **The board token.** It's your `gh` token, so it changes when you sign in to `gh` again. Run `gh auth token | Set-Clipboard` and paste it at `github-project-token`.
+- **Withdrawing the board token.** In GitHub, open Settings > Applications > Authorized OAuth Apps and revoke GitHub CLI. That signs `gh` out on every machine.
+
+## Users
+
+Phase 0 has one user, the local realm's `owner`. The dashboard has no form to add another. The API takes one at `POST /v1/users`, and the person also needs an account in `aspire-apphost/keycloak/factory-realm.json`, since Keycloak loads its accounts from that file on every start.
+
+## How Phase 0 ended
+
+Spec §13 gives the exit conditions. Running in Azure moved to Phase 4 on 2027-01-01, by the owner's decision.
+
+| Condition | Result on 2027-01-01 |
+|---|---|
+| One item from the board to Done under `aspire run` | #105, on 2026-11-07, described below |
+| 10 factory PRs merged, each approved by a person | 395 merged. Many of the later approvals came from Claude reviewer sessions that the owner started, given through the owner's account |
+| Cost per item measured | $5,068 at API rates over those runs: a median of $9.86, and $22.41 at the 90th percentile |
+| The owner agrees with the shadow tiers | Yes, on a random sample of 15 of 393 tiered PRs |
+
+The sample held 5 High, 6 Medium and 4 Low PRs. The owner agreed with 13 tiers and changed two:
+
+- **#283, PR #436.** Medium, should be High. It added a service that holds the GitHub App's credentials, and the classifier saw only part of its diff (#1634).
+- **#695, PR #1201.** Medium, should be Low. It touched only test helpers.
+
+Of all 39 Low PRs, 31 changed only tests and docs. Two of the others changed the proxy that limits what a cell can reach, harmlessly, which is why #1692 lists this repo's sensitive paths. It should ship before Phase 1 lets a Low PR merge with no person.
 
 ## Live runs
 

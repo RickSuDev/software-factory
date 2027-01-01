@@ -5097,6 +5097,68 @@ describe("runCell", () => {
     assert.match(h.transitions().at(-1).question.body, /deadlocked/);
   });
 
+  /** A run at self-review whose reviewer never approves, and whose fix pass commits in the first `fixes` rounds (#1699). */
+  const unapproved = (fixes: number, message = "Correct the greeting") => {
+    let round = 0;
+    const made: string[] = [];
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        round++;
+        return { text: "app.txt:1: unclear\nOPEN: 1" };
+      }
+      if (!a.prompt.startsWith("# Fix review findings")) return;
+      if (round > fixes) return { text: "a rebuttal" };
+      writeFileSync(join(a.cwd, "app.txt"), `round ${round}\n`);
+      git(a.cwd, "commit", "-q", "-am", message);
+      made.push(git(a.cwd, "rev-parse", "HEAD"));
+      return { text: "done" };
+    } });
+    const onOrigin = () => git(h.origin, "rev-parse", BRANCH);
+    const asked = (): string => h.transitions().at(-1).question.body;
+    return { h, made, onOrigin, asked };
+  };
+
+  test("self-review that runs out of rounds pushes its fixes, and the question names the last as GitHub holds it (#1699)", async () => {
+    // The push step rewords a commit that holds a skip-CI marker, so the SHA the fix pass made isn't the one GitHub gets.
+    const { h, made, onOrigin, asked } = unapproved(2, "Correct the greeting [skip ci]");
+    assert.equal(await h.run(), "waiting");
+    assert.ok(!made.includes(onOrigin()), "the commit wasn't reworded");
+    assert.equal(git(h.origin, "show", `${BRANCH}:app.txt`), "round 2");
+    assert.equal(asked(), `Self-review didn't approve in 5 rounds. The fixes it made are on the item's branch, and the last one is commit ${onOrigin().slice(0, 7)}.`);
+  });
+
+  test("self-review that runs out of rounds with no fix pushes nothing and says nothing of fixes (#1699)", async () => {
+    const { h, asked } = unapproved(0);
+    let pushes = 0;
+    const real = h.deps.git.push;
+    h.deps.git = { ...h.deps.git, push: async (f) => { pushes++; return real(f); } };
+    assert.equal(await h.run(), "waiting");
+    assert.equal(pushes, 0);
+    assert.equal(asked(), "Self-review didn't approve in 5 rounds");
+  });
+
+  test("the question gives the reason when the push of self-review's fixes fails (#1699)", async () => {
+    const { h, onOrigin, asked } = unapproved(1);
+    const before = onOrigin();
+    h.deps.git = { ...h.deps.git, push: async () => { throw new Error("the network\nis down"); } };
+    assert.equal(await h.run(), "waiting");
+    assert.equal(onOrigin(), before);
+    assert.match(asked(), /^Self-review didn't approve in 5 rounds\. The fixes it made aren't on the item's branch, .*: the network is down$/);
+  });
+
+  test("a stop found before the push of self-review's fixes ends the claim with no question (#1699)", async () => {
+    const { h } = unapproved(5);
+    let rounds = 0;
+    const agent = h.deps.agent;
+    h.deps.agent = async (a) => {
+      if (a.prompt.startsWith("# Fix review findings")) rounds++;
+      return agent(a);
+    };
+    h.deps.api.lease = async () => ({ stop: rounds === 5 });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(h.transitions(), []);
+  });
+
   test("a stop that arrives while the cell reports a block still ends the run as stopped", async () => {
     let leases = 0;
     // A stage no cell resumes at blocks before any stage starts.

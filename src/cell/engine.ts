@@ -3816,6 +3816,29 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     );
   };
 
+  /**
+   * #1699: self-review stops with no approval, so the commits its fix passes made since `from` are pushed before the
+   * question, since the cell's checkout goes once it's asked and the claim after the answer clones the branch. Returns
+   * the sentence on them for the question, empty when there's no such commit, and then nothing is pushed. A stop, a lost
+   * lease or GitHub's rate limit still in force after its wait ends the claim as at any other push, without the question.
+   */
+  const leaveFixes = async (from: string): Promise<string> => {
+    let last = await git.head();
+    if (last === from) return "";
+    try {
+      // Reworded first, as the push does, so the question names the SHA GitHub gets, and not a merge the push makes.
+      last = await rewordNew().catch((e: unknown) => { throw new PushFailed(e); });
+      await push();
+    } catch (e) {
+      if (!(e instanceof PushFailed)) throw e;
+      console.error("pushing self-review's fixes before its question failed:", e.error);
+      // A push that restores a locked feature file may fail after the first one put the fixes on the branch.
+      if (!pushedTip || !await git.holds(pushedTip, last).catch(() => false))
+        return `The fixes it made aren't on the item's branch, so the next claim starts without them, because the push failed: ${e.message.replace(/\s+/g, " ").trim()}`;
+    }
+    return `The fixes it made are on the item's branch, and the last one is commit ${last.slice(0, 7)}.`;
+  };
+
   const selfReview = async () => {
     const pr = policies.prReview;
     const rubric = rubricOf(true);
@@ -3880,7 +3903,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const verdicts = parseJudgement(r.text, pr);
       await sendPolicyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
-      if (last === "DEADLOCK") throw new Blocked(`Self-review deadlocked:\n${r.text.slice(-2000)}`);
+      if (last === "DEADLOCK") {
+        const left = await leaveFixes(installedAt);
+        throw new Blocked(`Self-review deadlocked${left && `. ${left}\n\nThe reviewer's last answer`}:\n${r.text.slice(-2000)}`);
+      }
       // `OPEN: 0` says the same as APPROVED: no finding is open. A reviewer wrote it for five clean rounds on PBI 105.
       if ((last === "APPROVED" || /^OPEN:\s*0$/.test(last)) && verdicts.every((v) => v.status === "passed")) {
         scenarioNotes = [...r.text.matchAll(/^\s*SCENARIO NOTE:\s*(.+)$/gm)].map((m) => m[1]!.trim());
@@ -3917,7 +3943,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${sessionReport(r)}\n${sessionReport(fix)}`));
       history += `\n\n## Earlier round ${round}\n\nYour findings:\n\n${fenced(r.text)}\n\nThe author's reply:\n\n${fenced(fix.text)}`;
     }
-    throw new Blocked(`Self-review didn't approve in ${rounds} rounds`);
+    const left = await leaveFixes(installedAt);
+    throw new Blocked(`Self-review didn't approve in ${rounds} rounds${left && `. ${left}`}`);
   };
 
   // The shadow risk tier for the branch's change against the base (plan Task 16). Classified before the PR body is

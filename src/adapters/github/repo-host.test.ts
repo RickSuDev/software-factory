@@ -456,10 +456,11 @@ describe("githubRepoHost", () => {
 
   test("openReviewComments gives each comment its own page, which it asks GitHub for (#1533)", async () => {
     let query = "";
-    const nodes = [{ author: { __typename: "User", login: "dev" }, body: "a", url: "https://github.com/o/r/pull/3#discussion_r1" }, { author: null, body: "b" }];
+    const nodes = [{ author: { __typename: "User", login: "dev" }, body: "a", url: "https://github.com/o/r/pull/3#discussion_r1", createdAt: "2026-12-20T10:00:00Z" }, { author: null, body: "b" }];
     const { host } = stubGitHub({}, (q) => (query = q, { repository: { pullRequest: { reviewThreads: { nodes: [{ id: "t", isResolved: false, path: "a.ts", line: 1, comments: { nodes } }] }, reviews: { nodes: [] } } } }));
     assert.deepEqual((await host.openReviewComments("o/r", 3)).map((c) => c.url), ["https://github.com/o/r/pull/3#discussion_r1", undefined]);
-    assert.match(query, /body url/);
+    assert.match(query, /body url createdAt/);
+    assert.deepEqual((await host.openReviewComments("o/r", 3)).map((c) => c.createdAt), ["2026-12-20T10:00:00Z", undefined], "when each was written (#1637)");
   });
 
   test("postReview ignores an event a caller slips in", async () => {

@@ -104,6 +104,8 @@ export type ReviewComment = {
   threadId: string; path: string | null; line: number | null; author: string; body: string;
   /** #1533: the comment's own page on the repo host. Unset for a review's summary, or from a host that gives none. */
   url?: string;
+  /** #1637: when it was written, as an ISO time. Unset for a review's summary, or from a host that gives none. */
+  createdAt?: string;
   /** #1549: the id, as `Review.id` has it, of the review the comment belongs to. Unset for a review's summary, or from a host that gives none. */
   review?: string;
 };

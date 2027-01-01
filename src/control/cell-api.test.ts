@@ -17,6 +17,7 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
 import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, HELD_ANSWER_CHARS, passedReviewOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, resumeStopOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs, resumeNote } from "../cell/engine.ts";
+import { needsHumanReply, personQuestion } from "../cell/thread-answers.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { announcement, decideFeatureChange, turnedDownFinding } from "./decisions.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
@@ -1697,6 +1698,32 @@ describe("cell API", dbTest, () => {
     assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 2, status: "passed", answeredAt: "2099-01-01T12:30:00Z" })).status, 200);
     assert.equal(await answered(), undefined, "a passed attempt used it");
     assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 3, status: "passed", answeredAt: "not a time" })).status, 400);
+  });
+
+  // #1637: an answer about a thread left for a person holds after an attempt used it, so address doesn't ask again.
+  test("the context names a thread the owner answered about, still once the answer is used, and not one the factory answered (#1637)", async () => {
+    const cell = await claimed("address");
+    await db.pool.query("update run set pr_number = 9 where id = $1", [cell.runId]);
+    const rick = await person();
+    const open = ["T1", "T2"].flatMap((threadId) => [
+      { threadId, path: "a.ts", line: 3, author: "rick", body: "Why?", url: `https://github.com/${repo}/pull/9#${threadId}`, createdAt: "2026-12-20T09:00:00Z" },
+      { threadId, path: "a.ts", line: 3, author: "factory[bot]", body: needsHumanReply("No fix passes."), createdAt: "2026-12-20T10:00:00Z" },
+    ]);
+    host.reviewComments.set(`${repo}#9`, open);
+    const ask = (i: number) => personQuestion({ repo, prNumber: 9, threads: [{ ...open[i]!, reason: "No fix passes." }] });
+    await db.pool.query(
+      `insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values
+         ($1, 'needs_input', $3, 'Use the old rate.', 'answer', $2, '2099-01-01T10:15:00Z'),
+         ($1, 'needs_input', $4, 'CI passed.', 'answer', null, '2099-01-01T12:30:00Z')`, [cell.itemId, rick, ask(0), ask(2)]);
+    const want = [{ threadId: "T1", question: ask(0), answer: "Use the old rate.", at: "2099-01-01T10:15:00.000Z" }];
+    const context = async () => (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.deepEqual((await context()).answeredThreads, want);
+    const report = { stageId: "address", attempt: 1, model: "claude-opus-5-5", effort: "medium" };
+    await send(cell.runId, cell.token, "POST", "/stage", { ...report, status: "started" });
+    await send(cell.runId, cell.token, "POST", "/stage", { ...report, status: "passed", answeredAt: "2099-01-01T10:15:00Z" });
+    const after = await context();
+    assert.equal(after.answered, undefined, "the answer is used");
+    assert.deepEqual(after.answeredThreads, want);
   });
 
   // #1102: Green's work usually passes only in the claim that takes over its CI wait, with no agent and no answeredAt.

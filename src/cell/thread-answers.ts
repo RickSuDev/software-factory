@@ -5,6 +5,7 @@
 //   {"threadId":"<id>","body":"<the evidence>"}                                 declined
 //   {"threadId":"<id>","needsPerson":true,"body":"<what blocks it>"}            left for a person
 import { factoryThread, type ReviewComment } from "../adapters/types.ts";
+import type { AnsweredQuestion } from "../core/answered-question.ts";
 import { codeSpan } from "../core/fence.ts";
 import { underBullet } from "./review-summary.ts";
 
@@ -42,9 +43,13 @@ const opened = (opening: string, text: string) => {
 export const commitLink = (repo: string, sha: string) => `[\`${sha.slice(0, 7)}\`](https://github.com/${repo}/commit/${sha})`;
 const prUrl = (repo: string, prNumber: number) => `https://github.com/${repo}/pull/${prNumber}`;
 
-/** A fixed thread's reply. With no commit, the fix is the PR's new description. */
-export const fixedReply = (p: { repo: string; prNumber: number; commit: string | null; account: string }) =>
-  `✅ Fixed in ${p.commit ? commitLink(p.repo, p.commit) : `[the PR's description](${prUrl(p.repo, p.prNumber)})`}.\n\n${p.account}`;
+/** A fixed thread's reply, by where the fix is: a commit's SHA, the PR's new description, or a commit that isn't known. */
+export const fixedReply = (p: { repo: string; prNumber: number; fix: { commit: string } | "description" | "unknown"; account: string }) => {
+  const where = p.fix === "description" ? `[the PR's description](${prUrl(p.repo, p.prNumber)})`
+    : p.fix === "unknown" ? `[this PR's commits](${prUrl(p.repo, p.prNumber)}/commits). The PR addresser didn't say which of them holds the fix`
+    : commitLink(p.repo, p.fix.commit);
+  return `✅ Fixed in ${where}.\n\n${p.account}`;
+};
 export const declinedReply = (evidence: string) => opened(DECLINED, evidence);
 export const needsHumanReply = (reason: string) => opened(NEEDS_HUMAN, reason);
 
@@ -83,30 +88,58 @@ function short(text: string): string {
 /** A thread as a hand-back or a question names it, by the comment that opened it. */
 export type NamedThread = Pick<ReviewComment, "threadId" | "path" | "line" | "body" | "url">;
 
+/** How a question's bullet names a thread: by its first comment's place, with its link, and its text. */
+function bulletOf(t: NamedThread): string {
+  const at = t.path === null ? "A review's summary" : codeSpan(t.line ? `${t.path}:${t.line}` : t.path);
+  return `- ${t.url ? `[${at}](${t.url})` : at}, "${short(t.body)}": `;
+}
+
+/** True when one of `question`'s bullets names `t`: by its link when it has one, since its line and text may change. */
+function names(question: string, t: NamedThread): boolean {
+  return question.split("\n").some((l) => l.startsWith("- ") && (t.url ? l.includes(`](${t.url}), "`) : l.startsWith(bulletOf(t))));
+}
+
+/** A thread a person was asked about, with the question and the owner's answer. */
+export type AnsweredThread = AnsweredQuestion & { threadId: string };
+
+/**
+ * Each thread whose last "Needs a human" reply the owner has answered since: the newest of `questions`, the item's
+ * answered ones, that names the thread and was answered after the reply. It holds after the answer is used, so a later
+ * claim neither asks again nor works the thread without it. A reply with no time counts as older than any answer.
+ */
+export function answeredThreads(comments: ReviewComment[], trustedBot: string | null | undefined, questions: AnsweredQuestion[]): AnsweredThread[] {
+  const newestFirst = [...questions].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return [...new Set(comments.map((c) => c.threadId))].flatMap((threadId) => {
+    const thread = comments.filter((c) => c.threadId === threadId);
+    const reply = thread.findLast((c) => factoryThread(c.author, trustedBot) && c.body.startsWith(NEEDS_HUMAN));
+    if (!reply) return [];
+    const q = newestFirst.find((x) => names(x.question, thread[0]!) && !(reply.createdAt && Date.parse(x.at) <= Date.parse(reply.createdAt)));
+    return q ? [{ threadId, ...q }] : [];
+  });
+}
+
 /** The question an item moves to Needs input with: each thread left for a person and its reason. */
 export function personQuestion(p: { repo: string; prNumber: number; threads: (NamedThread & { reason: string })[]; ciFailed?: boolean }): string {
   const one = p.threads.length === 1;
-  const where = (t: NamedThread) => {
-    const at = t.path === null ? "A review's summary" : codeSpan(t.line ? `${t.path}:${t.line}` : t.path);
-    return t.url ? `[${at}](${t.url})` : at;
-  };
   return [
     `${one ? "A review comment needs" : `${p.threads.length} review comments need`} a person on [PR #${p.prNumber}](${prUrl(p.repo, p.prNumber)}):`,
-    p.threads.map((t) => `- ${where(t)}, "${short(t.body)}": ${underBullet(t.reason)}`).join("\n"),
+    p.threads.map((t) => `${bulletOf(t)}${underBullet(t.reason)}`).join("\n"),
     p.ciFailed ? "CI also failed on the PR's head. The factory goes back to that once you've answered." : "",
     `What should the factory do about ${one ? "it" : "each"}? The PR addresser works ${one ? "the thread" : "the threads"} again with your answer.`,
   ].filter(Boolean).join("\n\n");
 }
 
-/** What a `fixed` line lacks. */
-export type Missing = { thread: NamedThread; account: boolean; commit: boolean };
+/** What a `fixed` line lacks. `commit` is "none" when no commit fixes the thread, and "unknown" when it can't be told which does. */
+export type Missing = { thread: NamedThread; account: boolean; commit: "none" | "unknown" | null };
 
 /** The brief section that hands threads marked fixed back to the addresser, naming each one and what is missing. */
 export function missingNote(missing: Missing[]): string {
-  const what = (m: Missing) => [m.account ? "its account of what changed is missing" : "", m.commit ? "no commit fixes it" : ""].filter(Boolean).join(", and ");
+  const what = (m: Missing) => [m.account ? "its account of what changed is missing" : "", m.commit === "none" ? "no commit fixes it" : "",
+    m.commit === "unknown" ? "its line doesn't name a commit on this branch that fixes it" : ""].filter(Boolean).join(", and ");
   return "## Threads you marked fixed that the factory can't answer yet\n\n"
     + "The factory posts each fix's reply from its line in the reply file, and the lines of these threads lack something. "
     + "For each one, write its whole line again, `{\"threadId\":\"<id>\",\"fixed\":true,\"commit\":\"<sha>\",\"body\":\"<what changed>\"}`, leaving `commit` out only when the fix is the PR's new description. "
+    + "`commit` is the full id `git log` shows for the commit that fixed that thread. "
     + "Commit first when no commit fixes it yet, or decline it when there is nothing to change.\n\n"
     + missing.map((m) => `- \`${m.thread.threadId}\`, "${short(m.thread.body)}": ${what(m)}.`).join("\n");
 }

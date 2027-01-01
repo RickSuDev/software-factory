@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ReviewComment } from "../adapters/types.ts";
-import { answersIn, cameBack, declinedReply, fixedReply, missingNote, needsHumanReply, personQuestion, waitsForPerson } from "./thread-answers.ts";
+import { answeredThreads, answersIn, cameBack, declinedReply, fixedReply, missingNote, needsHumanReply, personQuestion, waitsForPerson } from "./thread-answers.ts";
 
 const SHA = "a".repeat(40);
 const thread = (...comments: [string, string][]): ReviewComment[] => comments.map(([author, body]) => ({ threadId: "T1", path: "a.ts", line: 3, author, body }));
@@ -28,9 +28,11 @@ describe("answersIn (#1637)", () => {
 });
 
 describe("the replies (#1637)", () => {
-  test("a fix links its commit, or the PR when the fix is its description", () => {
-    assert.equal(fixedReply({ repo: "acme/app", prNumber: 7, commit: SHA, account: "Done." }), `✅ Fixed in [\`aaaaaaa\`](https://github.com/acme/app/commit/${SHA}).\n\nDone.`);
-    assert.equal(fixedReply({ repo: "acme/app", prNumber: 7, commit: null, account: "Done." }), "✅ Fixed in [the PR's description](https://github.com/acme/app/pull/7).\n\nDone.");
+  test("a fix links its commit, or the PR when the fix is its description, or says the commit isn't known", () => {
+    assert.equal(fixedReply({ repo: "acme/app", prNumber: 7, fix: { commit: SHA }, account: "Done." }), `✅ Fixed in [\`aaaaaaa\`](https://github.com/acme/app/commit/${SHA}).\n\nDone.`);
+    assert.equal(fixedReply({ repo: "acme/app", prNumber: 7, fix: "description", account: "Done." }), "✅ Fixed in [the PR's description](https://github.com/acme/app/pull/7).\n\nDone.");
+    assert.equal(fixedReply({ repo: "acme/app", prNumber: 7, fix: "unknown", account: "Done." }),
+      "✅ Fixed in [this PR's commits](https://github.com/acme/app/pull/7/commits). The PR addresser didn't say which of them holds the fix.\n\nDone.");
   });
 
   test("an opening the addresser wrote itself stands once", () => {
@@ -72,8 +74,42 @@ test("personQuestion names each thread with a link and its reason, and a failed 
   assert.match(q, /CI also failed/);
 });
 
+describe("answeredThreads (#1637)", () => {
+  const URL = "https://github.com/acme/app/pull/7#discussion_r12";
+  const replied = "2026-12-20T10:00:00Z";
+  const waits = (over: Partial<ReviewComment> = {}) => thread(["octo", "Why?"], [BOT, needsHumanReply("No fix passes.")])
+    .map((c, i) => ({ ...c, url: i ? `${URL}9` : URL, createdAt: i ? replied : "2026-12-20T09:00:00Z", ...over }));
+  const ask = (t: ReviewComment) => personQuestion({ repo: "acme/app", prNumber: 7, threads: [{ ...t, reason: "No fix passes." }] });
+  const q = (question: string, at = "2026-12-20T11:00:00Z", answer = "Use the old rate.") => ({ question, answer, at });
+  const ids = (list: ReviewComment[], ...questions: ReturnType<typeof q>[]) => answeredThreads(list, BOT, questions).map((a) => [a.threadId, a.answer]);
+
+  test("gives a thread the newest answer given after its last reply, to a question that names it", () => {
+    const asked = ask(waits()[0]!);
+    assert.deepEqual(answeredThreads(waits(), BOT, [q(asked)]), [{ threadId: "T1", ...q(asked) }]);
+    assert.deepEqual(ids(waits(), q(asked), q(asked, "2026-12-20T12:00:00Z", "Newer."), q("Which?", "2026-12-20T13:00:00Z")), [["T1", "Newer."]]);
+    assert.deepEqual(ids(waits(), q(asked, "2026-12-20T09:30:00Z")), [], "answered before the reply, so the reply is a new one");
+    assert.deepEqual(ids(waits(), q("Which total?")), [], "a question about something else");
+    assert.deepEqual(ids(waits()), []);
+  });
+
+  test("knows the thread by its link when its line moved, and not by a longer link or one a reason quotes", () => {
+    const asked = ask(waits()[0]!);
+    assert.deepEqual(ids(waits({ line: null }), q(asked)), [["T1", "Use the old rate."]]);
+    assert.deepEqual(ids(waits(), q(ask({ ...waits()[0]!, url: `${URL}3` }))), []);
+    assert.deepEqual(ids(waits(), q(`- [\`b.ts\`](${URL}3), "Why?": As [the other](${URL}) says.`)), []);
+  });
+
+  test("knows a thread with no link or times by its place and text, and leaves out one never left for a person", () => {
+    const bare = thread(["octo", "Why?"], [BOT, needsHumanReply("No fix passes.")]);
+    assert.deepEqual(ids(bare, q(ask(bare[0]!))), [["T1", "Use the old rate."]]);
+    assert.deepEqual(ids(bare, q(ask({ ...bare[0]!, body: "Why not?" }))), []);
+    assert.deepEqual(ids(thread(["octo", "Why?"], [BOT, "Done."]), q(ask(bare[0]!))), []);
+  });
+});
+
 test("missingNote names each thread and what its line lacks (#1637)", () => {
   const t = { threadId: "T1", path: "a.ts", line: 3, body: "Why?" };
-  const note = missingNote([{ thread: t, account: true, commit: false }, { thread: { ...t, threadId: "T2" }, account: false, commit: true }]);
-  assert.match(note, /- `T1`, "Why\?": its account of what changed is missing\.\n- `T2`, "Why\?": no commit fixes it\./);
+  const note = missingNote([{ thread: t, account: true, commit: null }, { thread: { ...t, threadId: "T2" }, account: false, commit: "none" },
+    { thread: { ...t, threadId: "T3" }, account: false, commit: "unknown" }]);
+  assert.match(note, /- `T1`, "Why\?": its account of what changed is missing\.\n- `T2`, "Why\?": no commit fixes it\.\n- `T3`, "Why\?": its line doesn't name a commit on this branch that fixes it\./);
 });

@@ -12,6 +12,7 @@ import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun, ResumeStop } from "../cell/engine.ts";
 import type { CarriedEvidenceBack, EvidenceBack } from "../cell/live-evidence-back.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
+import { answeredThreads, type AnsweredThread } from "../cell/thread-answers.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults, type HeldAnswers } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
@@ -1334,6 +1335,8 @@ const routes: Record<string, Route> = {
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address
     // reads the threads again and leaves open one that gained a comment it never read (PBI 258).
     let threadCommentCounts: Record<string, number> = {};
+    // #1637: the threads left for a person that the owner has answered about since, each with that answer, used or not.
+    let threadsAnswered: AnsweredThread[] = [];
     // The allowlist's logins, as it stores them. Address keeps only their comments below, and the PR review stage keeps a
     // trusted person's reply inside one of the factory's own threads (PBI 328).
     const users = await c.query<{ github_login: string }>(`select github_login from "user" where github_login is not null order by github_login`);
@@ -1346,6 +1349,11 @@ const routes: Record<string, Route> = {
       const all = await deps.repoHost.openReviewComments(repo, run.pr_number);
       for (const x of all) if (x.path !== null) threadCommentCounts[x.threadId] = (threadCommentCounts[x.threadId] ?? 0) + 1;
       trustedComments = withoutFactoryThreads(all, run.trusted_bot).filter((x) => trusted.has(loginKey(x.author)));
+      threadsAnswered = answeredThreads(trustedComments, run.trusted_bot, (await c.query<{ body: string; answer: string; answered_at: Date }>(
+        `select body, answer, answered_at from question
+         where item_id = $1 and kind = 'needs_input' and answer is not null and answered_at is not null and answered_by is not null`,
+        [run.item_id],
+      )).rows.map((q) => ({ question: q.body, answer: q.answer, at: q.answered_at.toISOString() })));
     }
     const redMainChecks = (await c.query<{ failed_checks: FailedCheck[] }>(
       "select failed_checks from main_break where bug_item_id = $1 order by at desc, id desc limit 1", [run.item_id],
@@ -1387,6 +1395,7 @@ const routes: Record<string, Route> = {
       ...(mergeRequest ? { mergeRequest } : {}),
       ...(ciWait ? { ciWait } : {}),
       ...(answered ? { answered } : {}),
+      ...(threadsAnswered.length ? { answeredThreads: threadsAnswered } : {}),
       // #638: the item's body as the board holds it now. Its "## Changes the factory's rules" section gives the After
       // texts Green's and the PR addresser's briefs carry as owner-approved, and self-review checks the branch for
       // (src/cell/approved-text.ts). Every stage's brief holds the whole of it as data (#1533, #1543). The poller ends a run whose section was edited only on its next poll, so a body

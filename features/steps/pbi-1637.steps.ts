@@ -18,7 +18,8 @@
 // - Each claim's context is as the cell API hands it: the open threads' comments by the people the repo trusts and by its
 //   trusted bot, each thread's comment count, and the bot's login. The next claim's `ciWait` is the first claim's
 //   `ciPending` as the cell API's own ciPendingOf reads it, so a field that function drops never reaches the claim.
-// - The owner's answer to a question is the context's `answered`, as #1102 has it.
+// - The owner's answer to a question is the context's `answered`, as #1102 has it. Its question is the one the
+//   factory asks about the thread, and the context's `answeredThreads` is what the cell API's own function makes of both.
 //
 // What the Thens read:
 // - The factory's replies, resolves and reads of CI are logged in order, with how many calls the cell had made by then.
@@ -40,6 +41,8 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import { NEW_SUMMARY_KEY, SUMMARY_THREADS_KEY } from "../../src/cell/pr-body.ts";
+import { answeredThreads, personQuestion } from "../../src/cell/thread-answers.ts";
+import type { AnsweredQuestion } from "../../src/core/answered-question.ts";
 import { ciPendingOf } from "../../src/control/cell-api.ts";
 import { ctx as pr128, done, ordinal, question, type AgentRecord } from "./pbi-128.steps.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
@@ -158,9 +161,11 @@ function handOver(world: object) {
   const threadCommentCounts: Record<string, number> = {};
   for (const x of open) threadCommentCounts[x.threadId] = (threadCommentCounts[x.threadId] ?? 0) + 1;
   const waited = (run.earlierCalls ?? []).filter((x) => x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending).at(-1);
+  const trustedComments = open.filter((x) => x.author === BOT || PEOPLE.includes(x.author)).map(({ threadId, path, line, author, body }) => ({ threadId, path, line, author, body }));
+  const answered = run.context?.answered as AnsweredQuestion | undefined;
   run.context = {
-    ...run.context, threadCommentCounts, trustedBot: BOT, trustedLogins: PEOPLE,
-    trustedComments: open.filter((x) => x.author === BOT || PEOPLE.includes(x.author)).map(({ threadId, path, line, author, body }) => ({ threadId, path, line, author, body })),
+    ...run.context, threadCommentCounts, trustedBot: BOT, trustedLogins: PEOPLE, trustedComments,
+    ...(answered ? { answeredThreads: answeredThreads(trustedComments, BOT, [answered]) } : {}),
     ...(waited ? { ciWait: { stageId: String(waited.body.stageId), ...ciPendingOf(waited.body.ciPending, new Date(mine515(world).t)) } } : {}),
   };
 }
@@ -319,8 +324,10 @@ Given("the owner answered the question about that thread with {string}", functio
   assert.ok(t, "no person's thread was set up");
   const run = cell(this);
   run.decision = { kind: "answer", text: answer };
+  const [first] = (pr128(this).host.reviewComments.get(KEY) ?? []).filter((x) => x.threadId === t.threadId);
+  assert.ok(first, "the repo host holds no such thread");
   run.context = { ...run.context, answered: {
-    question: `The thread "${t.body}" (${t.threadId}) came back after the factory answered it twice. What should it do?`, answer, at: new Date().toISOString(),
+    question: personQuestion({ repo: REPO, prNumber: PR, threads: [{ ...first, reason: "The factory has answered this thread twice already." }] }), answer, at: new Date().toISOString(),
   } };
 });
 

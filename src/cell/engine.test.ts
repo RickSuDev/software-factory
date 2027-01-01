@@ -2859,7 +2859,7 @@ describe("runCell", () => {
       let reads = 0;
       const script = h.deps.agent;
       h.deps.agent = async (a) => {
-        if (reads && a.agent === "factory-pr-addresser") commitWork(a.cwd, "app.txt", "fixed again\n");
+        if (reads && a.agent === "factory-pr-addresser" && readFileSync(join(a.cwd, "app.txt"), "utf8") !== "fixed again\n") commitWork(a.cwd, "app.txt", "fixed again\n");
         return script(a);
       };
       const first = new Set<string>();
@@ -2907,6 +2907,98 @@ describe("runCell", () => {
       assert.equal(ran(h).length, 0);
       assert.deepEqual(bodies(h), []);
       assert.match(question(h), /"split bar": Every fix fails the tests\./);
+    });
+
+    const waits = [thread("t2", "split bar"), thread("t2", "### 🟥 Needs a human.\n\nEvery fix fails the tests.", "factory[bot]")];
+    const ownersAnswer = { question: "- `app.txt:1`, \"split bar\": Every fix fails the tests.", answer: "Split it by line.", at: "2026-12-20T12:30:00.000Z" };
+
+    test("a thread the owner answered about isn't asked about again once the answer is used: the addresser works it with that answer", async () => {
+      const h = claim(waits, () => [{ threadId: "t2", fixed: true, body: "Split." }], { ctx: { answeredThreads: [{ threadId: "t2", ...ownersAnswer }] } });
+      assert.equal(await h.run(), "done");
+      assert.match(ran(h)[0]!.prompt, /Split it by line\./);
+      assert.match(ran(h)[0]!.prompt, /"threadId": "t2"/);
+      assert.match(bodies(h)[0]![1], /^✅ Fixed in/);
+      assert.deepEqual(resolvedIds(h), ["t2"]);
+    });
+
+    test("an answer not used yet is in the brief once, and one about something else leaves a waiting thread to be asked about", async () => {
+      const h = claim(waits, () => [{ threadId: "t2", fixed: true, body: "Split." }], { ctx: { answered: ownersAnswer, answeredThreads: [{ threadId: "t2", ...ownersAnswer }] } });
+      assert.equal(await h.run(), "done");
+      assert.equal(ran(h)[0]!.prompt.split("Split it by line.").length, 2);
+      const other = claim(waits, () => [], { ctx: { answered: { question: "Which total?", answer: "Net.", at: ownersAnswer.at } } });
+      assert.equal(await other.run(), "waiting");
+      assert.match(question(other), /"split bar": Every fix fails the tests\./);
+    });
+
+    /** A claim whose addresser makes a commit for each of the two threads, t1's first, then writes `lines` on each call. */
+    const twoCommits = (lines: (call: number, shas: string[]) => object[]) => {
+      const shas: string[] = [];
+      const h = claim(two, (call) => lines(call, shas), { commit: false });
+      const script = h.deps.agent;
+      h.deps.agent = async (a) => {
+        if (a.agent === "factory-pr-addresser" && !shas.length) for (const text of ["one\n", "two\n"]) {
+          commitWork(a.cwd, "app.txt", text);
+          shas.push(git(a.cwd, "rev-parse", "HEAD"));
+        }
+        return script(a);
+      };
+      return { h, shas };
+    };
+    const second = { threadId: "t2", fixed: true, body: "Split." };
+
+    for (const commit of [undefined, "deadbeef"]) {
+      test(`a fix whose line names ${commit ? "a commit the branch doesn't hold" : "no commit"}, when address made two, is handed back and then links its own`, async () => {
+        const { h, shas } = twoCommits((call, made) => call === 1 ? [{ ...fixed, commit }, { ...second, commit: made[1] }] : [{ ...fixed, commit: made[0] }]);
+        assert.equal(await h.run(), "done");
+        assert.equal(ran(h).length, 2);
+        assert.match(ran(h)[1]!.prompt, /- `t1`, "rename foo": its line doesn't name a commit on this branch that fixes it\./);
+        assert.doesNotMatch(ran(h)[1]!.prompt, /- `t2`, "split bar": /);
+        const said = new Map(bodies(h));
+        assert.ok(said.get("t1")!.includes(`/commit/${shas[0]})`), said.get("t1")!);
+        assert.ok(said.get("t2")!.includes(`/commit/${shas[1]})`), said.get("t2")!);
+      });
+    }
+
+    test("a fix whose commit is never named says so, and links no commit", async () => {
+      const { h } = twoCommits((_call, made) => [fixed, { ...second, commit: made[1] }]);
+      assert.equal(await h.run(), "done");
+      assert.equal(ran(h).length, 3);
+      const t1 = new Map(bodies(h)).get("t1")!;
+      assert.match(t1, /^✅ Fixed in \[this PR's commits\]/);
+      assert.doesNotMatch(t1, /\/commit\//);
+      assert.deepEqual(resolvedIds(h), ["t1", "t2"]);
+    });
+
+    test("a fix's only commit is still the one its reply links after a failed line's own fix adds another", async () => {
+      let sha = "";
+      const h = claim([two[0]!], () => [fixed], { commit: false });
+      const script = h.deps.agent;
+      h.deps.agent = async (a) => {
+        if (a.agent === "factory-pr-addresser" && !sha) {
+          commitWork(a.cwd, "bad.txt", "bad\n");
+          sha = git(a.cwd, "rev-parse", "HEAD");
+        } else if (a.agent === "factory-pr-addresser") {
+          git(a.cwd, "rm", "-q", "bad.txt");
+          git(a.cwd, "commit", "-q", "-m", "drop");
+        }
+        return script(a);
+      };
+      h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+      assert.equal(await h.run(), "done");
+      assert.equal(ran(h).length, 2, "the failed line's hand-back, and none for the commit");
+      assert.ok(bodies(h)[0]![1].includes(`/commit/${sha})`), bodies(h)[0]![1]);
+    });
+
+    test("a fix whose line names no commit isn't given the only one when another thread's line names it", async () => {
+      let sha = "";
+      const h = claim(two, () => [fixed, { ...second, commit: sha }], { commit: false });
+      const script = h.deps.agent;
+      h.deps.agent = async (a) => {
+        if (a.agent === "factory-pr-addresser" && !sha) { commitWork(a.cwd, "app.txt", "split\n"); sha = git(a.cwd, "rev-parse", "HEAD"); }
+        return script(a);
+      };
+      assert.equal(await h.run(), "done");
+      assert.doesNotMatch(new Map(bodies(h)).get("t1")!, /\/commit\//);
     });
 
     test("a thread marked fixed that no commit fixes is handed back, then stays open with no reply", async () => {

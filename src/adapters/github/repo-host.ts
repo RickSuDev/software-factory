@@ -644,15 +644,15 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
 
 const THREADS = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes {
-    id isResolved path line comments(first: 100) { nodes { author { __typename login } body url pullRequestReview { databaseId submittedAt } } } } }
+    id isResolved path line comments(first: 100) { nodes { author { __typename login } body url createdAt pullRequestReview { databaseId submittedAt } } } } }
   reviews(first: 100) { nodes { id state body author { __typename login } } } } } }`;
 
 type Author = { __typename: string; login: string } | null;
-type ThreadComment = { author: Author; body: string; url?: string; pullRequestReview?: { databaseId: number | null } | null };
+type ThreadComment = { author: Author; body: string; url?: string; createdAt?: string; pullRequestReview?: { databaseId: number | null } | null };
 type Thread = { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: ThreadComment[] } };
 
 const threadComment = (t: Thread, c: ThreadComment): ReviewComment => ({
-  threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}),
+  threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}), ...(c.createdAt ? { createdAt: c.createdAt } : {}),
   ...(c.pullRequestReview?.databaseId ? { review: String(c.pullRequestReview.databaseId) } : {}),
 });
 

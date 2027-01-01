@@ -139,12 +139,12 @@ Feature: Floor, Run detail, Phase 0 and Activity in the SPA, with their forms
       Then Floor shows the banner "<banner>"
 
       Examples:
-        | override | reason        | running | banner                                                                                              |
-        | pause    | lunch         | 0       | Paused: lunch                                                                                       |
-        | kill     | runaway spend | 0       | Killed: runaway spend                                                                               |
-        | drain    | deploy        | 2       | Draining: 2 cells still running. Reason: deploy.                                                    |
-        | drain    | deploy        | 1       | Draining: 1 cell still running. Reason: deploy.                                                     |
-        | drain    | deploy        | 0       | Drain done. No cell is running, so it's safe to restart the factory or stop Docker. Reason: deploy. |
+        | override | reason        | running | banner                                                                                                |
+        | pause    | lunch         | 0       | Paused: lunch                                                                                         |
+        | kill     | runaway spend | 0       | Killed: runaway spend                                                                                 |
+        | drain    | deploy        | 2       | Draining: 2 cells still running. Reason: deploy.                                                      |
+        | drain    | deploy        | 1       | Draining: 1 cell still running. Reason: deploy.                                                       |
+        | drain    | deploy        | 0       | ✅ Drain done. No cell is running, so it's safe to restart the factory or stop Docker. Reason: deploy. |
 
     @ac-1
     Scenario: A drain the factory gives no count for shows its reason alone

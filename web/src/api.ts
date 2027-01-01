@@ -59,8 +59,10 @@ export type MainBreak = {
 };
 
 export type FloorData = {
-  /** PBI 430: every item that waits on the owner, oldest first by when it began waiting. */
+  /** PBI 430: every item that waits on the owner, but a Not ready one on hold (#1623), oldest first by when it began waiting. */
   waitingOnYou: WaitingOnYouRow[];
+  /** #1623: the Not ready items on hold, which aren't in waitingOnYou, oldest first. Absent from an API older than #1623. */
+  notReadyOnHold?: Named[];
   /** PBI 430: up to 10 rows, the InProgress items, then the claimable ones in claim order, then the rest of the queue, then those waiting on another PBI. */
   productionLine: ProductionLineRow[];
   /** PBI 430: how many queued items didn't fit in productionLine. */

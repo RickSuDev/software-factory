@@ -2,7 +2,8 @@
 // (PBI 430), and an operator's Controls, as today's Floor in src/http/views.ts shows them. Since step 8c (PBI 280) it
 // also shows when the worker last ticked, with the count of outbox rows set aside beside it, and a "Scheduler not
 // ticking" banner once that heartbeat is more than a minute old. Since PBI 337 it lists every Failed item under
-// "Failed", with when and why it failed.
+// "Failed", with when and why it failed. Since #1623 a line under "Waiting on you" counts and links to the Not ready
+// items on hold, which that list leaves out.
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { CiFailure, ClaimKey, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
 import { failedLine, localTime } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
+import { drainDone } from "../drain-done.ts";
 import { FLOOR_KINDS } from "../forms.ts";
 import { PATHS, runPath } from "../routes.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
@@ -42,6 +44,16 @@ function WaitsOnYou({ w, zone }: { w: WaitingOnYouRow; zone: string }) {
     case "failed-on-main": return <>{recheckLine(w.rechecked ?? null, zone, false)}.</>;
     case "live-evidence": return <LiveEvidenceLine e={w.live_evidence} />;
   }
+}
+
+/** #1623: how many Not ready items are on hold, with a link to each one's Run detail. Without one there's no line. */
+function OnHoldLine({ items }: { items: NonNullable<FloorData["notReadyOnHold"]> }) {
+  if (items.length === 0) return null;
+  return (
+    <Empty>
+      {items.length} Not ready {items.length === 1 ? "item is" : "items are"} on hold: {items.map((r, i) => <span key={r.id}>{i > 0 && ", "}<ItemName r={r} /></span>)}.
+    </Empty>
+  );
 }
 
 /** PBI 960: an Accepted item whose live evidence hasn't shown: the check, what the factory found and the commit it runs. */
@@ -146,7 +158,7 @@ function Banners({ f, now, zone }: { f: FloorData; now: Date; zone: string }) {
         </Banner>
       )}
       {f.factory.map((o, i) => o.kind === "drain"
-        ? <Banner key={i}>{drainLine(o.reason, f.running)}</Banner>
+        ? <Banner key={i} done={drainDone(f)}>{drainLine(o.reason, f.running)}</Banner>
         : FACTORY_STATE[o.kind] ? <Banner key={i}>{FACTORY_STATE[o.kind]}: {o.reason}</Banner> : null)}
       {f.runWaitsUntil && <Banner>No item starts until {localTime(new Date(f.runWaitsUntil), zone)}, when the run's wait ends.</Banner>}
       {f.restart && <Banner>{restartLine(f.restart)}</Banner>}
@@ -208,6 +220,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
           {w.merge_withheld && <> <MergeWithheldLine m={w.merge_withheld} /></>}
         </li>
       ))} />
+      <OnHoldLine items={f.notReadyOnHold ?? []} />
       <H2>Production Line</H2>
       {f.productionLine.length ? (
         <Table>

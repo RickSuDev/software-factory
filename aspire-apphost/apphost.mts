@@ -11,7 +11,8 @@ const repo = '..';
 // so a test run sets FACTORY_FLOAT_PORTS=1 to let Aspire pick both, and AppHosts in different worktrees then never
 // clash. Two test runs from the same worktree still share its named data volumes, egress proxy and cell network. A test
 // run's migrate seeds no board and no repo from config/sources.yml, and its Postgres has a volume of its own, so a board
-// a real start seeded isn't there for it to read either (#1597).
+// a real start seeded isn't there for it to read either (#1597). Its Azurite has one too, so its files stay apart from
+// the real factory's (#1647).
 const floatPorts = process.env.FACTORY_FLOAT_PORTS === '1';
 
 // Postgres 17, not Aspire's default 18. On this ARM64 Docker host, 18's async-I/O read path wedges: a backend spins
@@ -22,7 +23,8 @@ const floatPorts = process.env.FACTORY_FLOAT_PORTS === '1';
 // Windows paths ignore case, but import.meta.dirname keeps whatever casing the AppHost was launched with.
 // A test run's is apart from the real factory's, which holds the real board (#1597). cellNet in
 // src/scheduler/cell-docker.ts names a test run's egress proxy and cell network with the same hash.
-const pgVolume = `pg17-${createHash('sha256').update(import.meta.dirname.toLowerCase()).digest('hex').slice(0, 10)}${floatPorts ? '-test' : ''}-data`;
+const checkoutHash = createHash('sha256').update(import.meta.dirname.toLowerCase()).digest('hex').slice(0, 10);
+const pgVolume = `pg17-${checkoutHash}${floatPorts ? '-test' : ''}-data`;
 const postgres = await builder.addPostgres('pg').withImageTag('17').withDataVolume({ name: pgVolume });
 const db = await postgres.addDatabase('factory-db', { databaseName: 'factory' });
 const dbUri = await db.uriExpression();
@@ -38,7 +40,10 @@ const dbUri = await db.uriExpression();
 const azuriteKey = runMode ? randomBytes(64).toString('base64') : null;
 const storage = await builder.addAzureStorage('storage').runAsEmulator({
   configureContainer: async (azurite) => {
-    await azurite.withDataVolume();
+    // A real start leaves the volume's name to Aspire, as it always has, so the files already stored are still there. A
+    // test run's volume has a name of its own, from the same hash as its Postgres volume (#1647).
+    if (floatPorts) await azurite.withDataVolume({ name: `azurite-${checkoutHash}-test-data` });
+    else await azurite.withDataVolume();
     if (!floatPorts) await azurite.withBlobPort(7410);
     if (azuriteKey) await azurite.withEnvironment('AZURITE_ACCOUNTS', `devstoreaccount1:${azuriteKey}`);
   },

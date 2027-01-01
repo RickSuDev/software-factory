@@ -4226,6 +4226,48 @@ describe("runCell", () => {
     assert.equal(s.transitions().at(-1).event, "scenarios_written");
   });
 
+  // #541: the scenarios in the fake run's report, which holds both of `report`'s names.
+  const TWO = (tag = "") => `@pbi-482\nFeature: Item 482\n\n  @ac-1${tag}\n  Scenario: Criterion 1 holds\n    Then it works\n\n  @ac-2\n  Scenario: Criterion 2 holds\n    Then it works\n`;
+  const specifyEnds = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "specify" && c.body.status !== "started").map((c) => c.body);
+
+  test("specify checks its scenarios in a worktree of the base with its setup run, and leaves the checkout clean (#541)", async () => {
+    const s = harness({ nextStage: "specify", signedOff: false, script: (a, stage) => {
+      if (stage !== "specify") return;
+      writeFileSync(join(a.cwd, FEATURE), TWO(" @regression"));
+      writeFileSync(join(s.root, "fx", "run.ndjson"), report(["Criterion 1 holds", "Criterion 2 holds"], "red").replace('{"name":"@ac-1"}', '{"name":"@ac-1"},{"name":"@regression"}'));
+    } });
+    const log = fwd(join(s.root, "setup.log"));
+    s.deps.config.commands.setup = `pwd >> "${log}"`;
+    assert.equal(await s.run(), "waiting");
+    const dirs = readFileSync(log, "utf8").trim().split("\n");
+    assert.equal(dirs.length, 2, "setup ran in the checkout and in the worktree");
+    assert.ok(!existsSync(dirs[1]!), "the worktree is gone");
+    assert.equal(git(s.dir, "status", "--porcelain"), "");
+    assert.equal(git(s.dir, "show", `origin/${BRANCH}:${FEATURE}`), TWO().trim());
+    assert.match(specifyEnds(s)[0].message, /"Criterion 1 holds" fails on a Then before the change, so its @regression tag was removed/);
+  });
+
+  test("when the unchanged code can't be set up, specify asks for a word on each scenario and says what failed (#541)", async () => {
+    const s = harness({ nextStage: "specify", signedOff: false, script: (a, stage) => { if (stage === "specify") writeFileSync(join(a.cwd, FEATURE), TWO()); } });
+    const marker = fwd(join(s.root, "set-up"));
+    s.deps.config.commands.setup = `if [ -f "${marker}" ]; then echo "no registry"; exit 9; else touch "${marker}"; fi`;
+    await s.run();
+    const asked = s.transitions().at(-1).question.body;
+    assert.equal(asked.match(/needs a reason why it fails before the change/g).length, 2);
+    assert.match(asked, /commands\.setup exited 9 on the unchanged code: no registry/);
+  });
+
+  test("a word an earlier attempt gave holds on the retry (#541)", async () => {
+    let n = 0;
+    const s = harness({ nextStage: "specify", signedOff: false, script: (a, stage) => {
+      if (stage !== "specify") return;
+      writeFileSync(join(a.cwd, FEATURE), TWO());
+      return { text: `FAILS BEFORE: "Criterion ${++n} holds": nothing does it` };
+    } });
+    assert.equal(await s.run(), "waiting");
+    assert.deepEqual(specifyEnds(s).map((b) => b.status), ["failed", "passed"]);
+  });
+
   // After /changes the branch already holds the signed-off feature file, which differs from the base. An agent that
   // ignored the note would pass on that alone, so the owner's request needs a file changed during this stage.
   test("after /changes, a specify that leaves every feature file as it was blocks", async () => {
@@ -6108,6 +6150,25 @@ describe("runCell", () => {
     localRun(h);
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.started().filter((s) => s === "red"), ["red"]);
+  });
+
+  for (const [text, said, tags] of [
+    ["done", /"Criterion 2 holds" isn't run here or at Red/, "@ac-1 @local"],
+    ['PASSES BEFORE: "Criterion 2 holds": it holds today', /It was tagged @regression because it is expected to pass before the change: it holds today/, "@ac-1 @local @regression"],
+  ] as const) test(`specify passes with a scenario bdd.run leaves out when its agent says: ${text} (#541)`, async () => {
+    const s = harness({ nextStage: "specify", signedOff: false, ctx: { acceptanceCriteria: ["Criterion 1 holds"] }, script: (a, stage) => {
+      if (stage !== "specify") return;
+      writeFileSync(join(a.cwd, FEATURE), TWO().replace("@ac-2", "@ac-1 @local"));
+      writeFileSync(join(s.root, "fx", "run.ndjson"), report(["Criterion 1 holds"], "red"));
+      return { text };
+    } });
+    localRun(s);
+    assert.equal(await s.run(), "waiting");
+    const ends = specifyEnds(s);
+    assert.deepEqual(ends.map((b) => b.status), ["passed"]);
+    assert.match(ends[0].message, said);
+    assert.doesNotMatch(ends[0].message, /Each one fails on a Then/);
+    assert.ok(git(s.dir, "show", `origin/${BRANCH}:${FEATURE}`).includes(`  ${tags}\n  Scenario: Criterion 2 holds`));
   });
 
   test("Red takes bdd.run's filter from the dry run, so a filter kept in a profile counts too", async () => {

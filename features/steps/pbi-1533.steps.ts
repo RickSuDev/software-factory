@@ -24,6 +24,7 @@ import { Given, Then, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { LineComment, OpenedThread, ReviewComment } from "../../src/adapters/types.ts";
 import { reviewFirstLine, SEVERITY_ICONS, type Severity } from "../../src/cell/review-summary.ts";
+import { parseCriteria, type Policy, type PolicyName } from "../../src/policy/policy.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import {
   briefEntries, ctx as pr128, done, newPass, ordinal, raise, review, REVIEWER, reviewerCall, that, threadFor,
@@ -355,6 +356,12 @@ Given("the PR reviewer approves on its first review and names these things it ch
 
 Given("the PR reviewer approves on its first review and names nothing it checked", function () {
   approves(this, []);
+  // #1376: a review also names each pr-review.md criterion with no verdict, and #18's rubric holds one. This answer's
+  // review is one line only for a repo whose pr-review.md holds no criterion, so that's the repo it gets.
+  const { pbi18: c } = this as unknown as { pbi18: CellCtx };
+  const policy = (name: PolicyName, text: string): Policy => ({ name, source: "repo", sha: name, text, criteria: name === "dod" ? parseCriteria(text) : [] });
+  c.deps = { ...c.deps, policies: { scenarios: policy("scenarios", "Write in business language.\n"), prReview: policy("pr-review", "Read the change with care.\n"),
+    risk: policy("risk", "Low by default.\n"), dod: policy("dod", c.dod) } };
 });
 
 // ---- Givens: the PR addresser ----

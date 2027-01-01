@@ -111,6 +111,39 @@ describe("summaryFindings (#1549)", () => {
   });
 });
 
+describe("the verdicts on the criteria and the factory's checks (#1376)", () => {
+  const criteria = [{ index: 1, criterion: "It works", check: false, status: "failed" as const, files: ["src/a.ts", "a `b`"] },
+    { index: 2, criterion: "It has a test", check: false, status: "no verdict" as const, files: [] }];
+  const check = { index: 4, criterion: "No scenario is skipped.", check: true, status: "passed" as const, files: [] as string[] };
+  const verdicts = [...criteria, check];
+  const criteriaList = "\n\nThe reviewer's verdict on each `pr-review.md` criterion:\n\n1. **failed** · It works · read `src/a.ts`, `` a `b` ``\n2. **no verdict** · It has a test";
+  const checksList = "\n\nThe reviewer's verdict on each of the factory's own checks it judged:\n\n4. **passed** · No scenario is skipped. · no file named";
+
+  test("close the body, after the findings or what was checked", () => {
+    for (const p of [{ findings: [at("Plain.")] }, { checked: ["The VAT"] }, {}]) {
+      assert.equal(reviewBody({ ...base, ...p, verdicts }), reviewBody({ ...base, ...p }) + criteriaList + checksList);
+      assert.equal(reviewBody({ ...base, ...p, verdicts: criteria }), reviewBody({ ...base, ...p }) + criteriaList);
+      assert.equal(reviewBody({ ...base, ...p, verdicts: [check] }), reviewBody({ ...base, ...p }) + checksList);
+    }
+  });
+
+  test("a verdict names ten of its files and counts the rest, so a large PR's body stays within GitHub's limit", () => {
+    const line = (n: number) => reviewBody({ ...base, verdicts: [{ ...check, files: Array.from({ length: n }, (_, i) => `f${i}`) }] }).split("\n").at(-1)!;
+    assert.ok(line(10).endsWith("`f8`, `f9`"), line(10));
+    assert.ok(line(400).endsWith("`f8`, `f9` and 390 more"), line(400));
+  });
+
+  test("are no part of the last finding read back from the body", () => {
+    const f = at("Plain.\n\nMore.", 90);
+    for (const given of [verdicts, criteria, [check]]) {
+      const body = reviewBody({ ...base, findings: [{ ...f, outside: true }], verdicts: given });
+      for (const b of [body, body.replace(/\n/g, "\r\n")]) assert.deepEqual(summaryFindings(b, []), [f]);
+      // A line comment's bullet mustn't look like a finding in full because the verdicts follow it.
+      assert.deepEqual(summaryFindings(reviewBody({ ...base, findings: [at(`### ${High} Spec · No VAT`)], verdicts: given }), []), []);
+    }
+  });
+});
+
 describe("linkFindings (#1533)", () => {
   test("a finding that names a tag is linked to the comment the adapter posted with the tag in a code span (#1560)", () => {
     const found = linkFindings([{ path: "a.ts", line: 3, body: "This breaks @pbi-7." }], [{ path: "a.ts", line: 3, body: "This breaks `@pbi-7`.", url: "u" }]);

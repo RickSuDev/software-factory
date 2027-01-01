@@ -19,6 +19,9 @@ import { RunDetail } from "./pages/RunDetail.tsx";
 import { Transcript } from "./pages/Transcript.tsx";
 import { PATHS, routeOf } from "./routes.ts";
 
+/** The header menu's links, in order, the same on every page (#722). */
+const MENU = [["Floor", PATHS.floor], ["Activity", PATHS.activity], ["Phase 0 Report", PATHS.phase0], ["Configuration", PATHS.configuration]] as const;
+
 /** The viewer's own time zone, as their browser tells it, or UTC when it can't. */
 const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
@@ -199,9 +202,9 @@ export function App({ call, path = "/" }: { call: Call; path?: string }) {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="flex items-center justify-between border-b px-6 py-3">
-        <nav className="flex items-center gap-4">
+        <nav className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="text-lg font-semibold">Software factory</span>
-          <a className="underline-offset-4 hover:underline" href={PATHS.floor}>Floor</a>
+          {MENU.map(([name, href]) => <a key={href} className="underline-offset-4 hover:underline" href={href}>{name}</a>)}
         </nav>
         {subject && <Badge variant="secondary">Signed in as {subject}</Badge>}
       </header>

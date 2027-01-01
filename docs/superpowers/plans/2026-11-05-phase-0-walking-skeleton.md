@@ -308,6 +308,15 @@ as revised on this plan's branch with the 14 flow-review fixes.
   The lint keeps neither, so later edits may drop them.
   With only one sentence and one table cell per line the replay gives 21 conflicts,
   and with the spec's blank lines added it gives 19.
+- A commit that changes observable behaviour updates this plan and the spec in that same commit (#652).
+  The repo's `CLAUDE.md` says so under `## Docs move with behaviour`,
+  and `.github/pull_request_template.md` has a checkbox for it.
+  `src/docs-guidance.test.ts`, which `npm test` runs, fails when either file lacks its part, and names the file.
+  A heading or a checkbox line inside a code block, an HTML comment or an HTML block counts as missing.
+  `ci.yml` skips `npm test` on a branch that changes only `CLAUDE.md`, so CI doesn't run that test there.
+  The merge check runs it before the merge when the PR is behind main,
+  and otherwise it first runs on such a change in CI's run on main.
+  Taking `CLAUDE.md` off the skip list in `ci.yml` closes that gap, and is left to the owner, since no factory cell may change that file.
 
 ## Review Focus
 

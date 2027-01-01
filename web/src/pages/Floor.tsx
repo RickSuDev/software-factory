@@ -36,7 +36,7 @@ function WaitsOnYou({ w, zone }: { w: WaitingOnYouRow; zone: string }) {
   switch (w.why) {
     case "sign-off": return <>Waits on your sign-off.</>;
     case "question": return <>Waits on your answer to the question “{w.question ?? ""}”</>;
-    case "review": return <>Waits on your review of {w.state === "InReview" && w.pr_url && w.pr_number != null ? <A href={w.pr_url}>PR #{w.pr_number}</A> : "its PR"}.</>;
+    case "review": return <>Waits on your review of its PR.</>;
     case "feature-change": return <WaitsOnOwner path={runPath(w.id)} />;
     case "not-ready": return <>Not ready. The readiness gate turned it down, failing:<ul className="ml-6 list-disc">{(w.failed ?? []).map((l, i) => <li key={i}>{l}</li>)}</ul></>;
     case "failed-on-main": return <>{recheckLine(w.rechecked ?? null, zone, false)}.</>;
@@ -79,7 +79,7 @@ function LineRow({ r, now, k }: { r: ProductionLineRow; now: Date; k: ClaimKey |
   return (
     <TableRow>
       <TableCell className="whitespace-normal">
-        <ItemName r={r} /><PartOfLink p={r.partOf} />
+        <ItemName r={r} pr={r} /><PartOfLink p={r.partOf} />
         {r.badges.map((b) => <span key={b}> <Badge variant="secondary">{b}</Badge></span>)}
         <Standing k={k} waiting={r.claimable === true} />
         {r.waitsOn.length > 0 && <> <span className="text-muted-foreground">{blockedReason(r.waitsOn)}</span></>}
@@ -202,7 +202,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <H2>Waiting on you</H2>
       <List empty="Nothing waits on you." rows={f.waitingOnYou.map((w) => (
         <li key={w.id}>
-          <ItemName r={w} /><PartOfLink p={w.partOf} /> <span className="text-muted-foreground">{w.state}{w.since ? `, waiting ${age(w.since, now)}` : ""}</span>
+          <ItemName r={w} pr={w} /><PartOfLink p={w.partOf} /> <span className="text-muted-foreground">{w.state}{w.since ? `, waiting ${age(w.since, now)}` : ""}</span>
           {st(w.id)} <WaitsOnYou w={w} zone={zone} />
           {w.merge_withheld && <> <MergeWithheldLine m={w.merge_withheld} /></>}
         </li>
@@ -224,7 +224,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <H2>Failed</H2>
       <List empty="No item has failed." rows={(f.failed ?? []).map((r) => (
         <li key={r.id}>
-          <ItemName r={r} /><PartOfLink p={r.partOf} />{" "}
+          <ItemName r={r} pr={r} /><PartOfLink p={r.partOf} />{" "}
           <span className="text-muted-foreground">{failedLine(r.event, r.failed_at ? new Date(r.failed_at) : null, zone, r.stage ?? null)}</span>
         </li>
       ))} />

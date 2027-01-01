@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { TableCell } from "@/components/ui/table";
 import { issueUrl } from "../../../src/core/links.ts";
 import { cost, localTime } from "../../../src/http/format.ts";
-import type { ClaimKey, Issue, OpenPr } from "../api.ts";
+import type { ClaimKey, Issue, ItemPr } from "../api.ts";
 import { bugFirstLine, standing } from "../lines.ts";
 import { runPath } from "../routes.ts";
 
@@ -21,22 +21,28 @@ export function IssueRef({ external_id, repo }: { external_id: string | null; re
   return url ? <A href={url}>#{external_id}</A> : <>#{external_id}</>;
 }
 
-/** An item as a page names it: "#N", then its title opening its Run detail. */
-export function ItemName({ r }: { r: Issue & { id: string; title: string } }) {
+/**
+ * An item as a page names it: "#N", then its title opening its Run detail. With `pr`, as in Floor's lists (#717), its PR
+ * stands between them as "#N / PR #M", when it can be linked.
+ */
+export function ItemName({ r, pr }: { r: Issue & { id: string; title: string }; pr?: ItemPr }) {
+  const link = pr && prRef(pr);
   return (
     <>
-      <IssueRef external_id={r.external_id} repo={r.repo} /> <a className="font-medium underline-offset-4 hover:underline" href={runPath(r.id)}>{r.title}</a>
+      <IssueRef external_id={r.external_id} repo={r.repo} />{link && <> / {link}</>} <a className="font-medium underline-offset-4 hover:underline" href={runPath(r.id)}>{r.title}</a>
     </>
   );
 }
 
-/**
- * " PR #N" for an InReview item, linked to the PR its open run holds (PBI 145). With the address or the number missing
- * there's no link, since a guessed address may point at the wrong PR.
- */
-export function PrLink({ r }: { r: OpenPr & { state: string } }) {
-  if (r.state !== "InReview" || !r.pr_url || r.pr_number == null) return null;
-  return <> <A href={r.pr_url}>PR #{r.pr_number}</A></>;
+/** "PR #M", linked to the PR. Null with its address or number missing, since a guessed address may point at the wrong PR. */
+function prRef(pr: ItemPr): ReactNode {
+  return pr.pr_url && pr.pr_number != null ? <A href={pr.pr_url}>PR #{pr.pr_number}</A> : null;
+}
+
+/** " PR #N" for an InReview item on Run detail, linked to the PR its open run holds (PBI 145). */
+export function PrLink({ r }: { r: ItemPr & { state: string } }) {
+  const link = r.state === "InReview" ? prRef(r) : null;
+  return link && <> {link}</>;
 }
 
 /**

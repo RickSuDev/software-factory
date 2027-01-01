@@ -14,6 +14,7 @@ import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow,
 import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
+import { itemPrs } from "../store/item-prs.ts";
 import { issueRepos } from "../store/issues.ts";
 import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, LEFT_IN_PROGRESS, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
@@ -90,8 +91,8 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   )).rows.map(withheld);
   const reviews = (await pool.query(
     `select i.id, i.external_id, i.title, i.state, (select max(at) from event e where e.item_id = i.id and e.payload->>'to' = 'InReview') as since,
-       r.pr_number, r.pr_url, r.merge_withheld
-     from item i left join lateral (select pr_number, pr_url, merge_withheld from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
+       r.merge_withheld
+     from item i left join lateral (select merge_withheld from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'InReview'`,
   )).rows.map(withheld);
   // PBI 366: an item in FeatureChangeRequest waits on the Product Owner from its move there, with no question asked.
@@ -113,8 +114,8 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   )).rows;
   // PBI 960: an Accepted item whose live evidence hasn't shown live_evidence_hours after the running factory began running
   // its merge waits on a person from then, with the check, what the factory found and the commit it runs.
-  const liveEvidence = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date | null; live_evidence: LiveEvidenceOverdue; pr_number: number | null; pr_url: string | null }>(
-    `select i.id, i.external_id, i.title, i.state, r.live_evidence_since as since, r.live_evidence_overdue as live_evidence, r.pr_number, r.pr_url
+  const liveEvidence = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date | null; live_evidence: LiveEvidenceOverdue }>(
+    `select i.id, i.external_id, i.title, i.state, r.live_evidence_since as since, r.live_evidence_overdue as live_evidence
      from item i join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'Accepted' and r.live_evidence_overdue is not null`,
   )).rows;
@@ -141,7 +142,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // InProgress without a report from its cell (PBI 574, PBI 583, #1103), isn't an agent message, so Floor skips it; Run detail shows it.
   // A dead cell's exit code and last lines (PBI 719) stay on Run detail too: Floor cuts them off the stall check's note.
   const active = (await pool.query(
-    `select i.id, i.external_id, i.title, i.state, i.held, r.next_stage as stage, r.pr_number, r.pr_url,
+    `select i.id, i.external_id, i.title, i.state, i.held, r.next_stage as stage,
        (select max(started_at) from stage_run s where s.run_id = r.id) as since,
        coalesce((select sum(cost_usd) from stage_run s where s.run_id = r.id), 0)::text as cost,
        (select split_part(message, $2, 1) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 and message <> all($3::text[]) order by ended_at desc nulls last, started_at desc limit 1) as message,
@@ -186,8 +187,12 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
     `select c.id as child, p.id, p.external_id from split_child sc join item p on p.id = sc.parent_id
      join item c on c.source_id = p.source_id and c.external_id = sc.external_id`,
   )).rows.map((r) => [r.child, { id: r.id, external_id: r.external_id }]));
-  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed, ...allFailed, ...liveEvidence].map((r) => r.id));
+  const listed = [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...failed, ...allFailed, ...liveEvidence].map((r) => r.id);
+  const repos = await issueRepos(pool, [...listed, ...baseFails.map((r) => r.id)]);
+  // #717: each row in a list names the item's PR, by the newest run that has one. The banners don't.
+  const prOf = await itemPrs(pool, listed);
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
+  const named = <T extends { id: string }>(rows: T[]) => withRepo(rows).map((r) => ({ ...r, pr_number: null, pr_url: null, ...prOf.get(r.id) }));
   const part = (id: string) => parents.get(id) ?? null;
   const waiting: Omit<WaitingOnYouRow, "repo">[] = [
     ...asked.map((r) => ({ ...r, why: r.state === "SignOff" ? "sign-off" as const : "question" as const, partOf: part(r.id) })),
@@ -204,12 +209,12 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({
-    waiting: withRepo(waiting),
-    inProgress: withRepo(active.map((a) => ({ ...a, partOf: part(a.id) }))),
-    claimable: withRepo(claimable.flatMap((c) => (inQueue.has(c.id) ? [queued(inQueue.get(c.id)!)] : []))),
-    queue: withRepo(queue.map(queued)),
+    waiting: named(waiting),
+    inProgress: named(active.map((a) => ({ ...a, partOf: part(a.id) }))),
+    claimable: named(claimable.flatMap((c) => (inQueue.has(c.id) ? [queued(inQueue.get(c.id)!)] : []))),
+    queue: named(queue.map(queued)),
   });
-  const failedList: FailedRow[] = withRepo(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
+  const failedList: FailedRow[] = named(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
   return {
     ...lists, failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,

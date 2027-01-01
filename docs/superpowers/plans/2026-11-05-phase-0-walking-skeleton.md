@@ -10977,10 +10977,18 @@ from spec §6 rows 1 to 7:
       the id of Run detail's Feature change request section.
       The SPA does the same,
       and `/v1/items/{id}` carries the request as `featureChange` for its section.
-    - **PR links (PBI 145).**
-      An InReview item shows `PR #N` as its own link under "Waiting on you",
-      and after the state on Run detail's state line.
-      `prLink` in `views.ts` renders it from the open run's `pr_number` and `pr_url`,
+    - **PR links (PBI 145, #717).**
+      Each row in Floor's three lists names the item's PR as its own link between "#N" and the title,
+      as `#N / PR #M title`.
+      `itemPrs` in `src/store/item-prs.ts` reads it from the item's newest run with a `pr_number`,
+      open or ended,
+      and `GET /v1/floor` carries it as `pr_number` and `pr_url` on every row of `waitingOnYou`,
+      `productionLine` and `failed`.
+      `ItemName` in `web/src/pages/parts.tsx` renders it,
+      and leaves it out when the number or the address is missing.
+      Floor's banners name an item without its PR.
+      On Run detail an InReview item shows `PR #N` after the state on the state line.
+      `PrLink` in `web/src/pages/parts.tsx` renders it from the open run's `pr_number` and `pr_url`,
       the run with `ended_at` null.
       With no open run,
       no `pr_url` or no `pr_number`,
@@ -11212,7 +11220,7 @@ from spec §6 rows 1 to 7:
       Each row says why it waits:
       the sign-off,
       the question's text,
-      the review of its `PR #N`,
+      the review of its PR,
       the feature change request,
       each `dor.md` line it failed,
       or "Failed on main" with its last re-check;
@@ -11268,7 +11276,9 @@ from spec §6 rows 1 to 7:
     each item in state Failed,
     with its last move to Failed by a transition or an override and that move's event,
     oldest failure first.
-    A row names the item as `#N` with its title linked to its Run detail,
+    A row names the item as `#N`,
+    or `#N / PR #M` when it has a PR (#717),
+    with its title linked to its Run detail,
     then `failedLine` in `src/http/format.ts` says when it failed,
     in the viewer's time zone,
     and why:

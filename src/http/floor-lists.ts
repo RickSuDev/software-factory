@@ -1,7 +1,7 @@
 // PBI 430: Floor's two lists, "Waiting on you" and "Production Line", in place of its eight sections. routes.ts's
 // floor() reads the rows from the database. twoLists puts them in order and makes sure no item shows twice. Today's
 // Floor, the SPA's Floor and GET /v1/floor all show what it returns.
-import type { CiFailure, Issue, OpenPr } from "../api/shapes.ts";
+import type { CiFailure, Issue, ItemPr } from "../api/shapes.ts";
 import type { MergeWithheld } from "../watcher/merge.ts";
 
 /** "Production Line" holds up to this many rows, the InProgress items included. */
@@ -18,7 +18,7 @@ export type PartOf = { id: string; external_id: string } | null;
  */
 export type WaitingWhy = "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
 
-export type WaitingOnYouRow = Issue & OpenPr & {
+export type WaitingOnYouRow = Issue & ItemPr & {
   id: string; title: string; state: string;
   /** When it began waiting, or null when the factory can't tell. */
   since: Date | null;
@@ -42,7 +42,7 @@ export type WaitingOnYouRow = Issue & OpenPr & {
 };
 
 /** A row of "Production Line". An InProgress row fills In flight's columns. A queued row leaves them null. */
-export type ProductionLineRow = Issue & OpenPr & {
+export type ProductionLineRow = Issue & ItemPr & {
   id: string; title: string; state: string;
   stage: string | null;
   /** When its newest stage attempt started, for time in stage. */
@@ -69,7 +69,7 @@ export type ProductionLineRow = Issue & OpenPr & {
 };
 
 /** PBI 337: a row of "Failed", every Failed item, with its last move to Failed and that move's event. */
-export type FailedRow = Issue & {
+export type FailedRow = Issue & ItemPr & {
   id: string; title: string;
   /** When it last went to Failed, or null when the log holds no move there. */
   failed_at: Date | null;

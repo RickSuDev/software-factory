@@ -11,8 +11,8 @@ import type { SplitChildView } from "../store/splits.ts";
 /** The issue an item is: its number, and its GitHub repo as owner/name, or null when the factory can't tell (PBI 131). */
 export type Issue = { external_id: string; repo: string | null };
 
-/** The PR an item's open run holds (PBI 145). A row with no open run, or a run with no PR yet, leaves these null. */
-export type OpenPr = { pr_number?: number | null; pr_url?: string | null };
+/** The PR the item's newest run with one holds (#717), whether that run is open or has ended. Null or absent without one. */
+export type ItemPr = { pr_number?: number | null; pr_url?: string | null };
 
 /** PBI 292: a CI failure on a commit one of the run's stages pushed, as the cell reported it for Green to fix. */
 export type CiFailure = { sha: string; checks: { name: string; url: string; failingTests: string[] }[] };

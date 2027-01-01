@@ -96,14 +96,25 @@ const RULE_WORDS = /\bstages?\b|\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|eac
 /** #1646: what parts one rule from the next in an entry: "and", a comma or a semicolon. An "and" inside a file's name, such as `policy/a-and-b.md`, parts nothing. */
 const RULE_JOINER = /[,;]|(?<![\w\/-])and(?:\/or)?(?![\w-]|\.\w)/i;
 
+/** #1646: a line number that opens a list of them, as in "lines 2 and 5". */
+const LINE_NUMBER = /(?::|#L|\blines?\s+)\d/i;
+/** #1646: a part that is only a number or a range, which goes on with a list of line numbers when it follows one. */
+const NUMBER_ALONE = /^[^\p{L}\p{N}]*L?\d+(?:\s*(?:[-–:]|to\b)\s*L?\d+)*[^\p{L}\p{N}]*$/iu;
+
 /**
  * #1646: the parts of `entry` that name no file and no section, such as "the state machine" in "policy/pr-review.md and
  * the state machine". It doesn't judge whether one names a rule, since asking once too often beats letting a rule through.
  */
 function partsInWords(entry: string): string[] {
   // A list such as "§§5, 6" is joined by "/" first, so its numbers stay with their "§§". Line numbers, as in
-  // "policy/dor.md, lines 2 and 5", are part of naming the file (#857).
-  const parts = entry.replace(SECTIONS, (list) => list.replace(/,|and/gi, "/")).replace(PATH_REST, " ").split(RULE_JOINER);
+  // "policy/dor.md, lines 2 and 5", are part of naming the file (#857). They're dropped part by part, after the split, so
+  // a rule that opens with a number, as in "policy/dor.md line 4 and 2 approvals needed", isn't taken for one of them.
+  let inLines = false;
+  const parts = entry.replace(SECTIONS, (list) => list.replace(/,|and/gi, "/")).split(RULE_JOINER).flatMap((p) => {
+    const moreLines = inLines && NUMBER_ALONE.test(p);
+    inLines = moreLines || LINE_NUMBER.test(p);
+    return moreLines ? [] : [p.replace(PATH_REST, " ")];
+  });
   return parts.filter((p) => /[\p{L}\p{N}]/u.test(p) && [SECTIONS, POLICY_IN_TEXT, BARE_MD_IN_TEXT].every((named) => p.search(named) < 0));
 }
 

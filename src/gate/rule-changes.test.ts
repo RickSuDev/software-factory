@@ -202,6 +202,12 @@ test("#1646: each part in words beside a policy file's full path is a rule of it
     [`${path}, src/store/items.ts and approval counting`, "approval counting"],
     [`${path} and src/store/items.ts (item states)`, "src/store/items.ts (item states)"],
     [`https://github.com/RickSuDev/software-factory/blob/main/${path}#L8 and the scenario lock`, "the scenario lock"],
+    // A rule that opens with a number isn't one more line number.
+    [`${path} line 4 and 2 approvals needed`, "2 approvals needed"],
+    [`${path}:12, 2 approvals`, "2 approvals"],
+    [`${path}#L8 and 3 review rounds`, "3 review rounds"],
+    [`${path}, lines 2, 5 and 2 approvals needed`, "2 approvals needed"],
+    [`${path} and 5`, "5"],
     // Words that may only describe the file are asked about too, rather than letting a rule through.
     [`${path}, the line about leases and the state machine`, "the line about leases", "the state machine"],
     [`${path} and the state machine's wording`, "the state machine's wording"],
@@ -215,7 +221,7 @@ test("#1646: each part in words beside a policy file's full path is a rule of it
 
 test("#1646: an entry with no joiner, or whose parts each name a file or a section, is read as before", () => {
   const path = "policy/pr-review.md";
-  for (const named of [`${path} (the state machine)`, `the state machine in ${path}`, `${path} on leases`, `${path}, `, `${path}, lines 2 and 5`, `${path} and src/worker/lease.ts`, `${path} and pr-review.md`])
+  for (const named of [`${path} (the state machine)`, `the state machine in ${path}`, `${path} on leases`, `${path}, `, `${path}, lines 2 and 5`, `${path} (lines 2-4, 7 to 9 and 12)`, `${path}#L8-L10, L14`, `lines 2 and 5 of ${path}`, `${path} and src/worker/lease.ts`, `${path} and pr-review.md`])
     assert.deepEqual(judgedRules([named]), [path], named);
   assert.deepEqual(judgedRules([`${path} and policy/dor.md`]), [path, "policy/dor.md"]);
   assert.deepEqual(judgedRules(["policy/search-and-rescue.md"]), ["policy/search-and-rescue.md"]);

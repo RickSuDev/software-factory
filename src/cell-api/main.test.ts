@@ -8,8 +8,9 @@ import { runToken } from "../control/cell-api.ts";
 import { withTx } from "../store/db.ts";
 import { claimNext } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { openHeld } from "../testing/held-blobs.ts";
 import { slowBlobStore } from "../testing/slow-blob-store.ts";
-import { main, reportReader, serveCellApi } from "./main.ts";
+import { main, reportOpener, serveCellApi } from "./main.ts";
 
 const secret = "cell-secret";
 
@@ -49,7 +50,7 @@ test("a stored report's read fails well inside the 90 seconds a cell waits for i
   const limits: number[] = [];
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, "timeout", (ms: number) => { limits.push(ms); return timeout(50); });
-  await assert.rejects(reportReader(store)("reports/run/red-1.ndjson"), { name: "AbortError" });
+  await assert.rejects(reportOpener(store)("reports/run/red-1.ndjson"), { name: "AbortError" });
   assert.ok(limits.length > 0 && limits.every((ms) => ms <= 45_000), `limits: ${limits}`);
 });
 
@@ -87,7 +88,7 @@ describe("the cell API service", dbTest, () => {
     served = await serveCellApi({
       pool: db.pool, sources: [{ id: sourceId, adapter: board.adapter }], repoHost, secret,
       claudeToken: "owner-secret", modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
-      uploadUrl: async (path) => `http://blob.test/${path}`, readBlob: async (path) => blobs.get(path) ?? null,
+      uploadUrl: async (path) => `http://blob.test/${path}`, openBlob: openHeld(blobs),
     }, 0);
     base = `http://127.0.0.1:${(served.server.address() as AddressInfo).port}`;
   });
@@ -148,7 +149,7 @@ describe("the cell API service", dbTest, () => {
   test("with an API key set, passes a model request on with that key", async () => {
     const keyed = await serveCellApi({
       pool: db.pool, sources: [], repoHost, secret, claudeToken: "owner-secret", claudeApiKey: "api-key",
-      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path, readBlob: async () => null,
+      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path, openBlob: async () => null,
     }, 0);
     try {
       seen.length = 0;
@@ -166,7 +167,7 @@ describe("the cell API service", dbTest, () => {
   test("with no subscription token, passes every model request on with the API key", async () => {
     const keyed = await serveCellApi({
       pool: db.pool, sources: [], repoHost, secret, claudeApiKey: "api-key",
-      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path, readBlob: async () => null,
+      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path, openBlob: async () => null,
     }, 0);
     try {
       seen.length = 0;
@@ -188,7 +189,7 @@ describe("the cell API service", dbTest, () => {
     await db.pool.query("insert into probe_runs default values");
     const local = await serveCellApi({
       pool: db.pool, sources: [], repoHost: fakeRepoHost(), secret, claudeToken: "owner-secret", modelUpstream: "http://127.0.0.1:1",
-      uploadUrl: async (path) => `http://blob.test/${path}`, readBlob: async () => null, local: true,
+      uploadUrl: async (path) => `http://blob.test/${path}`, openBlob: async () => null, local: true,
     }, 0);
     try {
       const at = `http://127.0.0.1:${(local.server.address() as AddressInfo).port}`;
@@ -237,7 +238,7 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
     await db.pool.query("update run set repo_id = (select id from repo where url = 'https://github.com/octo/board-hold'), sop_version = 'default@1', config_sha = 'c1' where id = $1", [run.runId]);
     const served = await serveCellApi({
       pool: db.pool, sources: [{ id: source, adapter: board.adapter, installation: "826", board: boardKey("octo") }], repoHost: fakeRepoHost(), secret,
-      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, readBlob: async () => null, rateLimits: { limits, installation: "826" },
+      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, openBlob: async () => null, rateLimits: { limits, installation: "826" },
     }, 0);
     try {
       limits.record(boardKey("octo"), { status: 429, headers: { "retry-after": "45" } });
@@ -271,7 +272,7 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
     });
     const served = await serveCellApi({
       pool: db.pool, sources: [{ id: source, adapter: board.adapter, installation: "826" }], repoHost, secret,
-      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, readBlob: async () => null, rateLimits: { limits, installation: "826" },
+      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, openBlob: async () => null, rateLimits: { limits, installation: "826" },
     }, 0);
     try {
       const reset = String(now.getTime() / 1000 + 45);

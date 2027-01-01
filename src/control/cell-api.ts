@@ -22,7 +22,7 @@ import { ITEM_NOTES_PER_ATTEMPT, noteRefusal } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
-import { classify } from "../bdd/messages.ts";
+import { itemResults } from "../bdd/item-report.ts";
 import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
 import { approvedRulesHash } from "../store/rule-changes.ts";
 import { appendEvent } from "../store/events.ts";
@@ -64,10 +64,11 @@ export type CellApiDeps = {
   /** A write-only URL for a blob path, valid for 15 minutes. `blobUploadUrl` makes one from Azurite. */
   uploadUrl: (path: string) => Promise<string>;
   /**
-   * #1674: reads a stored blob by its path, such as `reports/<run>/red-1.ndjson`, or null when none is stored there, for
-   * the red and green results of the run's stored reports. `blobReader` makes one. Without it a claim's context holds none.
+   * #1674: opens a stored blob by its path, such as `reports/<run>/red-1.ndjson`, or gives null when none is stored
+   * there, for the red and green results of the run's stored reports. It gives the blob in chunks, since a report can be
+   * too large to hold. `blobOpener` makes one. Without it a claim's context holds none.
    */
-  readBlob?: (path: string) => Promise<string | null>;
+  openBlob?: (path: string) => Promise<AsyncIterable<Uint8Array> | null>;
   gateway: { upstream: string; ownerToken: () => string | null; apiKey?: ApiKeyFirst };
   /** The web tools a repo config allows: `(text) => parseRepoConfig(text).webTools` from Task 9. Throws on a bad config. */
   webToolsOf: (configYaml: string | null) => WebTool[];
@@ -1002,13 +1003,13 @@ async function isHeadWaitOfClaim(c: pg.PoolClient, run: { item_id: string; next_
  * #1674: each of the item's scenarios with its result in the run's stored Red and Green reports, for the PR's
  * description. A stage's report is that of its newest attempt that passed, or whose gate did. A Green attempt that
  * passed on an earlier attempt's gate run stored no report, so the one stored with that gate run at the same commit
- * stands in. A Red attempt since leaves Green's out, since the scenarios may have changed. A report that's missing or
- * can't be read leaves its stage's list empty, so the description points at the report and the claim still starts.
+ * stands in. A Red attempt since leaves Green's out, since the scenarios may have changed. A report is read as it
+ * arrives, since one of the whole suite is too large to hold. One that's missing, past a limit or unreadable leaves its stage's list empty, so the description points at the report and the claim still starts.
  */
 async function storedResults(deps: CellApiDeps, c: pg.PoolClient, run: { run_id: string; external_id: string }): Promise<StoredResults> {
   const out: StoredResults = { red: [], green: [] };
-  const { readBlob } = deps;
-  if (!readBlob) return out;
+  const { openBlob } = deps;
+  if (!openBlob) return out;
   const refs = (await c.query<{ stage_id: "red" | "green"; ref: string | null }>(
     `select distinct on (s.stage_id) s.stage_id, coalesce(s.report_ref,
          (select g.report_ref from stage_run g where g.run_id = s.run_id and g.stage_id = s.stage_id and g.report_ref is not null
@@ -1027,8 +1028,8 @@ async function storedResults(deps: CellApiDeps, c: pg.PoolClient, run: { run_id:
   await Promise.all(refs.map(async ({ stage_id, ref }) => {
     if (ref === null || !own.test(ref)) return;
     try {
-      const text = await readBlob(ref);
-      if (text !== null) out[stage_id] = [...classify(text).values()].filter((r) => r.tags.includes(tag)).map((r) => [r.name, r.verdict]);
+      const report = await openBlob(ref);
+      if (report) out[stage_id] = (await itemResults(report, tag)).map((r) => [r.name, r.verdict]);
     } catch (e) {
       console.error(`reading the stored report ${ref} failed, so the PR's description points at it:`, e);
     }

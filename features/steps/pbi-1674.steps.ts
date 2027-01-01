@@ -7,7 +7,7 @@
 //
 // - Each claim has a lease generation of its own. "Red ran in an earlier claim" is a claim that reports the attempt the
 //   way a cell does: `started`, its end, then its Cucumber Messages report, PUT to the URL `POST /upload-url` answers.
-//   The store keeps it under the blob path the cell API made, and the cell API reads it back through `readBlob`.
+//   The store keeps it under the blob path the cell API made, and the cell API reads it back through `openBlob`.
 // - Green runs the whole suite, so its stored report also holds another item's scenario, which the table never lists.
 // - "Self-review passed in an earlier claim on its round N" runs the engine at Self-review, whose reviewer holds a finding
 //   open for the rounds before N, which the builder rebuts. That claim ends at the boundary after Self-review.
@@ -29,6 +29,7 @@ import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import { httpCellApi, type HttpCellApi, type StageReport } from "../../src/cell/api-client.ts";
 import { NEW_SUMMARY_KEY, SUMMARY_THREADS_KEY } from "../../src/cell/pr-body.ts";
 import { cellApi, runToken } from "../../src/control/cell-api.ts";
+import { openHeld } from "../../src/testing/held-blobs.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { need, testDb } from "./pbi-8.steps.ts";
@@ -118,7 +119,7 @@ async function control(world: object): Promise<void> {
   let origin = "";
   const api = cellApi({
     pool, secret: SECRET, repoHost: host, backlogFor: () => backlog as never, stageAfter: () => null,
-    uploadUrl: async (path) => `${origin}/store/${path}`, readBlob: async (path) => blobs.get(path) ?? null,
+    uploadUrl: async (path) => `${origin}/store/${path}`, openBlob: openHeld(blobs),
     gateway: { upstream: "http://127.0.0.1:1", ownerToken: () => "owner-secret" }, webToolsOf: () => [],
   });
   const server = createServer((req, res) => {

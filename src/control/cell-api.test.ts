@@ -15,6 +15,7 @@ import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, OPERATOR_STOPPED, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { openHeld } from "../testing/held-blobs.ts";
 import { workOutbox } from "../worker/outbox.ts";
 import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, passedReviewOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, resumeStopOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs, resumeNote } from "../cell/engine.ts";
@@ -85,10 +86,9 @@ describe("cell API", dbTest, () => {
       pool: db.pool, secret, repoHost: hostProxy(), backlogFor: () => board.adapter,
       stageAfter: (_sop, stage) => ({ specify: "sign-off", green: "self-review" } as Record<string, string>)[stage] ?? null,
       uploadUrl: async (path) => `http://blob.test/${path}`,
-      readBlob: async (path) => {
-        const text = blobs.get(path) ?? null;
-        if (text === "unreadable") throw new Error("the blob store is down");
-        return text;
+      openBlob: async (path) => {
+        if (blobs.get(path) === "unreadable") throw new Error("the blob store is down");
+        return openHeld(blobs)(path);
       },
       gateway: { upstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, ownerToken: () => "owner-secret" },
       webToolsOf: (text) => {

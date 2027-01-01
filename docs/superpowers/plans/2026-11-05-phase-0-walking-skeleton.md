@@ -6981,15 +6981,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `RepoHost.readFile`,
   `RepoHost.checksOnSha`,
   `RepoHost.onBranch` and `parseRepoConfig`.
-- `cellApi(deps): Handler` takes `{ pool, secret, repoHost, backlogFor, stageAfter, uploadUrl, readBlob?, gateway: { upstream, ownerToken }, webToolsOf, killSwitch?, now? }`.
-  `readBlob(path)` reads the run's stored Red and Green reports for `GET /context` (#1674).
+- `cellApi(deps): Handler` takes `{ pool, secret, repoHost, backlogFor, stageAfter, uploadUrl, openBlob?, gateway: { upstream, ownerToken }, webToolsOf, killSwitch?, now? }`.
+  `openBlob(path)` opens the run's stored Red and Green reports for `GET /context` (#1674).
+  `itemResults` in `src/bdd/item-report.ts` reads each one as it arrives and holds only the item's own lines,
+  since a report of the whole suite is over 200 MB.
   Each stage's report is that of its newest attempt that passed, or of a Green attempt whose gate did.
   A Green attempt that passed on an earlier attempt's gate run takes the report stored with that gate run at the same commit.
   A Red attempt since leaves Green's out.
   Only an `.ndjson` file straight in the run's own `reports/<run id>/` folder is read,
   its name made of lowercase letters, digits and hyphens, as `POST /upload-url` names them.
   Any other `reportRef` a cell sent is skipped without a log line, and leaves its list empty.
-  A report that's missing, or that can't be read within 20 seconds, is logged when the read failed and leaves its list empty, so the claim still starts.
+  A read fails when it takes over 20 seconds, when the report is over 1 GiB, or when the item's own lines are over 16 MiB.
+  A failed read is logged. It leaves its list empty, as a missing report does, so the claim still starts.
   `killSwitch()` is true while the kill switch's env flag is on,
   and defaults to reading `FACTORY_KILL=1`.
   Three of these stand in for code that other tasks own,

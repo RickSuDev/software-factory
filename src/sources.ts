@@ -6,6 +6,7 @@ import { boardKey, githubOctokit, type GitHubRateLimits } from "./adapters/githu
 import { BlobServiceClient } from "@azure/storage-blob";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { addAbortSignal, type Readable } from "node:stream";
 import type pg from "pg";
 import { githubBacklog, splitFiling, type FieldMap } from "./adapters/github/backlog.ts";
 import type { BacklogAdapter } from "./adapters/types.ts";
@@ -44,17 +45,32 @@ export function missing<T extends object>(why: string): T {
   return new Proxy({} as T, { get: () => async () => { throw new Error(why); } });
 }
 
-/**
- * Reads a stored transcript or report from the blob account, or null when it isn't there. With `timeoutMs`, a read still
- * going then fails.
- */
-export function blobReader(connectionString: string, timeoutMs?: number): (path: string) => Promise<string | null> {
+/** Reads a stored transcript or report from the blob account, or null when it isn't there. */
+export function blobReader(connectionString: string): (path: string) => Promise<string | null> {
   const service = BlobServiceClient.fromConnectionString(connectionString);
   return async (path) => {
     const [container, ...rest] = path.split("/");
     try {
-      return (await service.getContainerClient(container).getBlobClient(rest.join("/")).downloadToBuffer(0, undefined,
-        timeoutMs === undefined ? {} : { abortSignal: AbortSignal.timeout(timeoutMs) })).toString("utf8");
+      return (await service.getContainerClient(container).getBlobClient(rest.join("/")).downloadToBuffer()).toString("utf8");
+    } catch (e) {
+      if ((e as { statusCode?: number }).statusCode === 404) return null;
+      throw e;
+    }
+  };
+}
+
+/**
+ * #1674: opens a stored blob as a stream, for one too large to hold, or gives null when it isn't there. A read still
+ * going `timeoutMs` after it was opened fails, whether it waits on the answer or on the rest of the blob.
+ */
+export function blobOpener(connectionString: string, timeoutMs: number): (path: string) => Promise<Readable | null> {
+  const service = BlobServiceClient.fromConnectionString(connectionString);
+  return async (path) => {
+    const [container, ...rest] = path.split("/");
+    const abortSignal = AbortSignal.timeout(timeoutMs);
+    try {
+      const { readableStreamBody } = await service.getContainerClient(container).getBlobClient(rest.join("/")).download(0, undefined, { abortSignal });
+      return addAbortSignal(abortSignal, readableStreamBody as Readable);
     } catch (e) {
       if ((e as { statusCode?: number }).statusCode === 404) return null;
       throw e;

@@ -22,6 +22,7 @@ import { httpCellApi } from "./cell/api-client.ts";
 import { loadInputs, runCell } from "./cell/engine.ts";
 import { cloneRun, shellGit } from "./cell/git.ts";
 import { startServer } from "./http/server.ts";
+import { openHeld } from "./testing/held-blobs.ts";
 import type { Launcher } from "./scheduler/launcher.ts";
 import { tick, type TickResult } from "./scheduler/scheduler.ts";
 import { handleWebhook } from "./watcher/webhook.ts";
@@ -157,7 +158,7 @@ export async function startFactory(pool: pg.Pool) {
     pool, secret: SECRET, repoHost: host, backlogFor,
     stageAfter: (_v, stageId) => stageAfter(sop, stageId),
     uploadUrl: async (path) => `${blobBase}/${path}`,
-    readBlob: async (path) => blobs.get(path) ?? null,
+    openBlob: openHeld(blobs),
     gateway: { upstream: "http://127.0.0.1:1", ownerToken: () => "unused" },
     webToolsOf: () => [],
     killSwitch: () => false,

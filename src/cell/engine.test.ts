@@ -3894,6 +3894,34 @@ describe("runCell", () => {
       assert.doesNotMatch(h.prs[0].body, /\| Old \|/);
     });
 
+    describe("a resumed Green that passes without its agent at the branch's head (#1674)", () => {
+      const resumed = async (green: [string, string][], gateRuns: (head: string) => CellContext["gateRuns"]) => {
+        const { h } = onCi({ ctx: { stageAttempts: { red: 1, green: 1 }, storedResults: { red: [["Criterion 1 holds", "red"], ["Criterion 2 holds", "red"]], green } } });
+        h.deps.ctx.gateRuns = gateRuns(git(h.origin, "rev-parse", BRANCH));
+        ciAnswers(h, () => "success");
+        assert.equal(await h.run(), "done");
+        assert.deepEqual(greenOwn(h), [], "Green's agent didn't run");
+        return h.prs[0].body as string;
+      };
+      const gate = (sha: string) => ({ sha, commands: ["bdd"], passed: 2, failed: 0, attempt: 1 });
+
+      for (const [by, gateRuns] of [
+        ["CI's pass, read at the head,", () => []],
+        ["an earlier attempt's pass on CI", (head: string) => [{ ...gate(head), passed: 0, ci: [{ name: "ci", url: RUN_URL }] }]],
+      ] as const) {
+        test(`on ${by} lists today's scenarios, not an older attempt's stored report`, async () => {
+          const body = await resumed([["Old", "green"]], (head) => [...gateRuns(head)]);
+          assert.match(body, /\| Criterion 1 holds \| red \| green \|\n\| Criterion 2 holds \| red \| green \|/);
+          assert.doesNotMatch(body, /\| Old \||in the run's (red|green) report/);
+        });
+      }
+
+      test("on a gate run an earlier attempt made in its cell keeps that run's stored results", async () => {
+        const body = await resumed([["Criterion 1 holds", "stored"], ["Criterion 2 holds", "green"]], (head) => [gate(head)]);
+        assert.match(body, /\| Criterion 1 holds \| red \| stored \|\n\| Criterion 2 holds \| red \| green \|/);
+      });
+    });
+
     describe("a description written in a later claim than the Green CI passed (#1674)", () => {
       const red: [string, string][] = [["Criterion 1 holds", "red"], ["Criterion 2 holds", "red"]];
       const ciPass = { sha: "c0ffee1", commands: ["bdd"], passed: 0, failed: 0, ci: [{ name: "ci", url: RUN_URL }], attempt: 2 };

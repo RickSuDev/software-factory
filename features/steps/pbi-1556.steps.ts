@@ -263,7 +263,7 @@ Given("a Green agent running in a cell for an item of the repo {string}, with th
   const repoHost = githubRepoHost({ octokit: kit as never, getInstallationOctokit: async () => kit }, INSTALLATION);
   const served = await serveCellApi({
     pool, sources: [{ id: sourceId, adapter: board.adapter }], repoHost, secret: SECRET, claudeToken: "unused",
-    modelUpstream: "http://127.0.0.1:9/no-model-upstream", uploadUrl: async (path: string) => `http://blob.test/${path}`, readBlob: async () => null,
+    modelUpstream: "http://127.0.0.1:9/no-model-upstream", uploadUrl: async (path: string) => `http://blob.test/${path}`, openBlob: async () => null,
     rateLimits: { limits, installation: String(INSTALLATION) },
   }, 0);
   d.server = served;

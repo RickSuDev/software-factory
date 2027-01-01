@@ -421,6 +421,14 @@ describe("githubRepoHost", () => {
     assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 3, per_page: 100 });
   });
 
+  test("prReviews names each review's commit, and openReviewComments the review each comment belongs to (#1549)", async () => {
+    const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [{ id: 42, state: "COMMENTED", body: "One", commit_id: "abc", user: { login: "factory[bot]" } }] },
+      () => ({ repository: { pullRequest: { reviewThreads: { nodes: [{ id: "t", isResolved: false, path: "a.ts", line: 1,
+        comments: { nodes: [{ author: null, body: "a", pullRequestReview: { databaseId: 42 } }] } }] }, reviews: { nodes: [] } } } }));
+    assert.equal((await host.prReviews("o/r", 3))[0]!.commitSha, "abc");
+    assert.equal((await host.openReviewComments("o/r", 3))[0]!.review, "42");
+  });
+
   test("editReview replaces a posted review's body, and a refusal rejects with GitHub's status (#1533)", async () => {
     const route = "PUT /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}";
     const { calls, host } = stubGitHub({ [route]: () => ({ id: 42 }) });
@@ -1161,7 +1169,7 @@ describe("ownersOf", () => {
 describe("githubRepoHost merges (PBI 181)", () => {
   test("mergeView reads the merge state, head and body, and names each reviewer whose latest non-comment review approves", async () => {
     const { host } = stubGitHub({
-      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "the body", title: "Add orders" }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "the body", title: "Add orders", user: { login: "lee" } }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [
         { state: "APPROVED", submitted_at: "2026-11-06T01:00:00Z", user: { login: "octo" } },
         { state: "COMMENTED", submitted_at: "2026-11-06T02:00:00Z", user: { login: "octo" } },
@@ -1172,23 +1180,26 @@ describe("githubRepoHost merges (PBI 181)", () => {
       ],
     });
     assert.deepEqual(await host.mergeView("o/r", 3), {
-      mergeState: "clean", headSha: "h1", body: "the body", approvedBy: ["octo"], title: "Add orders",
+      mergeState: "clean", headSha: "h1", body: "the body", approvedBy: ["octo"], title: "Add orders", author: "lee",
     });
   });
 
-  test("mergeView reads no commits, and prCommitMessages reads each commit's message but a merge commit's, oldest first (#1132)", async () => {
+  test("mergeView reads no commits, and prCommits reads each commit's message and author but a merge commit's, oldest first (#1132)", async () => {
     const { calls, host } = stubGitHub({
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "", title: "t" }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/commits": () => [
-        { commit: { message: "Add order scenarios" }, parents: [{}] },
+        { commit: { message: "Add order scenarios", author: { name: "Lee", email: "lee@example.com" } }, author: { login: "lee" }, parents: [{}] },
         { commit: { message: "Merge origin/main at 6b7dad1" }, parents: [{}, {}] },
-        { commit: { message: "Make it pass [skip ci]" }, parents: [{}] },
+        { commit: { message: "Make it pass [skip ci]", author: { name: "Pat", email: "pat@example.com" } }, author: null, parents: [{}] },
       ],
     });
     await host.mergeView("o/r", 3);
     assert.ok(!calls.some((c) => c.route.endsWith("/commits")), "mergeView asked GitHub for the PR's commits");
-    assert.deepEqual(await host.prCommitMessages("o/r", 3), ["Add order scenarios", "Make it pass [skip ci]"]);
+    assert.deepEqual(await host.prCommits("o/r", 3), [
+      { message: "Add order scenarios", author: { name: "Lee", email: "lee@example.com", login: "lee" } },
+      { message: "Make it pass [skip ci]", author: { name: "Pat", email: "pat@example.com", login: null } },
+    ]);
   });
 
   test("mergeView reads a missing merge state or body as unknown and empty", async () => {
@@ -1196,7 +1207,7 @@ describe("githubRepoHost merges (PBI 181)", () => {
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ head: { sha: "h1" }, body: null, title: "t" }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
     });
-    assert.deepEqual(await host.mergeView("o/r", 3), { mergeState: "unknown", headSha: "h1", body: "", approvedBy: [], title: "t" });
+    assert.deepEqual(await host.mergeView("o/r", 3), { mergeState: "unknown", headSha: "h1", body: "", approvedBy: [], title: "t", author: null });
   });
 
   test("mergePr squash-merges at the head it was given and returns the merge commit", async () => {

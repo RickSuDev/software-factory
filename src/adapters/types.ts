@@ -1,6 +1,7 @@
 // The backlog and repo host interfaces every adapter implements (plan Task 6). src/adapters/contract.ts checks backlogs.
 
 import type { IssueClose } from "../core/issue-close.ts";
+import type { PrCommit } from "../core/skip-ci.ts";
 
 export type FactoryItem = {
   sourceId: string; externalId: string; title: string; body: string;
@@ -110,6 +111,8 @@ export type ReviewComment = {
   threadId: string; path: string | null; line: number | null; author: string; body: string;
   /** #1533: the comment's own page on the repo host. Unset for a review's summary, or from a host that gives none. */
   url?: string;
+  /** #1549: the id, as `Review.id` has it, of the review the comment belongs to. Unset for a review's summary, or from a host that gives none. */
+  review?: string;
 };
 
 /**
@@ -190,7 +193,11 @@ export function notApprovedOver<T extends { author: string; submittedAt: string 
   return requests.filter((r) => Date.parse(r.submittedAt) > (approved.get(loginKey(r.author)) ?? -Infinity));
 }
 
-export type Review = { id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string };
+export type Review = {
+  id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string;
+  /** #1549: the commit the review was posted at. Only prReviews gives it, and only from a host that names one. */
+  commitSha?: string;
+};
 
 /**
  * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
@@ -323,6 +330,8 @@ export type MergeView = {
   approvedBy: string[];
   /** #1132: the PR's title, which GitHub's squash commit's subject carries. */
   title?: string;
+  /** #1610: the login that opened the PR, which GitHub makes the squash commit's author. */
+  author?: string | null;
 };
 
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
@@ -460,6 +469,9 @@ export interface RepoHost {
    * human reviewer (PBI 129). It returns the thread each line comment opened, so the PR review stage can track its own
    * threads apart from the ones people open (PBI 128). The threads come in no promised order. `reviewId` is the review's
    * id for editReview (#1533), unset from a host that can't edit one.
+   *
+   * #1549: a rejection may come after the host accepted the review, when its threads couldn't be read. Such a rejection
+   * never carries a 422, which always means the host refused the review itself.
    */
   postReview(p: { repo: string; prNumber: number; commitSha: string; body: string; comments: LineComment[] }): Promise<{ threads: OpenedThread[]; reviewId?: string }>;
   /**
@@ -478,10 +490,10 @@ export interface RepoHost {
   /** What decides a factory merge: GitHub's merge state, the head, the body and the approvers (PBI 181). */
   mergeView(repo: string, prNumber: number): Promise<MergeView>;
   /**
-   * #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. Apart from
-   * mergeView, so only a merge about to happen reads them.
+   * #1132: each of the PR's commits but its merge commits, oldest first, with the message GitHub's squash commit's body
+   * carries and the author it credits (#1610). Apart from mergeView, so only a merge about to happen reads them.
    */
-  prCommitMessages(repo: string, prNumber: number): Promise<string[]>;
+  prCommits(repo: string, prNumber: number): Promise<PrCommit[]>;
   /**
    * Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. With
    * `commitTitle` or `commitMessage` (#1132), the squash commit takes that subject or body in place of GitHub's own.

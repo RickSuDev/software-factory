@@ -251,8 +251,8 @@ function segments(command: string): string[][] {
   return bare(command).split(/&&|\|\||[;|&\n()]/).map((seg) => seg.trim().split(/\s+/).filter(Boolean)).filter((w) => w.length > 0);
 }
 
-/** Whether one simple command's words run a test suite: by its program, not by a word anywhere in it. */
-function runsTests(words: string[]): boolean {
+/** Where a simple command's own program stands in its words, after any variable, prefix such as `env`, or `timeout`. */
+function programAt(words: string[]): number {
   let i = 0;
   for (;;) {
     const w = words[i];
@@ -267,6 +267,12 @@ function runsTests(words: string[]): boolean {
     }
     break;
   }
+  return i;
+}
+
+/** Whether one simple command's words run a test suite: by its program, not by a word anywhere in it. */
+function runsTests(words: string[]): boolean {
+  const i = programAt(words);
   const prog = (words[i] ?? "").split("/").pop()!;
   const flags = words.slice(i + 1);
   const pm = prog === "npm" || prog === "pnpm" || prog === "yarn" || prog === "bun";
@@ -303,6 +309,30 @@ export function isTestRun(command: string): boolean {
   const segs = segments(command);
   if (segs.some((w) => LOOPS.has(w[0]!))) return false;
   return segs.some(runsTests);
+}
+
+/** A here-document, from its `<<` to its closing word: text handed to a program, not commands of its own. */
+const HEREDOC = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n(?:[\s\S]*?\n)?[ \t]*\2(?=\n|$|\))/g;
+
+/**
+ * #524: whether a command executes scenarios or unit tests, for the count of an attempt's test runs. It differs from
+ * isTestRun in three ways: a dry run executes none, a loop that runs tests does, and a test command inside a
+ * here-document is only text. `own` is the repo's own test commands, each known by its words when isTestRun doesn't
+ * know its program.
+ */
+export function executesTests(command: string, own: string[] = []): boolean {
+  const bodyOf = (words: string[]) => words.slice(programAt(words));
+  const known = own.flatMap((c) => {
+    const words = bodyOf(segments(c).at(-1) ?? []);
+    // A repo with no unit tests may set `true`, which also ends many a command that runs nothing.
+    return words.length && words[0] !== "true" && words[0] !== ":" ? [words] : [];
+  });
+  return segments(command.replace(HEREDOC, "$3")).some((seg) => {
+    const words = seg.slice(seg.findIndex((w) => !LOOPS.has(w) && w !== "!" && w !== "{"));
+    if (words.includes("--dry-run")) return false;
+    const body = bodyOf(words);
+    return runsTests(words) || known.some((k) => k.every((w, i) => body[i] === w));
+  });
 }
 
 /** Whether a command sends itself to the background, with a lone `&` or with `nohup` or `setsid`. */

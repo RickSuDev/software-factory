@@ -663,6 +663,21 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "red", attempt: 2, status: "passed", redEvidence: bad })).status, 400);
   });
 
+  test("an ended Red attempt keeps its test runs and wall time, another stage's has neither, and a malformed one is turned down (#524)", async () => {
+    const cell = await claimed("red");
+    const stage = (body: object) => send(cell.runId, cell.token, "POST", "/stage", body);
+    const figures = async (stageId: string, attempt: number) =>
+      (await db.pool.query("select test_runs, wall_ms from stage_run where run_id = $1 and stage_id = $2 and attempt = $3", [cell.runId, stageId, attempt])).rows[0];
+    await stage({ stageId: "red", attempt: 1, status: "started" });
+    assert.equal((await stage({ stageId: "red", attempt: 1, status: "failed", testRuns: 0, wallMs: 1_860_000 })).status, 200);
+    assert.deepEqual(await figures("red", 1), { test_runs: 0, wall_ms: 1_860_000 });
+    for (const bad of [{ testRuns: -1 }, { testRuns: 1.5 }, { testRuns: "4" }, { wallMs: 2 ** 31 }]) {
+      assert.equal((await stage({ stageId: "red", attempt: 2, status: "failed", ...bad })).status, 400, JSON.stringify(bad));
+    }
+    await stage({ stageId: "green", attempt: 1, status: "failed", testRuns: 3, wallMs: 5 });
+    assert.deepEqual(await figures("green", 1), { test_runs: null, wall_ms: null });
+  });
+
   test("a denied call whose input holds a NUL is still recorded (#545)", async () => {
     const cell = await claimed("address");
     const deniedTools = [{ tool: "Bash", input: { command: "printf 'a\u0000b'" } }];

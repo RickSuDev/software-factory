@@ -1935,6 +1935,8 @@ stateDiagram-v2
 
     what it spent and its last message,
 
+    a Red attempt's wall time and number of test runs (#524),
+
     and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
 
     each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
@@ -2561,6 +2563,24 @@ stateDiagram-v2
       <td>Step definitions written,
 
       plus stubs for the entry points the When steps call.
+
+      Before the agent starts, the factory puts a red brief in its prompt.
+
+      The brief lists the item's scenarios by feature file path and scenario name,
+
+      the steps in those scenarios that have no matching step definition as a dry run of <code>bdd.run</code> reports them,
+
+      and the path of each existing step-definition file.
+
+      It also gives one command that runs only the item's scenarios,
+
+      and the agent runs tests with that command,
+
+      never the full suite.
+
+      Each Red attempt's record holds its input token count,
+
+      wall time and number of test runs.
 
       A stub returns an empty or default value and holds no behaviour,
 
@@ -4937,6 +4957,24 @@ Feature: Export invoices to CSV
     and doesn't hold a WIP slot while it runs.
 
     CI runs the full suite on the pushed commit.
+
+    The red brief gives Red's agent the same command (#524).
+
+    The dry run behind the brief is <code>bdd.run</code> with <code>--dry-run --tags "&lt;tag&gt;"</code> added,
+
+    run as each attempt starts,
+
+    so a retry's brief leaves out a step the attempt before it defined.
+
+    The brief names each of the item's scenarios <code>bdd.run</code> leaves out,
+
+    since that dry run doesn't read their steps.
+
+    When the dry run fails, the agent still starts:
+
+    the brief then gives the dry run's error in place of the undefined steps,
+
+    and the factory finds the step-definition files by their text.
 
     Red's stage on Run detail names the command it ran.
 
@@ -13301,6 +13339,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
       It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      An ended Red attempt's <code>test_runs</code> is how many commands its agent ran that execute scenarios or unit tests,
+
+      a dry run not counted,
+
+      and its <code>wall_ms</code> is its wall time in milliseconds on the cell's clock.
+
+      Both are null for any other stage's attempt, and for one that ended before the columns existed (#524).
 
       A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
 

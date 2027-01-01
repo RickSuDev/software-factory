@@ -193,14 +193,21 @@ export type Review = {
 };
 
 /**
- * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
- * so it counts while its reviewer's latest review requests changes. As in GitHub's own reviewer state, a review that
- * only comments changes nothing, and an approval, a dismissal or a newer review replaces the summary (issue #28).
+ * Each reviewer's latest review, from a PR's reviews in the order they were submitted. As in GitHub's own reviewer
+ * state, a review that only comments changes nothing, and an approval or a dismissal ends a request.
  */
-export function standingSummaries(reviews: Review[]): ReviewComment[] {
+export function latestReviews(reviews: Review[]): Review[] {
   const latest = new Map<string, Review>();
   for (const r of reviews) if (r.state !== "commented") latest.set(loginKey(r.author), r);
-  return [...latest.values()]
+  return [...latest.values()];
+}
+
+/**
+ * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
+ * so it counts while its reviewer's latest review requests changes, as `latestReviews` reads it (issue #28).
+ */
+export function standingSummaries(reviews: Review[]): ReviewComment[] {
+  return latestReviews(reviews)
     .filter((r) => r.state === "changes_requested" && r.body.trim() !== "")
     .map((r) => ({ threadId: r.id, path: null, line: null, author: r.author, body: r.body }));
 }
@@ -414,6 +421,8 @@ export interface RepoHost {
   branchCommits?(repo: string, branch: string, prNumber: number | null): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[] | null>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
+  /** #1638: requests a review of the PR from each person in `logins`, and nobody else: CODEOWNERS isn't read. */
+  requestReviewFrom(repo: string, prNumber: number, logins: string[]): Promise<void>;
   /**
    * `lastChangesRequestedAt` is the newest trusted review that requests changes or comments in a still-open thread, once
    * that comment has stood two minutes (Run contract 10). A thread `trustedBot` opened, the factory's own review's, never

@@ -106,7 +106,7 @@ const split = (repo: string) => {
 };
 const notFound = (e: unknown) => (e as { status?: number }).status === 404;
 
-type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "replyToThread" | "commentOnPr" | "prState"
+type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "requestReviewFrom" | "replyToThread" | "commentOnPr" | "prState"
   | "openReviewComments" | "resolvedFindings" | "prReviews" | "postReview" | "resolveThread" | "diffLines"> & Required<Pick<RepoHost, "editReview">>;
 
 const REPLY = `mutation($thread: ID!, $body: String!) {
@@ -270,6 +270,11 @@ function prMethods(client: () => Promise<PostClient>, { sleep = realSleep, befor
       }
       const created = (await gh.request("POST /repos/{owner}/{repo}/pulls", { ...r, head: branch, base, title, body }, post)).data;
       return { number: created.number, url: created.html_url };
+    },
+
+    async requestReviewFrom(repo, prNumber, logins) {
+      if (!logins.length) return;
+      await (await client()).request("POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers", { ...split(repo), pull_number: prNumber, reviewers: logins });
     },
 
     async requestReviewers(repo, prNumber, fallback) {

@@ -387,6 +387,10 @@ export function fakeRepoHost(): RepoHost & {
       pr(repo, n).reviewers = [...fallback];
       return [...fallback];
     },
+    async requestReviewFrom(repo, n, logins) {
+      const p = pr(repo, n);
+      p.reviewers = [...new Set([...p.reviewers, ...logins])];
+    },
     async prState(repo, n, trustedLogins, trustedBot) {
       const p = pr(repo, n);
       const settled = Date.now() - THREAD_SETTLE_MS;

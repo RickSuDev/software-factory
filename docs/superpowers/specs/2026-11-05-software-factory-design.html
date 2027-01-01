@@ -5347,10 +5347,7 @@ Feature: Export invoices to CSV
     A unit test, <code>src/docs-guidance.test.ts</code>, fails when either file lacks its part, and names the file.
     A heading or a checkbox line inside a code block, an HTML comment or an HTML block counts as missing.
     It checks that the guidance is there, not that a commit followed it.
-    CI doesn't run it on a branch that changes only <code>CLAUDE.md</code>, which is on the list of files CI may skip its tests for.
-    The merge check runs it before the merge when the PR is behind main.
-    Otherwise a section dropped that way first fails the test in CI's run on main.
-    Taking <code>CLAUDE.md</code> off the list in <code>.github/workflows/ci.yml</code> closes that gap, and is left to the owner, since no factory cell may change that file.
+    CI runs it on a branch that changes only <code>CLAUDE.md</code> too, since <code>CLAUDE.md</code> isn't on the list of files CI may skip its tests for.
     <span class="tag call">My call</span></li>
 
     <li><b>Each scenario on the shared test database starts from a new database's settings.</b>

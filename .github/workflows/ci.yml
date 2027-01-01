@@ -40,8 +40,8 @@ jobs:
       # A branch that touches only files no test reads skips every step after this one, and the job still passes, so the
       # required `ci` check reports at once. A workflow-level `paths` filter can't do this: GitHub leaves a required
       # check of a filtered-out workflow Pending and blocks the merge. The list below is what may skip. Any other path,
-      # a new kind of file included, runs everything. The tests read README.md, the plan, the spikes, the spec,
-      # .factory/ and .claude/skills/watch-floor/, so none of those is on it. One scenario (features/pbi-294)
+      # a new kind of file included, runs everything. The tests read README.md, CLAUDE.md, the plan, the spikes, the
+      # spec, .factory/ and .claude/skills/watch-floor/, so none of those is on it. One scenario (features/pbi-294)
       # prose-lints every tracked .md, the listed files included; prose.yml runs that same lint as the required `lint`
       # check on every push except those to merge-check/ branches, so keep it running on every path while this list
       # stands. The branch is diffed against its merge base with main, all of its commits, so a docs-only push on top of
@@ -61,7 +61,7 @@ jobs:
               skip=true
               while IFS= read -r f; do
                 case "$f" in
-                  CLAUDE.md|AGENTS.md|docs/superpowers/runbooks/*) ;;
+                  AGENTS.md|docs/superpowers/runbooks/*) ;;
                   *) skip=false ;;
                 esac
               done <<< "$files"

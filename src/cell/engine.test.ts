@@ -829,6 +829,16 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
   });
 });
 
+/** #1419: the addresser may drop an approach more patterns can't save, even on a file's first finding. */
+function asksForNewApproach(prompts: string[]) {
+  assert.ok(prompts.length > 0, "the PR addresser ran");
+  for (const prompt of prompts) {
+    assert.ok(!prompt.includes("## Earlier findings"), "the brief lists no earlier finding");
+    assert.match(prompt, /Don't just add a case, a regex branch or a word-list entry for the one input\./);
+    assert.match(prompt, /When more patterns can't cover the class, say so in your reply and change the approach/);
+  }
+}
+
 describe("runCell", () => {
   test("every agent call, the risk classifier's included, and every stage report name the effort the cell started with (PBI 319)", async () => {
     const h = harness({ ctx: { effort: "xhigh" } });
@@ -2718,6 +2728,12 @@ describe("runCell", () => {
     } });
   const resolvedIds = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId);
   const repliedIds = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId);
+
+  test("the address brief asks for a new approach when more patterns can't cover the class, with no earlier finding (#1419)", async () => {
+    const h = fixedAndReplied();
+    assert.equal(await h.run(), "done");
+    asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
 
   test("a thread address fixed and replied in is resolved once CI passes (#1419)", async () => {
     const h = fixedAndReplied();
@@ -6857,6 +6873,12 @@ describe("the PR review stage", () => {
       writeFileSync(/The reply file is `([^`]+)`/.exec(a.prompt)![1]!, `${JSON.stringify(line(threadIn(a.prompt)!))}\n`);
     } });
   };
+
+  test("every round's addresser brief asks for a new approach when more patterns can't cover the class, with no earlier finding (#1419)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
+    assert.equal(await h.run(), "done");
+    asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
 
   test("a reply that names the class a fix covers doesn't count against max_replies (#1419)", async () => {
     const h = heldEachRound((threadId) => ({ threadId, fixed: true, body: "Fixed for every total with VAT." }));

@@ -144,7 +144,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const badges = (r: { id: string; held: boolean }) => [...(r.held ? ["held"] : []), ...(overridden.has(r.id) ? ["override"] : [])];
   // PBI 292: an item In progress whose run's newest attempt is a Green attempt sent back to fix a CI failure is fixing
   // CI, with the commit CI failed on and the failed checks.
-  // The last agent message is the newest non-empty one the open run's stages sent (the cell API cuts it to 500). The
+  // The last agent message is the newest non-empty one the open run's stages sent (cut to 500 characters, since #541 keeps a passed Specify's whole). The
   // factory's own note on an attempt it closed (PBI 239), or stopped as its item left
   // InProgress without a report from its cell (PBI 574, PBI 583, #1103), isn't an agent message, so Floor skips it; Run detail shows it.
   // A dead cell's exit code and last lines (PBI 719) stay on Run detail too: Floor cuts them off the stall check's note.
@@ -152,7 +152,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
     `select i.id, i.external_id, i.title, i.state, i.held, r.next_stage as stage,
        (select max(started_at) from stage_run s where s.run_id = r.id) as since,
        coalesce((select sum(cost_usd) from stage_run s where s.run_id = r.id), 0)::text as cost,
-       (select split_part(message, $2, 1) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 and message <> all($3::text[]) order by ended_at desc nulls last, started_at desc limit 1) as message,
+       (select left(split_part(message, $2, 1), 500) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 and message <> all($3::text[]) order by ended_at desc nulls last, started_at desc limit 1) as message,
        (select case when s.stage_id = 'green' then s.ci_failure end from stage_run s
          where s.run_id = r.id order by s.started_at desc, s.attempt desc limit 1) as ci_failure
      from item i left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
@@ -270,7 +270,8 @@ export async function phase0(pool: pg.Pool): Promise<Phase0Row[]> {
 /**
  * The 100 newest events, newest first, for the activity log (PBI 105). Only `from`, `to` and `event` leave the
  * payload, so a decision's text or a readiness detail never reaches the page. A setting change (PBI 175) also gives its
- * setting, and its reason (PBI 176), which an operator wrote for everyone to read. A factory-wide event has no item.
+ * setting, and its reason (PBI 176), which an operator wrote for everyone to read. A setting change and a priority
+ * change (#755) name who made them. A factory-wide event has no item.
  */
 export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
   const rows = (await pool.query<Omit<ActivityRow, "repo"> & { item_id: string | null }>(
@@ -279,7 +280,7 @@ export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
        case when e.kind = 'setting' then e.payload->>'reason' end as reason,
        e.kind = 'setting' and coalesce(e.payload->>'cleared', '') = 'true' as cleared
      from event e left join item i on i.id = e.item_id
-       ${actorJoin("e.kind = 'setting'")}
+       ${actorJoin("e.kind in ('setting', 'priority')")}
      order by e.at desc, e.id desc limit 100`,
   )).rows;
   const repos = await issueRepos(pool, [...new Set(rows.flatMap((r) => (r.item_id ? [r.item_id] : [])))]);

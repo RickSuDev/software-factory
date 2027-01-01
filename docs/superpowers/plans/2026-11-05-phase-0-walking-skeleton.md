@@ -308,6 +308,15 @@ as revised on this plan's branch with the 14 flow-review fixes.
   The lint keeps neither, so later edits may drop them.
   With only one sentence and one table cell per line the replay gives 21 conflicts,
   and with the spec's blank lines added it gives 19.
+- A commit that changes observable behaviour updates this plan and the spec in that same commit (#652).
+  The repo's `CLAUDE.md` says so under `## Docs move with behaviour`,
+  and `.github/pull_request_template.md` has a checkbox for it.
+  `src/docs-guidance.test.ts`, which `npm test` runs, fails when either file lacks its part, and names the file.
+  A heading or a checkbox line inside a code block, an HTML comment or an HTML block counts as missing.
+  `ci.yml` skips `npm test` on a branch that changes only `CLAUDE.md`, so CI doesn't run that test there.
+  The merge check runs it before the merge when the PR is behind main,
+  and otherwise it first runs on such a change in CI's run on main.
+  Taking `CLAUDE.md` off the skip list in `ci.yml` closes that gap, and is left to the owner, since no factory cell may change that file.
 
 ## Review Focus
 
@@ -504,6 +513,13 @@ A task that touches one of them follows this section and does not restate it.
      a stop,
      an answered block or a requeue,
      still writes them into the PR body (PBI 152);
+   - `storedResults`,
+     `{ red, green }`,
+     each a list of the item's scenarios by name with their result in the run's stored report for that stage (#1674),
+     left out when both lists are empty,
+     and `selfReviewRounds`,
+     the highest round number the run's self-review verdicts in `policy_result` carry,
+     left out when there is none;
    - `trustedComments`,
      for an address run,
      under Run contract 10;
@@ -2748,6 +2764,18 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and passes it on to cucumber-js, as `npm run bdd` does.
   That run is then swept like any other, no further run starts,
   and the script exits with 128 plus the signal's number.
+  #1026 adds `--load <k>`, which puts a load on the machine while the runs go on.
+  `startLoad` in `src/bdd/load.ts` starts k processes of `src/bdd/load-process.ts`, each of which keeps a processor busy,
+  before the first run,
+  and its `stop` kills them and waits until each is gone before `main` returns, whether the runs passed, failed or were stopped by a signal.
+  Each load process's stdin is a pipe from the script, and it ends when that pipe closes,
+  so a script killed with SIGKILL leaves none running either.
+  `underLoad` in `src/bdd/repeat.ts` fails a run when a load process had ended before it did.
+  The report's first and last lines name the load, as in "3 of 3 runs passed under a load of 2",
+  and without `--load` the report is as it was.
+  `parseRepeatArgs` refuses a load that isn't a whole number above zero, and nothing runs.
+  The issue `flakyIssue` in `src/control/flaky-filing.ts` writes for a flaky test asks for its 20 passing runs with `--load 4`.
+  The worker prints `src/worker/start-lines/1026.ts`'s line as it starts, as #1026's live evidence.
   The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
   whose `heardBy` names how it heard of its lost lock:
   `error` for an error on its lock connection or a failed query on it,
@@ -4059,6 +4087,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     added by `043_item_control_labels.sql`,
     hold whether the item's issue carries each label as the factory last knew it,
     and `on_hold_label_written_at` and `start_now_label_written_at` when the factory last wrote each (#1548).
+    `item.priority_set_at`,
+    added by `044_item_priority_set.sql`,
+    holds when the owner last set the item's priority on its page (#755).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -4397,6 +4428,7 @@ export interface BacklogAdapter {
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
   labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
+  priorityOptions(): Promise<number[]>; setPriority(externalId: string, priority: number, signal?: AbortSignal, repo?: string | null): Promise<void>; // the board's Priority options now, in its order, and setting the field to one; throws when the board doesn't take it, and sends nothing once `signal` aborts; given the repo, no whole board read finds the item first (#755)
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
   fileItem(p: { title: string; body: string; labels: string[]; repo: string | null }, dedupeKey: string): Promise<string>; // files a new item, once per key (PBI 255)
@@ -4575,6 +4607,19 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `setStatus` also reads the board again when GitHub refuses the project item the last read saw,
       as it does once an issue is taken off the board and put back with a new project item,
       and writes the one the fresh read finds.
+      `setPriority` does the same for the `Priority` field (#755),
+      but once its `signal` aborts it sends no change,
+      neither that second try nor a request that was waiting out a rate-limit hold.
+      Given the issue's repo,
+      it searches the board for that one issue's project item when it remembers none,
+      or when GitHub refuses the one it remembers.
+      So the first pick after the API starts takes two or three requests on a board of any size.
+      It reads the whole board only when that search finds no item,
+      or still finds the one GitHub refused.
+      `priorityOptions` lists that field's options that are a whole number from 1 to 5,
+      and reads the project's fields again on each call,
+      so the picker follows a change to the board's options.
+      A failed `setPriority` drops the remembered fields too.
       The issue number is the item's `externalId`,
       so a board holding one number from two repos resolves it to its first copy,
       in the adapter's writes and in the poller's lookups alike.
@@ -6996,7 +7041,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `RepoHost.readFile`,
   `RepoHost.checksOnSha`,
   `RepoHost.onBranch` and `parseRepoConfig`.
-- `cellApi(deps): Handler` takes `{ pool, secret, repoHost, backlogFor, stageAfter, uploadUrl, gateway: { upstream, ownerToken }, webToolsOf, killSwitch?, now? }`.
+- `cellApi(deps): Handler` takes `{ pool, secret, repoHost, backlogFor, stageAfter, uploadUrl, openBlob?, gateway: { upstream, ownerToken }, webToolsOf, killSwitch?, now? }`.
+  `openBlob(path)` opens the run's stored Red and Green reports for `GET /context` (#1674).
+  `itemResults` in `src/bdd/item-report.ts` reads each one as it arrives and holds only the item's own lines,
+  since a report of the whole suite is over 200 MB.
+  Each stage's report is that of its newest attempt that passed, or of a Green attempt whose gate did.
+  A Green attempt that passed on an earlier attempt's gate run takes the report stored with that gate run at the same commit.
+  A Red attempt since leaves Green's out.
+  Only an `.ndjson` file straight in the run's own `reports/<run id>/` folder is read,
+  its name made of lowercase letters, digits and hyphens, as `POST /upload-url` names them.
+  Any other `reportRef` a cell sent is skipped without a log line, and leaves its list empty.
+  A read fails when it takes over 20 seconds, when the report is over 1 GiB, or when the item's own lines are over 16 MiB.
+  A failed read is logged.
+  It leaves its list empty, as a missing report does, so the claim still starts.
   `killSwitch()` is true while the kill switch's env flag is on,
   and defaults to reading `FACTORY_KILL=1`.
   Three of these stand in for code that other tasks own,
@@ -7294,6 +7351,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     PBI 15b adds the `stage_run.message` column,
     has `/stage` cut `message` to its first 500 characters before storing it,
     so a long or hostile text is never stored whole,
+    except a passed Specify's, which records how each scenario ran before any change, so up to 60,000 characters of it are kept and Floor cuts it to 500 as it reads it (#541),
     and has the engine's closing `/stage` call send it (Task 14).
     A `failed` report carries `failureReason`,
     which `/stage` stores in `stage_run.failure_reason`, from migration 033,
@@ -8499,6 +8557,26 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Null,
     before any poll,
     counts as 3.
+    The owner sets it from the item's page too (#755):
+    `changePriority` in `src/control/priority.ts` sets the board's field through the adapter's `setPriority`,
+    given the item's stored `repo`,
+    then writes `board_priority` and `priority_set_at` and logs a `priority` event with its `from` and `to`,
+    in one transaction that holds an advisory lock on the item.
+    It reads `from` again under a row lock once the board has the change,
+    since a poll may have stored another priority meanwhile.
+    When that read gives the picked priority already,
+    `from` is the one read before the board was asked.
+    A board that doesn't take the change leaves all three as they were.
+    So does one that hasn't taken it within `PRIORITY_CHANGE_MS`,
+    20 seconds,
+    which is under the 30 the BFF waits for the API,
+    so the page says the priority didn't change.
+    Nothing is sent to the board after that.
+    A request already on its way may still reach the board,
+    and the next poll then reads the board's priority.
+    A poll that began before `priority_set_at` leaves `board_priority` alone,
+    since its board read may be older than the change,
+    and the next poll writes the board's again.
     The GitHub adapter reads `Priority` beside the readiness fields and lists it in `orderOnly` unless `fieldMap.readinessFields` names it.
     `judgePrompt` and `readinessItemHash` take the fields through `judgedFields`,
     which drops the `orderOnly` ones.
@@ -9281,6 +9359,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   lockSha: string | null; lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   scenarioNotes?: string[];   // the run's kept self-review scenario notes (PBI 152)
+  storedResults?: StoredResults;   // each scenario's result in the run's stored Red and Green reports, for the PR body (#1674)
+  selfReviewRounds?: number;   // the self-review rounds the run's earlier claims recorded (#1674)
   understandNotes?: string | null;   // the newest passed Understand attempt's last message, whole, for the self-reviewer's brief (#1535)
   trustedComments: ReviewComment[]; stageAttempts: Record<string, number>;
   prSinceAddress?: boolean;   // the run opened its PR after its last address attempt (#1638)
@@ -9604,7 +9684,7 @@ from spec §6 rows 1 to 7:
 | Stage | Exit check in code | On failure |
 |---|---|---|
 | understand | The brief holds the item and its issue's text, from `item()`, and with an issue text asks the agent to name each point of it no acceptance criterion covers (`UNDERSTAND_POINTS_ASK`, #1543), which the exit check doesn't read. Agent output lists each criterion with an `@ac-N` tag | `blocked`, with the agent's question |
-| specify | With an issue text, the brief asks for a scenario for each point of it no acceptance criterion covers, or why it needs none (`SPECIFY_POINTS_ASK`, #1543), since Specify doesn't see Understand's answer. The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. Then `bdd.run` with `--dry-run` added, read as at Red, and `cellSelection(listed, selected, n, tag)` is empty: it gives Red's "no scenario carrying <tag> runs in the cell: bdd.run's tag filter leaves out all <n>" when the filter leaves out every scenario carrying `tag` that isn't `@regression`, and the same finding for each `@ac-N` whose scenarios it all leaves out (PBI 367). The retry's brief holds the findings. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). `specify.md` says a scenario must pass on the default branch after the item merges and on later branches, and may not ask about the item's merge base, its diff, its PR or whether a branch holds the default branch's newest commit. When the agent's reply holds `CRITERION CHANGE: @ac-N: <why>` lines naming criteria the item has, `criterionChangeQuestion` turns them into a question that names each, quotes its text and asks for it to change, and the stage throws `Blocked` with it before any check, so the engine posts `blocked` with that `needs_input` question, asks for no sign-off and locks no file (PBI 1091). The function lives in `src/cell/criterion-change.ts`, beside `CRITERION_CHANGE_LINE`, which `src/worker/start-lines/1091.ts` prints when the worker starts, as this rare event's live evidence. Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
+| specify | With an issue text, the brief asks for a scenario for each point of it no acceptance criterion covers, or why it needs none (`SPECIFY_POINTS_ASK`, #1543), since Specify doesn't see Understand's answer. The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. Then `bdd.run` with `--dry-run` added, read as at Red, and `cellSelection(listed, selected, n, tag)` is empty: it gives Red's "no scenario carrying <tag> runs in the cell: bdd.run's tag filter leaves out all <n>" when the filter leaves out every scenario carrying `tag` that isn't `@regression`, and the same finding for each `@ac-N` whose scenarios it all leaves out (PBI 367). The retry's brief holds the findings. Then `checkUnchanged` runs `itemRun(bdd.run, tag)`, as Red does, in `inBaseTree`'s temporary worktree at `git merge-base HEAD origin/<base>`, after `commands.setup`, with the branch's feature files written over it (#541). `judgeUnchanged` in `src/cell/already-passing.ts` turns the results into each scenario's tag: on when it passes, off when it fails on a Then. One that crashed or has no result goes by the agent's `FAILS BEFORE: "<scenario>": <why>` or `PASSES BEFORE: "<scenario>": <why>` line, which an earlier attempt of the claim may have given, and fails the attempt without one. One that `bdd.run`'s tag filter leaves out needs no line and never fails the attempt, though a line given for it sets its tag, and an outline goes by its selected rows. An outline only some of whose rows pass, or are expected to, fails the attempt, unless every row ran and `@regression` is already on exactly the rows that pass, through tags on its `Examples` blocks; its tags then stay as they are. Scenarios that share a name are judged together by the same rule. An item whose every scenario `bdd.run` selects passes, or is expected to, fails the attempt too. With no finding, `retag` writes the tags, they're committed apart from the agent's work, and the attempt's message names each scenario observed passing and the reason for each that couldn't be run. The retry's brief holds the findings. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). `specify.md` says a scenario must pass on the default branch after the item merges and on later branches, and may not ask about the item's merge base, its diff, its PR or whether a branch holds the default branch's newest commit. When the agent's reply holds `CRITERION CHANGE: @ac-N: <why>` lines naming criteria the item has, `criterionChangeQuestion` turns them into a question that names each, quotes its text and asks for it to change, and the stage throws `Blocked` with it before any check, so the engine posts `blocked` with that `needs_input` question, asks for no sign-off and locks no file (PBI 1091). The function lives in `src/cell/criterion-change.ts`, beside `CRITERION_CHANGE_LINE`, which `src/worker/start-lines/1091.ts` prints when the worker starts, as this rare event's live evidence. Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
 | sign-off | No cell runs it. `decide` moves `next_stage` to `red` or back to `specify`, per Run contract 1 | none |
 | red | `bdd.parse`, whose report lists the scenarios carrying `tag`, and then `bdd.run` with `--dry-run` added, whose report lists those `bdd.run` selects, which are `expected` (PBI 185). Then `itemRun(bdd.run, tag)`, which is `bdd.run` with `--tags "<tag>"` added, so only the item's own scenarios run and CI runs the rest (PBI 961). The report is removed before that run, so only one it writes counts (#820). Its attempt's note names the command for Run detail, the agent's last message neither says it couldn't read the run's results nor asks anything (else `blocked` with it, #820), a report was written, `redGate(classify(report), tag, expected, listed)` is ok, and no locked feature file needed restoring. The report of an attempt that reaches the real run carries `redEvidence`, and one that ends before it carries none. The report goes up through `/upload-url` with `kind: "report"` as red evidence | 2 retries, then `blocked` |
 | green | The working tree is clean once Green's agent ends: `git.uncommitted()` lists each modified, deleted, staged or untracked path git doesn't ignore, leaving out the locked feature files `restoreLock` handles, and any such path fails the attempt before its gate runs, with one finding that names every path, while the engine commits and stashes none of them. A path that was already uncommitted before Green's agent began, such as `bdd.run`'s report, counts only when the agent changed it (PBI 535). `greenGate`, `commands.test` and `commands.lint` pass, and no locked feature file needed restoring. The green report is uploaded the same way. Then the `dod.md` criteria are checked per Run contract 11: the engine runs the `run:` lines, an agent judges the rest, and the verdicts go to `POST /policy-results`. A `failed` `dod.md` verdict counts as a green failure. A `person` verdict goes to the PR checklist unticked and doesn't fail green. When a `dod.md` line names a `ci:` check, Green pushes its commit and CI's checks on it stand in for `greenGate`, `commands.test` and `commands.lint`, and CI still running ends the claim at green, charging nothing (PBI 550) | 3 retries, then `retries_exhausted` |
@@ -9637,9 +9717,21 @@ from spec §6 rows 1 to 7:
   the PR review rounds once pr-review passes,
   a table of the item's scenarios with their red and green results,
   and the `dod.md` checklist around it.
-  A cell resumed after red has no red report of its own,
-  so its table points at the run's red evidence,
-  and a cell resumed after green takes the scenario names from `bdd.parse` and points at the run's green evidence too.
+  A cell resumed after red or green starts from `ctx.storedResults`,
+  the results in the run's stored reports,
+  and every cell counts its self-review rounds on from `ctx.selfReviewRounds` (#1674).
+  What an earlier claim handed on with a CI wait or `prWrittenFrom` only fills in what those don't hold.
+  A scenario the stored red report doesn't hold points at the run's red report.
+  When CI ran the gate of the run's newest Green attempt,
+  the attempt stored no report,
+  so the cell shows each of the item's scenarios that `bdd.run` selects as green on CI's pass,
+  in that claim or a later one.
+  Each of the item's scenarios that `bdd.parse` lists and these green results lack,
+  such as a `@local` one that `bdd.run` leaves out,
+  is listed too and points at the run's green report.
+  A Red run in the claim drops the green results,
+  since the scenarios may have changed.
+  The worker prints the line in `src/worker/start-lines/1674.ts` as it starts, as #1674's live evidence.
   Open-pr checks `dod.md` after committing what the summary agent left,
   so the checklist names the head the PR opens at.
   Every stage numbers its attempts on from `ctx.stageAttempts`,
@@ -9656,7 +9748,7 @@ from spec §6 rows 1 to 7:
   traceability,
   the lock and red proof,
   including when to tag a scenario `@regression` (Task 10).
-  Only a criterion that asks existing behaviour to keep working gets the tag.
+  Only a scenario that passes before any change gets the tag, and the cell sets it by running each one (#541).
   The rule lives here,
   not in `scenarios.md`,
   because a repo's `scenarios.md` replaces the default whole.
@@ -10271,7 +10363,8 @@ from spec §6 rows 1 to 7:
   `event` for a transition,
   and for a setting change its actor,
   setting,
-  old and new values and reason.
+  old and new values and reason,
+  and for a priority change its actor and its old and new priority (#755).
   No other field of a payload reaches the response.
   `POST /v1/items/{id}/decisions` takes `{kind, text}` and runs `decide`,
   answering 403 when it's forbidden and 409 when it's ignored.
@@ -10669,6 +10762,21 @@ from spec §6 rows 1 to 7:
   Run detail's Proposed rewrite section has the form labelled "Rewrite acceptance" with the Accept rewrite button,
   which `submitRewriteAcceptance` in `web/src/forms.ts` sends,
   so PBI 439's steps, on PBI 395's harness, and PBI 444's drive the API.
+  `POST /v1/items/{id}/priority` takes `{ priority }`,
+  a whole number from 1 to 5,
+  and needs owner (#755).
+  It answers 200,
+  400 for any other priority,
+  404 for an unknown item,
+  502 saying the priority didn't change when the board didn't take it,
+  and 503 without `backlogFor`.
+  `GET /v1/items/{id}` gives the owner `priority`,
+  with the item's `own` priority and the board's `options`,
+  and null to anyone else or without `backlogFor`.
+  The options are empty when the board can't be read within ten seconds,
+  and Run detail then says it found none.
+  Otherwise it shows them as a `<select name="priority">`,
+  whose pick `submitPriority` in `web/src/forms.ts` sends.
   `aspire-apphost/apphost.mts` starts `src/api/main.ts` as the `api` resource on 7402,
   floating under `FACTORY_FLOAT_PORTS=1`,
   after migrate exits and,

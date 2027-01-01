@@ -38,6 +38,9 @@ export type CarriedPr = {
  */
 export type CarriedResults = Pick<CarriedPr, "selfReviewRounds" | "scenarios">;
 
+/** #1674: the item's scenarios, each by name with its result in the run's stored Red and Green reports. */
+export type StoredResults = { red: [string, string][]; green: [string, string][] };
+
 /**
  * #974: the re-run a stage asked for on the commit it pushed, carried on its `ciPending` when it ends its claim right
  * after asking, as a first CI wait does. `checks` are the checks the repo host took to re-run. `old` is each one's run

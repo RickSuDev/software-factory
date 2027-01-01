@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isTestRun } from "../apphost/start.ts";
-import { defaultRun, dockerLauncher, ensureEgress, FACTORY_NET, stderrOf, type CellExit, type CellNet, type Launcher, type Run } from "./launcher.ts";
+import { defaultRun, dockerLauncher, ensureEgress, FACTORY_NET, stderrOf, timedRun, type CellExit, type CellNet, type Launcher, type Run } from "./launcher.ts";
 
 export type CellDocker = {
   /** The names of the worker's cell network and egress proxy. */
@@ -21,6 +21,8 @@ export type CellDocker = {
 /** How many times a test run's stop tries to empty and remove its network, and the wait between two tries. */
 const STOP_TRIES = 5;
 const STOP_PAUSE_MS = 500;
+/** How long each docker command of that stop may take, so a Docker that doesn't answer can't keep a stopping process up. */
+const STOP_COMMAND_MS = 10_000;
 
 /** This checkout's AppHost directory, whose path also names the Postgres volume (pgVolume in aspire-apphost/apphost.mts). */
 const APPHOST_DIR = join(import.meta.dirname, "..", "..", "aspire-apphost");
@@ -62,21 +64,23 @@ async function takeDown(net: CellNet, run: Run, pause: () => Promise<unknown>): 
 
 /**
  * `env` is the worker's environment, whose FACTORY_FLOAT_PORTS says whether it's a test run's. `image` is CELL_IMAGE.
- * `pause` waits between two tries of a test run's stop.
+ * `pause` waits between two tries of a test run's stop, and `stopCommandMs` limits each docker command of it. A `run`
+ * given here is used for the stop as it is, with no limit.
  */
 export function cellDocker(
   env: NodeJS.ProcessEnv,
-  cfg: { image: string; run?: Run; watch?: (id: string) => Promise<CellExit | null>; pause?: () => Promise<unknown> },
+  cfg: { image: string; run?: Run; watch?: (id: string) => Promise<CellExit | null>; pause?: () => Promise<unknown>; stopCommandMs?: number },
 ): CellDocker {
   const net = cellNet(env);
   const run = cfg.run ?? defaultRun;
+  const stopRun = cfg.run ?? timedRun(cfg.stopCommandMs ?? STOP_COMMAND_MS);
   const pause = cfg.pause ?? (() => new Promise((resolve) => setTimeout(resolve, STOP_PAUSE_MS)));
   return {
     net,
     launcher: dockerLauncher({ image: cfg.image, run, net, ...(cfg.watch ? { watch: cfg.watch } : {}) }),
     egress: (e) => ensureEgress({ ...e, run, net }),
     async stop() {
-      if (net !== FACTORY_NET) await takeDown(net, run, pause);
+      if (net !== FACTORY_NET) await takeDown(net, stopRun, pause);
     },
   };
 }

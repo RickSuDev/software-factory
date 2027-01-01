@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { describe, test } from "node:test";
 import { dockerObjects } from "../../features/support/docker-objects.ts";
 import { cellDocker, cellNet } from "./cell-docker.ts";
@@ -95,5 +98,19 @@ describe("cellDocker's stop", () => {
       return "";
     });
     await assert.rejects(cellDocker(testRun, { image: "i", run, pause: async () => {} }).stop(), (e: { stderr?: string }) => /active endpoints/.test(e.stderr ?? ""));
+  });
+
+  test("a docker that never answers fails the stop once the command's time is up", { skip: process.platform === "win32" ? "the fake docker is a shell script" : false, timeout: 20_000 }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "cell-docker-"));
+    const path = process.env.PATH;
+    t.after(() => {
+      process.env.PATH = path;
+      rmSync(dir, { recursive: true, force: true });
+    });
+    // It ignores SIGTERM too, so only a kill ends it.
+    writeFileSync(join(dir, "docker"), "#!/bin/sh\ntrap '' TERM\nexec sleep 60\n");
+    chmodSync(join(dir, "docker"), 0o755);
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    await assert.rejects(cellDocker(testRun, { image: "i", stopCommandMs: 200 }).stop(), /`docker ps .*` didn't answer within 0\.2 seconds/);
   });
 });

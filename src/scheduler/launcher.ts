@@ -52,6 +52,19 @@ export type Run = (file: string, args: string[]) => Promise<{ stdout: string; st
 const execFileAsync = promisify(execFile);
 export const defaultRun: Run = (file, args) => execFileAsync(file, args);
 
+/** #1597: a Run that kills a command still running after `ms`, and rejects saying so. */
+export function timedRun(ms: number): Run {
+  return async (file, args) => {
+    try {
+      // SIGKILL, since a command that catches SIGTERM could go on waiting.
+      return await execFileAsync(file, args, { timeout: ms, killSignal: "SIGKILL" });
+    } catch (e) {
+      if (!(e as { killed?: boolean }).killed) throw e;
+      throw new Error(`\`${[file, ...args].join(" ")}\` didn't answer within ${ms / 1000} seconds`, { cause: e });
+    }
+  };
+}
+
 export const CELL_NETWORK = "factory-cells";
 export const EGRESS = "factory-egress";
 /** #1597: the names of a cell network and of the egress proxy on it, which its cells go out through. */

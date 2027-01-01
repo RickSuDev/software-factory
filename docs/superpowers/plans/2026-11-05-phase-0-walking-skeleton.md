@@ -5837,7 +5837,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     PBI 687's pass for a §7 or §8 item is one too,
     so PBI 687 raised `READINESS_VERSION` to 6.
     Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
-    so `READINESS_VERSION` is 7,
+    so PBI 857 raised `READINESS_VERSION` to 7.
+    A section entry for a policy file also covers the file's name without its folder, when the name is the judge's whole entry (#1581):
+    an entry for `policy/pr-review.md` covers a judged `pr-review.md`, with or without spaces, backticks or quotes round it.
+    `policy/dor.md` and `.factory/dor.md` share the name `dor.md`, so an entry for either covers it.
+    A bare name with any other text in its entry, such as `pr-review.md and the state machine`, isn't covered that way,
+    even when another entry gives the name alone.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
+    This is an engine rule too,
+    so `READINESS_VERSION` is 8,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
@@ -7929,6 +7937,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so an image holding uncommitted edits has no label.
   Floor then says the commit is not known because the image carries no commit label.
   `src/worker/cell-image.test.ts` covers it.
+  The watch-floor skill's `watch-floor.mjs --restart` answers Floor's request for a restart.
+  It's done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+  When Floor by then asks for a restart onto a newer commit,
+  it also names that commit and still exits with code 0 (#1598).
+  A worker that isn't on the commit after 10 minutes ends it on a STOP line.
 
 **Interfaces:**
 - Consumes:

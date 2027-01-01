@@ -5056,13 +5056,13 @@ Feature: Export invoices to CSV
 
     so after an unlock a scenario that passes only because of the item's change isn't counted as passing.
 
-    It checks only the scenarios <code>bdd.run</code> selects, since Red runs no other.
+    A scenario that <code>bdd.run</code> leaves out, such as one tagged <code>@local</code>, isn't run here or at Red.
 
     The cell then sets the tags itself, in a commit of its own:
 
     a scenario that passes gets <code>@regression</code>, and one that fails on a Then loses it if the agent had added it.
 
-    A scenario that crashes, stops before a Then or has no result counts as one that can't be run.
+    A scenario that crashes, stops before a Then, has no result or is left out by <code>bdd.run</code> counts as one that can't be run.
 
     Specify's agent gives its word on it in its last message,
 
@@ -5074,7 +5074,7 @@ Feature: Export invoices to CSV
 
     when some rows of an outline pass and others don't, since one tag can't fit both,
 
-    or when every scenario of the item already passes, since Red would prove nothing.
+    or when every scenario of the item that <code>bdd.run</code> selects already passes, since Red would prove nothing.
 
     The retry's brief holds these findings.
 

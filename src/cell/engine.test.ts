@@ -6057,6 +6057,23 @@ describe("runCell", () => {
     assert.deepEqual(h.started().filter((s) => s === "red"), ["red"]);
   });
 
+  test("specify asks for a word on a scenario bdd.run leaves out, and its output gives that word (#541)", async () => {
+    let n = 0;
+    const s = harness({ nextStage: "specify", signedOff: false, ctx: { acceptanceCriteria: ["Criterion 1 holds"] }, script: (a, stage) => {
+      if (stage !== "specify") return;
+      writeFileSync(join(a.cwd, FEATURE), TWO().replace("@ac-2", "@ac-1 @local"));
+      writeFileSync(join(s.root, "fx", "run.ndjson"), report(["Criterion 1 holds"], "red"));
+      return { text: ++n === 1 ? "done" : 'PASSES BEFORE: "Criterion 2 holds": it holds today' };
+    } });
+    localRun(s);
+    assert.equal(await s.run(), "waiting");
+    const ends = specifyEnds(s);
+    assert.deepEqual(ends.map((b) => b.status), ["failed", "passed"]);
+    assert.match(ends[1].message, /"Criterion 2 holds" was tagged @regression because it is expected to pass before the change: it holds today/);
+    assert.doesNotMatch(ends[1].message, /Each one fails on a Then/);
+    assert.match(git(s.dir, "show", `origin/${BRANCH}:${FEATURE}`), /@ac-1 @local @regression\n {2}Scenario: Criterion 2 holds/);
+  });
+
   test("Red takes bdd.run's filter from the dry run, so a filter kept in a profile counts too", async () => {
     // bdd.run names no --tags at all, as `cucumber-js --profile cell` doesn't, yet its dry run leaves the @local scenario out.
     const h = harness({ script: (_a, stage) => {

@@ -14,8 +14,10 @@ export type ItemScenario = {
   /** The line of its `Scenario:` keyword, from 1. */
   line: number;
   outline: boolean;
-  /** The names the runner reports it under: one, or an outline's rows'. */
+  /** The name the runner reports each run of it under: one, or one for each row of an outline, repeats included. */
   names: string[];
+  /** Whether it, or any row of it, carries @regression. */
+  tagged: boolean;
 };
 
 /** What Specify's agent said of a scenario that can't be run: whether it passes before the change, and why. */
@@ -38,10 +40,11 @@ export function itemScenarios(path: string, text: string): ItemScenario[] {
   const newId = IdGenerator.incrementing();
   const doc = parse(text, newId);
   const pickles = compile(doc, path, newId);
-  return scenariosOf(doc).map(({ scenario: s }) => ({
-    path, title: s.name, line: s.location.line, outline: s.examples.length > 0,
-    names: [...new Set(pickles.filter((p) => p.astNodeIds[0] === s.id).map((p) => p.name))],
-  }));
+  return scenariosOf(doc).map(({ scenario: s }) => {
+    const own = pickles.filter((p) => p.astNodeIds[0] === s.id);
+    return { path, title: s.name, line: s.location.line, outline: s.examples.length > 0,
+      names: own.map((p) => p.name), tagged: own.some((p) => p.tags.some((t) => t.name === REGRESSION_TAG)) };
+  });
 }
 
 /**
@@ -106,9 +109,12 @@ export function wordsIn(message: string, titles: Iterable<string>): Map<string, 
   return words;
 }
 
+const LEFT_OUT = "bdd.run's tag filter leaves it out";
+
 /**
- * Judges the item's scenarios by `ran`, the run's results on the unchanged code. Only those `selected`, bdd.run's dry
- * run, holds are judged, since Red runs no other. `why` says why the run gave no result for a scenario it selected.
+ * Judges the item's scenarios by `ran`, the run's results on the unchanged code. One that `selected`, bdd.run's dry run,
+ * doesn't hold can't be run, so it goes by the agent's word too. Red doesn't run it either, so it doesn't count towards
+ * an item whose every scenario passes. `why` says why the run gave no result for a scenario it selected.
  * Returns the findings that fail the attempt, the tag each scenario must have by its file and line, and the output's
  * lines. A name two scenarios share gives each of them both results, since a report tells them apart no other way.
  */
@@ -122,16 +128,20 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
   const selected = byName(o.selected);
   const ran = byName(o.ran);
   const tagged = (r: ScenarioResult) => r.tags.includes(REGRESSION_TAG);
+  const written = Map.groupBy(o.scenarios.flatMap((s) => s.names), (name) => name);
   let judged = 0;
   let passing = 0;
   for (const s of o.scenarios) {
-    const rows = s.names.flatMap((name): ScenarioResult[] => {
+    const names = [...new Set(s.names)];
+    const rows = names.flatMap((name): ScenarioResult[] => {
       const got = ran.get(name) ?? [];
       const missing = (selected.get(name) ?? []).slice(got.length);
-      return [...got, ...missing.map((r) => ({ ...r, verdict: "crash" as const, reason: o.why ?? "the run gave no result for it" }))];
+      const leftOut = written.get(name)!.slice(got.length + missing.length);
+      return [...got, ...missing.map((r) => ({ ...r, verdict: "crash" as const, reason: o.why ?? "the run gave no result for it" })),
+        ...leftOut.map(() => ({ name, tags: s.tagged ? [REGRESSION_TAG] : [], verdict: "crash" as const, reason: LEFT_OUT }))];
     });
-    if (!rows.length) continue;
-    judged++;
+    const counts = names.some((name) => ran.has(name) || selected.has(name));
+    if (counts) judged++;
     const named = `"${s.title}"`;
     const set = (on: boolean) => {
       if (!want.has(s.path)) want.set(s.path, new Map());
@@ -140,6 +150,7 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
     const any = (v: ScenarioResult["verdict"]) => rows.some((r) => r.verdict === v);
     const stuck = rows.find((r) => r.verdict === "crash");
     const word = stuck && o.words.get(s.title);
+    const cant = stuck?.reason === LEFT_OUT ? `can't be run, since ${LEFT_OUT}` : "can't be run yet";
     const split = (what: string) => findings.push(s.outline
       ? `${named}: some of its rows ${what} before any change and others don't, so one ${REGRESSION_TAG} tag can't fit them all: split it into one outline for the rows that pass and one for the rows that fail`
       : `more than one scenario is named ${named}, and only some of them ${what} before any change: give each a name of its own`);
@@ -147,9 +158,9 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
     if (stuck && !word) {
       findings.push(`${named} can't be run against the unchanged code (${stuck.reason}), so it needs a reason why it fails before the change: give it in your last message as the line FAILS BEFORE: ${named}: <why it fails before the change>, or, when it's expected to pass, PASSES BEFORE: ${named}: <why it is expected to pass>`);
     } else if (stuck && word!.passes && !any("red")) {
-      passing++;
+      if (counts) passing++;
       set(true);
-      notes.push(`${named} can't be run yet. ${named} was tagged ${REGRESSION_TAG} because it is expected to pass before the change: ${word!.why}`);
+      notes.push(`${named} ${cant}. ${named} was tagged ${REGRESSION_TAG} because it is expected to pass before the change: ${word!.why}`);
     } else if (any("green") && (any("red") || stuck)) {
       if (stuck || !rows.every((r) => tagged(r) === (r.verdict === "green"))) split("already pass");
       // Each of an outline's Examples already carries the tag its rows need.
@@ -162,7 +173,7 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
       notes.push(`${named} was observed passing before any change, so it is tagged ${REGRESSION_TAG}.`);
     } else {
       set(false);
-      if (stuck) notes.push(`${named} can't be run yet, and fails before the change: ${word!.why}`);
+      if (stuck) notes.push(`${named} ${cant}, and fails before the change: ${word!.why}`);
       if (rows.some(tagged)) notes.push(`${named} ${stuck ? "is said to fail" : "fails on a Then"} before the change, so its ${REGRESSION_TAG} tag was removed.`);
     }
   }

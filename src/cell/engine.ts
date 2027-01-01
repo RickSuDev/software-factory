@@ -3334,7 +3334,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
   };
 
-  // #541: checks each new scenario bdd.run selects against the unchanged code before sign-off. Returns its findings.
+  // #541: checks each new scenario of the item against the unchanged code before sign-off. One bdd.run
+  // leaves out goes by the agent's word. When it leaves out all of them, cellSelection fails the attempt. Returns findings.
   // With none, and `otherwise` true, each scenario's @regression tag is made to say what the run showed, in a commit of
   // its own, and the attempt's message says which ones passed and why each one that couldn't run fails or is tagged.
   const checkUnchanged = async (after: Map<string, string>, chosen: Results, words: Map<string, Word>, message: string, otherwise: boolean): Promise<string[]> => {

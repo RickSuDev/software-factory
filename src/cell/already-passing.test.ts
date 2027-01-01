@@ -7,17 +7,17 @@ const REG = "@regression";
 
 describe("itemScenarios", () => {
   test("gives each scenario its title, line and pickle names, rules and outlines included", () => {
-    const text = ["@pbi-1", "Feature: F", "  Scenario: One", "    Then a", "  Rule: R", "    Scenario Outline: In <c>", "      Then <c>",
+    const text = ["@pbi-1", "Feature: F", "  Scenario: One", "    Then a", "  Rule: R", "    @regression", "    Scenario Outline: In <c>", "      Then <c>",
       "      Examples:", "        | c |", "        | Norway |", "        | France |", ""].join("\n");
     assert.deepEqual(itemScenarios("features/f.feature", text), [
-      { path: "features/f.feature", title: "One", line: 3, outline: false, names: ["One"] },
-      { path: "features/f.feature", title: "In <c>", line: 6, outline: true, names: ["In Norway", "In France"] },
+      { path: "features/f.feature", title: "One", line: 3, outline: false, names: ["One"], tagged: false },
+      { path: "features/f.feature", title: "In <c>", line: 7, outline: true, names: ["In Norway", "In France"], tagged: true },
     ]);
   });
 
-  test("names an outline whose title has no placeholder once", () => {
+  test("names an outline whose title has no placeholder once for each row", () => {
     const text = "Feature: F\n  Scenario Outline: Same\n    Then <c>\n    Examples:\n      | c |\n      | 1 |\n      | 2 |\n";
-    assert.deepEqual(itemScenarios("f", text).map((s) => s.names), [["Same"]]);
+    assert.deepEqual(itemScenarios("f", text).map((s) => s.names), [["Same", "Same"]]);
   });
 });
 
@@ -67,8 +67,8 @@ describe("wordsIn", () => {
 });
 
 describe("judgeUnchanged", () => {
-  const one = (title: string, line: number): ItemScenario => ({ path: "f", title, line, outline: false, names: [title] });
-  const outline: ItemScenario = { path: "f", title: "In <c>", line: 9, outline: true, names: ["In Norway", "In France"] };
+  const one = (title: string, line: number): ItemScenario => ({ path: "f", title, line, outline: false, names: [title], tagged: false });
+  const outline: ItemScenario = { path: "f", title: "In <c>", line: 9, outline: true, names: ["In Norway", "In France"], tagged: false };
   const results = (...rs: [string, ScenarioResult["verdict"], string[]?][]): Results =>
     new Map(rs.map(([name, verdict, tags], i) => [`p${i}`, { name, tags: tags ?? [], verdict, reason: verdict === "crash" ? 'UNDEFINED at "a"' : "" }]));
   const judge = (scenarios: ItemScenario[], ran: Results, words: [string, Word][] = [], selected = ran, why?: string) =>
@@ -82,10 +82,39 @@ describe("judgeUnchanged", () => {
     assert.ok(j.notes.some((n) => n.includes('"B"') && n.includes("tag was removed")));
   });
 
-  test("a scenario bdd.run leaves out is left as it is", () => {
-    const j = judge([one("A", 1), one("L", 2)], results(["A", "red"]));
-    assert.deepEqual([...j.want.get("f")!.keys()], [1]);
-    assert.deepEqual(j.findings, []);
+  test("a scenario bdd.run leaves out needs the agent's word, which decides its tag and its note", () => {
+    const ran = results(["A", "red"]);
+    const silent = judge([one("A", 1), one("L", 2)], ran);
+    assert.equal(silent.findings.length, 1);
+    assert.match(silent.findings[0]!, /"L" can't be run.*bdd\.run's tag filter leaves it out.*reason why it fails before the change/);
+
+    const passes = judge([one("A", 1), one("L", 2)], ran, [["L", { passes: true, why: "it holds today" }]]);
+    assert.deepEqual(passes.findings, []);
+    assert.deepEqual([...passes.want.get("f")!], [[1, false], [2, true]]);
+    assert.ok(passes.notes.some((n) => /"L" can't be run, since bdd\.run's tag filter.*"L" was tagged @regression because it is expected to pass.*it holds today/.test(n)));
+
+    const fails = judge([one("A", 1), one("L", 2)], ran, [["L", { passes: false, why: "no VAT" }]]);
+    assert.deepEqual(fails.findings, []);
+    assert.deepEqual([...fails.want.get("f")!], [[1, false], [2, false]]);
+    assert.ok(fails.notes.some((n) => /"L" can't be run, since bdd\.run's tag filter.*fails before the change: no VAT/.test(n)));
+    assert.ok(!fails.notes.some((n) => n.includes("tag was removed")));
+    const untagged = judge([one("A", 1), { ...one("L", 2), tagged: true }], ran, [["L", { passes: false, why: "no VAT" }]]);
+    assert.ok(untagged.notes.some((n) => /"L" is said to fail before the change, so its @regression tag was removed/.test(n)));
+  });
+
+  test("a scenario bdd.run leaves out doesn't save an item whose every other scenario passes, since Red doesn't run it", () => {
+    for (const passes of [true, false]) {
+      const j = judge([one("A", 1), one("L", 2)], results(["A", "green"]), [["L", { passes, why: "x" }]]);
+      assert.equal(j.findings.length, 1);
+      assert.match(j.findings[0]!, /every scenario of the item already passes/);
+    }
+  });
+
+  test("rows of an outline that bdd.run leaves out need a word, rows that share one name included", () => {
+    assert.match(judge([outline], results(["In Norway", "red"])).findings[0]!, /"In <c>".*tag filter leaves it out/);
+    const same: ItemScenario = { ...outline, title: "Same", names: ["Same", "Same"] };
+    assert.match(judge([same], results(["Same", "red"])).findings[0]!, /"Same".*tag filter leaves it out/);
+    assert.deepEqual(judge([same], results(["Same", "red"], ["Same", "red"])).findings, []);
   });
 
   test("one that can't be run needs the agent's word, which decides its tag", () => {

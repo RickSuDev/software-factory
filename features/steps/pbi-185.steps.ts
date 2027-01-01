@@ -224,6 +224,8 @@ export async function runCell(c: Ctx, nextStage: "red" | "specify", decision: { 
       if (rewrite) { c.scenarios = rewrite; writePlan(c); }
       mkdirSync(join(a.cwd, "features"), { recursive: true });
       writeFileSync(join(a.cwd, featurePath(c.item)), featureText(c));
+      // #541: Specify's brief asks for a line on each scenario that can't be run, as one bdd.run leaves out can't.
+      text = ["done", ...c.scenarios.filter((s) => !s.tags.includes("@regression")).map((s) => `FAILS BEFORE: "${s.name}": nothing does it yet`)].join("\n");
     }
     // Red's agent changes nothing: the step definitions are already on the branch.
     return { ok: true, text, costUsd: 0.5, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };

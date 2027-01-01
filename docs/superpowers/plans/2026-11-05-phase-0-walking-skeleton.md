@@ -7527,6 +7527,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     One that doesn't say when it finished counts from the tick that first saw it finished, and required-check rules that can't be read require nothing, as for a claim.
     Before the limit it answers null while CI on the commit is unfinished or can't be read, whatever freed the item for a claim, and nothing is logged until a later tick.
     A wait that began during the tick is left to the next tick, and a free slot kept for an item that can't be claimed is a reason that names that item.
+    The slots and review capacity aren't reasons for an item `startNext` claims past them:
+    a Start now item while no standing break has a bug item, and a break's bug item while main is red.
+    With main not red, a break's bug item is given the taken slots, but neither a kept free slot nor review capacity.
+    The waits that stood as the tick began are read first, under `isolated`:
+    when that read fails, the tick logs the error and skips this report, and the kill switch, lease expiry and the claims still run.
+    The answered pending-CI questions of every wait to date are read in one query, `answeredCi`.
     A wait not logged yet is read from CI on every tick, even one with nothing to claim, such as in a full or paused factory.
     A wait already logged isn't read from CI again, and while GitHub's rate limit holds reads back, only a wait past its limit counts as ended.
     `floor` gives such a row `ci_overdue: { since, reasons }` in place of `waiting_on_ci`, read through `overdueItems`.

@@ -240,6 +240,131 @@ describe("scheduler", dbTest, () => {
       assert.deepEqual((await events()).map((e) => e.reasons), [["The free WIP slot is kept for #57, which can't be claimed now"]]);
     });
 
+    /** An item Queued at green by `ci_pending`, with no PR, whose CI on its commit has passed. */
+    const atGreen = async (ext: string, set = "") => {
+      const id = await item(ext, "Queued", set);
+      await openRun(id, `next_stage = 'green', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      ci(`h${ext}`, "success");
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(20 * min),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "green", attempt: 1, sha: `h${ext}`, since: ago(20 * min).toISOString(), capMinutes: 60 } }));
+      return id;
+    };
+    /** Fills the one WIP slot with an item running with its PR open, which puts the open PRs at a review capacity of 1 too. */
+    const fullFactory = async () => {
+      await db.pool.query("update wip_policy set review_capacity = 1");
+      const id = await atAddress("InProgress", { open: true, merged: false }, "lease_generation = 1");
+      await db.pool.query("update item set lease_expires = $2 where id = $1", [id, new Date(NOW.getTime() + 60 * min)]);
+      await db.pool.query("update run set execution_name = 'cell-57' where item_id = $1", [id]);
+      return id;
+    };
+    const mainBreak = (bug: string, draining: string | null) => db.pool.query(
+      "insert into main_break (repo_id, branch, merge_sha, failed_checks, bug_item_id, at, item_id) values ($1, 'main', 'm1', '[]', $2, $3, $4)", [repoId, bug, NOW, draining]);
+    const reasonsOf = async (id: string) => (await db.pool.query<{ reasons: string[] }>("select reasons from ci_wait_overdue where item_id = $1", [id])).rows[0]?.reasons;
+    const SLOT = "Every WIP slot is taken, by #57";
+    const CAPACITY = "The open factory PRs are at review capacity, 1 of 1";
+
+    test("a wait that can't be read costs the tick its report, not the kill switch", async (t) => {
+      const errors = t.mock.method(console, "error", () => {});
+      await fullFactory();
+      const id = await atGreen("70");
+      await db.pool.query(`update event set payload = payload || '{"since":"-000001-01-01T00:00:00.000Z"}' where item_id = $1`, [id]);
+      await run(NOW, true);
+      assert.deepEqual(stopped, ["cell-57"]);
+      assert.deepEqual(await events(), []);
+      assert.ok(errors.mock.calls.some((c) => /reading the CI waits that stand failed/.test(String(c.arguments[0]))));
+    });
+
+    test("a Start now item isn't given the full slots or review capacity as reasons, as it's claimed past both", async () => {
+      await fullFactory();
+      const first = await atGreen("70");
+      const plain = await atGreen("71");
+      await override("start_now", first);
+      await override("pause");
+      await run();
+      assert.deepEqual(await reasonsOf(first), ["The factory is paused"]);
+      assert.deepEqual(await reasonsOf(plain), ["The factory is paused", SLOT, CAPACITY]);
+      await override("resume");
+      await run();
+      assert.deepEqual([(await state(first)).state, (await state(plain)).state], ["InProgress", "Queued"]);
+    });
+
+    test("while main is red, its break's bug item is given neither the red main nor the limits as reasons, as it's claimed past them", async () => {
+      const running = await fullFactory();
+      const bug = await atGreen("70");
+      const urgent = await atGreen("71");
+      await override("start_now", urgent);
+      await mainBreak(bug, running);
+      await override("pause");
+      await run();
+      assert.deepEqual(await reasonsOf(bug), ["The factory is paused"]);
+      assert.deepEqual(await reasonsOf(urgent), ["The factory is paused", "Main is red, so only the break's bug item is claimed: #70", SLOT, CAPACITY],
+        "Start now goes past no limit while a break with a bug item stands");
+      await override("resume");
+      await run();
+      assert.deepEqual([(await state(bug)).state, (await state(urgent)).state], ["InProgress", "Queued"]);
+    });
+
+    test("the bug item of a break that doesn't drain the factory waits for a slot, but not for review capacity", async () => {
+      await fullFactory();
+      const bug = await atGreen("70");
+      await mainBreak(bug, null);
+      await run();
+      assert.deepEqual(await reasonsOf(bug), [SLOT]);
+      await db.pool.query("update wip_policy set current_wip = 2");
+      await run();
+      assert.equal((await state(bug)).state, "InProgress");
+    });
+
+    test("another item's failed start, which ends the tick's claims, is the reason when a slot is free", async (t) => {
+      t.mock.method(console, "error", () => {});
+      await db.pool.query("update wip_policy set current_wip = 2");
+      await openRun(await item("60", "Queued", "board_priority = 1"), `next_stage = 'green', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      const id = await atGreen("70");
+      launcher.start = async () => { throw new Error("no docker"); };
+      await run();
+      assert.equal((await state(id)).state, "Queued");
+      assert.deepEqual(await reasonsOf(id), ["Another item's cell failed to start, which ended the tick's claims"]);
+    });
+
+    for (const [how, merged, why] of [
+      ["closed without a merge", false, "The item's PR was closed without a merge"],
+      ["merged", true, "The item's PR has merged, and the factory hasn't moved the item on yet"],
+    ] as const) {
+      test(`a PR that ${how} is the reason`, async () => {
+        const id = await onCi(ago(20 * min), "success");
+        Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { open: false, merged });
+        await run();
+        assert.deepEqual(started, []);
+        assert.deepEqual(await reasonsOf(id), [why]);
+      });
+    }
+
+    test("the answered questions of every wait are read in one query, and each answer ends its own item's wait", async (t) => {
+      const first = await onCi(ago(20 * min), "success");
+      const second = await item("58", "Queued");
+      const { number } = await repoHost.openOrUpdatePr({ repo: REPO, branch: "b58", base: "main", title: "t", body: "" });
+      Object.assign(repoHost.prs.find((p) => p.number === number)!, { open: true, merged: false, headSha: "h58" });
+      await openRun(second, `next_stage = 'address', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${number}`);
+      ci("h58", "success");
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: second, kind: "transition", at: ago(20 * min),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "h58", since: ago(20 * min).toISOString(), capMinutes: 60 } }));
+      await override("pause");
+      for (const sha of ["h1", "h58"]) repoHost.statuses.set(`${REPO}@${sha}`, [{ context: `deploy-${sha}`, state: "pending" }]);
+      await run();
+      assert.deepEqual(await events(), [], "a status nobody answered for still holds both");
+      for (const [id, sha] of [[first, "h1"], [second, "h58"]]) {
+        await db.pool.query(`insert into question (item_id, kind, body, answer, decision, answered_at, answered_by, pending_ci)
+          values ($1, 'needs_input', $2, 'Go on', 'answer', $3, $4, $5)`,
+          [id, `CI on ${sha} stayed pending for 60 minutes, so the cell stopped waiting. These checks are still pending: "deploy-${sha}".`, ago(30 * min), operator, JSON.stringify({ stageId: "address", sha })]);
+      }
+      const query = t.mock.method(db.pool, "query");
+      await run();
+      const asked = query.mock.calls.filter((c) => /as answered from unnest/.test(String(c.arguments[0]))).length;
+      query.mock.restore();
+      assert.equal(asked, 1);
+      assert.deepEqual([await reasonsOf(first), await reasonsOf(second)], [["The factory is paused"], ["The factory is paused"]]);
+    });
+
     test("a re-run of a cancelled run is overdue at the repo's cap, not at the cancelled run's hour", async () => {
       await onCi(ago(30 * min), "pending");
       await db.pool.query(`update event set payload = payload || $1::jsonb where payload->>'event' = 'ci_pending'`,

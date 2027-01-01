@@ -4,9 +4,9 @@ import type { RateLimitHold } from "../adapters/github/rate-limit.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { PENDING_CI_CAP_MS } from "../core/ci-wait.ts";
 import { currentWaits, recordOverdue, waitEndedAt, waitLimit, type CurrentWait } from "../store/ci-wait-overdue.ts";
-import { answeredOnHead, capsOf, waitingOnCi } from "../store/ci-wait.ts";
+import { answeredCi, capsOf, waitingOnCi } from "../store/ci-wait.ts";
 import type { Actor } from "../store/events.ts";
-import { mainIsRed, prWork } from "../store/items.ts";
+import { CLAIM_KEYS, mainIsRed, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import type { GoneItems } from "../store/pr-gone.ts";
 
@@ -108,8 +108,8 @@ async function reasonsOf(d: ReportDeps, seen: Claiming, over: CurrentWait[]): Pr
   const empty = (await d.pool.query<{ id: string; ext: string }>(
     "select id, external_id as ext from item where id = any($1::uuid[]) and state <> 'InProgress' order by external_id",
     [(seen.kept ?? []).filter((id) => !seen.claimed.includes(id))])).rows;
-  const items = (await d.pool.query<{ id: string; held: boolean; blocked_by: string[] }>(
-    "select id, held, blocked_by from item where id = any($1::uuid[])", [over.map((w) => w.itemId)])).rows;
+  const items = (await d.pool.query<{ id: string; held: boolean; blocked_by: string[]; start_now: boolean }>(
+    `${CLAIM_KEYS} select i.id, i.held, i.blocked_by, k.sn as start_now from item i join claim_key k on k.id = i.id where i.id = any($1::uuid[])`, [over.map((w) => w.itemId)])).rows;
   return new Map(items.map((i) => {
     const own: string[] = [];
     if (i.held) own.push("The item is on Hold");
@@ -119,9 +119,14 @@ async function reasonsOf(d: ReportDeps, seen: Claiming, over: CurrentWait[]): Pr
     // While GitHub's reads are held back, every item waiting on CI is passed over unread, which the hold's reason says.
     if (!d.readsHeld && seen.waiting?.has(i.id)) own.push("CI on its commit runs again, or couldn't be read");
     // An item held back by a cause of its own takes no slot, so who has the slots isn't what stops it.
-    const slots = own.length ? [] : slotReasons({ id: i.id, pr: work.get(i.id) === true, prWork: work.has(i.id) }, running, seen.claimed, { ...policy, openPrs },
-      empty.filter((k) => k.id !== i.id).map((k) => k.ext));
-    const red = factory.red && !factory.bugs.includes(i.id) ? [factory.red] : [];
+    // Nor is it for one startNext claims over the WIP limit and past review capacity: a standing break's bug item while
+    // main is red, and a Start now item while no standing break has a bug item. With main not red, a break's bug item
+    // needs a free slot, a kept one included, but still goes past review capacity.
+    const bug = factory.bugs.includes(i.id);
+    const pastLimits = bug ? factory.red !== null : i.start_now && factory.bugs.length === 0;
+    const slots = own.length || pastLimits ? [] : slotReasons({ id: i.id, pr: work.get(i.id) === true, prWork: bug || work.has(i.id) }, running, seen.claimed, { ...policy, openPrs },
+      bug ? [] : empty.filter((k) => k.id !== i.id).map((k) => k.ext));
+    const red = factory.red && !bug ? [factory.red] : [];
     const reasons = [...own, ...factory.all, ...red, ...slots];
     if (!reasons.length) reasons.push(seen.halted ? "Another item's cell failed to start, which ended the tick's claims" : "The scheduler found no cause: a WIP slot is free, and nothing it checks holds the item back");
     return [i.id, reasons];
@@ -151,13 +156,13 @@ export async function reportOverdueWaits(d: ReportDeps, seen: Claiming, actor: A
   // Nearly every wait records its cap. One that didn't has the repo's own, or PENDING_CI_CAP_MS while reads are held back.
   const uncapped = d.readsHeld ? [] : waits.filter((w) => isNew(w) && w.capMs === undefined).map((w) => w.repo);
   const caps = uncapped.length ? await capsOf(uncapped, d.repoHost) : new Map<string, number>();
-  const ends = new Map<string, Date>();
-  await Promise.all(waits.map(async (w) => {
-    if (!isNew(w)) return void ends.set(w.itemId, w.overdue!.since);
-    const capMs = w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS;
-    if (d.now < waitLimit(w, capMs) && (d.readsHeld || held!.has(w.itemId))) return;
-    const answered = w.headPr === null ? [] : await answeredOnHead(d.pool, w.itemId, w.sha);
-    const ended = await waitEndedAt(w, capMs, d.readsHeld ? null : d.repoHost, d.now, answered);
+  const capOf = (w: CurrentWait) => w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS;
+  const ends = new Map(waits.flatMap((w) => (w.overdue ? [[w.itemId, w.overdue.since] as const] : [])));
+  const toDate = waits.filter((w) => isNew(w) && (d.now >= waitLimit(w, capOf(w)) || !(d.readsHeld || held!.has(w.itemId))));
+  const answers = await answeredCi(d.pool, toDate.filter((w) => w.headPr !== null).map((w) => w.itemId));
+  await Promise.all(toDate.map(async (w) => {
+    const answered = (answers.get(w.itemId) ?? []).filter((a) => a.sha === w.sha);
+    const ended = await waitEndedAt(w, capOf(w), d.readsHeld ? null : d.repoHost, d.now, answered);
     if (ended) ends.set(w.itemId, ended);
   }));
   const over = waits.filter((w) => ends.has(w.itemId));

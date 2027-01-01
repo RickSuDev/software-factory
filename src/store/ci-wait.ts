@@ -197,8 +197,15 @@ const answeredCiOf = (id: string) => `(select jsonb_agg(jsonb_build_object('sha'
 
 /** #725: the pending-CI questions about `sha` that a person answered for the item. */
 export async function answeredOnHead(c: pg.Pool | pg.PoolClient, itemId: string, sha: string): Promise<AnsweredCi[]> {
-  const all = (await c.query<{ answered: AnsweredCi[] | null }>(`select ${answeredCiOf("$1::uuid")} as answered`, [itemId])).rows[0]?.answered ?? [];
-  return all.filter((a) => a.sha === sha);
+  return ((await answeredCi(c, [itemId])).get(itemId) ?? []).filter((a) => a.sha === sha);
+}
+
+/** #893: the pending-CI questions a person answered for each of the items, about any commit, in one query. An item with none is left out. */
+export async function answeredCi(c: pg.Pool | pg.PoolClient, itemIds: string[]): Promise<Map<string, AnsweredCi[]>> {
+  if (itemIds.length === 0) return new Map();
+  const rows = (await c.query<{ id: string; answered: AnsweredCi[] | null }>(
+    `select i.id, ${answeredCiOf("i.id")} as answered from unnest($1::uuid[]) as i(id)`, [itemIds])).rows;
+  return new Map(rows.flatMap((r) => (r.answered ? [[r.id, r.answered] as const] : [])));
 }
 
 /**

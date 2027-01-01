@@ -1500,6 +1500,10 @@ stateDiagram-v2
 
     such as its kept slot lent to or taken by a named item, a hold, an open dependency, a pause, a drain, a usage pause, a red <code>main</code>, or an item ahead of it in the claim order.
 
+    A limit the item would be claimed past isn't a reason:
+
+    the WIP slots and review capacity for a Start now item, save while a break on <code>main</code> with a bug item stands, and for that bug item while <code>main</code> is red.
+
     To tell when a wait ended, a tick reads CI on its commit until the event is logged,
 
     even when the tick has nothing to claim, as when every slot is taken or the factory is paused or draining,

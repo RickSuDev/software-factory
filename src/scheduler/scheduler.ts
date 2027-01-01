@@ -154,7 +154,10 @@ export async function tick(d: TickDeps): Promise<TickResult> {
 async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   const tally: Tally = { started: [], stopped: [], expired: [], claimed: [], halted: false };
   try {
-    tally.before = new Set((await currentWaits(d.pool)).map((x) => x.waitEvent));
+    // Only the report needs this read, so one that fails costs the tick its report, never the kill switch or lease expiry.
+    await isolated("reading the CI waits that stand", async () => {
+      tally.before = new Set((await currentWaits(d.pool)).map((x) => x.waitEvent));
+    });
     await claimingSteps(d, w, tally);
   } catch (e) {
     tally.failed = e instanceof Error ? e.message : String(e);

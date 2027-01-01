@@ -2076,6 +2076,12 @@ describe("cell API", dbTest, () => {
     await report("address", 4, "started");
     assert.equal((await report("address", 4, "failed", { prWrittenFrom: { ...from("## Problem\n\ntheirs"), byPerson: true } })).status, 200);
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, { ...from("## Problem\n\ntheirs"), byPerson: true });
+    // #1637: so are the threads the description answered, each with its comment count.
+    await report("address", 5, "started");
+    const described = { ...from("## Problem\n\nthird"), described: { PRRT_1: 2 } };
+    assert.equal((await report("address", 5, "failed", { prWrittenFrom: { ...described, described: { PRRT_1: "2" } } })).status, 400);
+    assert.equal((await report("address", 5, "failed", { prWrittenFrom: described })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, described);
   });
 
   test("context hands a claim at open-pr green's carry when a pass back to green ended its claim at a failed attempt (PBI 393)", async () => {

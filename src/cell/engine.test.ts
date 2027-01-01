@@ -3112,6 +3112,84 @@ describe("runCell", () => {
       assert.deepEqual(resolvedIds(h).sort(), ["t1", "t2"]);
     });
 
+    /**
+     * Two claims on one PR. The first writes t1's new summary and commits t2's fix, and CI fails on every attempt, so
+     * address fails with both threads open. The second starts from the record the first reported and the description it
+     * left. Its addresser makes a commit and writes `lines`, given that commit. `since` are t1's comments left meanwhile.
+     */
+    const describedThenReclaimed = async (lines: (call: number, sha: string) => object[], since: ReturnType<typeof thread>[] = [], asSummary = false) => {
+      const list = asSummary ? [{ ...two[0]!, path: null, line: null }, two[1]!] as unknown as typeof two : two;
+      const summary = "## Problem\n\nItem 482 asked for it.";
+      const pr = { body: `${summary}\n\nRefs #482\n\nReviewed against x.` };
+      let sha = "";
+      const claimed = (comments: typeof two, prWrittenFrom: CellContext["prWrittenFrom"], written: (call: number) => object[]) => {
+        const h = claim(comments, written, { commit: false, ctx: { prWrittenFrom } });
+        h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: pr.body });
+        const write = h.deps.repoHost.openOrUpdatePr;
+        h.deps.repoHost.openOrUpdatePr = async (p) => { pr.body = p.body; return write(p); };
+        const script = h.deps.agent;
+        let calls = 0;
+        h.deps.agent = async (a) => {
+          if (a.agent === "factory-pr-addresser" && (++calls === 1 || h === first)) {
+            commitWork(a.cwd, "app.txt", `call ${calls}\n`);
+            sha = git(a.cwd, "rev-parse", "HEAD");
+          }
+          return script(a);
+        };
+        return h;
+      };
+      let first: ReturnType<typeof claim> | null = null;
+      first = claimed(list, { summary, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] }, (call) =>
+        [...(call === 1 ? [{ prSummary: `${summary} Each batch holds 50.`, threadIds: ["t1"] }] : []), describedT1, { ...second, commit: sha }]);
+      first.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+      assert.equal(await first.run(), "waiting");
+      assert.match(question(first), /^Address failed:/);
+      assert.deepEqual([bodies(first), resolvedIds(first)], [[], []]);
+      assert.ok(pr.body.includes("Each batch holds 50."), pr.body);
+      const record = first.calls.filter((c) => c.route === "/stage" && c.body.prWrittenFrom).at(-1)!.body.prWrittenFrom;
+      const h = claimed([...list, ...since], record, (call) => lines(call, sha));
+      assert.equal(await h.run(), "done");
+      return { h, pr, sha };
+    };
+    const describedT1 = { threadId: "t1", fixed: true, body: "The description now gives the batch size." };
+
+    for (const names of [true, false]) {
+      test(`a thread whose new description an earlier claim wrote is answered with the description, beside a fix whose line names ${names ? "its" : "no"} commit`, async () => {
+        const { h, sha } = await describedThenReclaimed((_call, made) => [describedT1, { ...second, ...(names ? { commit: made } : {}) }]);
+        assert.equal(ran(h).length, 1, "t1 isn't handed back");
+        assert.equal(new Map(bodies(h)).get("t1"), inDescription);
+        assert.ok(new Map(bodies(h)).get("t2")!.includes(`/commit/${sha})`), new Map(bodies(h)).get("t2")!);
+        assert.deepEqual(resolvedIds(h).sort(), ["t1", "t2"]);
+      });
+    }
+
+    test("a thread whose new description an earlier claim wrote is answered with the commit its line names", async () => {
+      const { h, sha } = await describedThenReclaimed((_call, made) => [{ ...describedT1, commit: made }, { threadId: "t2", body: "kept" }]);
+      assert.ok(new Map(bodies(h)).get("t1")!.includes(`/commit/${sha})`), new Map(bodies(h)).get("t1")!);
+    });
+
+    for (const [name, since, asSummary] of [
+      ["with a comment since", [thread("t1", "and the code?")], false],
+      ["that is a review's summary", [], true],
+    ] as const) {
+      test(`a thread an earlier claim's description answered, ${name}, is never given another thread's commit`, async () => {
+        const { h } = await describedThenReclaimed(() => [describedT1, second], [...since], asSummary);
+        assert.equal(ran(h).length, 3);
+        assert.match(ran(h)[1]!.prompt, /write its `prSummary` line again too[^]*- `t1`, "rename foo": its line doesn't name a commit/);
+        assert.deepEqual(bodies(h).map(([id]) => id), ["t2"]);
+        assert.deepEqual(resolvedIds(h), ["t2"]);
+      });
+    }
+
+    test("a thread an earlier claim's description answered, with a comment since, is answered with the description once its summary line is written again", async () => {
+      const { h, pr } = await describedThenReclaimed((call) => call === 1 ? [describedT1, second]
+        : [{ prSummary: "## Problem\n\nItem 482 asked for it. Each batch holds 50.", threadIds: ["t1"] }, describedT1], [thread("t1", "is it there?")]);
+      assert.equal(ran(h).length, 2);
+      assert.ok(pr.body.includes("Each batch holds 50."), pr.body);
+      assert.equal(new Map(bodies(h)).get("t1"), inDescription);
+      assert.deepEqual(resolvedIds(h).sort(), ["t1", "t2"]);
+    });
+
     test("a thread marked fixed that no commit fixes is handed back, then stays open with no reply", async () => {
       const h = claim(two, () => [fixed, { threadId: "t2", body: "kept" }], { commit: false });
       assert.equal(await h.run(), "done");

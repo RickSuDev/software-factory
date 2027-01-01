@@ -139,6 +139,7 @@ export function missingNote(missing: Missing[]): string {
   return "## Threads you marked fixed that the factory can't answer yet\n\n"
     + "The factory posts each fix's reply from its line in the reply file, and the lines of these threads lack something. "
     + "For each one, write its whole line again, `{\"threadId\":\"<id>\",\"fixed\":true,\"commit\":\"<sha>\",\"body\":\"<what changed>\"}`, leaving `commit` out only when the fix is the PR's new description. "
+    + "When the description already holds the fix, write its `prSummary` line again too, with the summary as it stands and the thread in `threadIds`. "
     + "`commit` is the full id `git log` shows for the commit that fixed that thread. "
     + "Commit first when no commit fixes it yet, or decline it when there is nothing to change.\n\n"
     + missing.map((m) => `- \`${m.thread.threadId}\`, "${short(m.thread.body)}": ${what(m)}.`).join("\n");

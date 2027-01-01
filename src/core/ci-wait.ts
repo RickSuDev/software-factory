@@ -30,6 +30,11 @@ export type CarriedPr = {
    * addresser wrote on top of one. Every later write keeps a person's summary, even one that matches this record.
    */
   byPerson?: boolean;
+  /**
+   * #1637: each review thread a new summary from address answered, with its count of trusted comments then. A later
+   * claim finds the change in the description already, so this is how it knows that no commit holds the thread's fix.
+   */
+  described?: Record<string, number>;
 };
 
 /**

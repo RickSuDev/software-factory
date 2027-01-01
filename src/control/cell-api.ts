@@ -322,15 +322,15 @@ function unreadOf(r: { unread?: unknown }, field: string): { unread?: true } {
   return { unread: true };
 }
 
-/** A wait's `fixed` or `seen`: each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
-function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "seen", field: string): { fixed?: Record<string, number>; seen?: Record<string, number> } {
+/** A wait's `fixed` or `seen`, or a description's `described` (#1637): each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
+function threadCounts<K extends "fixed" | "seen" | "described">(r: { [name in K]?: unknown }, name: K, field: string): { [name in K]?: Record<string, number> } {
   const x = r[name];
   if (x === undefined) return {};
   const entries = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : null;
   if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
     throw new BadRequest(`${field}.${name} must map each thread id to its comment count`);
   }
-  return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
+  return { [name]: Object.fromEntries(entries.slice(0, 100)) } as { [name in K]?: Record<string, number> };
 }
 
 /** #1637: the most characters of a thread's held reply or reason a wait keeps. GitHub takes 65,536 in a comment. */
@@ -438,14 +438,14 @@ function carriedResultsOf(v: unknown, field: string): CarriedResults {
 }
 
 function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
-  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; byPerson?: unknown } | null;
+  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; byPerson?: unknown; described?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   if (!p || !str(p.summary) || !(p.tier === "Low" || p.tier === "Medium" || p.tier === "High")
     || !Array.isArray(p.reasons) || !p.reasons.every(str)) {
     throw new BadRequest(`${field} must be { summary, tier, reasons, selfReviewRounds, scenarios }`);
   }
   return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
-    ...carriedResultsOf(v, field), ...(p.byPerson === true ? { byPerson: true } : {}) };
+    ...carriedResultsOf(v, field), ...(p.byPerson === true ? { byPerson: true } : {}), ...threadCounts(p, "described", field) };
 }
 
 /** Text Postgres takes, whole: each NUL and unpaired surrogate becomes U+FFFD. */

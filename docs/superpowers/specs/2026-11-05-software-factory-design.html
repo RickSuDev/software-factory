@@ -4048,6 +4048,10 @@ stateDiagram-v2
 
       That holds for address's later attempts too: a retry that marks the thread fixed again gets the reply that links the description, unless its line names a commit (#1637).
 
+      It holds for a later claim too, as after a failed address or a return to Green, while the thread has no comment since.
+
+      With one, the PR addresser writes the summary line again or names a commit, and a thread it does neither for stays open.
+
       A summary that fails leaves the description as it was, and goes back to the PR addresser with the failed check in the same attempt, at most twice, before the attempt fails on it.
 
       At PR review a summary that still fails is dropped with a note, and the PR reviewer still holds its thread; one that passes goes on the PR before the next round.

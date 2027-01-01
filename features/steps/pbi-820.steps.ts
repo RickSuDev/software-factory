@@ -47,7 +47,7 @@ type Mine = {
 
 function mine(world: object): Mine {
   const w = world as { pbi820?: Mine };
-  assert.ok(w.pbi820, "this isn't a #820 scenario");
+  assert.ok(w.pbi820, "this is neither a #820 nor a #1480 scenario");
   return w.pbi820;
 }
 
@@ -57,7 +57,7 @@ function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-Before({ tags: "@pbi-820" }, function () {
+Before({ tags: "@pbi-820 or @pbi-1480" }, function () {
   (this as { pbi820?: Mine }).pbi820 = { report: "reports/bdd.ndjson", expected: [], real: { writes: false }, lastMessage: "done", t: T0 };
 });
 
@@ -237,7 +237,8 @@ function redFindings(world: object): string[] {
   return findings(cell(world));
 }
 
-function question(world: object): string {
+/** The body of the question the item was last blocked with. */
+export function question(world: object): string {
   const c = cell(world);
   assert.equal(c.error, null, `the cell failed: ${String(c.error)}`);
   const blocked = c.calls.filter((x) => x.route === "/transition" && x.body.event === "blocked").at(-1);
@@ -311,6 +312,11 @@ Given(/^at Red, bdd\.run writes a report during the attempt in the shape of #503
 });
 
 // ---- Given: how the agent ends ----
+
+/** Red's agent ends each attempt with `message`. */
+export function endsEachAttemptWith(world: object, message: string): void {
+  mine(world).lastMessage = message;
+}
 
 Given("Red's agent ends each attempt with {string}, which asks nothing", function (message: string) {
   assert.ok(!message.includes("?"), "the message asks something");

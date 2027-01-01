@@ -12613,6 +12613,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the factory claims nothing for an hour and the item goes on from the same stage without spending a retry.
 
+    The run records that the key set that wait (#1620),
+
+    so a worker that starts with the token and no key ends it and claims on its next tick.
+
+    A start with the key still set leaves it,
+
+    and a wait for the usage limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts,
+
+    which is when the last such wait ends.
+
     A per-minute rate limit holds it for five minutes.</li>
 
     <li><b>No bare mode.</b>

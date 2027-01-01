@@ -259,6 +259,19 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(q.rows[0].base_failure, { sha: "b4se001", tests: ["t"], base: "main" });
   });
 
+  for (const [what, sent, kept] of [["an API key with no credit left set", { noCredit: true }, true], ["the usage limit set", {}, false]] as const) {
+    test(`usage_limited keeps when the wait ${what} ends, and which of the two set it (#1620)`, async () => {
+      const until = "2027-01-02T10:00:00.000Z";
+      const cell = await claimed();
+      // An earlier wait of the other kind, which this one replaces.
+      await db.pool.query("update run set resume_no_credit = $2 where id = $1", [cell.runId, !kept]);
+      assert.equal((await send(cell.runId, cell.token, "POST", "/transition", { event: "usage_limited", resumeAt: until, noCredit: "yes" })).status, 400);
+      assert.equal((await send(cell.runId, cell.token, "POST", "/transition", { event: "usage_limited", resumeAt: until, ...sent })).status, 200);
+      const run = (await db.pool.query("select resume_at, resume_no_credit from run where id = $1", [cell.runId])).rows[0];
+      assert.deepEqual(run, { resume_at: new Date(until), resume_no_credit: kept });
+    });
+  }
+
   test("scenarios_written stores the sha and files, asks for sign-off and releases the lease", async () => {
     const cell = await claimed();
     host.files.set(`${repo}@5c3a1f0:features/a.feature`, "Feature: A\n");

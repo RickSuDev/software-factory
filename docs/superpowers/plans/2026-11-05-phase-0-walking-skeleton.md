@@ -3776,6 +3776,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `run.reviews_seen_at timestamptz` (Run contract 10) and `run.merge_sha text`.
   - `run.resume_at timestamptz`,
     for usage-limit stalls.
+  - `run.resume_no_credit boolean not null default false`,
+    added by `db/migrations/044_run_resume_no_credit.sql` (#1620),
+    true when an API key with no credit left set the wait `resume_at` ends.
   - `run.scenario_notes text[] not null default '{}'`,
     added by `db/migrations/010_scenario_notes.sql` (PBI 152),
     the approving self-review round's scenario notes,
@@ -7355,7 +7358,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A run already on `to` gets `{ ok: true }` and nothing is written,
     so a repeated call logs the move once.
     A `from` other than the run's `sop_version` gets 400.
-  - `POST /transition` takes `{ event: ItemEvent, question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string } }, scenariosSha?: string, lockedFiles?: string[], prNumber?: number, prUrl?: string, resumeAt?: string, tier?: "Low" | "Medium" | "High", tierReasons?: string[], featureChange?: { path: string; reason: string; before: string; after: string }[] }`.
+  - `POST /transition` takes `{ event: ItemEvent, question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string } }, scenariosSha?: string, lockedFiles?: string[], prNumber?: number, prUrl?: string, resumeAt?: string, noCredit?: boolean, tier?: "Low" | "Medium" | "High", tierReasons?: string[], featureChange?: { path: string; reason: string; before: string; after: string }[] }`.
     A cell may send only `scenarios_written`,
     `blocked`,
     `pr_opened`,
@@ -8800,8 +8803,20 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **Usage limit.**
     An item that came back through `usage_limited` has `run.resume_at` in the future.
     It is skipped,
-    and nothing at all starts before the earliest `resume_at`,
+    and nothing at all starts before the last `resume_at` of an open run,
     as spec §7 requires.
+    `GET /v1/floor` carries that time as `runWaitsUntil`,
+    null while no run waits,
+    and Floor says no item starts until then (#1620).
+    As the worker starts,
+    `main` ends the waits its credentials can't be in.
+    With no subscription token,
+    `clearSubscriptionWaits` ends the usage pause and each wait without `resume_no_credit`.
+    With a token and no API key,
+    `clearNoCreditWaits` ends each wait with it.
+    The AppHost hands the worker the token alone when there are both,
+    and sets `CLAUDE_API_KEY_SET` whenever the key isn't blank,
+    so the worker knows that cells still have one.
   - **Expiry.**
     Item overrides end when the item reaches Done,
     Failed,
@@ -9666,6 +9681,7 @@ from spec §6 rows 1 to 7:
     An agent result with `limit.resetsAt` makes the engine commit,
     post `/stage failed`,
     post `/transition` with `usage_limited` and `resumeAt`,
+    and `noCredit` when `limit.noCredit` says an API key couldn't pay (#1620),
     and return `limited`.
     That attempt doesn't count against retries.
   - **Stop.**

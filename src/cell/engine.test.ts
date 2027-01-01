@@ -5188,6 +5188,65 @@ describe("runCell", () => {
     assert.match(asked(), /^Self-review didn't approve in 5 rounds\. The fixes it made aren't on the item's branch, .*: the network is down$/);
   });
 
+  /**
+   * A run at self-review whose reviewer never approves, and whose fix pass writes each file its round names (#1699).
+   * It commits them itself, or with `leave` leaves them for the factory to commit. Returns the fix passes' own commits.
+   */
+  const editsPerRound = (rounds: Record<string, string>[], leave = false) => {
+    let round = 0;
+    const made: string[] = [];
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        round++;
+        return { text: "app.txt:1: unclear\nOPEN: 1" };
+      }
+      if (!a.prompt.startsWith("# Fix review findings")) return;
+      const files = Object.entries(rounds[round - 1] ?? {});
+      if (!files.length) return { text: "a rebuttal" };
+      for (const [file, text] of files) writeFileSync(join(a.cwd, file), text);
+      if (!leave) {
+        git(a.cwd, "commit", "-q", "-am", `Round ${round}`);
+        made.push(git(a.cwd, "rev-parse", "HEAD"));
+      }
+      return { text: "done" };
+    } });
+    return { h, made, asked: (): string => h.transitions().at(-1).question.body };
+  };
+  const LOCKED_EDIT = { [FEATURE]: "@pbi-482\nFeature: Edited by a fix pass\n" };
+  const namesFix = (sha: string) => `Self-review didn't approve in 5 rounds. The fixes it made are on the item's branch, and the last one is commit ${sha.slice(0, 7)}.`;
+
+  test("the question names self-review's last fix, not the factory's restore of a locked feature file the fix edited too (#1699)", async () => {
+    const { h, made, asked } = editsPerRound([{ "app.txt": "fixed\n", ...LOCKED_EDIT }]);
+    assert.equal(await h.run(), "waiting");
+    assert.match(git(h.origin, "log", "-1", "--format=%s", BRANCH), /restore the locked feature files/);
+    assert.equal(git(h.origin, "rev-parse", `${BRANCH}^`), made[0]);
+    assert.equal(asked(), namesFix(made[0]!));
+  });
+
+  test("the question names the factory's commit of a fix the fix pass left uncommitted, not the restore after it (#1699)", async () => {
+    const { h, asked } = editsPerRound([{ "app.txt": "fixed\n", ...LOCKED_EDIT }], true);
+    assert.equal(await h.run(), "waiting");
+    assert.match(git(h.origin, "log", "-1", "--format=%s", BRANCH), /restore the locked feature files/);
+    assert.equal(asked(), namesFix(git(h.origin, "rev-parse", `${BRANCH}^`)));
+  });
+
+  test("the question names self-review's last fix, not a later round's edit that the factory undid whole (#1699)", async () => {
+    const { h, made, asked } = editsPerRound([{ "app.txt": "fixed\n" }, LOCKED_EDIT]);
+    assert.equal(await h.run(), "waiting");
+    assert.equal(made.length, 2);
+    for (const c of made) git(h.origin, "merge-base", "--is-ancestor", c, BRANCH);
+    assert.equal(asked(), namesFix(made[0]!));
+  });
+
+  test("self-review whose only edits the factory undid pushes nothing and says nothing of fixes (#1699)", async () => {
+    const { h, made, asked } = editsPerRound([LOCKED_EDIT]);
+    const before = git(h.origin, "rev-parse", BRANCH);
+    assert.equal(await h.run(), "waiting");
+    assert.equal(made.length, 1);
+    assert.equal(git(h.origin, "rev-parse", BRANCH), before);
+    assert.equal(asked(), "Self-review didn't approve in 5 rounds");
+  });
+
   /** Lands someone else's commit on the branch as the reviewer starts its first round, and returns how to read its SHA. */
   const landDuringReview = (h: ReturnType<typeof harness>, file: string, text: string) => {
     let landed = "";

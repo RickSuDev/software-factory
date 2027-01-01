@@ -3891,10 +3891,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     );
   };
 
+  // #1699: the newest commit since `from` on the branch's own line that changes a file other than a locked feature file,
+  // empty when none does. It goes by the paths, not the message, so an agent's message can't pass for the factory's.
+  const lastFix = async (from: string): Promise<string> => {
+    const locked = ctx.lockSha ? ctx.lockedFiles.map((p) => `:(top,exclude,literal)${p}`) : [];
+    return (await run("git", ["log", "-1", "--first-parent", "--format=%H", `${from}..HEAD`, "--", ":(top)", ...locked], { cwd: dir })).stdout.trim();
+  };
+
   /**
    * #1699: self-review stops with no approval, so the commits its fix passes made since `from` are pushed before the
    * question, since the cell's checkout goes once it's asked and the claim after the answer clones the branch. Returns
-   * the sentence on them for the question, empty when there's no such commit, and then nothing is pushed. A stop, a lost
+   * the sentence on them for the question, empty when there's no fix, and then nothing is pushed. A commit that changes only
+   * locked feature files is no fix: it's an edit the factory undid, or keepLock's commit that undid it. A stop, a lost
    * lease or GitHub's rate limit still in force after its wait ends the claim as at any other push, without the question.
    */
   const leaveFixes = async (from: string): Promise<string> => {
@@ -3902,7 +3910,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (last === from) return "";
     try {
       // Reworded first, as the push does, so the question names the SHA GitHub gets, and not a merge the push makes.
-      last = await rewordNew().catch((e: unknown) => { throw new PushFailed(e); });
+      last = await rewordNew().then(() => lastFix(from)).catch((e: unknown) => { throw new PushFailed(e); });
+      if (!last) return "";
       await push();
     } catch (e) {
       if (!(e instanceof PushFailed)) throw e;

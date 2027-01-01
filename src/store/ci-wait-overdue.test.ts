@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fakeRepoHost } from "../adapters/fake.ts";
+import { RateLimited, type RateLimitHold } from "../adapters/github/rate-limit.ts";
 import type { CiCheck } from "../adapters/types.ts";
 import { waitEndedAt, waitLimit } from "./ci-wait-overdue.ts";
 import type { CiWait } from "./ci-wait.ts";
@@ -60,15 +61,55 @@ describe("waitEndedAt", () => {
     h.statuses.set("acme/shop@c1", [{ context: "deploy", state: "pending" }]);
     const body = "CI on c1 stayed pending for 60 minutes, so the cell stopped waiting. This check is still pending: \"deploy\". Look at why the check hasn't reported, then rerun it.";
     assert.equal((await waitEndedAt(onHead, LIMIT, h, at("09:30"), [{ sha: "c1", body }]))?.toISOString(), at("09:05").toISOString());
+    h.statuses.set("acme/shop@c1", [{ context: "deploy", state: "success", updatedAt: at("09:20").toISOString() }]);
+    assert.equal((await waitEndedAt(onHead, LIMIT, h, at("09:30"), [{ sha: "c1", body }]))?.toISOString(), at("09:05").toISOString());
   });
   it("is 10 minutes after the wait began on a commit no check reported on, and at once on a head that moved on", async () => {
     assert.equal(await ended(host()), "09:10");
     assert.equal(await ended(host(), at("09:09")), null);
     assert.equal(await ended(host(), at("09:09"), { ...onHead, moved: true }), "09:00");
   });
-  it("is the limit when a finished check doesn't say when it finished", async () => {
-    assert.equal(await ended(host(check("ci", "success")), at("09:30")), null);
-    assert.equal(await ended(host(check("ci", "success"))), "10:00");
+  it("is the tick that first saw CI finished when a check or status doesn't say when it finished, and never after the limit", async () => {
+    const h = host(check("ci", "success"), check("lint", "success", "09:10"));
+    assert.equal(await ended(h, at("09:30")), "09:30");
+    assert.equal(await ended(h), "10:00");
+    const status = host(check("ci", "success", "09:10"));
+    status.statuses.set("acme/shop@c1", [{ context: "deploy", state: "success" }]);
+    assert.equal(await ended(status, at("09:41"), onHead), "09:41");
+  });
+  it("is when a commit status finished after the checks at address, on the pushed commit and on a head that moved on", async () => {
+    const h = host(check("ci", "success", "09:10"));
+    const deploy = (state: "pending" | "failure", hhmm: string) => h.statuses.set("acme/shop@c1", [{ context: "deploy", state, updatedAt: at(hhmm).toISOString() }]);
+    deploy("pending", "09:05");
+    assert.equal(await ended(h, at("09:39"), onHead), null);
+    deploy("failure", "09:40");
+    assert.equal(await ended(h, at("09:45"), onHead), "09:40");
+    assert.equal(await ended(h, at("09:45"), { ...onHead, moved: true }), "09:40");
+    assert.equal(await ended(h, at("09:45")), "09:10", "no other stage waits on a status nothing requires");
+    // GitHub's verdict reads pending on a commit only statuses reported on, which holds the pushed commit to the limit.
+    h.ciChecks.clear();
+    h.checks.set("acme/shop@c1", "pending");
+    assert.equal(await ended(h, at("09:45"), { ...onHead, moved: true }), "09:40");
+    assert.equal(await ended(h, at("09:45"), onHead), null);
+  });
+  it("is when a required status reported after the checks at any other stage, for 10 minutes at most", async () => {
+    const h = host(check("ci", "success", "09:02"));
+    h.branchRules.set("acme/shop@main", ["deploy"]);
+    for (const [done, end] of [["09:06", "09:06"], ["09:40", "09:10"]] as const) {
+      h.statuses.set("acme/shop@c1", [{ context: "deploy", state: "success", updatedAt: at(done).toISOString() }]);
+      assert.equal(await ended(h, at("09:45")), end);
+    }
+  });
+  it("takes rules that can't be read as requiring nothing, and waits when the rate limit refused them", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const rules = (e: Error) => Object.assign(host(check("ci", "success", "09:10")), { async requiredChecks(): Promise<string[]> { throw e; } });
+    const refused = rules(Object.assign(new Error("403"), { status: 403 }));
+    const limited = rules(new RateLimited({ installation: "unit", until: at("10:30") } as RateLimitHold));
+    for (const w of [wait, onHead]) {
+      assert.equal(await ended(refused, at("09:30"), w), "09:10");
+      assert.equal(await ended(limited, at("09:30"), w), null);
+      assert.equal(await ended(limited, at("12:00"), w), "10:00");
+    }
   });
   it("is never before the wait began, nor after now", async () => {
     assert.equal(await ended(host(check("ci", "success", "08:30"))), "09:00");
@@ -86,6 +127,7 @@ describe("waitEndedAt", () => {
     assert.equal(limit.toISOString(), at("09:50").toISOString());
     assert.equal(await ended(host(check("ci", "cancelled", "08:50")), at("12:00"), w, limit), "09:50");
     assert.equal(await ended(host(check("ci", "cancelled", "08:50")), at("09:49"), w, limit), null);
+    assert.equal(await ended(host(check("ci", "cancelled")), at("09:55"), w, at("10:30")), "09:50");
   });
   it("is the limit when CI can't be read, and none before the limit", async (t) => {
     t.mock.method(console, "error", () => {});

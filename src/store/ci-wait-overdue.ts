@@ -1,9 +1,10 @@
 // #893: the CI waits that have ended while their item still sits Queued. The scheduler logs one `ci_wait_overdue` event
 // for each and keeps the latest tick's reasons, and Floor shows them.
 import type pg from "pg";
-import type { RepoHost } from "../adapters/types.ts";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
+import type { RepoHost, ReportedCheck } from "../adapters/types.ts";
 import { cancelledWaitEnds, NONE_AFTER_MS } from "../core/ci-wait.ts";
-import { ciOnHead, ciWaits, rerunNotShown, unfinishedOnHead, type AnsweredCi, type CiWait } from "./ci-wait.ts";
+import { answerWentPast, ciOnHead, ciWaits, readOnce, requiredChecks, rerunNotShown, unfinishedOnHead, type AnsweredCi, type CiWait } from "./ci-wait.ts";
 import { withTx } from "./db.ts";
 import { appendEvent, type Actor } from "./events.ts";
 
@@ -58,35 +59,47 @@ type EndingWait = CiWait & Partial<Pick<CurrentWait, "headPr" | "moved">>;
 
 /**
  * When CI ended the wait, or null while it hasn't, by the rules that let the scheduler claim the item (heldOnCi and, at
- * address, heldOnHead), whether or not the item is on Hold or blocked. It is when the last check on the commit finished.
- * A commit with no check, or one a required check is missing on where that alone doesn't hold the item to the limit,
- * ends its wait no sooner than NONE_AFTER_MS after it began, and a run a person cancelled when its hour is up. Null too
- * when a finished check doesn't say when it finished. A read that fails rejects. The reads that download no log come
- * first, since a wait that hasn't ended is asked about again each tick.
+ * address, heldOnHead), whether or not the item is on Hold or blocked. It is when the last check on the commit finished,
+ * or at address the last commit status too, less one a person's answer went past. One that doesn't say when it finished
+ * counts as finished `now`, at the tick that first saw it. A commit with no check, or one a required check is missing on
+ * where that alone doesn't hold the item to the limit, ends its wait no sooner than NONE_AFTER_MS after it began, so a
+ * required status that reported late there moves the end by no more than that. A run a person cancelled ends it no sooner
+ * than when its hour is up. Rules that can't be read require nothing, as for the scheduler. A read of CI that fails, or a
+ * read of either that GitHub's rate limit refused, rejects. The reads that download no log come first, since a wait that
+ * hasn't ended is asked about again each tick.
  */
-async function ciEndedAt(w: EndingWait, host: EndReader, now: Date, answered: AnsweredCi[]): Promise<Date | null> {
+async function ciEndedAt(w: EndingWait, repoHost: EndReader, now: Date, answered: AnsweredCi[]): Promise<Date | null> {
+  const host = readOnce(repoHost);
   const status = await host.checksOnSha(w.repo, w.sha);
   // A head that moved on from the commit the stage pushed is held by the head's rule alone, which reads statuses itself.
   if (!w.moved && status === "pending") return null;
-  let from = w.since.getTime();
-  if (w.cancelledAt && status === "cancelled") from = cancelledWaitEnds(w.since, w.cancelledAt).getTime();
-  else {
-    if (w.headPr != null && (await unfinishedOnHead(host, w.repo, w.sha, w.headPr, answered, true)).length > 0) return null;
-    if (!w.moved && status !== "cancelled") {
-      const required = (await host.requiredChecks?.(w.repo, "main")) ?? [];
-      const missing = required.length > 0 && (await ciOnHead(host, w.repo, w.sha, required)).some((x) => x.kind === "missing");
-      if (status === "none" || missing) from += NONE_AFTER_MS;
-    }
+  const began = w.since.getTime();
+  const byPerson = w.cancelledAt && status === "cancelled" ? cancelledWaitEnds(w.since, w.cancelledAt).getTime() : null;
+  let from = byPerson ?? began;
+  // CI's clock may run ahead of this one, so nothing that has finished finished later than now.
+  const finishedAt = (x: { completedAt?: string }) => {
+    const at = Date.parse(x.completedAt ?? "");
+    return Number.isNaN(at) ? byPerson ?? now.getTime() : Math.min(at, now.getTime());
+  };
+  let statuses: ReportedCheck[] = [];
+  const ends: number[] = [];
+  if (byPerson === null) {
+    const atAddress = w.headPr != null;
+    if (atAddress && (await unfinishedOnHead(host, w.repo, w.sha, w.headPr!, answered)).length > 0) return null;
+    const required = w.moved || status === "cancelled" ? [] : await requiredChecks(host, w.repo);
+    if (rateLimited(required)) throw required;
+    const missing = required.length > 0 && (await ciOnHead(host, w.repo, w.sha, required)).some((x) => x.kind === "missing");
+    if (!w.moved && (status === "none" || missing)) from += NONE_AFTER_MS;
+    if (atAddress || required.length > 0) statuses = ((await host.reportedChecksOnSha?.(w.repo, w.sha)) ?? []).filter((x) => x.status && !x.pending);
+    if (atAddress) ends.push(...statuses.filter((x) => !answerWentPast(x.name, w.sha, answered)).map(finishedAt));
+    else ends.push(...statuses.filter((x) => required.includes(x.name)).map((x) => Math.min(finishedAt(x), began + NONE_AFTER_MS)));
   }
   if (now.getTime() < from) return null;
   const checks = (await host.ciChecksOnSha(w.repo, w.sha)) ?? [];
   if (checks.some((x) => x.conclusion === "pending") || (w.rerunOld && rerunNotShown(w.rerunOld, checks))) return null;
-  // Only commit statuses reported, and the host doesn't say when those finished.
-  if (checks.length === 0 && status !== "none") return null;
-  const finished = checks.map((x) => Date.parse(x.completedAt ?? ""));
-  if (finished.some(Number.isNaN)) return null;
-  // CI's clock may run ahead of this one, so a check that has finished never finished later than now.
-  return new Date(Math.max(from, Math.min(now.getTime(), Math.max(from, ...finished))));
+  // CI has answered, but nothing it reported is listed, so the two reads disagree and a later tick asks again.
+  if (checks.length === 0 && statuses.length === 0 && status !== "none") return null;
+  return new Date(Math.max(from, ...ends, ...checks.map(finishedAt)));
 }
 
 /**

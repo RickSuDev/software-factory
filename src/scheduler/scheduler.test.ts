@@ -207,6 +207,27 @@ describe("scheduler", dbTest, () => {
       assert.deepEqual((await events()).map((e) => e.endedAt), [new Date(NOW.getTime() + min).toISOString()]);
     });
 
+    test("a commit status that finishes after the checks ends the wait when it finished", async () => {
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      repoHost.statuses.set(`${REPO}@h1`, [{ context: "deploy", state: "pending" }]);
+      await run();
+      assert.deepEqual(await events(), []);
+      const done = new Date(NOW.getTime() + min).toISOString();
+      repoHost.statuses.set(`${REPO}@h1`, [{ context: "deploy", state: "success", updatedAt: done }]);
+      await run(new Date(NOW.getTime() + 2 * min));
+      assert.deepEqual((await events()).map((e) => e.endedAt), [done]);
+    });
+
+    test("required-check rules that can't be read don't keep a finished wait from being logged", async (t) => {
+      t.mock.method(console, "error", () => {});
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      repoHost.requiredChecks = async () => { throw Object.assign(new Error("Resource not accessible"), { status: 403 }); };
+      await run();
+      assert.deepEqual((await events()).map((e) => e.endedAt), [ago(5 * min).toISOString()]);
+    });
+
     test("a free slot kept for a PR item that can't be claimed is the reason, naming that item", async () => {
       await atAddress("SignOff", { open: true, merged: false });
       const id = await item("70", "Queued");

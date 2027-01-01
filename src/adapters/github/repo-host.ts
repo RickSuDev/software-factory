@@ -486,10 +486,13 @@ async function reportedOn(gh: GitHubClient, r: { owner: string; repo: string }, 
   // ponytail: one page of 100 check runs and the combined status's statuses, as pendingChecksOn reads.
   const [runs, statuses] = await Promise.all([
     gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 }).then((x) => x.data.check_runs as GhCheckRun[]),
-    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha }).then((x) => (x.data.statuses ?? []) as { context: string; state: string }[]),
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha }).then((x) => (x.data.statuses ?? []) as { context: string; state: string; updated_at?: string | null }[]),
   ]);
   const reported = [...runs.map((c) => ({ name: c.name, pending: c.status !== "completed" })),
-    ...statuses.map((s) => ({ name: s.context, pending: !["success", "failure", "error"].includes(s.state), status: true as const }))];
+    ...statuses.map((s) => {
+      const pending = !["success", "failure", "error"].includes(s.state);
+      return { name: s.context, pending, status: true as const, ...(!pending && s.updated_at ? { completedAt: s.updated_at } : {}) };
+    })];
   if (runs.length === 0 || reported.some((x) => x.pending)) return reported;
   const suite = await unfinishedSuiteIdOn(gh, r, sha, runs);
   return suite === null ? reported : [...reported, { name: `check suite ${suite}`, pending: true }];

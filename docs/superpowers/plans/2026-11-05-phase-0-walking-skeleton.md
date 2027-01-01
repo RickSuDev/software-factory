@@ -499,6 +499,13 @@ A task that touches one of them follows this section and does not restate it.
      a stop,
      an answered block or a requeue,
      still writes them into the PR body (PBI 152);
+   - `storedResults`,
+     `{ red, green }`,
+     each a list of the item's scenarios by name with their result in the run's stored report for that stage (#1674),
+     left out when both lists are empty,
+     and `selfReviewRounds`,
+     the highest round number the run's self-review verdicts in `policy_result` carry,
+     left out when there is none;
    - `trustedComments`,
      for an address run,
      under Run contract 10;
@@ -6957,7 +6964,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `RepoHost.readFile`,
   `RepoHost.checksOnSha`,
   `RepoHost.onBranch` and `parseRepoConfig`.
-- `cellApi(deps): Handler` takes `{ pool, secret, repoHost, backlogFor, stageAfter, uploadUrl, gateway: { upstream, ownerToken }, webToolsOf, killSwitch?, now? }`.
+- `cellApi(deps): Handler` takes `{ pool, secret, repoHost, backlogFor, stageAfter, uploadUrl, readBlob?, gateway: { upstream, ownerToken }, webToolsOf, killSwitch?, now? }`.
+  `readBlob(path)` reads the run's stored Red and Green reports for `GET /context` (#1674).
+  Each stage's report is that of its newest attempt that passed, or of a Green attempt whose gate did.
+  A Green attempt that passed on an earlier attempt's gate run takes the report stored with that gate run at the same commit.
+  A Red attempt since leaves Green's out.
+  A report that's missing, or that can't be read within 20 seconds, is logged when the read failed and leaves its list empty, so the claim still starts.
   `killSwitch()` is true while the kill switch's env flag is on,
   and defaults to reading `FACTORY_KILL=1`.
   Three of these stand in for code that other tasks own,
@@ -9216,6 +9228,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   lockSha: string | null; lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   scenarioNotes?: string[];   // the run's kept self-review scenario notes (PBI 152)
+  storedResults?: StoredResults;   // each scenario's result in the run's stored Red and Green reports, for the PR body (#1674)
+  selfReviewRounds?: number;   // the self-review rounds the run's earlier claims recorded (#1674)
   understandNotes?: string | null;   // the newest passed Understand attempt's last message, whole, for the self-reviewer's brief (#1535)
   trustedComments: ReviewComment[]; stageAttempts: Record<string, number>;
   prSinceAddress?: boolean;   // the run opened its PR after its last address attempt (#1638)
@@ -9571,9 +9585,17 @@ from spec §6 rows 1 to 7:
   the PR review rounds once pr-review passes,
   a table of the item's scenarios with their red and green results,
   and the `dod.md` checklist around it.
-  A cell resumed after red has no red report of its own,
-  so its table points at the run's red evidence,
-  and a cell resumed after green takes the scenario names from `bdd.parse` and points at the run's green evidence too.
+  A cell resumed after red or green starts from `ctx.storedResults`,
+  the results in the run's stored reports,
+  and every cell counts its self-review rounds on from `ctx.selfReviewRounds` (#1674).
+  What an earlier claim handed on with a CI wait or `prWrittenFrom` only fills in what those don't hold.
+  A scenario the stored red report doesn't hold points at the run's red report.
+  With no stored green result,
+  as when CI ran Green's gate and the attempt stored no report,
+  the cell takes the scenario names from `bdd.parse` and points at the run's green report.
+  A Red run in the claim drops the green results,
+  since the scenarios may have changed.
+  The worker prints the line in `src/worker/start-lines/1674.ts` as it starts, as #1674's live evidence.
   Open-pr checks `dod.md` after committing what the summary agent left,
   so the checklist names the head the PR opens at.
   Every stage numbers its attempts on from `ctx.stageAttempts`,

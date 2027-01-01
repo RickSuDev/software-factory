@@ -12,7 +12,7 @@ import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun, ResumeStop } from "../cell/engine.ts";
 import type { CarriedEvidenceBack, EvidenceBack } from "../cell/live-evidence-back.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
-import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
+import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults, type StoredResults } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
@@ -22,6 +22,7 @@ import { ITEM_NOTES_PER_ATTEMPT, noteRefusal } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { classify } from "../bdd/messages.ts";
 import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
 import { approvedRulesHash } from "../store/rule-changes.ts";
 import { appendEvent } from "../store/events.ts";
@@ -63,7 +64,7 @@ export type CellApiDeps = {
   uploadUrl: (path: string) => Promise<string>;
   /**
    * #1674: reads a stored blob by its path, such as `reports/<run>/red-1.ndjson`, or null when none is stored there, for
-   * the red and green results of the run's stored reports. `blobReader` makes one. Nothing reads through it yet.
+   * the red and green results of the run's stored reports. `blobReader` makes one. Without it a claim's context holds none.
    */
   readBlob?: (path: string) => Promise<string | null>;
   gateway: { upstream: string; ownerToken: () => string | null; apiKey?: ApiKeyFirst };
@@ -954,6 +955,41 @@ async function isHeadWaitOfClaim(c: pg.PoolClient, run: { item_id: string; next_
   return (await headWaitOfClaim(c, run))?.sha === sha;
 }
 
+/**
+ * #1674: each of the item's scenarios with its result in the run's stored Red and Green reports, for the PR's
+ * description. A stage's report is that of its newest attempt that passed, or whose gate did. A Green attempt that
+ * passed on an earlier attempt's gate run stored no report, so the one stored with that gate run at the same commit
+ * stands in. A Red attempt since leaves Green's out, since the scenarios may have changed. A report that's missing or
+ * can't be read leaves its stage's list empty, so the description points at the report and the claim still starts.
+ */
+async function storedResults(deps: CellApiDeps, c: pg.PoolClient, run: { run_id: string; external_id: string }): Promise<StoredResults> {
+  const out: StoredResults = { red: [], green: [] };
+  const { readBlob } = deps;
+  if (!readBlob) return out;
+  const refs = (await c.query<{ stage_id: "red" | "green"; ref: string | null }>(
+    `select distinct on (s.stage_id) s.stage_id, coalesce(s.report_ref,
+         (select g.report_ref from stage_run g where g.run_id = s.run_id and g.stage_id = s.stage_id and g.report_ref is not null
+            and g.gate_run->>'sha' = s.gate_run->>'sha' order by g.attempt desc limit 1)) as ref
+     from stage_run s
+     where s.run_id = $1 and (s.stage_id = 'red' and s.status = 'passed'
+       or s.stage_id = 'green' and (s.status = 'passed' or s.gate_run is not null)
+         and not exists (select from stage_run r where r.run_id = s.run_id and r.stage_id = 'red' and r.started_at > s.started_at))
+     order by s.stage_id, s.attempt desc`,
+    [run.run_id],
+  )).rows;
+  const tag = `@pbi-${run.external_id}`;
+  await Promise.all(refs.map(async ({ stage_id, ref }) => {
+    if (ref === null) return;
+    try {
+      const text = await readBlob(ref);
+      if (text !== null) out[stage_id] = [...classify(text).values()].filter((r) => r.tags.includes(tag)).map((r) => [r.name, r.verdict]);
+    } catch (e) {
+      console.error(`reading the stored report ${ref} failed, so the PR's description points at it:`, e);
+    }
+  }));
+  return out;
+}
+
 const routes: Record<string, Route> = {
   "POST lease": async (deps, { c, run, now }) => {
     await renewLease(c, run.item_id, run.generation, now);
@@ -1100,6 +1136,12 @@ const routes: Record<string, Route> = {
        order by coalesce(ended_at, started_at) desc, started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.pr_written_from ?? null;
+    // #1674: each scenario's stored red and green result, and the self-review rounds the run recorded, whichever claim
+    // ran them. Each round's verdicts carry its number, which a claim counts on from.
+    const stored = await storedResults(deps, c, run);
+    const selfReviewRounds = (await c.query<{ rounds: number | null }>(
+      "select max(attempt) as rounds from policy_result where run_id = $1 and file = 'pr-review' and stage_id = 'self-review'", [run.run_id],
+    )).rows[0]?.rounds ?? 0;
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
@@ -1359,6 +1401,8 @@ const routes: Record<string, Route> = {
       ...(evidenceBack ? { evidenceBack } : {}),
       ...(sentBack?.line ? { evidenceLine: sentBack.line } : {}),
       ...(prWrittenFrom ? { prWrittenFrom } : {}),
+      ...(stored.red.length || stored.green.length ? { storedResults: stored } : {}),
+      ...(selfReviewRounds ? { selfReviewRounds } : {}),
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),

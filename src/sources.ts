@@ -44,13 +44,17 @@ export function missing<T extends object>(why: string): T {
   return new Proxy({} as T, { get: () => async () => { throw new Error(why); } });
 }
 
-/** Reads a stored transcript or report from the blob account, or null when it isn't there. */
-export function blobReader(connectionString: string): (path: string) => Promise<string | null> {
+/**
+ * Reads a stored transcript or report from the blob account, or null when it isn't there. With `timeoutMs`, a read still
+ * going then fails.
+ */
+export function blobReader(connectionString: string, timeoutMs?: number): (path: string) => Promise<string | null> {
   const service = BlobServiceClient.fromConnectionString(connectionString);
   return async (path) => {
     const [container, ...rest] = path.split("/");
     try {
-      return (await service.getContainerClient(container).getBlobClient(rest.join("/")).downloadToBuffer()).toString("utf8");
+      return (await service.getContainerClient(container).getBlobClient(rest.join("/")).downloadToBuffer(0, undefined,
+        timeoutMs === undefined ? {} : { abortSignal: AbortSignal.timeout(timeoutMs) })).toString("utf8");
     } catch (e) {
       if ((e as { statusCode?: number }).statusCode === 404) return null;
       throw e;

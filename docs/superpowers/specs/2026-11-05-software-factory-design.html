@@ -2911,6 +2911,12 @@ stateDiagram-v2
 
       The body lists each scenario with its red and green result and states the review rounds.
 
+      The results come from the reports the run stored at Red and Green, and the self-review rounds from what the run recorded, whichever claim ran them (#1674).
+
+      A scenario the stored red report doesn't hold points at that report instead.
+
+      When CI ran Green's gate, the run stored no green report, so the Green column points at the run's green report.
+
       Open PR pushes the head it checks the Definition of Done at before it checks it,
 
       so a <code>dod.md</code> line that names a CI check is judged by that check on that commit,

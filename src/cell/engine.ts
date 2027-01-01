@@ -41,7 +41,7 @@ import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } 
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
-import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
+import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults, type StoredResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
@@ -199,6 +199,13 @@ export type CellContext = {
    * the summary the factory wrote. Absent while the run's PR has no description the factory wrote.
    */
   prWrittenFrom?: CarriedPr;
+  /**
+   * #1674: each of the item's scenarios with its result in the reports the run stored when Red and Green last passed, for
+   * the PR's description. A list is empty when its report is missing. Absent when both are.
+   */
+  storedResults?: StoredResults;
+  /** #1674: the self-review rounds the run's earlier claims recorded. This claim's rounds count on from it. Absent for none. */
+  selfReviewRounds?: number;
   /**
    * PBI 564: a break stands on the run's base, and this run's item is that break's bug item (PBI 255, PBI 562). The
    * base fails the tests because main is red, and making them pass is the item's job, so the base check is skipped: a
@@ -1991,13 +1998,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Attempts number on from the run's highest, so a later claim or a second pass after "back to green" writes new
   // attempt rows and blobs, never over an earlier one's.
   const lastAttempt = new Map(Object.entries(ctx.stageAttempts));
-  let reviewRounds = 0;
+  let reviewRounds = ctx.selfReviewRounds ?? 0;
   // The approving self-review round's `SCENARIO NOTE:` lines, for the PR body (PBI 152). The run keeps them, so an
   // open-pr in a later claim, after a usage limit, a stop, a block or a requeue, still writes them.
   let scenarioNotes: string[] = ctx.scenarioNotes ?? [];
-  // The item's scenarios with their verdicts, for the PR body.
-  const redResults = new Map<string, string>();
-  const greenResults = new Map<string, string>();
+  // The item's scenarios with their verdicts, for the PR body: the run's stored ones until this claim runs the stage (#1674).
+  const redResults = new Map<string, string>(ctx.storedResults?.red);
+  const greenResults = new Map<string, string>(ctx.storedResults?.green);
   const keep = (into: Map<string, string>, report: string) => {
     into.clear();
     for (const r of classify(report).values()) if (r.tags.includes(tag)) into.set(r.name, r.verdict);
@@ -3388,6 +3395,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         current.notes = [...(current.notes ?? []), `Red ran \`${command}\`: the repo's bdd.run with the item's tag filter added, so only the item's own scenarios ran, and CI runs the rest of the suite.`];
       }
       keep(redResults, run.report);
+      // #1674: the scenarios may have changed since Green last passed, so its results go until it runs again.
+      greenResults.clear();
       // A run that didn't finish proves nothing red: its unfinished scenarios neither failed nor crashed (PBI 399).
       const cut = bddRunUnfinished(run, command, limitMinutes);
       if (cut) return [cut];
@@ -3883,8 +3892,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const lines = dodVerdicts.map((v) => v.status === "person"
       ? `- [ ] ${v.criterion} *(for the person who merges to check)*`
       : `- [x] ${v.criterion}`);
-    // Spec §6 row 7: each scenario with its red and green result, and the review rounds. A cell resumed after red
-    // has no red report of its own, so that column points at the run's evidence instead.
+    // Spec §6 row 7: each scenario with its red and green result, and the review rounds. A scenario the run's
+    // stored red report doesn't hold points at that report instead (#1674).
     const cell = (s: string) => s.replace(/\|/g, "\\|");
     const rows = [...greenResults].map(([name, green]) => `| ${cell(name)} | ${redResults.get(name) ?? "in the run's red report"} | ${green} |`);
     const scenarios = rows.length ? `## Scenarios\n\n| Scenario | Red | Green |\n|---|---|---|\n${rows.join("\n")}` : "";
@@ -3996,12 +4005,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // review rounds and scenario results that claim carried on its wait, so its body is written as that claim would
   // have. Without them it has no summary in this cell, and its tier is read again only when it's handed to people.
   let opened: { number: number; url: string; summary: string | null; risk: { tier: Tier; reasons: string[] } | null } | null = null;
-  // The self-review rounds and scenario results an earlier claim handed on, for the body this one writes.
+  // The self-review rounds and scenario results an earlier claim handed on, for the body this one writes. #1674: they
+  // only fill in what this claim doesn't hold, since an earlier claim may have handed on no more than a pointer at a report.
   const takeResults = (r: CarriedResults) => {
-    reviewRounds = r.selfReviewRounds;
+    reviewRounds = Math.max(reviewRounds, r.selfReviewRounds);
+    const listed = greenResults.size > 0;
     for (const [name, red, green] of r.scenarios) {
-      greenResults.set(name, green);
-      if (red !== null) redResults.set(name, red);
+      if (!listed) greenResults.set(name, green);
+      if (red !== null && !redResults.has(name)) redResults.set(name, red);
     }
   };
   const riskOf = async (pr: NonNullable<typeof opened>) => (pr.risk ??= await shadowTier());
@@ -4449,7 +4460,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       attempt = await begin("open-pr", last);
     }
-    // A cell resumed after green has no green report of its own, so the table lists the names and points at the evidence.
+    // With no green result of this claim's and none stored, the table lists the names and points at the evidence.
     if (!greenResults.size) {
       const parse = await bdd("parse");
       for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
@@ -4955,7 +4966,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the check. Address and PR review both write it.
   const describe = async (summary: string): Promise<string[]> => {
     const was = lastWritten;
-    if (was && !greenResults.size) takeResults(was);
+    if (was) takeResults(was);
     if (!greenResults.size) {
       const parse = await bdd("parse");
       for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");

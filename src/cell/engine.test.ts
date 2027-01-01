@@ -3873,6 +3873,15 @@ describe("runCell", () => {
       assert.ok(!h.calls.some((c) => c.route === "/policy-results"), "no DoD check before CI has judged the commit");
     });
 
+    test("a claim that runs Red again and passes Green on CI lists today's scenarios, not those Green passed before (#1674)", async () => {
+      const { h, ran } = onCi({ ctx: { nextStage: "red", storedResults: { red: [["Old", "red"]], green: [["Old", "green"]] } } });
+      ciAnswers(h, () => "success");
+      assert.equal(await h.run(), "done");
+      assert.ok(!ran().includes("test-ran"), "Green's gate ran in the cell");
+      assert.match(h.prs[0].body, /\| Criterion 1 holds \| red \| in the run's green report \|/);
+      assert.doesNotMatch(h.prs[0].body, /\| Old \|/);
+    });
+
     test("a DoD that names its CI check on a later line moves the gate to CI too", async () => {
       const { h, ran } = onCi({ dod: "- [ ] Prose holds. `run: true`\n- [ ] Tests pass. `run: npm test` `ci: ci`\n" });
       ciAnswers(h, () => "pending");
@@ -6031,6 +6040,41 @@ describe("runCell", () => {
     const h = harness({ nextStage: "open-pr" });
     assert.equal(await h.run(), "done");
     assert.match(h.prs[0].body, /\| Criterion 1 holds \| in the run's red report \| in the run's green report \|/);
+  });
+
+  describe("the PR body of a claim that holds the run's stored results (#1674)", () => {
+    const row = (body: string, n: number) => body.split("\n").find((l) => l.startsWith(`| Criterion ${n} holds |`));
+
+    test("stored results fill the table, and a scenario the red report lacks points at it", async () => {
+      const h = harness({ nextStage: "open-pr", ctx: { selfReviewRounds: 2, storedResults: {
+        red: [["Criterion 1 holds", "red"]], green: [["Criterion 1 holds", "green"], ["Criterion 2 holds", "green"]] } } });
+      assert.equal(await h.run(), "done");
+      assert.equal(row(h.prs[0].body, 1), "| Criterion 1 holds | red | green |");
+      assert.equal(row(h.prs[0].body, 2), "| Criterion 2 holds | in the run's red report | green |");
+      assert.match(h.prs[0].body, /Self-review took 2 rounds\./);
+    });
+
+    test("a wait's results fill in what the stored ones lack, and never replace one", async () => {
+      const h = harness({ nextStage: "open-pr", ctx: {
+        storedResults: { red: [["Criterion 1 holds", "red"]], green: [["Criterion 1 holds", "green"], ["Criterion 2 holds", "green"]] },
+        ciWait: { stageId: "open-pr", sha: "HEAD", since: new Date().toISOString(), sessionAgain: true, results: { selfReviewRounds: 3, scenarios: [
+          ["Criterion 1 holds", "crash", "in the run's green report"], ["Criterion 2 holds", "red", "in the run's green report"]] } },
+      } });
+      assert.equal(await h.run(), "done");
+      assert.equal(row(h.prs[0].body, 1), "| Criterion 1 holds | red | green |");
+      assert.equal(row(h.prs[0].body, 2), "| Criterion 2 holds | red | green |");
+      assert.match(h.prs[0].body, /Self-review took 3 rounds\./);
+    });
+
+    test("a claim that runs Red, Green and self-review shows its own results, and counts its rounds on from the run's", async () => {
+      const h = harness({ nextStage: "red", ctx: { selfReviewRounds: 2, storedResults: { red: [["Old", "red"]], green: [["Old", "green"]] } } });
+      assert.equal(await h.run(), "done");
+      assert.equal(row(h.prs[0].body, 1), "| Criterion 1 holds | red | green |");
+      assert.doesNotMatch(h.prs[0].body, /\| Old \|/);
+      assert.match(h.prs[0].body, /Self-review took 3 rounds\./);
+      const rounds = h.calls.filter((c) => c.route === "/policy-results" && c.body.stageId === "self-review").map((c) => c.body.attempt);
+      assert.deepEqual(rounds, [3]);
+    });
   });
 
   test("the PR body lists each scenario with its red and green result, and the review rounds", async () => {

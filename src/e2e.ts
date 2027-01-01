@@ -157,6 +157,7 @@ export async function startFactory(pool: pg.Pool) {
     pool, secret: SECRET, repoHost: host, backlogFor,
     stageAfter: (_v, stageId) => stageAfter(sop, stageId),
     uploadUrl: async (path) => `${blobBase}/${path}`,
+    readBlob: async (path) => blobs.get(path) ?? null,
     gateway: { upstream: "http://127.0.0.1:1", ownerToken: () => "unused" },
     webToolsOf: () => [],
     killSwitch: () => false,

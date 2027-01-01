@@ -9699,25 +9699,41 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   <p><b>PR links.</b>
 
-  Wherever the dashboard shows an InReview item,
+  Each row in Floor's three lists names the item's PR between its issue number and its title,
 
-  it shows <code>PR #N</code> linked to that PR,
+  as <code>#N / PR #M title</code>,
 
-  so the owner reaches it in one click.
+  with the PR number linked to that PR,
 
-  That covers Floor's "Waiting on you",
+  so the owner reaches it in one click whatever the item's state (#717).
 
-  and the line with the item's state in Run detail.
+  The PR is the one the item's newest run with a PR holds,
 
-  The link goes to the <code>pr_url</code> the item's open run holds,
+  whether that run is open or has ended,
 
-  and its text is that run's <code>pr_number</code>.
+  and whether the PR is open, merged or closed.
+
+  A later run that has opened no PR yet doesn't hide it.
+
+  An item whose runs never opened a PR reads <code>#N title</code>.
+
+  So does one whose newest PR has a number but no address,
+
+  and an older run's PR never fills in for it,
+
+  because a guessed link may point at the wrong PR.
+
+  Floor's banners name an item without its PR.</p>
+
+  <p>On Run detail,
+
+  the line with an InReview item's state shows <code>PR #N</code>,
+
+  linked to the <code>pr_url</code> its open run holds.
 
   An open run with no <code>pr_url</code> shows no link,
 
-  and an ended run's PR never fills in for it,
-
-  because a guessed link may point at the wrong PR.</p>
+  and an ended run's PR never fills in for it there.</p>
 
   <h3>Overrides</h3>
 

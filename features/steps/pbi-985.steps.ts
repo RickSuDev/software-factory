@@ -248,7 +248,8 @@ const ROW = `item ([0-9]+)'s row in "Waiting on you"`;
 Then(re(`${ROW} says the factory won't merge PR ([0-9]+) while a Definition of Done line fails at its head`), function (n: string, pr: string) {
   const r = rowFor(this, WAITING, n);
   assert.match(r.text, /\b(won't|will not|doesn't|does not|can't|cannot) merge\b/i, `item ${n}'s row doesn't say the factory won't merge: ${r.text}`);
-  assert.match(r.text, new RegExp(`PR #${pr}\\b`), `item ${n}'s row doesn't name PR #${pr}: ${r.text}`);
+  // The row's name holds the PR too (#717), so the PR is looked for in the sentence itself.
+  assert.match(r.text, new RegExp(`\\bmerge PR #${pr}\\b`), `item ${n}'s row doesn't say it's PR #${pr} the factory won't merge: ${r.text}`);
   assert.match(r.text, /Definition of Done line/i, `item ${n}'s row doesn't say a Definition of Done line fails: ${r.text}`);
   assert.match(r.text, /\bhead\b/i, `item ${n}'s row doesn't say the line fails at the PR's head: ${r.text}`);
 });

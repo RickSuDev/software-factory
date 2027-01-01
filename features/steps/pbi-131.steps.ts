@@ -407,6 +407,9 @@ export function scope(html: string, place: string): string {
   throw new Error(`unknown place ${place}`);
 }
 
+/** What may stand between "#N" and the title: the item's PR, as " / PR #M" on Floor (#717), then spaces or punctuation. */
+const BETWEEN = /^(?: \/ PR #\d+)?[\s\p{P}\p{S}]{0,12}$/u;
+
 /**
  * Where "#N" shows just before `title` in the rendered place: the index of its "#", or -1. Only spaces, markup and
  * punctuation may sit between them, so the number belongs to that title and not to another item's.
@@ -416,7 +419,7 @@ function numberBefore(r: Rendered, n: string, title: string, from = 0): number {
   if (at < 0) return -1;
   const before = r.text.slice(0, at);
   const hash = before.lastIndexOf(n);
-  if (hash >= 0 && /^[\s\p{P}\p{S}]{0,12}$/u.test(before.slice(hash + n.length)) && !/[\p{L}\p{N}]/u.test(r.text[hash - 1] ?? "")) return hash;
+  if (hash >= 0 && BETWEEN.test(before.slice(hash + n.length)) && !/[\p{L}\p{N}]/u.test(r.text[hash - 1] ?? "")) return hash;
   return numberBefore(r, n, title, at + 1);
 }
 
@@ -426,7 +429,7 @@ function occurrences(r: Rendered, n: string, title: string): number[] {
   for (let at = r.text.indexOf(title); at >= 0; at = r.text.indexOf(title, at + 1)) {
     const before = r.text.slice(0, at);
     const hash = before.lastIndexOf(n);
-    out.push(hash >= 0 && /^[\s\p{P}\p{S}]{0,12}$/u.test(before.slice(hash + n.length)) && !/[\p{L}\p{N}]/u.test(r.text[hash - 1] ?? "") ? hash : -1);
+    out.push(hash >= 0 && BETWEEN.test(before.slice(hash + n.length)) && !/[\p{L}\p{N}]/u.test(r.text[hash - 1] ?? "") ? hash : -1);
   }
   return out;
 }

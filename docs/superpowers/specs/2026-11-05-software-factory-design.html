@@ -3712,6 +3712,14 @@ stateDiagram-v2
 
       A reply from someone not on the allowlist never reaches the reviewer or the addresser.
 
+      Here and at address, the addresser's brief says a finding's counterexample stands for a class of inputs: name the class, fix all of it in one commit with a test for each kind of input in it, and say in the thread reply which class it fixed.
+
+      The brief also lists the findings already resolved on the files the current findings are on, each with its path and text, and says repeated findings on one file mean the approach needs changing.
+
+      It lists only findings by the factory's own reviewer or a person on the allowlist, and none when no such file has one.
+
+      A reply on a thread the addresser marked fixed doesn't count towards the 2 replies after which a finding still held goes to a person (#1419).
+
       So a thread an earlier claim left open is checked again at the new head,
 
       holds the stage open until it's resolved,
@@ -3887,6 +3895,8 @@ stateDiagram-v2
       has no fix CI could pass on,
 
       so it stays unresolved unless address also replied in it.
+
+      A thread address fixed with a commit and replied in stays unresolved until CI passes on that commit (#1419).
 
       A thread it didn't answer stays unresolved.
 

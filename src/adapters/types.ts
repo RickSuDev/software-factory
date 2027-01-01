@@ -444,6 +444,8 @@ export interface RepoHost {
   changedPaths?(repo: string, from: string, to: string): Promise<{ paths: string[]; complete: boolean }>;
   /** Every comment in the PR's unresolved review threads, then the review summaries that still stand. */
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>;
+  /** #1419: the comment that opened each of the PR's resolved review threads, which is the finding it was resolved for. */
+  resolvedFindings(repo: string, prNumber: number): Promise<ReviewComment[]>;
   /**
    * The PR's submitted reviews, oldest first, each with its author's login, its state and its body. The PR review stage
    * reads the factory's own among them for the last round an earlier claim posted (PBI 318).

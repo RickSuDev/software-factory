@@ -26,7 +26,8 @@
 // - "The worker restarts" loses all the scheduler holds in memory: the later ticks run a fresh copy of its module, with
 //   fresh memos. What they know of earlier ticks is in the database.
 //
-// Given and When only set up and record. Every assertion about the factory's behaviour is in a Then.
+// Each Given and When asserts that what it arranges stands, so a scenario can't pass on a set-up that didn't take. Every
+// assertion about what the scheduler, the event log or Floor then does is in a Then.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
@@ -36,8 +37,8 @@ import type { CiCheck } from "../../src/adapters/types.ts";
 import { cellApi, runToken } from "../../src/control/cell-api.ts";
 import { tick, type TickDeps } from "../../src/scheduler/scheduler.ts";
 import { withTx } from "../../src/store/db.ts";
-import { renewLease } from "../../src/store/items.ts";
-import { setOverride, type OverrideKind } from "../../src/store/overrides.ts";
+import { mainIsRed, renewLease } from "../../src/store/items.ts";
+import { activeOverrides, setOverride, type OverrideKind } from "../../src/store/overrides.ts";
 import { renderPage } from "../support/split-services.ts";
 import { serveCells } from "./pbi-140.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
@@ -97,8 +98,8 @@ Before({ tags: "@pbi-893", ...long }, async function () {
     // The API's clock, which Floor is read at.
     apiNow: now,
     holdItem: (name: string) => hold(this, name),
-    drainFactory: () => factoryOverride("drain"),
-    preparingRestart: () => factoryOverride("restart"),
+    drainFactory: () => factoryOverride(this, "drain"),
+    preparingRestart: () => factoryOverride(this, "restart"),
     readFloor: () => readFloor(this),
   });
   const d = await testDb();
@@ -124,11 +125,12 @@ After({ tags: "@pbi-893", ...long }, async function () {
 
 // ---- the scheduler ----
 
-/** Renews the lease of each item's cell still running, at the scenario's clock, or of `only`'s alone. */
-async function renewLeases(world: object, only?: string): Promise<void> {
+/** Renews the lease of each item's cell still running, at the scenario's clock, or of `only`'s alone. Gives how many it renewed. */
+async function renewLeases(world: object, only?: string): Promise<number> {
   const rows = (await pool().query<{ id: string; generation: number }>(
     "select id, lease_generation as generation from item where state = 'InProgress' and ($1::uuid is null or id = $1)", [only ?? null])).rows;
-  for (const r of rows) await withTx(pool(), (c) => renewLease(c, r.id, r.generation, clock(world)));
+  for (const r of rows) assert.equal(await withTx(pool(), (c) => renewLease(c, r.id, r.generation, clock(world))), "ok", `the lease of item ${r.id} wasn't renewed`);
+  return rows.length;
 }
 
 async function schedulerTick(world: object): Promise<void> {
@@ -156,19 +158,34 @@ When("the worker restarts", long, async function () {
   m.memos = freshMemos();
   // A query makes the module loader load the file again, with none of what its first copy holds.
   const again = `../../src/scheduler/scheduler.ts?pbi-893-restart=${++m.restarts}`;
+  const before = m.tick;
   m.tick = ((await import(again)) as { tick: typeof tick }).tick;
+  assert.equal(typeof m.tick, "function", "the scheduler loaded again has no tick");
+  assert.notEqual(m.tick, before, "the worker still runs the scheduler it ran before, with what that holds in memory");
 });
 
 // ---- items ----
 
+/** Fails unless the item is Queued with an open run at `stage`, its latest event the `ci_pending` move for `sha`, and has an open PR or none. */
+async function waitsOnCi(world: object, name: string, stage: string, sha: string, since: Date, withPr: boolean): Promise<void> {
+  const r = (await pool().query<{ state: string; stage: string; pr: boolean; event: string; sha: string; since: string }>(
+    `select i.state, r.next_stage as stage, r.pr_number is not null as pr, e.payload->>'event' as event, e.payload->>'sha' as sha, e.payload->>'since' as since
+     from item i join run r on r.item_id = i.id and r.ended_at is null
+       join lateral (select payload from event where item_id = i.id and kind = 'transition' order by at desc, id desc limit 1) e on true
+     where i.id = $1`, [itemOf(world, name).id])).rows;
+  assert.deepEqual(r, [{ state: "Queued", stage, pr: withPr, event: "ci_pending", sha, since: since.toISOString() }], `item "${name}" isn't waiting on CI for ${sha}`);
+}
+
 Given(re(`item "([^"]+)"'s (green|open-pr) stage began waiting on CI for the commit "([^"]+)" at "([^"]+)" UTC and ended its claim`), long,
   async function (name: string, stage: string, sha: string, when: string) {
     await waitingOnCi(this, name, sha, stage, utc(when));
+    await waitsOnCi(this, name, stage, sha, utc(when), true);
   });
 
 Given(re(`item "([^"]+)" has no PR, and its green stage began waiting on CI for the commit "([^"]+)" at "([^"]+)" UTC and ended its claim`), long,
   async function (name: string, sha: string, when: string) {
     await waitingOnCi(this, name, sha, "green", utc(when), false);
+    await waitsOnCi(this, name, "green", sha, utc(when), false);
   });
 
 /** An item InProgress at `stage` in a cell of its own, every stage in `passed` behind it. */
@@ -181,12 +198,17 @@ async function inCell(world: object, name: string, stage: string, passed: string
   await pool().query("update item set lease_generation = 1, lease_owner = 'scheduler', lease_expires = $2 where id = $1",
     [id, new Date(clock(world).getTime() + 5 * MIN)]);
   await pool().query("update run set execution_name = $2 where id = $1", [runId, `cell-${name}`]);
+  const now = (await pool().query<{ state: string; live: boolean; stage: string; cell: string }>(
+    `select i.state, i.lease_expires > $2 as live, r.next_stage as stage, r.execution_name as cell
+     from item i join run r on r.item_id = i.id and r.ended_at is null where i.id = $1`, [id, clock(world)])).rows;
+  assert.deepEqual(now, [{ state: "InProgress", live: true, stage, cell: `cell-${name}` }], `item "${name}" isn't running at ${stage} in a cell of its own`);
   return { id, runId };
 }
 
 Given(re(`item "([^"]+)" is InProgress at address in a cell whose clock runs 30 minutes ahead of the control plane's`), long, async function (name: string) {
   const { runId } = await inCell(this, name, "address", SO_FAR);
-  await openPr(this, name, runId);
+  const pr = await openPr(this, name, runId);
+  assert.ok(pr.open, `item "${name}" has no open PR`);
 });
 
 Given(re(`item "([^"]+)" is marked Start now and is running in a cell, in the only WIP slot, with no loan`), long, async function (name: string) {
@@ -204,19 +226,24 @@ Given(re(`item "([^"]+)" depends on item "([^"]+)", which is still open`), long,
   const ext = itemOf(this, on).ext;
   p89(this).fake!.setDependencies(itemOf(this, name).ext, [ext]);
   await pool().query("update item set blocked_by = array[$2] where id = $1", [itemOf(this, name).id, ext]);
+  const r = (await pool().query<{ blocked_by: string[]; state: string }>(
+    "select i.blocked_by, o.state from item i join item o on o.external_id = any(i.blocked_by) where i.id = $1", [itemOf(this, name).id])).rows;
+  assert.deepEqual(r, [{ blocked_by: [ext], state: "Eligible" }], `item "${name}" doesn't wait on item "${on}", still open`);
 });
 
-Given(re(`item "([^"]+)"'s PR has merged and the poller hasn't moved the item on yet`), function (name: string) {
+Given(re(`item "([^"]+)"'s PR has merged and the poller hasn't moved the item on yet`), long, async function (name: string) {
   const pr = host(this).prs.find((p) => p.repo === REPO && p.branch === `factory/pbi-${itemOf(this, name).ext}-r1`);
   assert.ok(pr, `item "${name}" has no PR`);
   pr.open = false;
   pr.merged = true;
   pr.mergeSha = "feedface00000000000000000000000000000893";
+  const { state } = (await pool().query<{ state: string }>("select state from item where id = $1", [itemOf(this, name).id])).rows[0];
+  assert.equal(state, "Queued", `item "${name}" was moved on after its PR merged`);
 });
 
 When(re(`item "([^"]+)"'s cell keeps working and renewing its lease`), long, async function (name: string) {
   // It renews again before each tick, as every running cell does here.
-  await renewLeases(this, itemOf(this, name).id);
+  assert.equal(await renewLeases(this, itemOf(this, name).id), 1, `item "${name}" has no running cell to renew its lease`);
 });
 
 // ---- a cell ends its claim on running CI ----
@@ -273,13 +300,14 @@ When(re(`item "([^"]+)"'s claim ends through ci_pending again, waiting on CI for
 
 // ---- CI ----
 
-Given(re(`the checks "([^"]+)" and "([^"]+)" are still running on "([^"]+)"`), function (a: string, b: string, sha: string) {
+Given(re(`the checks "([^"]+)" and "([^"]+)" are still running on "([^"]+)"`), async function (a: string, b: string, sha: string) {
   ciRunning(this, sha, a);
   ciRunning(this, sha, b);
+  assert.deepEqual((await host(this).pendingChecksOnSha(REPO, sha)).sort(), [a, b].sort(), `the checks running on ${sha}`);
 });
 
 /** The check finishes on the commit at `at`. The commit's status is what its checks then say together. */
-function finishes(world: object, sha: string, check: string, conclusion: "success" | "failure", at: Date): void {
+async function finishes(world: object, sha: string, check: string, conclusion: "success" | "failure", at: Date): Promise<void> {
   const h = host(world);
   const key = `${REPO}@${sha}`;
   const pending = (h.pendingChecks.get(key) ?? []).filter((x) => x !== check);
@@ -288,22 +316,32 @@ function finishes(world: object, sha: string, check: string, conclusion: "succes
   h.pendingChecks.set(key, pending);
   h.ciChecks.set(key, checks);
   h.checks.set(key, checks.some((x) => x.conclusion === "failure") ? "failure" : pending.length ? "pending" : "success");
+  const said = (await h.ciChecksOnSha(REPO, sha))?.filter((x) => x.name === check).map((x) => [x.conclusion, x.completedAt]);
+  assert.deepEqual(said, [[conclusion, at.toISOString()]], `what the repo host says of the check "${check}" on ${sha}`);
+  assert.ok(!(await h.pendingChecksOnSha(REPO, sha)).includes(check), `the check "${check}" still runs on ${sha}`);
 }
 
-When(re(`CI on "([^"]+)" finishes at "([^"]+)" UTC with the check "([^"]+)" (passed|failed)`), function (sha: string, when: string, check: string, result: string) {
-  finishes(this, sha, check, result === "passed" ? "success" : "failure", utc(when));
+When(re(`CI on "([^"]+)" finishes at "([^"]+)" UTC with the check "([^"]+)" (passed|failed)`), async function (sha: string, when: string, check: string, result: string) {
+  await finishes(this, sha, check, result === "passed" ? "success" : "failure", utc(when));
 });
 
-When(re(`the check "([^"]+)" passes on "([^"]+)" at "([^"]+)" UTC`), function (check: string, sha: string, when: string) {
-  finishes(this, sha, check, "success", utc(when));
+When(re(`the check "([^"]+)" passes on "([^"]+)" at "([^"]+)" UTC`), async function (check: string, sha: string, when: string) {
+  await finishes(this, sha, check, "success", utc(when));
 });
 
 // ---- what holds items back ----
 
 const operator = () => user("pbi-893-operator", "operator");
 
-async function factoryOverride(kind: OverrideKind): Promise<void> {
+/** The kinds of the factory's active overrides. */
+const factoryKinds = async (world: object) => (await activeOverrides(pool(), clock(world))).filter((o) => o.scope === "factory").map((o) => o.kind);
+
+/** Sets the factory's override and fails unless it's then active, or, for a resume, unless nothing it lifts still is. */
+async function factoryOverride(world: object, kind: OverrideKind): Promise<void> {
   await setOverride(pool(), { scope: "factory", targetId: null, kind, reason: `the scenario's ${kind}`, createdBy: await operator(), expiresAt: null });
+  const active = await factoryKinds(world);
+  if (kind === "resume") assert.deepEqual(active.filter((k) => ["pause", "drain", "kill", "restart"].includes(k)), [], "the factory wasn't resumed");
+  else assert.ok(active.includes(kind), `the factory's ${kind} isn't active`);
 }
 
 /** An operator's hold, in effect at once, with no tick of its own: a tick before the scenario's would log the overdue wait. */
@@ -311,34 +349,39 @@ async function hold(world: object, name: string): Promise<void> {
   const id = itemOf(world, name).id;
   await setOverride(pool(), { scope: "item", targetId: id, kind: "hold", reason: "on hold for the scenario", createdBy: await operator(), expiresAt: null });
   await pool().query("update item set held = true where id = $1", [id]);
+  const { held } = (await pool().query<{ held: boolean }>("select held from item where id = $1", [id])).rows[0];
+  const active = (await activeOverrides(pool(), clock(world))).some((o) => o.targetId === id && o.kind === "hold");
+  assert.ok(held && active, `item "${name}" isn't on Hold`);
 }
 
 Given("the factory is paused", long, async function () {
-  await factoryOverride("pause");
+  await factoryOverride(this, "pause");
 });
 
 When("the factory is resumed", long, async function () {
-  await factoryOverride("resume");
+  await factoryOverride(this, "resume");
 });
 
 When(re(`item "([^"]+)" is put on Hold and the factory is resumed`), long, async function (name: string) {
   await hold(this, name);
-  await factoryOverride("resume");
+  await factoryOverride(this, "resume");
 });
 
 Given("the kill switch is on", long, async function () {
-  await factoryOverride("kill");
+  await factoryOverride(this, "kill");
 });
 
 Given(re(`usage is paused until "([^"]+)" UTC`), long, async function (when: string) {
-  await pool().query("update wip_policy set usage_paused_until = $1", [utc(when)]);
+  const r = await pool().query<{ until: Date }>("update wip_policy set usage_paused_until = $1 returning usage_paused_until as until", [utc(when)]);
+  assert.deepEqual(r.rows, [{ until: utc(when) }], `usage isn't paused until ${when} UTC`);
 });
 
 Given(re(`another item's run waits for its usage reset at "([^"]+)" UTC`), long, async function (when: string) {
   const id = await newItem(this, "another", "Queued");
   const runId = await run(id, "green");
   await stages(runId, ["understand", "specify", "sign-off", "red"]);
-  await pool().query("update run set resume_at = $2 where id = $1", [runId, utc(when)]);
+  const r = await pool().query<{ at: Date }>("update run set resume_at = $2 where id = $1 and ended_at is null returning resume_at as at", [runId, utc(when)]);
+  assert.deepEqual(r.rows, [{ at: utc(when) }], `no open run waits for its usage reset at ${when} UTC`);
 });
 
 Given(re(`GitHub's rate limit holds the factory back until "([^"]+)" UTC`), function (when: string) {
@@ -348,6 +391,7 @@ Given(re(`GitHub's rate limit holds the factory back until "([^"]+)" UTC`), func
       "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(utc(when).getTime() / 1000), "x-ratelimit-resource": "core",
     },
   });
+  assert.deepEqual(ctx(this).limits.backgroundHold(INSTALLATION)?.until, utc(when), `GitHub's rate limit doesn't hold the factory back until ${when} UTC`);
 });
 
 Given("main is red and the break's bug item is already running", long, async function () {
@@ -359,6 +403,7 @@ Given("main is red and the break's bug item is already running", long, async fun
      values ((select id from repo where url = $1), 'main', 'bada550', $2, 57, $3, $4, $5, $6)`,
     [`https://github.com/${REPO}`, charged, JSON.stringify([{ name: "test", url: `https://github.com/${REPO}/runs/900`, tests: [] }]),
       itemOf(this, "the bug item").ext, bug, clock(this)]);
+  assert.ok(await mainIsRed(pool()), "main isn't red");
 });
 
 // ---- reasons ----

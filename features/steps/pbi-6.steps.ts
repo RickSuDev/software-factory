@@ -9,7 +9,7 @@ import type { CellNet } from "../../src/scheduler/launcher.ts";
 // Steps record what they observe and assert only in Then, so a missing AppHost or image shows as red, not as a crash.
 // The AppHost runs with `--isolated` and FACTORY_FLOAT_PORTS=1, so Aspire picks the services' and Azurite's ports, and
 // sessions in different worktrees never clash on pinned ports. Two runs from the SAME worktree still share its named
-// data volumes, so run these scenarios once per worktree at a time. Every aspire command names this AppHost with
+// data volumes, egress proxy and cell network, so run these scenarios once per worktree at a time. Every aspire command names this AppHost with
 // --apphost. Since PBI 283 the scenarios look up the split services, not one combined control plane: a scenario goes
 // on only once the BFF, the API, the cell API and the worker are up, and the cell API's URL comes from
 // `aspire describe` then. Under FACTORY_ENV=local the cell API serves the probes and the cell routes cells reach.
@@ -72,13 +72,11 @@ export function describe(resource = ""): { status: number | null; stderr: string
 }
 
 /**
- * #1597: the cell network and egress proxy the AppHost's worker set up. The AppHost is a test run, so they aren't the
- * running factory's `factory-cells` and `factory-egress`, and their names come from the worker's CELL_CONTROL_URL.
+ * #1597: the cell network and egress proxy the AppHost's worker set up. The AppHost is a test run from this checkout, so
+ * they aren't the running factory's `factory-cells` and `factory-egress`, and their names come from the checkout's path.
  */
 export function testRunNet(): CellNet {
-  const told = describe("worker").doc?.resources[0]?.environment?.CELL_CONTROL_URL;
-  assert.ok(typeof told === "string", "aspire describe gave no CELL_CONTROL_URL for the worker, so its cell network isn't known");
-  return cellNet({ FACTORY_FLOAT_PORTS: "1", CELL_CONTROL_URL: told });
+  return cellNet({ FACTORY_FLOAT_PORTS: "1" });
 }
 
 export async function startAspire(c: Ctx): Promise<void> {

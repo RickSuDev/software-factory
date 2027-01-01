@@ -2,6 +2,8 @@
 // out through, and what the worker takes down as it stops. A test run (FACTORY_FLOAT_PORTS=1) gets a proxy and a network
 // under names of its own, so it leaves the running factory's `factory-egress` and `factory-cells` alone, and it removes
 // both as it stops. A real start's stay up when its worker stops, since its live cells outlive a restart.
+import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { isTestRun } from "../apphost/start.ts";
 import { defaultRun, dockerLauncher, ensureEgress, FACTORY_NET, stderrOf, type CellExit, type CellNet, type Launcher, type Run } from "./launcher.ts";
 
@@ -20,13 +22,18 @@ export type CellDocker = {
 const STOP_TRIES = 5;
 const STOP_PAUSE_MS = 500;
 
+/** This checkout's AppHost directory, whose path also names the Postgres volume (pgVolume in aspire-apphost/apphost.mts). */
+const APPHOST_DIR = join(import.meta.dirname, "..", "..", "aspire-apphost");
+
 /**
- * The names of a worker's cell network and egress proxy. A test run's carry its cell API's port, which no other run on
- * the machine has at the same time, so a worker started again finds the ones it set up.
+ * The names of a worker's cell network and egress proxy. A test run's carry the same hash of the checkout's path as its
+ * Postgres volume, not a port, which changes at each start. So a worker started again finds the ones it set up, and the
+ * next test run from the checkout finds what a killed one left: ensureEgress replaces the proxy, and stop() removes both.
+ * Two test runs at once from one checkout would share them, as they share its data volumes.
  */
-export function cellNet(env: NodeJS.ProcessEnv): CellNet {
+export function cellNet(env: NodeJS.ProcessEnv, appHostDir = APPHOST_DIR): CellNet {
   if (!isTestRun({ env })) return FACTORY_NET;
-  const run = `test-${URL.parse(env.CELL_CONTROL_URL ?? "")?.port || "no-port"}`;
+  const run = `test-${createHash("sha256").update(appHostDir.toLowerCase()).digest("hex").slice(0, 10)}`;
   return { network: `${FACTORY_NET.network}-${run}`, proxy: `${FACTORY_NET.proxy}-${run}` };
 }
 
@@ -54,8 +61,8 @@ async function takeDown(net: CellNet, run: Run, pause: () => Promise<unknown>): 
 }
 
 /**
- * `env` is the worker's environment, whose FACTORY_FLOAT_PORTS says whether it's a test run's, and whose CELL_CONTROL_URL
- * names a test run's proxy and network. `image` is CELL_IMAGE. `pause` waits between two tries of a test run's stop.
+ * `env` is the worker's environment, whose FACTORY_FLOAT_PORTS says whether it's a test run's. `image` is CELL_IMAGE.
+ * `pause` waits between two tries of a test run's stop.
  */
 export function cellDocker(
   env: NodeJS.ProcessEnv,

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { dockerObjects } from "../../features/support/docker-objects.ts";
 import { cellDocker, cellNet } from "./cell-docker.ts";
 import { FACTORY_NET, type Run } from "./launcher.ts";
 
-const testRun = { FACTORY_FLOAT_PORTS: "1", CELL_CONTROL_URL: "http://host.docker.internal:45871" };
-const own = { network: "factory-cells-test-45871", proxy: "factory-egress-test-45871" };
+const testRun = { FACTORY_FLOAT_PORTS: "1" };
+const own = cellNet(testRun);
 const fail = (stderr: string) => Object.assign(new Error("Command failed"), { stderr });
 
 /** A stubbed `docker`: records each command, and answers from `reply`, which may throw like a failed command. */
@@ -18,21 +19,40 @@ function stub(reply: (command: string) => string = () => "") {
 }
 
 describe("cellNet", () => {
-  test("a real start gets factory-cells and factory-egress, whatever its ports", () => {
+  test("a real start gets factory-cells and factory-egress, whatever FACTORY_FLOAT_PORTS says but 1", () => {
     for (const env of [{}, { FACTORY_FLOAT_PORTS: "0" }, { FACTORY_FLOAT_PORTS: "" }]) {
-      assert.deepEqual(cellNet({ ...env, CELL_CONTROL_URL: testRun.CELL_CONTROL_URL }), FACTORY_NET);
+      assert.deepEqual(cellNet(env), FACTORY_NET);
     }
   });
 
-  test("a test run's names come from its cell API's port, so a worker started again finds its own, and two test runs never share", () => {
-    assert.deepEqual(cellNet(testRun), own);
-    assert.notDeepEqual(cellNet({ ...testRun, CELL_CONTROL_URL: "http://host.docker.internal:45999" }), own);
+  test("a test run's names come from its checkout's path, whatever the path's case or the run's ports", () => {
+    const net = cellNet(testRun, "/work/Factory/aspire-apphost");
+    assert.match(net.network, /^factory-cells-test-[0-9a-f]{10}$/);
+    assert.match(net.proxy, /^factory-egress-test-[0-9a-f]{10}$/);
+    assert.deepEqual(cellNet({ ...testRun, CELL_CONTROL_URL: "http://host.docker.internal:45999" }, "/work/factory/aspire-apphost"), net);
+    assert.notDeepEqual(cellNet(testRun, "/work/other/aspire-apphost"), net);
   });
+});
 
-  test("a test run whose cell API address is missing still never gets the real factory's names", () => {
-    const net = cellNet({ FACTORY_FLOAT_PORTS: "1" });
-    assert.notEqual(net.network, FACTORY_NET.network);
-    assert.notEqual(net.proxy, FACTORY_NET.proxy);
+describe("a test run that was killed, so its stop never ran", () => {
+  test("leaves nothing behind once the next test run from the checkout, on other ports, has stopped", async () => {
+    const { run, containers, networks } = dockerObjects();
+    const before = [...networks.keys()];
+    const start = async (port: number) => {
+      const controlUrl = `http://host.docker.internal:${port}`;
+      const worker = cellDocker({ ...testRun, CELL_CONTROL_URL: controlUrl }, { image: "i", run });
+      await worker.egress({ image: "i", controlUrl, blob: `BlobEndpoint=http://127.0.0.1:${port + 1}/devstoreaccount1;` });
+      return worker;
+    };
+    const killed = await start(45871);
+    await killed.launcher.start({ RUN_ID: "r", ITEM_ID: "i", GENERATION: "1", RUN_TOKEN: "t", CONTROL_URL: "http://host.docker.internal:45871", RESUME_FROM: "red" });
+    const next = await start(46200);
+    const proxies = [...containers.values()].filter((c) => "EGRESS_ALLOW" in c.env);
+    assert.equal(proxies.length, 1);
+    assert.match(proxies[0]!.env.EGRESS_ALLOW!, /http:host\.docker\.internal:46200,/);
+    await next.stop();
+    assert.deepEqual([...containers.values()].map((c) => c.name), []);
+    assert.deepEqual([...networks.keys()], before);
   });
 });
 

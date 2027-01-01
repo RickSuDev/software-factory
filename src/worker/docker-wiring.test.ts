@@ -9,12 +9,13 @@ import { delimiter, join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { queueItem } from "../../features/support/queued-item.ts";
+import { cellNet } from "../scheduler/cell-docker.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { waitFor, waitForSettled } from "../testing/wait.ts";
 
 const repo = join(import.meta.dirname, "..", "..");
 const REAL = { network: "factory-cells", proxy: "factory-egress" };
-const OWN = { network: "factory-cells-test-45871", proxy: "factory-egress-test-45871" };
+const OWN = cellNet({ FACTORY_FLOAT_PORTS: "1" });
 const posixOnly = process.platform === "win32" ? "the fake docker is a shebang script, and Windows can't deliver a SIGTERM the process catches" : false;
 
 /** Answers as a Docker with no proxy yet, and runs nothing. */

@@ -8085,11 +8085,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
         so sharing `factory-egress` would replace the real proxy.
         `cellDocker` in `src/scheduler/cell-docker.ts` gives the worker its Docker side.
         A real start gets `factory-egress` and `factory-cells`.
-        A test run gets a proxy and an internal network named after its cell API's port,
-        such as `factory-egress-test-45871` and `factory-cells-test-45871`,
+        A test run gets a proxy and an internal network named after a hash of its checkout's path,
+        such as `factory-egress-test-1a2b3c4d5e` and `factory-cells-test-1a2b3c4d5e`,
         and its cells and cache fills run on that network and go out through that proxy.
         The names are the same after a restart of its worker,
         so it finds the ones it set up.
+        They are the same for the next test run from that checkout too,
+        so it replaces the proxy a killed test run left,
+        and removes that run's network and cells as it stops.
         When the test run stops,
         the worker removes its proxy,
         every container still on its network and then the network,

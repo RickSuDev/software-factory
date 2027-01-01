@@ -108,12 +108,12 @@ export function bugFirstLine(k: ClaimKey): string | null {
   return k.bug ? "first as a bug item" : null;
 }
 
-/** The banner for a drain (PBI 316): the cells still running, then that it's done. With no count, its reason alone. */
+/** The banner for a drain (PBI 316): the cells still running, then, marked ✅, that it's done (#743). With no count, its reason alone. */
 export function drainLine(reason: string, running: number | undefined): string {
   if (running === undefined) return `Draining: ${reason}`;
   const text = running > 0
     ? `Draining: ${plural(running, "cell", "cells")} still running.`
-    : "Drain done. No cell is running, so it's safe to restart the factory or stop Docker.";
+    : "✅ Drain done. No cell is running, so it's safe to restart the factory or stop Docker.";
   return `${text} Reason: ${reason}.`;
 }
 

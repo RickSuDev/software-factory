@@ -86,7 +86,7 @@ test("PBI 514: a final-stage item is claimed ahead only of the items that match 
 test("a drain counts its cells, or gives its reason alone without a count", () => {
   assert.equal(drainLine("deploy", undefined), "Draining: deploy");
   assert.equal(drainLine("deploy", 1), "Draining: 1 cell still running. Reason: deploy.");
-  assert.equal(drainLine("deploy", 0), "Drain done. No cell is running, so it's safe to restart the factory or stop Docker. Reason: deploy.");
+  assert.equal(drainLine("deploy", 0), "✅ Drain done. No cell is running, so it's safe to restart the factory or stop Docker. Reason: deploy.");
 });
 
 test("a restart being prepared counts its cells", () => {

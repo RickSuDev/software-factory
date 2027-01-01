@@ -75,7 +75,8 @@ const secret = (name: string) => builder.addParameter(name, { secret: true });
 // The factory needs one Claude credential: a subscription's token, an API key, or both, when cells spend the key's credit
 // first. A parameter exists only once it's needed, since Aspire holds every resource that uses one until it has a value.
 // So a checkout whose user secrets hold neither is asked for the token, and one that holds the key alone is asked nothing.
-const configured = async (name: string) => Boolean(await (await builder.getConfiguration()).getConfigValue(`Parameters:${name}`));
+const configValue = async (name: string) => (await builder.getConfiguration()).getConfigValue(`Parameters:${name}`);
+const configured = async (name: string) => Boolean(await configValue(name));
 const claudeApiKey = await configured('claude-api-key') ? await secret('claude-api-key') : null;
 const claudeToken = !claudeApiKey || await configured('claude-oauth-token') ? await secret('claude-oauth-token') : null;
 // The App's key goes in as the path to its .pem. The form's inputs are one line, so a pasted key would lose its line
@@ -146,6 +147,9 @@ const worker = await builder.addNodeApp('worker', repo, runMode ? 'src/worker/re
 // The worker's own agent calls stay on the subscription when there is one. The Agent SDK would pick the key over the token.
 if (claudeToken) await worker.withEnvironment('CLAUDE_CODE_OAUTH_TOKEN', claudeToken);
 else if (claudeApiKey) await worker.withEnvironment('ANTHROPIC_API_KEY', claudeApiKey);
+// #1620: so the worker is told when cells still have a key, without its value. A worker told of none ends the waits an
+// empty key set. The apps trim the key, so a blank one counts as none.
+if ((await configValue('claude-api-key'))?.trim()) await worker.withEnvironment('CLAUDE_API_KEY_SET', '1');
 if (cellImage) await worker.waitForCompletion(cellImage, { exitCode: 0 });
 // FACTORY_BLOB: Azurite's own key under `aspire run`, as above, and Aspire's blobs connection once published.
 const runBlob = azuriteKey ? await blobConnection(azuriteKey) : null;

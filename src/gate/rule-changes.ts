@@ -102,23 +102,32 @@ const LINE_NUMBER = /(?::|#L|\blines?\s+)\d/i;
 const NUMBER_ALONE = /^[^\p{L}\p{N}]*L?\d+(?:\s*(?:[-–:]|to\b)\s*L?\d+)*[^\p{L}\p{N}]*$/iu;
 
 /**
- * #1646: the parts of `entry` that name no file and no section, such as "the state machine" in "policy/pr-review.md and
- * the state machine". It doesn't judge whether one names a rule, since asking once too often beats letting a rule through.
+ * #1646: the entries one entry of the judge's `rules` list is read as. One that names a policy file by its full path is
+ * split at each joiner, and each part is read just as if the judge had listed it alone, so a part joined to a path needs
+ * the cover it needs by itself: "the state machine", "the state machine in §7" and "the state machine in pr-review.md"
+ * alike. Any other entry is read whole. It doesn't judge whether a part names a rule, since asking once too often beats
+ * letting a rule through.
  */
-function partsInWords(entry: string): string[] {
-  // A list such as "§§5, 6" is joined by "/" first, so its numbers stay with their "§§". Line numbers, as in
-  // "policy/dor.md, lines 2 and 5", are part of naming the file (#857). They're dropped part by part, after the split, so
-  // a rule that opens with a number, as in "policy/dor.md line 4 and 2 approvals needed", isn't taken for one of them.
+function entryParts(entry: string): string[] {
+  if (entry.replace(JOINING_SLASH, " ").search(POLICY_IN_TEXT) < 0) return [entry];
+  // A list such as "§§5, 6" is joined by "/" first, so its numbers stay with their "§§". A part that holds only line
+  // numbers, as in "policy/dor.md, lines 2 and 5", is part of naming the file (#857), so it's dropped. That's told after
+  // the split, so a rule that opens with a number, as in "policy/dor.md line 4 and 2 approvals needed", isn't taken for one.
   let inLines = false;
-  const parts = entry.replace(SECTIONS, (list) => list.replace(/,|and/gi, "/")).split(RULE_JOINER).flatMap((p) => {
+  return entry.replace(SECTIONS, (list) => list.replace(/,|and/gi, "/")).split(RULE_JOINER).filter((p) => {
     const moreLines = inLines && NUMBER_ALONE.test(p);
     inLines = moreLines || LINE_NUMBER.test(p);
-    return moreLines ? [] : [p.replace(PATH_REST, " ")];
+    return !moreLines && /[\p{L}\p{N}]/u.test(p.replace(PATH_REST, " "));
   });
-  return parts.filter((p) => /[\p{L}\p{N}]/u.test(p) && [SECTIONS, POLICY_IN_TEXT, BARE_MD_IN_TEXT].every((named) => p.search(named) < 0));
 }
 
-/** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
+/** The judge's `rules` list as the entries to read: its text entries, each split into its parts (#1646). */
+function judgedEntries(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((r) => (typeof r === "string" && r.trim() ? entryParts(r) : []));
+}
+
+/** A place one entry (a part entryParts gives) names, by its key, with what the entry's own `§N` match was. */
 type EntryPlace = { key: string; match?: string };
 
 /**
@@ -128,9 +137,8 @@ type EntryPlace = { key: string; match?: string };
  * words, such as "the state machine" or "section 5", still needs cover. #857: unless what it names is a path no rule
  * change can name, such as `sop/default.yml`, with only filler around it. That gives none. Any other word beside the
  * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
- * own path with no "§N": it names a rule change without saying which section. #1646: in an entry that
- * names a policy file by its full path, each part in words beside it is read as an entry of its own, so the state machine
- * in "policy/pr-review.md and the state machine" needs cover too.
+ * own path with no "§N": it names a rule change without saying which section. An
+ * entry that joins other rules to a policy file's full path is split by entryParts before it comes here (#1646).
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];
@@ -142,9 +150,7 @@ function entryPlaces(entry: string): EntryPlace[] {
   }
   const paths = entry.replace(JOINING_SLASH, " ");
   for (const m of paths.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
-  const inWords = out.some((p) => !p.key.startsWith("§")) ? partsInWords(paths) : [];
   for (const m of paths.matchAll(BARE_MD_IN_TEXT)) if (!out.some((o) => o.key.endsWith(`/${m[1]}`))) add({ key: m[1] });
-  for (const part of inWords) for (const p of entryPlaces(part)) add(p);
   if (out.length === 0) {
     const words = withoutPaths(entry);
     if (words === entry || !onlyFiller(words)) add({ key: entry.trim().replace(/^`|`$/g, "") });
@@ -154,10 +160,8 @@ function entryPlaces(entry: string): EntryPlace[] {
 
 /** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, each policy file in it, each part in words beside one (#1646), and the text of one naming a rule only in words (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
   const out: string[] = [];
-  for (const r of raw) {
-    if (typeof r !== "string" || !r.trim()) continue;
+  for (const r of judgedEntries(raw)) {
     for (const p of entryPlaces(r)) if (!out.includes(p.key)) out.push(p.key);
   }
   return out;
@@ -236,7 +240,6 @@ const EDGE = /^(?:[\s,:;.()\-–—]|\b(?:and|the|in|of|under|spec|section)\b)+|
  * "spec section §5 (NotReady state)". Repeats are dropped.
  */
 export function judgedRuleNames(raw: unknown): JudgedRule[] {
-  if (!Array.isArray(raw)) return [];
   const out: JudgedRule[] = [];
   // A repeat is dropped, but one that needs cover makes the rule it repeats need cover too.
   const add = (j: JudgedRule) => {
@@ -246,8 +249,7 @@ export function judgedRuleNames(raw: unknown): JudgedRule[] {
       if (j.worded) had.worded = true;
     } else out.push(j);
   };
-  for (const r of raw) {
-    if (typeof r !== "string" || !r.trim()) continue;
+  for (const r of judgedEntries(raw)) {
     const places = entryPlaces(r);
     const hidden = places.every((p) => !isFactoryRule(p.key)) && !outsideAlone(r);
     for (const p of places) {

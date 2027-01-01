@@ -731,12 +731,14 @@ describe("gate on an item's rule changes (PBI 395)", () => {
   test("#1646: a rule in words beside a covered policy file fails the rules line, and the finding names only that rule", async () => {
     const rules = async (path: string) => (path === "policy/pr-review.md" ? "- [ ] A review reads the whole diff.\n" : null);
     const b = "Lead.\n\n## Changes the factory's rules\n\n### policy/pr-review.md\n**Before**\n> A review reads the whole diff.\n\n**After**\n> A review reads every file.\n";
-    for (const [rule, status] of [["policy/pr-review.md and the state machine", "failed"], ["policy/pr-review.md, the state machine", "failed"], ["policy/pr-review.md", "passed"], ["policy/pr-review.md (the review rubric)", "passed"]]) {
+    for (const [rule, status, named = "the state machine"] of [["policy/pr-review.md and the state machine", "failed"], ["policy/pr-review.md, the state machine", "failed"],
+      ["policy/pr-review.md and the state machine in §7", "failed", "spec section §7 (state machine)"], ["policy/pr-review.md and the state machine in pr-review.md", "failed", "pr-review.md"],
+      ["policy/pr-review.md", "passed"], ["policy/pr-review.md (the review rubric)", "passed"], ["policy/pr-review.md and §7", "passed"], ["policy/pr-review.md and pr-review.md", "passed"]]) {
       const s = await setup(DOR, { body: b });
       const out = await gate(s.item, s.ctx(reply([rule]), { factoryRules: rules }));
       const line = out.results.find((r) => r.index === 2)!;
       assert.equal(line.status, status, rule);
-      if (status === "failed") assert.ok(line.reason.startsWith("The item changes the state machine, so"), line.reason);
+      if (status === "failed") assert.ok(line.reason.startsWith(`The item changes ${named}, so`), line.reason);
       assert.equal(out.results.some((r) => r.criterion === APPROVAL_CRITERION), status === "passed", rule);
     }
   });

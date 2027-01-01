@@ -116,7 +116,7 @@ test("the judge's rules are read as spec sections and policy paths", () => {
   ]);
   // A §7 entry that says more than §7 alone, and names no other place the engine reads, needs cover like any rule.
   assert.deepEqual(judgedRuleNames(["§7", "§7 and the state machine", "§7 and §6 address stage", "policy/dor.md, on WIP in §7"]).map((r) => [r.key, r.rule]), [
-    ["§7", false], ["§7", true], ["§6", true], ["policy/dor.md", true],
+    ["§7", false], ["§7", true], ["§6", true], ["policy/dor.md", true], ["§7", false],
   ]);
   assert.deepEqual(["§5", "§6", "§7", "§8", "policy/dor.md"].map(isFactoryRule), [true, true, false, false, true]);
   // Every place an entry names is its own rule, and words naming a §5 or §6 rule are kept in its name.
@@ -194,7 +194,6 @@ test("#1646: each part in words beside a policy file's full path is a rule of it
     [`${path}, the state machine`, "the state machine"],
     [`${path}; who may approve a PR`, "who may approve a PR"],
     [`\`${path}\`, and \`the state machine\``, "the state machine"],
-    [`the state machine and ${path}`, "the state machine"],
     [`${path} and/or the state machine`, "the state machine"],
     [`${path} and the merge rules`, "the merge rules"],
     [`${path}, leases and red proof`, "leases", "red proof"],
@@ -215,19 +214,46 @@ test("#1646: each part in words beside a policy file's full path is a rule of it
     assert.deepEqual(judgedRules([named]), [path, ...words], named);
     assert.deepEqual(judgedRuleNames([named]), [path, ...words].map((key) => ({ key, name: key, rule: true })), named);
   }
-  assert.deepEqual(judgedRules([`${path}, §7 and the state machine`]), ["§7", path, "the state machine"]);
-  assert.deepEqual(judgedRules([`${path}, §§5, 6 and the state machine`]), ["§5", "§6", path, "the state machine"]);
+  assert.deepEqual(judgedRules([`the state machine and ${path}`]), ["the state machine", path]);
+  assert.deepEqual(judgedRules([`${path}, §7 and the state machine`]), [path, "§7", "the state machine"]);
+  assert.deepEqual(judgedRules([`${path}, §§5, 6 and the state machine`]), [path, "§5", "§6", "the state machine"]);
 });
 
 test("#1646: an entry with no joiner, or whose parts each name a file or a section, is read as before", () => {
   const path = "policy/pr-review.md";
-  for (const named of [`${path} (the state machine)`, `the state machine in ${path}`, `${path} on leases`, `${path}, `, `${path}, lines 2 and 5`, `${path} (lines 2-4, 7 to 9 and 12)`, `${path}#L8-L10, L14`, `lines 2 and 5 of ${path}`, `${path} and src/worker/lease.ts`, `${path} and pr-review.md`])
+  for (const named of [`${path} (the state machine)`, `the state machine in ${path}`, `${path} on leases`, `${path}, `, `${path}, lines 2 and 5`, `${path} (lines 2-4, 7 to 9 and 12)`, `${path}#L8-L10, L14`, `lines 2 and 5 of ${path}`, `${path} and src/worker/lease.ts`])
     assert.deepEqual(judgedRules([named]), [path], named);
   assert.deepEqual(judgedRules([`${path} and policy/dor.md`]), [path, "policy/dor.md"]);
   assert.deepEqual(judgedRules(["policy/search-and-rescue.md"]), ["policy/search-and-rescue.md"]);
-  assert.deepEqual(judgedRules([`${path} and §§5, 6`]), ["§5", "§6", path]);
-  assert.deepEqual(judgedRules([`${path}, §§5 and 6`]), ["§5", "§6", path]);
-  assert.deepEqual(judgedRules([`${path} and §6 address stage`]), ["§6", path]);
+  assert.deepEqual(judgedRules([`${path} and §§5, 6`]), [path, "§5", "§6"]);
+  assert.deepEqual(judgedRules([`${path}, §§5 and 6`]), [path, "§5", "§6"]);
+  assert.deepEqual(judgedRules([`${path} and §6 address stage`]), [path, "§6"]);
+});
+
+test("#1646: a part joined to a policy file's full path is read just as the same text listed alone", () => {
+  const path = "policy/pr-review.md";
+  for (const [part, key, needs] of [
+    // §7 or §8 with a rule in words, more numbers or a path no rule change can name needs cover, and plain §7 doesn't.
+    ["the state machine in §7", "§7", { rule: true }],
+    ["§8 leases", "§8", { rule: true }],
+    ["§7 line 4", "§7", { rule: true }],
+    ["§7/§8", "§7", { rule: true }],
+    [".factory/config.yml WIP limits (§7)", "§7", { rule: true }],
+    ["§7", "§7", { rule: false }],
+    ["WIP in §7", "§7", { rule: false }],
+    // A bare name with other text isn't covered by the path's entry, whichever file it names, and alone it is.
+    ["the state machine in pr-review.md", "pr-review.md", { rule: true, worded: true }],
+    ["the state machine in dor.md", "dor.md", { rule: true, worded: true }],
+    ["pr-review.md", "pr-review.md", { rule: true }],
+    ["the Specify stage in §6", "§6", { rule: true }],
+    ["the state machine", "the state machine", { rule: true }],
+  ] as const) {
+    const alone = judgedRuleNames([path, part]);
+    const { key: gotKey, name: _, ...got } = alone[1]!;
+    assert.deepEqual([gotKey, got], [key, needs], part);
+    for (const joiner of [" and ", ", ", "; "]) assert.deepEqual(judgedRuleNames([`${path}${joiner}${part}`]), alone, `${joiner}${part}`);
+    assert.deepEqual(new Set(judgedRuleNames([`${part} and ${path}`])), new Set(alone), part);
+  }
 });
 
 test("#857: a policy file named by its GitHub link, through the repo's name or in a slash-joined list still needs cover", () => {

@@ -7689,7 +7689,7 @@ Feature: Export invoices to CSV
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
     An entry such as <code>policy/pr-review.md and the state machine</code> names two rules, and a section that covers only the file fails the line, its finding naming the state machine (#1646).
-    In an entry that names a policy file by its full path, each part that "and", a comma or a semicolon sets apart and that names no file and no section needs cover as its own text,
+    In an entry that names a policy file by its full path, each part that "and", a comma or a semicolon sets apart needs the cover it would need as an entry of its own,
     even when it may only describe the file, since asking once too often is better than letting a rule through.
     A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
     so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.

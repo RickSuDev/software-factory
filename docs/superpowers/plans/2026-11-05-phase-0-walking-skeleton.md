@@ -5776,8 +5776,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
     #1646: an entry that names a policy file by its full path is split at each "and", comma and semicolon,
-    and `partsInWords` gives each part that names no file and no section, which is then read as an entry of its own,
+    and each part `entryParts` gives is read just as if the judge had listed it alone,
     such as `the state machine` in `policy/pr-review.md and the state machine` or `policy/pr-review.md, the state machine`.
+    So a part that names §7, §8 or a file's bare name with a rule in words, such as `the state machine in §7`, needs the cover it needs alone.
     A part that only describes the file, such as `the line about leases` in `policy/dor.md, the line about leases`, is asked about too, since asking once too often is better than letting a rule through.
     A list such as `§§5, 6` stays whole, line numbers such as `lines 2 and 5` name no rule, and an entry with none of those joiners, such as `policy/pr-review.md (the review rubric)`, is read as before.
     The worker prints the line in `src/worker/start-lines/1646.ts` as it starts, as #1646's live evidence.

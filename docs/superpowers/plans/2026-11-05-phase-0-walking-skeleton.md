@@ -11288,6 +11288,20 @@ from spec §6 rows 1 to 7:
     and `GET /v1/floor` carries the lists as `waitingOnYou`,
     `productionLine` and `productionMore`,
     which the SPA's Floor shows the same way.
+  - **Not ready items on hold (#1623).**
+    "Waiting on you" leaves out a NotReady item whose `item.held` is set.
+    `floor` in `src/api/reads.ts` returns such items as `notReadyOnHold`,
+    each with its `id`, `external_id`, `title` and `repo`,
+    oldest first by its move to NotReady.
+    The SPA's Floor shows them in one line under "Waiting on you",
+    such as "2 Not ready items are on hold: #45 Do the thing, #46 Do another.",
+    with each title linked to the item's Run detail,
+    and shows no line when there are none.
+    A release takes effect when a tick applies it,
+    and the item is then back in "Waiting on you".
+    An item on hold in any other state keeps its row,
+    and the line never counts it.
+    The worker prints the line in `src/worker/start-lines/1623.ts` once as it starts, as its live evidence.
   - **Floor's Failed list (PBI 337).**
     Below "Production Line" and above the Controls,
     Floor shows a list headed "Failed",

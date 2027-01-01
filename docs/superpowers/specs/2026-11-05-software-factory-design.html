@@ -7814,7 +7814,7 @@ Feature: Export invoices to CSV
 
     The newest check that judged a line sets how many lines show, so a check that judged none, such as one that only raised a flag, leaves each line's newest result (PBI 478).
 
-    Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed.
+    Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed, unless the item is on hold (#1623).
 
     The PR body carries the <code>dod.md</code> checklist with the cell's results,
 
@@ -8833,6 +8833,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and an item that failed on <code>main</code> from its move to Failed.
 
       Each row says why it waits.
+
+      A Not ready item on hold isn't in the list.
+
+      A line under the list counts the Not ready items on hold and links to each one's Run detail,
+
+      and it shows only while there is one.
+
+      Releasing the hold puts the item back in the list at the scheduler's next tick.
+
+      An item on hold that waits on anything else,
+
+      such as a sign-off,
+
+      stays in the list (#1623).
 
       A question or review row whose PR the poller passes over for a failed Definition of Done line also says the factory won't merge the PR,
 

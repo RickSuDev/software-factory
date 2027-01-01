@@ -105,3 +105,36 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
     assert.equal(shown?.message, "Wrote the step definitions");
   });
 });
+
+describe("floor's Not ready items on hold (#1623)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("lists a held Not ready item in notReadyOnHold alone, oldest first, and every other waiting item in waitingOnYou", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-1623') returning id")).rows[0].id;
+    const add = async (ext: string, state: string, held: boolean, movedAt: string | null = null) => {
+      const id = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state, held) values ($1, $2, $3, $4, $5) returning id", [source, ext, `Item ${ext}`, state, held])).rows[0].id;
+      if (movedAt) await db.pool.query("insert into event (at, actor, actor_id, item_id, kind, payload) values ($1, 'system', 'unit', $2, 'transition', $3)", [movedAt, id, JSON.stringify({ to: state })]);
+      return id;
+    };
+    await add("45", "NotReady", true, "2026-11-06T09:00:00Z");
+    const older = await add("46", "NotReady", true, "2026-11-06T08:00:00Z");
+    await add("47", "NotReady", false, "2026-11-06T10:00:00Z");
+    await add("43", "InReview", true, "2026-11-06T11:00:00Z");
+
+    const held = await floor(db.pool);
+    assert.deepEqual(held.notReadyOnHold.map((r) => r.external_id), ["46", "45"]);
+    assert.deepEqual(held.notReadyOnHold[0], { id: older, external_id: "46", title: "Item 46", repo: null });
+    assert.deepEqual(held.waitingOnYou.map((r) => r.external_id), ["47", "43"]);
+
+    await db.pool.query("update item set held = false where id = $1", [older]);
+    const released = await floor(db.pool);
+    assert.deepEqual(released.notReadyOnHold.map((r) => r.external_id), ["45"]);
+    assert.deepEqual(released.waitingOnYou.map((r) => r.external_id), ["46", "47", "43"]);
+  });
+});

@@ -11022,8 +11022,7 @@ from spec §6 rows 1 to 7:
       which is the sum of `readiness_check.cost_usd` over every item to four places,
       so items the gate turned away and failed judge calls count too (PBI 132).
       It reads only the database it runs against,
-      so the runbook adds the local and Azure counts and totals,
-      then divides for the mean.
+      so the runbook takes Phase 0's counts and totals from the local report alone.
   - `scripts/seed-owner.ts` takes dash-free words `provider=<p>`,
     `subject=<id>`,
     `email=<e>` and `github-login=<login>`,

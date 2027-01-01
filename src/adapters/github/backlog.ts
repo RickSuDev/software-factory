@@ -5,7 +5,7 @@ import { CLOSE_COMMENT_MS, type IssueClose } from "../../core/issue-close.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
-import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding, LabelChange } from "../types.ts";
+import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueComment, IssueStanding, LabelChange } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
 import { type PostClient, safePosts } from "./safe-posts.ts";
 
@@ -62,6 +62,8 @@ const SET_STATUS = `mutation($project: ID!, $item: ID!, $field: ID!, $option: St
 // account's is null. An issue nobody has edited has none.
 const BODY_EDITS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) {
   userContentEdits(first: 100) { nodes { editor { __typename login } } } } } }`;
+// #371: who last edited each comment, since REST doesn't say. One nobody edited has no lastEditedAt.
+const COMMENT_EDITORS = `query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id lastEditedAt editor { login } } } }`;
 const ADD_TO_PROJECT = `mutation($project: ID!, $content: ID!) {
   addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id } } }`;
 
@@ -79,6 +81,8 @@ export function acceptanceCriteria(body: string, heading: string): string[] {
   return out;
 }
 
+/** Whether GitHub's user object is a bot's, an App's own included. */
+const bot = (u: any): boolean => u?.type === "Bot" || str(u?.login).endsWith("[bot]");
 const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 
 /**
@@ -91,7 +95,6 @@ export function parseGitHubWebhook(headers: Record<string, string>, body: unknow
     const event = headers["x-github-event"];
     if (!b || typeof b !== "object") return { kind: "ignored" };
     const repo = str(b.repository?.full_name);
-    const bot = (u: any) => u?.type === "Bot" || str(u?.login).endsWith("[bot]");
     if (event === "issues" && b.issue?.number) return { kind: "item_changed", externalId: str(b.issue.number) };
     if (event === "issue_comment" && b.action === "created" && b.issue?.number && b.comment && repo) {
       if (bot(b.comment.user)) return { kind: "ignored" };
@@ -196,6 +199,21 @@ async function closeOf(gh: GitHubClient, at: { owner: string; repo: string; issu
     console.error(`reading the comments issue ${at.issue_number} in ${at.owner}/${at.repo} closed with failed:`, e);
     return { closedBy, closedAt };
   }
+}
+
+type RestComment = { id: number; node_id: string; body?: string | null; created_at: string; updated_at: string; user?: { login?: string; type?: string } | null };
+
+/**
+ * #371: the node ids of the comments someone other than their author edited last. Anyone who can write to the repo can
+ * edit another person's comment, so such a text must not count as its author's decision. Only comments changed since they
+ * were posted are looked up, so most reads cost no extra request.
+ */
+async function editedByOthers(gh: Pick<PostClient, "graphql">, comments: RestComment[]): Promise<Set<string>> {
+  const changed = comments.filter((c) => c.updated_at !== c.created_at);
+  if (changed.length === 0) return new Set();
+  const author = new Map(changed.map((c) => [c.node_id, c.user!.login!.toLowerCase()]));
+  const { nodes } = await gh.graphql<{ nodes: ({ id: string; lastEditedAt: string | null; editor: { login: string } | null } | null)[] }>(COMMENT_EDITORS, { ids: [...author.keys()] });
+  return new Set(nodes.flatMap((n) => (n?.lastEditedAt && n.editor?.login.toLowerCase() !== author.get(n.id) ? [n.id] : [])));
 }
 
 export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
@@ -487,6 +505,26 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
           out.push({ label: e.label.name, change: e.event === "labeled" ? "added" : "removed", login: e.actor?.login ?? null, at: e.created_at });
         }
         if (events.length < 100) return out;
+      }
+    },
+
+    async issueComments(externalId, repo, since) {
+      const gh = await app();
+      const at = await issueIn(externalId, repo);
+      const out: IssueComment[] = [];
+      for (let page = 1; ; page++) {
+        let list: RestComment[];
+        try {
+          list = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...at, ...(since ? { since } : {}), per_page: 100, page })).data as RestComment[];
+        } catch (e) {
+          // Nobody can comment on a deleted issue, and its read would fail on every poll.
+          if (await refusedAsDeleted(gh, at, e)) return [];
+          throw e;
+        }
+        const people = list.filter((c) => c.user?.login && !bot(c.user));
+        const foreign = await editedByOthers(gh, people);
+        for (const c of people) if (!foreign.has(c.node_id)) out.push({ id: String(c.id), login: c.user!.login!, body: c.body ?? "", postedAt: c.created_at });
+        if (list.length < 100) return out;
       }
     },
 

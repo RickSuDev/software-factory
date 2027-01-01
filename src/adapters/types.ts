@@ -92,9 +92,10 @@ export interface BacklogAdapter {
   /**
    * #371: every comment people posted on the item's issue, oldest first, however many pages the backlog lists them on.
    * Bots' comments are left out, the factory's own included, as `parseWebhook` leaves them out. Given `since`, an ISO
-   * time, only those posted or edited at or after it. `repo` is as in `addLabel`.
+   * time, only those posted or edited at or after it. A comment someone other than its author edited last is left out,
+   * since its text may not be its author's. A deleted issue has none. `repo` is as in `addLabel`.
    */
-  issueComments?(externalId: string, repo: string | null, since: string | null): Promise<IssueComment[]>;
+  issueComments(externalId: string, repo: string | null, since: string | null): Promise<IssueComment[]>;
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;

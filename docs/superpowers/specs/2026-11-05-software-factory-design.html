@@ -570,6 +570,20 @@ flowchart LR
 
       A change made on the board while a poll runs reaches the item by the end of the next poll.
 
+      Each poll also reads the comments posted on each item that waits on a person since its question was asked (#371).
+
+      A comment command it finds is applied by the rules a webhook's is,
+
+      and once, whether the poll, the webhook or both bring it.
+
+      A comment posted before the question was asked never answers it.
+
+      A comment someone other than its author edited last is passed over,
+
+      since its text may not be its author's.
+
+      A read GitHub fails is tried again by the next poll and holds up no other item.
+
       Being left out of that read withdraws nothing (PBI 520).
 
       An item the factory holds that the read leaves out has its own issue read,
@@ -8992,7 +9006,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       It holds back while the Controls' Reason field has focus or holds text,
       so a reason being typed isn't lost.
 
-      Beside when the worker last ticked it shows the count of outbox rows set aside,
+      Beside when the worker last ticked it shows when the factory last read comments,
+
+      which is the time of the board read longest ago when there are several (#371),
+
+      and the count of outbox rows set aside,
 
       and when that heartbeat is more than a minute old,
       measured against the API's time that comes with each read and not the viewer's clock,
@@ -11976,9 +11994,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     closed PRs included.
 
-    Sign-off and answers happen in the local dashboard,
+    Sign-off and answers happen in the local dashboard or as comments on the item:
 
-    and comment commands wait for Azure's webhooks.</li>
+    each poll reads the comments on the items that wait on a person,
+
+    and applies their <code>/approve</code>, <code>/changes</code> and <code>/answer</code> commands (#371).</li>
 
     <li><b>Sign-in.</b>
 
@@ -12647,7 +12667,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       repo map,
 
-      paused</td></tr>
+      paused,
+
+      comments_read_at (when the latest poll that read every comment it had to began reading them, #371)</td></tr>
 
       <tr><td>repo</td>
 

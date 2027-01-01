@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  age, blockedReason, bugFirstLine, claimLines, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
+  age, blockedReason, bugFirstLine, claimLines, commentsReadLine, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
   sentence, standing, summary,
 } from "./lines.ts";
 
@@ -147,4 +147,11 @@ test("the heartbeat's line says when the worker last ticked", () => {
   assert.equal(heartbeatLine(new Date(now.getTime() - 20_000).toISOString(), now), "The worker last ticked under a minute ago.");
   assert.equal(heartbeatLine(new Date(now.getTime() - 3 * 3600_000).toISOString(), now), "The worker last ticked 3 h ago.");
   assert.equal(heartbeatLine(null, now), "The worker hasn't ticked yet.");
+});
+
+test("the comments' line says when the factory last read them (#371)", () => {
+  const now = new Date("2026-11-20T12:00:00Z");
+  assert.equal(commentsReadLine(new Date(now.getTime() - 20_000).toISOString(), now), "The factory last read comments under a minute ago.");
+  assert.equal(commentsReadLine(new Date(now.getTime() - 4 * 60_000).toISOString(), now), "The factory last read comments 4 min ago.");
+  assert.equal(commentsReadLine(null, now), "The factory hasn't read comments yet.");
 });

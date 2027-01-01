@@ -13,7 +13,7 @@ import { repoName, runBranch } from "../store/runs.ts";
 export type DecisionKind = "approve" | "changes" | "answer";
 /**
  * `askedBy`, when given, is the latest time the question may have been asked: a comment command run late from a
- * retried outbox row passes its webhook event's time, so it never answers a question asked after it was posted.
+ * retried outbox row or a poll passes the time it was posted by, so it never answers a question asked after it was posted.
  */
 export type Decision = {
   itemId: string; userId: string; kind: DecisionKind; text: string; via: "dashboard" | "comment"; askedBy?: Date;
@@ -155,8 +155,8 @@ const refusal: Record<DecisionKind, string> = {
  * the same issue number exists in every repo. The author's GitHub login must map to an allowlisted user with the
  * right role. A refused command gets one reply naming who may decide, keyed on the comment, and changes nothing. An
  * applied one goes through `decide` alone, so its announcement comes from the decision's outbox row. The worker runs
- * it from the comment's outbox row (PBI 219), passing the webhook event's time as `postedAt`, so a command handled
- * late, as from a retried row, applies only to a question asked by the time it was posted.
+ * it from the comment's outbox row (PBI 219), passing as `postedAt` the comment's own posted time, or the webhook
+ * event's when that is earlier or the only one, so a command handled late, as from a retried row or a poll (#371), applies only to a question asked by the time it was posted.
  *
  * PBI 525: a sign-off question records the owner's whole reply, "/approve" or "/changes" with its reason, word for
  * word, and the comment's own posted time (`e.postedAt`, GitHub's `created_at`) as when it was answered. A reply with

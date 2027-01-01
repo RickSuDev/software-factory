@@ -175,8 +175,10 @@ export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"
     const e = p.event as FactoryWebhookEvent;
     if (e?.kind !== "comment") return;
     // Run for the row's own item alone: another board's item with the same number has a row of its own. The event's
-    // time bounds which question it answers, so a retried row never answers one asked after the comment was posted.
-    await applyComment({ pool: deps.pool, adapter: deps.backlogFor(item.source_id), sourceId: item.source_id, repoHost: deps.repoHost }, { ...e, externalId: item.external_id }, event.at);
+    // time bounds which question it answers, so a retried row never answers one asked after the comment was posted. The
+    // comment's own posted time bounds it too, since a poll or a late delivery may bring it long after (#371).
+    const posted = e.postedAt ? new Date(e.postedAt) : event.at;
+    await applyComment({ pool: deps.pool, adapter: deps.backlogFor(item.source_id), sourceId: item.source_id, repoHost: deps.repoHost }, { ...e, externalId: item.external_id }, posted < event.at ? posted : event.at);
   } else {
     throw new Error(`no handler for the outbox consumer ${String(row.consumer)}`);
   }

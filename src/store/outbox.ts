@@ -61,6 +61,21 @@ export async function writeOutboxRows(c: pg.ClientBase, consumer: Consumer, even
   );
 }
 
+/**
+ * #371: takes the comment in for each of `itemIds`, on the caller's transaction, and answers those it's new for, in that
+ * order. A board poll and a webhook delivery can both bring one comment, and only the first writes its command rows. While
+ * another transaction is taking the same comment in, this waits for it to end.
+ */
+export async function claimComment(c: pg.ClientBase, commentId: string, itemIds: string[]): Promise<string[]> {
+  const r = await c.query<{ item_id: string }>(
+    `insert into comment_command (item_id, comment_id) select i.id, $1 from unnest($2::uuid[]) with ordinality as i (id, n) order by i.n
+     on conflict do nothing returning item_id`,
+    [commentId, itemIds],
+  );
+  const fresh = new Set(r.rows.map((x) => x.item_id));
+  return itemIds.filter((id) => fresh.has(id));
+}
+
 /** The effects of the outbox row `seq` that already took place, by the names `recordEffect` was given (PBI 220). */
 export async function effectsDone(c: pg.Pool | pg.ClientBase, seq: string): Promise<Set<string>> {
   const r = await c.query<{ effect: string }>("select effect from outbox_effect where seq = $1", [seq]);

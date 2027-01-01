@@ -8,7 +8,7 @@ import { mergeEvent } from "../core/states.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
-import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
+import { claimComment, CONSUMER, writeOutboxRows } from "../store/outbox.ts";
 import { tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
 import { readCloseDetail, WEBHOOK_CLOSE_READ_MS } from "./close-detail.ts";
@@ -77,9 +77,10 @@ export async function handleWebhook(deps: WebhookDeps, req: { headers: Record<st
     });
     // A comment names items by issue number, and the same number can be an item on each of several boards, so it gets
     // one comment command row per item with that number, and none when no board has one (2026-11-07 design, §07).
+    // An item a board poll already took the comment in for gets no row, so the comment is applied once (#371).
     if (event.kind === "comment") {
       const items = await c.query<{ id: string }>("select id from item where external_id = $1 order by id", [event.externalId]);
-      await writeOutboxRows(c, CONSUMER.commentCommands, eventId, items.rows.map((r) => r.id));
+      await writeOutboxRows(c, CONSUMER.commentCommands, eventId, await claimComment(c, event.commentId, items.rows.map((r) => r.id)));
     }
     await c.query("commit");
   } catch (e) {

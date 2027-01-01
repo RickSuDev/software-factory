@@ -205,6 +205,7 @@ describe("the API", dbTest, () => {
     assert.equal(b.claudeToken, null);
     assert.equal(b.workerHeartbeat, null);
     assert.equal(b.outboxSetAside, 0);
+    assert.equal(b.commentsReadAt, null);
     assert.equal(b.canOperate, false);
     assert.ok(!Number.isNaN(Date.parse(b.at)), "the floor carries the API's own time, to age the heartbeat against");
   });

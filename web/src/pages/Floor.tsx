@@ -13,7 +13,7 @@ import { failedLine } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { FLOOR_KINDS } from "../forms.ts";
 import { PATHS, runPath } from "../routes.ts";
-import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
+import { age, blockedReason, commentsReadLine, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
 import { A, Banner, CostCell, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, Standing, WaitsOnOwner } from "./parts.tsx";
 
 export { submitFloorControls } from "../forms.ts";
@@ -177,12 +177,13 @@ function Banners({ f, now }: { f: FloorData; now: Date }) {
   );
 }
 
-/** The worker's heartbeat and, beside it, the outbox rows the worker set aside after their tenth failed attempt. */
+/** The worker's heartbeat and, beside it, when the factory last read comments (#371) and the outbox rows the worker set aside after their tenth failed attempt. */
 function WorkerLine({ f, now }: { f: FloorData; now: Date }) {
-  if (f.workerHeartbeat === undefined && f.outboxSetAside === undefined) return null;
+  if (f.workerHeartbeat === undefined && f.commentsReadAt === undefined && f.outboxSetAside === undefined) return null;
   return (
     <p className="text-muted-foreground">
       {f.workerHeartbeat !== undefined && <span>{heartbeatLine(f.workerHeartbeat, serverNow(f, now))}</span>}{" "}
+      {f.commentsReadAt !== undefined && <span>{commentsReadLine(f.commentsReadAt, serverNow(f, now))}</span>}{" "}
       {f.outboxSetAside !== undefined && <span>Outbox rows set aside: {f.outboxSetAside}</span>}
     </p>
   );

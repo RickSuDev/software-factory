@@ -292,12 +292,12 @@ describe("workOutbox", dbTest, () => {
   });
 
   /** Item 1 in SignOff on "acme/app", with an open sign-off question, and a comment command row for `body`. */
-  async function signOffComment(body: string): Promise<string> {
+  async function signOffComment(body: string, asked = "2026-12-12T09:00:00Z"): Promise<string> {
     const id = await item("1", "SignOff");
     await board.seed({ externalId: "1", title: "item 1", repo: "acme/app" });
     await db.pool.query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'pat', 'pat', 'viewer', true)`);
     await db.pool.query("insert into run (item_id, next_stage, scenarios_sha) values ($1, 'specify', 'abc')", [id]);
-    await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [id]);
+    await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'sign_off', 'Sign off?', $2)", [id, asked]);
     await withTx(db.pool, async (c) => {
       const e = (await c.query<{ id: string }>(
         "insert into event (actor, actor_id, kind, payload) values ('system', 'github', 'webhook', $1) returning id",
@@ -316,6 +316,13 @@ describe("workOutbox", dbTest, () => {
     assert.deepEqual(seen, [0]);
     const q = (await db.pool.query("select answer, answered_at from question where item_id = $1", [id])).rows[0];
     assert.deepEqual(q, { answer: "/approve Looks good", answered_at: new Date("2026-12-12T10:00:00.000Z") });
+  });
+
+  test("#371: a comment that arrives late never answers a question asked after it was posted", async () => {
+    const id = await signOffComment("/approve", "2026-12-12T10:00:01Z");
+    await workOutbox(deps());
+    assert.equal((await db.pool.query("select answer from question where item_id = $1", [id])).rows[0].answer, null);
+    assert.deepEqual(await outbox(), []);
   });
 
   test("PBI 525: the dashboard's Approve starts one scheduling pass too, from its decision announcement", async () => {

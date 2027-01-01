@@ -6986,6 +6986,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   Each stage's report is that of its newest attempt that passed, or of a Green attempt whose gate did.
   A Green attempt that passed on an earlier attempt's gate run takes the report stored with that gate run at the same commit.
   A Red attempt since leaves Green's out.
+  Only an `.ndjson` file straight in the run's own `reports/<run id>/` folder is read,
+  its name made of lowercase letters, digits and hyphens, as `POST /upload-url` names them.
+  Any other `reportRef` a cell sent is skipped without a log line, and leaves its list empty.
   A report that's missing, or that can't be read within 20 seconds, is logged when the read failed and leaves its list empty, so the claim still starts.
   `killSwitch()` is true while the kill switch's env flag is on,
   and defaults to reading `FACTORY_KILL=1`.

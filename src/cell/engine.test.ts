@@ -3001,6 +3001,59 @@ describe("runCell", () => {
       assert.doesNotMatch(new Map(bodies(h)).get("t1")!, /\/commit\//);
     });
 
+    /**
+     * A claim where t1 asks for a change to the description and t2 for code. The addresser commits t2's fix and writes a
+     * summary for t1, and a person edits the description meanwhile. `later` is what the calls after the first write.
+     */
+    const editedMeanwhile = (t2Names: boolean, later: (call: number, sha: string) => object[]) => {
+      const summary = "## Problem\n\nItem 482 asked for it.";
+      let sha = "";
+      const h = claim(two, (call) => call > 1 ? later(call, sha) : [{ prSummary: `${summary} Each batch holds 50.`, threadIds: ["t1"] },
+        { threadId: "t1", fixed: true, body: "The description now gives the batch size." }, { ...second, ...(t2Names ? { commit: sha } : {}) }],
+      { commit: false, ctx: { prWrittenFrom: { summary, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] } } });
+      const pr = { body: `${summary}\n\nRefs #482\n\nReviewed against x.` };
+      h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: pr.body });
+      const write = h.deps.repoHost.openOrUpdatePr;
+      h.deps.repoHost.openOrUpdatePr = async (p) => { pr.body = p.body; return write(p); };
+      const script = h.deps.agent;
+      h.deps.agent = async (a) => {
+        if (a.agent === "factory-pr-addresser" && !sha) {
+          commitWork(a.cwd, "app.txt", "split\n");
+          sha = git(a.cwd, "rev-parse", "HEAD");
+          pr.body = pr.body.replace("asked for it.", "asked for it, as support said.");
+        }
+        return script(a);
+      };
+      return { h, pr, sha: () => sha };
+    };
+
+    for (const t2Names of [true, false]) {
+      test(`a thread whose new description was dropped for a person's edit stays open with no reply, beside a fix whose line names ${t2Names ? "its" : "no"} commit`, async () => {
+        const { h, pr, sha } = editedMeanwhile(t2Names, () => []);
+        assert.equal(await h.run(), "done");
+        assert.ok(pr.body.includes("as support said") && !pr.body.includes("Each batch"), pr.body);
+        assert.deepEqual(bodies(h).map(([id]) => id), ["t2"]);
+        assert.ok(bodies(h)[0]![1].includes(`/commit/${sha()})`), bodies(h)[0]![1]);
+        assert.deepEqual(resolvedIds(h), ["t2"]);
+      });
+    }
+
+    test("a thread only a dropped summary named is handed back when the rewritten one leaves it out, then stays open with no reply", async () => {
+      const { h, pr } = editedMeanwhile(false, () => [{ prSummary: "## Problem\n\nItem 482 asked for it, as support said. Each batch holds 50." }]);
+      assert.equal(await h.run(), "done");
+      assert.ok(pr.body.includes("as support said. Each batch"), pr.body);
+      assert.match(ran(h)[2]!.prompt, /- `t1`, "rename foo": its line doesn't name a commit/);
+      assert.deepEqual(bodies(h).map(([id]) => id), ["t2"]);
+      assert.deepEqual(resolvedIds(h), ["t2"]);
+    });
+
+    test("a thread whose dropped description was replaced by a commit its line names is answered with that commit", async () => {
+      const { h, sha } = editedMeanwhile(true, (_call, made) => [{ threadId: "t1", fixed: true, commit: made, body: "The code says it." }]);
+      assert.equal(await h.run(), "done");
+      assert.ok(new Map(bodies(h)).get("t1")!.includes(`/commit/${sha()})`));
+      assert.deepEqual(resolvedIds(h), ["t1", "t2"]);
+    });
+
     test("a thread marked fixed that no commit fixes is handed back, then stays open with no reply", async () => {
       const h = claim(two, () => [fixed, { threadId: "t2", body: "kept" }], { commit: false });
       assert.equal(await h.run(), "done");

@@ -23,7 +23,7 @@ import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoC
 import { FEATURE_CHANGE, featureChangeAsks, sessionReport, type FeatureChangeFile, type MergeRequest } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
+import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn, everSummaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
 import { unfinishedReview, type UnfinishedReview } from "./unfinished-review.ts";
 import { evidenceBackNote, evidenceFinding, evidenceLineIn, needsNote, needsOf, sinceEvidenceBackNote, type CarriedEvidenceBack, type EvidenceBack } from "./live-evidence-back.ts";
@@ -5240,7 +5240,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // PR's new description is the fix, or a summary that failed was to be: that one then stays open. So does one
         // whose line names no commit of the branch's when address made more than one, or another thread's line names the
         // only one: a guess would link another thread's fix. Its reply then says the commit isn't known. The summary is
-        // checked again after each call.
+        // checked again after each call. A thread a summary line names never gets a commit by inference: its fix was to
+        // be the description, so the commit is another thread's.
         //
         // The commit each fixed line names, when it's one of the branch's own.
         const ownCommits = async (answers: Map<string, ThreadAnswer>) => {
@@ -5257,10 +5258,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const inferCommits = async () => {
           const made = await git.commitsSince(start, ctx.base);
           if (made.length !== 1) return;
-          const answers = answersIn(await readLines(), asked());
+          const lines = await readLines();
+          const answers = answersIn(lines, asked());
           const own = await ownCommits(answers);
           if ([...own.values()].includes(made[0]!)) return;
-          for (const [id, a] of answers) if (a.kind === "fixed" && !own.has(id) && !inferred.has(id)) inferred.set(id, made[0]!);
+          const forSummary = new Set(everSummaryThreadsIn(lines));
+          for (const [id, a] of answers) if (a.kind === "fixed" && !own.has(id) && !inferred.has(id) && !forSummary.has(id)) inferred.set(id, made[0]!);
         };
         const checkAnswers = async (): Promise<string[]> => {
           for (let n = 0; ; n++) {
@@ -5276,11 +5279,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             const committed = (await git.head()) !== start || loose;
             const only = made.length + (loose ? 1 : 0) === 1 && ![...own.values()].includes(made[0]!);
             const inSummary = new Set(summaryThreadsIn(lines));
+            const everInSummary = new Set(everSummaryThreadsIn(lines));
             const missing: Missing[] = [];
             for (const [id, a] of answers) {
               if (a.kind !== "fixed") continue;
               const commit = own.has(id) ? null : !committed ? (newSummaryIn(lines) === null ? "none" : null)
-                : only || inSummary.has(id) || inferred.has(id) ? null : "unknown";
+                : inSummary.has(id) || (!everInSummary.has(id) && (only || inferred.has(id))) ? null : "unknown";
               if (a.text === null || commit) missing.push({ thread: named(id), account: a.text === null, commit });
             }
             if (!missing.length) return [];
@@ -5348,13 +5352,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // new summary into the PR's description, which is the fix, and only for the threads the summary's line names.
         // #1637: or unless its line names a commit already on the branch, as one an earlier claim made. Its reply links the
         // commit its line names, as GitHub has it. A line that names none gets the only commit address made, unless another
-        // thread's line names that one, or else says the commit isn't known.
+        // thread's line names that one, or else says the commit isn't known. One a summary line names, with no summary
+        // written for it and no commit of its own, has no fix, so it stays open with no reply, whatever address committed.
         fixed = new Set(carried);
         fixReplies = new Map(carriedReplies);
         const own = await ownCommits(answers);
+        const forSummary = new Set(everSummaryThreadsIn(lines));
         for (const [threadId, x] of answers) {
           if (x.kind !== "fixed" || x.text === null) continue;
-          if (!own.has(threadId) && head === start && !described.has(threadId)) continue;
+          if (!own.has(threadId) && !described.has(threadId) && (head === start || forSummary.has(threadId))) continue;
           fixed.add(threadId);
           const guess = inferred.get(threadId);
           const commit = own.get(threadId) ?? (described.has(threadId) || !guess ? null : await git.ownCommit(guess, ctx.base, nowAt));

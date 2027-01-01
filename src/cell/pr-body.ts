@@ -107,10 +107,21 @@ export function newSummaryIn(lines: Record<string, unknown>[]): string | null {
  * Empty when no line gives a summary or that line names none.
  */
 export function summaryThreadsIn(lines: Record<string, unknown>[]): string[] {
-  const last = lines.findLast((l) => typeof l[NEW_SUMMARY_KEY] === "string");
-  const ids = last?.[SUMMARY_THREADS_KEY];
-  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+  return threadsNamedBy(lines.findLast((l) => typeof l[NEW_SUMMARY_KEY] === "string"));
 }
+
+/**
+ * #1637: the threads any `{"prSummary":"..."}` line names, a replaced one's among them. Their fix was to be the
+ * description, so without a summary written for them they have no fix that a commit made for another thread stands for.
+ */
+export function everSummaryThreadsIn(lines: Record<string, unknown>[]): string[] {
+  return lines.filter((l) => typeof l[NEW_SUMMARY_KEY] === "string").flatMap(threadsNamedBy);
+}
+
+const threadsNamedBy = (line: Record<string, unknown> | undefined): string[] => {
+  const ids = line?.[SUMMARY_THREADS_KEY];
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+};
 
 /**
  * #1202: what fails a new summary from the PR addresser, the factory's own parts already cut off: it must start with a

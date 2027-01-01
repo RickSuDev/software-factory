@@ -1,7 +1,7 @@
 // #1202: the PR addresser's new summary for a PR's description, and a person's edit to the summary kept.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { FACTORY_END, factoryPartsOut, fixedThreadsIn, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn } from "./pr-body.ts";
+import { FACTORY_END, factoryPartsOut, fixedThreadsIn, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn, everSummaryThreadsIn } from "./pr-body.ts";
 
 const SUMMARY = "## Problem\n\nOrders time out.\n\n## Live evidence\n\nThe worker prints `orders saved`.";
 const PARTS = "Refs #482\n\nSelf-review took 1 round.\n\n## Shadow risk tier\n\n**Medium**. Recorded only.";
@@ -104,6 +104,17 @@ describe("summaryThreadsIn", () => {
   test("is empty when the summary line names no threads", () => {
     assert.deepEqual(summaryThreadsIn([{ [NEW_SUMMARY_KEY]: "a" }, { threadId: "PT-1", fixed: true }]), []);
     assert.deepEqual(summaryThreadsIn([{ threadId: "PT-1", fixed: true }]), []);
+  });
+});
+
+describe("everSummaryThreadsIn", () => {
+  test("is the threads any summary line names, an earlier one's too (#1637)", () => {
+    assert.deepEqual(everSummaryThreadsIn([
+      { [NEW_SUMMARY_KEY]: "a", [SUMMARY_THREADS_KEY]: ["PT-1"] },
+      { [NEW_SUMMARY_KEY]: "b", [SUMMARY_THREADS_KEY]: ["PT-2", 3] },
+      { [NEW_SUMMARY_KEY]: "c" },
+      { threadId: "PT-3", fixed: true, [SUMMARY_THREADS_KEY]: ["PT-3"] },
+    ]), ["PT-1", "PT-2"]);
   });
 });
 

@@ -5084,9 +5084,15 @@ Feature: Export invoices to CSV
 
     The attempt fails when a scenario that can't be run has no such line,
 
-    when some rows of an outline pass and others don't, since one tag can't fit both,
+    when some rows of an outline pass, or are expected to, and others don't, since one tag can't fit both,
 
-    or when every scenario of the item that <code>bdd.run</code> selects already passes, since Red would prove nothing.
+    or when every scenario of the item that <code>bdd.run</code> selects already passes, or is expected to, since Red would prove nothing.
+
+    An outline with mixed rows is fine when every row ran and <code>@regression</code> is already on exactly the rows that pass,
+
+    through tags on its <code>Examples</code> blocks. The cell then leaves its tags as they are.
+
+    Scenarios that share a name are judged together, by the same rule as an outline's rows.
 
     The retry's brief holds these findings.
 

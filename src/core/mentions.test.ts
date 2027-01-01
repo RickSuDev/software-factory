@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { mentionsIn, plainMentions, safeMentions } from "./mentions.ts";
+import { holdsBareMention, mentionsIn, plainMentions, safeMentions } from "./mentions.ts";
 
 /** Asserts each text comes out as given, and that a second pass changes nothing. */
 function gives(cases: [text: string, posted: string][]): void {
@@ -220,5 +220,19 @@ describe("plainMentions (#1560)", () => {
   test("email addresses, URLs and Co-Authored-By lines stay as they were", () => {
     const m = "See https://example.com/@octo\n\nSigned-off-by: Pat <pat@example.com>\nSigned-off-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>\nCo-authored-by: Pat @octo <pat@example.com>\n";
     assert.equal(plainMentions(m), m);
+  });
+});
+
+describe("holdsBareMention (#1610)", () => {
+  test("a name outside backticks is a bare mention, beside a backticked one or an unclosed backtick too", () => {
+    for (const t of ["@local orders", "Off CI (@local)", "Run `@local` and @smoke", "A stray ` before @local", "`a`@local", "Two ``@a` @b", "Open `\n@local` here"]) {
+      assert.ok(holdsBareMention(t), t);
+    }
+  });
+
+  test("a name in backticks, an email address, a URL and a Co-Authored-By line hold none", () => {
+    for (const t of ["Run `@local` apart", "Run ``a ` @local`` apart", "Mail orders@example.com", "See https://example.com/@octo", "Add a\n\nCo-Authored-By: Pat @octo <pat@example.com>", "No name"]) {
+      assert.ok(!holdsBareMention(t), t);
+    }
   });
 });

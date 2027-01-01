@@ -1,6 +1,7 @@
 // The backlog and repo host interfaces every adapter implements (plan Task 6). src/adapters/contract.ts checks backlogs.
 
 import type { IssueClose } from "../core/issue-close.ts";
+import type { PrCommit } from "../core/skip-ci.ts";
 
 export type FactoryItem = {
   sourceId: string; externalId: string; title: string; body: string;
@@ -322,6 +323,8 @@ export type MergeView = {
   approvedBy: string[];
   /** #1132: the PR's title, which GitHub's squash commit's subject carries. */
   title?: string;
+  /** #1610: the login that opened the PR, which GitHub makes the squash commit's author. */
+  author?: string | null;
 };
 
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
@@ -444,6 +447,8 @@ export interface RepoHost {
   changedPaths?(repo: string, from: string, to: string): Promise<{ paths: string[]; complete: boolean }>;
   /** Every comment in the PR's unresolved review threads, then the review summaries that still stand. */
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>;
+  /** #1419: the comment that opened each of the PR's resolved review threads, which is the finding it was resolved for. */
+  resolvedFindings(repo: string, prNumber: number): Promise<ReviewComment[]>;
   /**
    * The PR's submitted reviews, oldest first, each with its author's login, its state and its body. The PR review stage
    * reads the factory's own among them for the last round an earlier claim posted (PBI 318).
@@ -480,10 +485,10 @@ export interface RepoHost {
   /** What decides a factory merge: GitHub's merge state, the head, the body and the approvers (PBI 181). */
   mergeView(repo: string, prNumber: number): Promise<MergeView>;
   /**
-   * #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. Apart from
-   * mergeView, so only a merge about to happen reads them.
+   * #1132: each of the PR's commits but its merge commits, oldest first, with the message GitHub's squash commit's body
+   * carries and the author it credits (#1610). Apart from mergeView, so only a merge about to happen reads them.
    */
-  prCommitMessages(repo: string, prNumber: number): Promise<string[]>;
+  prCommits(repo: string, prNumber: number): Promise<PrCommit[]>;
   /**
    * Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. With
    * `commitTitle` or `commitMessage` (#1132), the squash commit takes that subject or body in place of GitHub's own.

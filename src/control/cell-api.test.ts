@@ -259,6 +259,19 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(q.rows[0].base_failure, { sha: "b4se001", tests: ["t"], base: "main" });
   });
 
+  for (const [what, sent, kept] of [["an API key with no credit left set", { noCredit: true }, true], ["the usage limit set", {}, false]] as const) {
+    test(`usage_limited keeps when the wait ${what} ends, and which of the two set it (#1620)`, async () => {
+      const until = "2027-01-02T10:00:00.000Z";
+      const cell = await claimed();
+      // An earlier wait of the other kind, which this one replaces.
+      await db.pool.query("update run set resume_no_credit = $2 where id = $1", [cell.runId, !kept]);
+      assert.equal((await send(cell.runId, cell.token, "POST", "/transition", { event: "usage_limited", resumeAt: until, noCredit: "yes" })).status, 400);
+      assert.equal((await send(cell.runId, cell.token, "POST", "/transition", { event: "usage_limited", resumeAt: until, ...sent })).status, 200);
+      const run = (await db.pool.query("select resume_at, resume_no_credit from run where id = $1", [cell.runId])).rows[0];
+      assert.deepEqual(run, { resume_at: new Date(until), resume_no_credit: kept });
+    });
+  }
+
   test("scenarios_written stores the sha and files, asks for sign-off and releases the lease", async () => {
     const cell = await claimed();
     host.files.set(`${repo}@5c3a1f0:features/a.feature`, "Feature: A\n");
@@ -413,6 +426,25 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await runRow(cell.runId)).scenario_notes, notes);
     const { body } = await send(cell.runId, cell.token, "GET", "/context");
     assert.deepEqual(body.scenarioNotes, notes);
+  });
+
+  test("the newest passed Understand attempt's notes reach a later claim's context whole (#1535)", async () => {
+    const cell = await claimed("understand");
+    const stage = async (body: object) => assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "understand", ...body })).status, 200);
+    const handed = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.understandNotes;
+    assert.equal(await handed(), undefined);
+    await stage({ attempt: 1, status: "passed", understandNotes: "the first notes" });
+    assert.equal(await handed(), "the first notes");
+    // Past every cap on other stored text, with a NUL and an unpaired surrogate, which Postgres or JSON refuses.
+    const long = "@ac-1: é😀 ".repeat(10_000);
+    await stage({ attempt: 2, status: "passed", understandNotes: `${long}\0\ud800` });
+    await stage({ attempt: 3, status: "failed", understandNotes: "a failed attempt's text" });
+    await stage({ attempt: 4, status: "started" });
+    assert.equal(await handed(), `${long}\uFFFD\uFFFD`);
+    // A newer passed attempt that stored none leaves none, not an earlier attempt's.
+    await stage({ attempt: 5, status: "passed" });
+    assert.equal(await handed(), undefined);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "understand", attempt: 6, status: "passed", understandNotes: 1 })).status, 400);
   });
 
   test("a failed self-review's passed review goes to the retry's context, and a later attempt leaves none (#713)", async () => {

@@ -85,6 +85,11 @@ export type FloorData = {
   canOperate: boolean;
   claudeToken: { createdAt: string; ageDays: number; banner: string | null } | null;
   workerHeartbeat?: string | null;
+  /**
+   * #371: when the factory last read its items' comments, as an ISO time: of its boards, the time of the one read
+   * longest ago. Null while a board's comments were never read. Absent from an API older than #371.
+   */
+  commentsReadAt?: string | null;
   /** The API's time when it read the floor. Floor ages workerHeartbeat against it, so the viewer's clock skew doesn't count. */
   at?: string;
   /** How many outbox rows the worker set aside after their tenth failed attempt (PBI 221, PBI 280). */

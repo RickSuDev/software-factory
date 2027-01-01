@@ -1,5 +1,8 @@
 import { CLAIM_MARKER, OPT_IN_LABEL, type ContractTarget } from "./contract.ts";
-import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CommitStatus, type CloseReason, type DiffRange, type LineComment, type LabelChange, type RepoHost, type ReviewComment } from "./types.ts";
+import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CommitStatus, type CloseReason, type DiffRange, type IssueComment, type LineComment, type LabelChange, type RepoHost, type ReviewComment } from "./types.ts";
+
+/** #371: the id of the next comment a person posts on any fake board, since GitHub numbers comments across every repo. */
+let nextCommentId = 1_000;
 
 /**
  * An in-memory backlog for tests. Its cursor is a change counter, so listEligible returns only items changed since the
@@ -9,6 +12,8 @@ import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type Merge
  * `closeAs`, or reopens one with `reopen`.
  */
 export function fakeBacklog(): ContractTarget & {
+  /** #371: a person posts a comment on an issue, in the repo named, whether or not the board holds that issue. */
+  postComment(p: { externalId: string; repo: string; login: string; body: string; postedAt: string }): IssueComment;
   setDependencies(externalId: string, open: string[]): void;
   filed: string[];
   closeAs(externalId: string, reason: CloseReason): Promise<void>;
@@ -20,6 +25,9 @@ export function fakeBacklog(): ContractTarget & {
   const filed: string[] = [];
   const filedByKey = new Map<string, string>();
   const comments = new Map<string, { body: string; key: string }[]>();
+  /** What people posted, by `owner/name#number`, in the order they posted it. */
+  const posted = new Map<string, IssueComment[]>();
+  const issueKey = (repo: string, id: string) => `${repo.toLowerCase()}#${id}`;
   const dependencies = new Map<string, string[]>();
   const closedAs = new Map<string, CloseReason>();
   const labelChanges = new Map<string, LabelChange[]>();
@@ -106,6 +114,12 @@ export function fakeBacklog(): ContractTarget & {
         // A new comment bumps the item's updatedAt, as it does on GitHub.
         touch(id, () => {});
       },
+      async issueComments(id, repo, since) {
+        const at = repo ?? get(id).repo;
+        if (!at) throw new Error(`item ${id} names no repo`);
+        const from = since === null ? -Infinity : Date.parse(since);
+        return structuredClone(posted.get(issueKey(at, id)) ?? []).filter((c) => Date.parse(c.postedAt) >= from);
+      },
       async setStatus(id, status) {
         touch(id, (i) => {
           i.status = status;
@@ -139,6 +153,14 @@ export function fakeBacklog(): ContractTarget & {
       },
     },
     filed,
+    postComment({ externalId, repo, login, body, postedAt }) {
+      const c: IssueComment = { id: String(nextCommentId++), login, body, postedAt };
+      const key = issueKey(repo, externalId);
+      posted.set(key, [...(posted.get(key) ?? []), c]);
+      // A new comment bumps the item's updatedAt, as it does on GitHub.
+      if (items.get(externalId)?.repo?.toLowerCase() === repo.toLowerCase()) touch(externalId, () => {});
+      return { ...c };
+    },
     async seed(partial) {
       // Seeding an explicit id that exists replaces that item, which is how a test edits one.
       const externalId = partial.externalId ?? autoId();

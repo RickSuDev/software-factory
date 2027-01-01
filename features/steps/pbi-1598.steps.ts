@@ -9,6 +9,7 @@
 // that commit is pushed to origin's main once Prepare restart is posted, after the restart picked "bbb222".
 //
 // The stand-in for Aspire is a shell script named `aspire`, first on the PATH, that only records its arguments.
+// Windows can't run it, so the scenarios skip there.
 //
 // The fake Floor is the BFF and Keycloak in one HTTP server. Until the stand-in has been asked to restart the worker, it
 // shows the services on "aaa111", asks for a restart onto "bbb222" and, once Prepare restart is posted, shows it in force
@@ -262,11 +263,16 @@ Given("the Floor now asks for no restart", function () {
 
 // --- The restart ----------------------------------------------------------------------------------------------------
 
+// Windows passes over a shell script named aspire and runs the machine's own aspire.exe, which controls the real factory.
+const noStandIn = process.platform === "win32";
+
 When("the restart waits for the worker", long, async function () {
+  if (noStandIn) return "skipped";
   await runRestart(ctx(this));
 });
 
 When("the restart waits for the worker and 10 minutes pass on the fake clock", long, async function () {
+  if (noStandIn) return "skipped";
   const c = ctx(this);
   await runRestart(c);
   const { events, out } = ranOf(this);

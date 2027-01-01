@@ -4076,6 +4076,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.priority_set_at`,
     added by `044_item_priority_set.sql`,
     holds when the owner last set the item's priority on its page (#755).
+  - `ci_wait_overdue`,
+    added by `045_ci_wait_overdue.sql` (#893),
+    holds one row per item, for its latest CI wait that ended with the item unclaimed:
+    `item_id`,
+    `wait_event`, the `ci_pending` transition that began the wait,
+    `sha`,
+    `ended_at`,
+    and `reasons`, from the latest tick that didn't claim the item.
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -7099,7 +7107,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `stopping every cell`,
   `expiring leases`,
   `chasing questions`,
-  `polling merged CI` and `starting the next item`.
+  `polling merged CI`,
+  `starting the next item` and `reporting overdue CI waits` (#893),
+  the last of which every tick ends with.
   The poll's steps are `reading the board`,
   `listing new and changed items`,
   `reading the PRs of items in review`,
@@ -7488,12 +7498,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     their fake repo host holds every read of CI open until a step releases it,
     and a step checks it held a read for each waiting commit before it released any.
     A read that fails leaves only the items on its commit claimable.
-    Floor's "Production Line" reads an item held back this way as "Waiting on CI".
+    Floor's "Production Line" reads an item held back this way as "Waiting on CI",
+    and as overdue for its CI re-check instead once a tick didn't claim it after its wait ended (#893).
     A host that can't answer doesn't hold the item back.
     #725: `waitingOnCi` also skips each item of `headWaits`, Queued or answered and neither held nor blocked, as `prWaits` picks them, whose open run is at address with a PR,
     while `ciOnHead` finds anything unfinished on the PR's head, as `prState` reads it:
     a check run, status or check suite `reportedChecksOnSha` names as pending, or a check `requiredChecks(repo, "main")` names that it doesn't list.
-    `reportedChecksOnSha` reads names and states only, never a job's log, so a held item costs the same few requests each tick whether its checks failed or not.
+    `reportedChecksOnSha` reads each check run's and commit status's name and state,
+    and gives a finished commit status's `updated_at` as its `completedAt`, which dates the end of a CI wait (#893).
+    It never reads a job's log, so a held item costs the same few requests each tick whether its checks failed or not.
     `heldOnHead` reads each repo's rules once, and each PR and head once, all at once, and holds the item while the repo's `ci_pending_minutes` on `main` haven't passed since its wait on the current head began.
     A read GitHub's rate limit refused holds the item too, as `ciOn` does (#826).
     When every unfinished thing on the head is a required check that hasn't reported and `checksOnSha` reads the head as cancelled, the item is neither held nor overdue, whichever way it came to wait, and `unfinishedOnHead` names nothing there.
@@ -11641,6 +11654,18 @@ from spec §6 rows 1 to 7:
       It holds up to 10 rows,
       the InProgress ones included,
       and a line under it says how many more items are queued.
+      #893: a Queued row with `ci_overdue`,
+      one a tick didn't claim after its CI wait ended,
+      is shown even when the list is full:
+      it takes the place of the last queued row that isn't overdue,
+      and the order of the rows stays.
+      InProgress rows never give up their place,
+      so overdue rows fill only the room they leave.
+      Its State cell reads "Overdue for its CI re-check, resumes at address",
+      with the stage its run resumes at,
+      from `queuedState` in `src/core/waiting-for-cell.ts`,
+      and never "Waiting on CI".
+      `overdueLine` in `web/src/lines.ts` adds how long it has been overdue and each reason the latest tick found under its title.
       A queued SignOff or NeedsInput row is an answered one,
       so its State cell reads as waiting for a cell,
       worded by `factoryQueue`'s `decision`,
@@ -11670,7 +11695,9 @@ from spec §6 rows 1 to 7:
       since its work goes on in its children;
     - the waiting count beside the WIP number,
       as "3 of 3 waiting".
-    `twoLists` in `src/http/floor-lists.ts` puts the rows in order and lists each item once,
+    `twoLists` in `src/http/floor-lists.ts` puts the rows in order,
+    lists each item once,
+    keeps the 10-row cap and gives an overdue row its place in a full list (#893),
     and `GET /v1/floor` carries the lists as `waitingOnYou`,
     `productionLine` and `productionMore`,
     which the SPA's Floor shows the same way.

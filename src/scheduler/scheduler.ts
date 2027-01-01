@@ -19,7 +19,7 @@ import { prGone } from "../store/pr-gone.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
 import { writeLabels } from "../store/control-labels.ts";
-import { activeOverrides, applyRelease, clearItemOverrides } from "../store/overrides.ts";
+import { activeOverrides, applyRelease, applyRequeue, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
 import { criteriaHash } from "../watcher/poller.ts";
@@ -293,9 +293,10 @@ async function itemRow(c: pg.Pool | pg.PoolClient, itemId: string) {
 
 /**
  * hold and unhold set `item.held`, and an unhold ends only the holds set before it (#1562). stop_run stops the cell,
- * fails the item through overrideTo and holds it. requeue clears the hold and sends a Failed or Abandoned item back.
- * Every one but hold is used up once applied, and an item's other overrides end when it reaches Done, Failed, Abandoned
- * or Split. A requeue stays until it runs, so one that throws retries next tick.
+ * fails the item through overrideTo and holds it. requeue ends every override set before it, the hold included, and
+ * sends a Failed or Abandoned item back. Every one but hold is used up once applied, and an item's other overrides end
+ * when it reaches Done, Failed, Abandoned or Split. A requeue stays until it runs, so one that throws retries next tick,
+ * and so does what was set after it, for the item it sends back (#1602).
  */
 async function applyItemOverrides(d: TickDeps, overrides: Awaited<ReturnType<typeof activeOverrides>>, result: TickResult) {
   for (const o of overrides) {
@@ -307,7 +308,7 @@ async function applyItemOverrides(d: TickDeps, overrides: Awaited<ReturnType<typ
       } else if (o.kind === "unhold") {
         await withTx(d.pool, (c) => applyRelease(c, itemId, o.id, d.now));
       } else if (o.kind === "requeue") {
-        await requeue(d, itemId);
+        await requeue(d, itemId, o.id);
       } else if (o.kind === "stop_run") {
         await stopRun(d, itemId, o, result);
       }
@@ -316,7 +317,11 @@ async function applyItemOverrides(d: TickDeps, overrides: Awaited<ReturnType<typ
   await d.pool.query(
     `update override o set cleared_at = $1 from item i
      where o.cleared_at is null and o.scope = 'item' and o.kind <> 'requeue' and o.target_id = i.id
-       and i.state in ('Done', 'Failed', 'Abandoned', 'Split')`,
+       and i.state in ('Done', 'Failed', 'Abandoned', 'Split')
+       and not exists (
+         select from override q
+         where q.cleared_at is null and (q.expires_at is null or q.expires_at > $1) and q.scope = 'item' and q.kind = 'requeue'
+           and q.target_id = o.target_id and (q.created_at, q.id) < (o.created_at, o.id))`,
     [d.now],
   );
 }
@@ -345,7 +350,8 @@ async function stopRun(d: TickDeps, itemId: string, o: { id: string; reason: str
 }
 
 /**
- * Sends a Failed or Abandoned item back and clears its hold (Run contract 1 and 7). One withdrawn from Eligible or
+ * Sends a Failed or Abandoned item back and ends the overrides set before the re-queue `requeueId`, its hold included,
+ * so a hold set since stands, even one set while GitHub answers about the PR (Run contract 1 and 7, #1602). One withdrawn from Eligible or
  * NotReady goes back to Eligible, through the readiness gate again (PBI 168). An Abandoned item whose question
  * is still open goes back to waiting on it, with the clock and reminders reset. A Failed item whose PR merged, whether
  * the factory recorded the merge or only GitHub knows of it, goes to Accepted on the same run and waits on main, and
@@ -353,7 +359,7 @@ async function stopRun(d: TickDeps, itemId: string, o: { id: string; reason: str
  * whose PR a person closed unmerged resumes at open-pr, from the kept branch, even when a question was open, which
  * then closes (PBI 194).
  */
-async function requeue(d: TickDeps, itemId: string) {
+async function requeue(d: TickDeps, itemId: string, requeueId: string) {
   const row = await itemRow(d.pool, itemId);
   let prClosed = false;
   let mergeSha = row?.merge_sha ?? null;
@@ -363,8 +369,7 @@ async function requeue(d: TickDeps, itemId: string) {
     if (pr.merged && pr.mergeSha) mergeSha = pr.mergeSha;
   }
   await withTx(d.pool, async (c) => {
-    await c.query("update item set held = false where id = $1", [itemId]);
-    await clearItemOverrides(c, itemId);
+    await applyRequeue(c, itemId, requeueId, d.now);
     if (!row || (row.state !== "Failed" && row.state !== "Abandoned")) return;
     // A requeue is a fresh start, so the open run's count of cell deaths starts again from 0 (PBI 549). Without this, an
     // item that went to Failed through cell_died would go straight back to Failed the next time its cell died.

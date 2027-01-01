@@ -8192,6 +8192,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and leaves the item on hold when an operator has held it again since,
     even after the tick read the overrides (#1562).
     The worker prints the line in `src/worker/start-lines/1562.ts` once as it starts, as its live evidence.
+    `applyRequeue(c, itemId, requeueId, now)` does the same for a `requeue`,
+    and ends every kind of override set before it (#1602).
+    While a `requeue` waits to be applied,
+    as when GitHub's answer about the item's PR was an error,
+    the tick also keeps the overrides set after it,
+    though the item is still Failed or Abandoned.
+    The worker prints the line in `src/worker/start-lines/1602.ts` once as it starts, as its live evidence.
     `start_now`,
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
@@ -8869,6 +8876,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **Re-queue.**
     A `requeue` item override clears `held` and moves a Failed or Abandoned item to Queued through `requeued`,
     so a stopped run can be restarted.
+    A hold set after the `requeue` stands,
+    so the item is Queued and on hold (#1602).
     Four variants:
     - An Abandoned item whose question is still open goes back to SignOff or NeedsInput,
       through `reopened_signoff` or `reopened_question`,

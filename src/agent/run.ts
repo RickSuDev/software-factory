@@ -97,6 +97,12 @@ export type AgentArgs = {
   /** #1556: answers the agent's reads and searches of the repo's issues. A call given none has no issue tool. */
   issues?: IssueReader;
   /**
+   * #983: sends `text` as an item note, which the factory posts as a comment on the item's own issue. The cell hands it
+   * to each stage's agent, whose session reaches it as ITEM_NOTE_TOOL, with the input `{ text }`. It rejects when the
+   * cell API refuses the note. A call given none has no such tool.
+   */
+  itemNote?: (text: string) => Promise<void>;
+  /**
    * #1247: the clock a call waits on once its agent's turn has ended while a background command it started still runs,
    * so the cell stops a command still running BACKGROUND_WAIT_MS after the turn ended. setTimeout's when absent.
    */
@@ -139,6 +145,8 @@ const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
  */
 export const CI_STATUS_SERVER = "factory";
 export const CI_STATUS_TOOL = `mcp__${CI_STATUS_SERVER}__ci_status`;
+/** #983: the item note tool on the same `factory` server, `item_note`, as the session sees it. */
+export const ITEM_NOTE_TOOL = `mcp__${CI_STATUS_SERVER}__item_note`;
 
 /** #701: what the CI status tool tells the session. A pending answer says not to wait or ask again. */
 export function ciStatusText(a: CiStatusAnswer): string {
@@ -164,6 +172,24 @@ function ciStatusTool(ciStatus: (sha: string) => Promise<CiStatusAnswer>, cwd: s
   return tool("ci_status",
     "Reads CI on the commit your checkout is at (HEAD), once, and answers at once with pending, success, failure, cancelled or none. A local commit not pushed yet has no CI, so it answers none. It never waits for CI.",
     {}, ciStatusHandler(ciStatus, gitHead(cwd)));
+}
+
+/**
+ * #983: the tool a stage's agent records something on its item with. A note the cell couldn't hand over comes back as an
+ * error result holding the reason, so the agent can say so or send a shorter one.
+ */
+function itemNoteTool(itemNote: (text: string) => Promise<void>) {
+  return tool("item_note",
+    "Records a note on the item you're working on: the factory posts its text as a comment on the item's issue, naming your stage and attempt. The same text sent again in one attempt is posted once.",
+    { text: z.string().describe("The note, in Markdown, as it should read on the issue") },
+    async ({ text }) => {
+      try {
+        await itemNote(text);
+      } catch (e) {
+        return { content: [{ type: "text" as const, text: `The note wasn't taken: ${e instanceof Error ? e.message : String(e)}` }], isError: true };
+      }
+      return { content: [{ type: "text" as const, text: "The factory has the note and posts it on the item's issue." }] };
+    }, { alwaysLoad: true });
 }
 
 /** A script, make target or tool subcommand named for a test suite (PBI 437). */
@@ -415,14 +441,15 @@ function factoryAgent(name: string | undefined): Record<string, AgentDefinition>
 }
 
 /**
- * PBI 636, #1556: the named agent's definition with the call's own `added` tools in its `tools`, background_output and
- * the issue tool, when the definition limits its tools. Claude Code holds the main conversation to a named agent's
+ * PBI 636, #983, #1556: the named agent's definition with `added`, the factory's own tools the call was given, added to
+ * its `tools` when the definition limits them. Claude Code holds the main conversation to a named agent's
  * tools, so without this the self-reviewer, addresser and PR reviewer would be told to call a tool they lack. A copy,
  * since factoryAgent caches the definitions.
  */
 function withTools(agents: Record<string, AgentDefinition> | undefined, added: string[]): Record<string, AgentDefinition> | undefined {
   if (!agents || !added.length) return agents;
-  return Object.fromEntries(Object.entries(agents).map(([n, d]) => [n, d.tools ? { ...d, tools: [...new Set([...d.tools, ...added])] } : d]));
+  return Object.fromEntries(Object.entries(agents).map(([n, d]) =>
+    [n, d.tools ? { ...d, tools: [...new Set([...d.tools, ...added])] } : d]));
 }
 
 export function agentOptions(a: AgentArgs): Options {
@@ -439,10 +466,11 @@ export function agentOptions(a: AgentArgs): Options {
   // Safe only because a cell is a throwaway container holding a one-repo token. No sandbox: bubblewrap can't
   // start under Docker Desktop, so the egress proxy enforces the allowlist locally. Azure's probe is Task 19 Step 9.
   // The deny list only stops the model being offered a web tool. The model gateway is the fence (spec §6 "Web tools").
-  const agents = withTools(factoryAgent(a.agent), [...(a.readBackground ? [BACKGROUND_OUTPUT_TOOL] : []), ...(a.issues ? [READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL] : [])]);
-  // #701, PBI 636 and #1556: the call's in-process tools, on one `factory` server, so their answers come from the cell.
+  const agents = withTools(factoryAgent(a.agent), [...(a.readBackground ? [BACKGROUND_OUTPUT_TOOL] : []),
+    ...(a.issues ? [READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL] : []), ...(a.itemNote ? [ITEM_NOTE_TOOL] : [])]);
+  // #701, PBI 636, #983 and #1556: the call's in-process tools, on one `factory` server, so their answers come from the cell.
   const factoryTools = [...(a.ciStatus ? [ciStatusTool(a.ciStatus, a.cwd)] : []), ...(a.readBackground ? [backgroundOutputTool(a.readBackground)] : []),
-    ...(a.issues ? issueTools(a.issues) : [])];
+    ...(a.issues ? issueTools(a.issues) : []), ...(a.itemNote ? [itemNoteTool(a.itemNote)] : [])];
   // #842: the CLI's `idle`, which tells runAgent when a cell's session is done, reaches the caller only with this set.
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
     env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },

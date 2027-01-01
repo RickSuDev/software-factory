@@ -13,6 +13,7 @@ import { BACKGROUND_STOPPED } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
+import type { ItemNote } from "../core/item-note.ts";
 import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import type { BackgroundRead } from "./background-runs.ts";
@@ -20,7 +21,7 @@ import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
 import { stallFindings } from "../scheduler/stall.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread, earlierFindingsBrief } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, ITEM_NOTE_NOTE, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread, earlierFindingsBrief } from "./engine.ts";
 import { reviewBody, reviewFirstLine } from "./review-summary.ts";
 import { FAILED_LOG_CHARS, type Review } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
@@ -870,6 +871,50 @@ describe("runCell", () => {
     assert.equal(failed?.body.stageId, "red");
     assert.match(String(failed?.body.message), /names no effort/);
   });
+
+  test("#983: each stage agent's brief names the item note tool, its notes name the open attempt, and the Definition of Done judge gets neither", async () => {
+    const sent: ItemNote[] = [];
+    const h = harness({ nextStage: "green", script: async (a) => { await a.itemNote?.("It wrote 42 rows."); return undefined; } });
+    h.deps.api.itemNote = async (n) => void sent.push(n);
+    // A line with no command goes to the judge.
+    h.deps.policies.dod = policy("dod", "- [ ] The spec describes the change.\n");
+    await runCell(h.deps);
+    const calls = h.agentCalls.filter((a) => a.mode === "cell");
+    const judges = calls.filter((a) => a.prompt.startsWith("# Definition of Done"));
+    const agents = calls.filter((a) => !judges.includes(a));
+    assert.ok(judges.length && agents.length);
+    assert.deepEqual(judges.filter((a) => a.itemNote || a.prompt.includes(ITEM_NOTE_NOTE)), []);
+    assert.deepEqual(agents.filter((a) => !a.itemNote || !a.prompt.includes(ITEM_NOTE_NOTE)), []);
+    assert.deepEqual(sent, agents.map((a) => ({ stageId: a.stage, attempt: 1, text: "It wrote 42 rows." })));
+  });
+
+  // #983: the two fix passes call the agent directly, so each gets the tool and its brief only from its own argument.
+  for (const fix of [
+    { stage: "self-review", reviewer: "factory-self-reviewer", finding: "1. app.txt:1: rename\nOPEN: 1", is: (a: AgentArgs) => a.prompt.startsWith("# Fix review findings") },
+    { stage: "pr-review", reviewer: "factory-pr-reviewer", finding: '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1', is: (a: AgentArgs) => a.agent === "factory-pr-addresser" },
+  ]) {
+    test(`#983: the agent fixing a finding of ${fix.stage} gets the item note tool and its brief, and its note names the open attempt`, async () => {
+      const sent: ItemNote[] = [];
+      let reviews = 0;
+      const h = harness({ nextStage: fix.stage, ctx: { stageAttempts: { [fix.stage]: 1 } }, script: async (a) => {
+        if (fix.is(a)) {
+          await a.itemNote?.("It wrote 42 rows.");
+          commitWork(a.cwd, "app.txt", "fixed\n");
+        } else if (a.agent === fix.reviewer) {
+          if (++reviews === 1) return { text: fix.finding };
+          const thread = /"threadId": "([^"]+)"/.exec(a.prompt)?.[1];
+          if (thread) return { text: `{"thread":"${thread}","settled":true,"reason":"fixed"}\nAPPROVED` };
+        }
+      } });
+      h.deps.api.itemNote = async (n) => void sent.push(n);
+      assert.equal(await h.run(), "done");
+      const fixes = h.agentCalls.filter(fix.is);
+      assert.equal(fixes.length, 1);
+      assert.ok(fixes[0]!.itemNote, "the fix pass has no item note tool");
+      assert.ok(fixes[0]!.prompt.includes(ITEM_NOTE_NOTE), "the fix pass's brief doesn't name the tool");
+      assert.deepEqual(sent, [{ stageId: fix.stage, attempt: 2, text: "It wrote 42 rows." }]);
+    });
+  }
 
   test("every cell-mode agent call carries the repo's web tools", async () => {
     const h = harness();

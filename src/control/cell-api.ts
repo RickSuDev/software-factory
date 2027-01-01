@@ -17,6 +17,8 @@ import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
+import { removeCredentials } from "../core/credentials.ts";
+import { ITEM_NOTES_PER_ATTEMPT, noteRefusal } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
@@ -24,6 +26,7 @@ import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
 import { approvedRulesHash } from "../store/rule-changes.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
+import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
 import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, LEFT_IN_PROGRESS, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
 import { saveHold } from "../store/rate-holds.ts";
@@ -572,6 +575,9 @@ const isoTime = (v: unknown, name: string): Date => {
   if (!d || Number.isNaN(d.getTime())) throw new BadRequest(`${name} must be an ISO time`);
   return d;
 };
+
+/** #983: the kind of the event a cell's item note is kept as. */
+const ITEM_NOTE = "item_note";
 
 /** #950: the most of a hand-back's message the cell API keeps. */
 export const HAND_BACK_MESSAGE_CHARS = 1_000;
@@ -1865,6 +1871,31 @@ const routes: Record<string, Route> = {
     if (run.sop_version !== from) throw new BadRequest(`the run is pinned to SOP ${run.sop_version ?? "none"}, not ${from}`);
     await c.query("update run set sop_version = $2 where id = $1", [run.run_id, to]);
     await appendEvent(c, { actor: "system", actorId: "cell-api", itemId: run.item_id, kind: SOP_MOVED, payload: { from, to, runId: run.run_id } });
+    return { ok: true };
+  },
+
+  // #983: a stage's agent records something on its item. The note is an event with an outbox row, so once it's taken the
+  // worker posts it on the item's issue even when the claim ends right after. The item's row lock orders two sends, so
+  // the same text from the same attempt writes one event, and a repeat is answered as the first was.
+  "POST item-note": async (_deps, { c, run, body }) => {
+    const stageId = str(body.stageId, "stageId");
+    const attempt = int(body.attempt, "attempt");
+    // Postgres stores neither a NUL nor half a surrogate pair in jsonb. The issue may be public, so neither the event nor
+    // the comment holds a credential the note quotes.
+    const text = removeCredentials(withoutNul(str(body.text, "text").toWellFormed()));
+    const refusal = noteRefusal(text);
+    if (refusal) throw new BadRequest(refusal);
+    // The comment names the attempt, so it has to be one the run made.
+    const made = await c.query("select from stage_run where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt]);
+    if (made.rowCount === 0) throw new BadRequest(`the run has no attempt ${attempt} of the stage ${stageId}`);
+    const payload = { runId: run.run_id, stageId, attempt, text };
+    const sent = await c.query("select from event where item_id = $1 and kind = $2 and payload = $3::jsonb limit 1", [run.item_id, ITEM_NOTE, JSON.stringify(payload)]);
+    if (sent.rowCount === 0) {
+      const taken = await c.query("select from event where item_id = $1 and kind = $2 and payload @> $3::jsonb", [run.item_id, ITEM_NOTE, JSON.stringify({ runId: run.run_id, stageId, attempt })]);
+      if (taken.rowCount! >= ITEM_NOTES_PER_ATTEMPT) throw new BadRequest(`this attempt has sent ${ITEM_NOTES_PER_ATTEMPT} notes, the most it may, so send no more`);
+      const eventId = await appendEvent(c, { actor: "agent", actorId: run.run_id, itemId: run.item_id, kind: ITEM_NOTE, payload });
+      await writeOutboxRows(c, CONSUMER.itemNote, eventId, [run.item_id]);
+    }
     return { ok: true };
   },
 

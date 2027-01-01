@@ -34,7 +34,7 @@ Feature: GitHub adapters and webhook intake
     And 1 event is stored for delivery "d-3"
 
   @ac-3
-  Scenario: A cell token can write code, pull requests and issues, and nothing else
+  Scenario: A cell token can write code and pull requests, and nothing else
     Given a GitHub App whose token requests are recorded
     When the factory asks for a cell token for the repo "ricksu978/software-factory"
     Then the token request names only the repo "ricksu978/software-factory"
@@ -42,7 +42,6 @@ Feature: GitHub adapters and webhook intake
       | permission    | access |
       | contents      | write  |
       | pull_requests | write  |
-      | issues        | write  |
 
   @ac-4 @local @serial
   Scenario: The GitHub backlog adapter passes every case in the shared contract suite

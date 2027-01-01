@@ -168,9 +168,10 @@ as revised on this plan's branch with the 14 flow-review fixes.
 - An override takes effect within 30 seconds.
   The kill switch stops every cell within a minute.
 - Cell GitHub tokens are minted with explicit `permissions`:
-  write on `contents`,
-  `pull_requests` and `issues`,
-  and nothing on `statuses` or `checks`.
+  write on `contents` and `pull_requests`,
+  and nothing on `issues`,
+  `statuses` or `checks`.
+  A cell hands a comment for its item to the control plane with `POST /item-note` (#983).
 - Phase 0 runs WIP fixed at 1,
   SOP stages 1 to 7,
   a thin stage 8,
@@ -3614,7 +3615,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     on the caller's transaction,
     and none for no items.
     The consumers are `board_mirror`,
-    `decision_announcement` and `comment_commands`.
+    `decision_announcement`,
+    `comment_commands`,
+    `rewrite_accepted` and `item_note` (#983).
     Step 3 of the control plane redesign (2026-11-07 design,
     §07,
     PBI 218) has `transitionItem` and `overrideItem` write a board mirror row with their event,
@@ -3661,6 +3664,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     A `decision_announcement` row comments `announcement(kind, text)` from the decision event's payload,
     keyed `decision:<event id>`.
     A `comment_commands` row runs `applyComment` for the row's item alone.
+    An `item_note` row comments the note from its event's payload on the item's issue,
+    under a line naming its stage and attempt,
+    keyed `item-note:<event id>` (#983).
     The worker runs `workOutbox` every `OUTBOX_MS` (1 second) as its `working through the outbox` job.
     Migration `016_outbox_cutover.sql` adds `outbox_worker_row (seq)`,
     where `writeOutboxRows` records each row it writes.
@@ -4733,8 +4739,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   - Calling `handleWebhook` twice with the same `X-GitHub-Delivery` stores one `webhook_delivery` row and one event.
     The second call returns 200 with no event.
   - `handleWebhook` with a bad signature returns 401 and writes nothing.
-  - `cellToken` sends `permissions: { contents: "write", pull_requests: "write", issues: "write" }` and `repositories: [repo]`,
-    and the body has no `statuses` or `checks` key.
+  - `cellToken` sends `permissions: { contents: "write", pull_requests: "write" }` and `repositories: [repo]`,
+    and the body has no `issues`,
+    `statuses` or `checks` key (#983).
     Assert this against a stubbed `app.octokit.request`.
   - `parseWebhook` maps an `issue_comment` with action `created` to `{ kind: "comment" }`,
     and a `pull_request_review` with action `submitted` to `{ kind: "review" }` with the review's state lowercased and its author's login.
@@ -5794,7 +5801,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     fails the item as an engine rule with criterion `app permission`,
     which raised `READINESS_VERSION` to 3.
     The poller sets it per repo from `repoHost.missingPermissions`,
-    which on GitHub reads `GET /repos/{owner}/{repo}/installation` and names each of `CELL_PERMISSIONS` the installation holds below the level asked.
+    which on GitHub reads `GET /repos/{owner}/{repo}/installation` and names each of `APP_PERMISSIONS` the installation holds below the level asked:
+    a cell token's `CELL_PERMISSIONS`,
+    and write on issues, which only the control plane uses (#983).
     A repo missing any adds them to its readiness sha,
     so the owner granting one re-gates the items it failed.
   - **Rule changes (PBI 395).**
@@ -5820,6 +5829,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
     and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
+    #1646: an entry that names a policy file by its full path is split at each "and", comma and semicolon,
+    and each part `entryParts` gives is read just as if the judge had listed it alone,
+    such as `the state machine` in `policy/pr-review.md and the state machine` or `policy/pr-review.md, the state machine`.
+    So a part that names §7, §8 or a file's bare name with a rule in words, such as `the state machine in §7`, needs the cover it needs alone.
+    A part that only describes the file, such as `the line about leases` in `policy/dor.md, the line about leases`, is asked about too, since asking once too often is better than letting a rule through.
+    A list such as `§§5, 6` stays whole, line numbers such as `lines 2 and 5` name no rule, and an entry with none of those joiners, such as `policy/pr-review.md (the review rubric)`, is read as before.
+    The worker prints the line in `src/worker/start-lines/1646.ts` as it starts, as #1646's live evidence.
     After the judge,
     an entry with no Before,
     no After or a Before off `main` adds a failed `rule change` verdict naming its section.
@@ -5888,7 +5904,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     even when another entry gives the name alone.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
     This is an engine rule too,
-    so `READINESS_VERSION` is 8,
+    so #1581 raised `READINESS_VERSION` to 8.
+    Holding the section to a rule named in words beside a policy file's path (#1646) is one as well,
+    so `READINESS_VERSION` is 9,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
@@ -6818,6 +6836,16 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A named agent that limits its tools gets both actions added, as it gets `background_output`.
     The client's `readIssue` and `searchIssues` try the cell API once, one request at a time, and never throw:
     without an answer they say that the issue couldn't be read now, so the stage goes on.
+  - Since #983 a cell call given `AgentArgs.itemNote` gets the `item_note` tool on the same `factory` server,
+    its input `{ text }`,
+    and a named agent that limits its tools gets it added as above.
+    The engine gives it to each call that does a stage's work,
+    a fix pass included,
+    and never to the Definition of Done judge.
+    The call's brief ends with `ITEM_NOTE_NOTE`,
+    which says how to send a note,
+    and the note goes to `POST /item-note` with the stage and attempt open when the call started.
+    A note the cell API refuses comes back to the agent as an error result with the reason.
 - [ ] **Step 2:
   Run the tests.**
   Expected:
@@ -7437,6 +7465,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A run already on `to` gets `{ ok: true }` and nothing is written,
     so a repeated call logs the move once.
     A `from` other than the run's `sop_version` gets 400.
+  - `POST /item-note` takes `{ stageId, attempt, text }`,
+    a note a stage's agent records on its item (#983).
+    It appends one `item_note` event with payload `{ runId, stageId, attempt, text }` and its `item_note` outbox row in one transaction,
+    so the worker posts a note the cell API took even when the claim ends right after.
+    `removeCredentials` takes any credential out of the text first.
+    The same text sent again for the same attempt gets `{ ok: true }` and nothing is written.
+    A blank text,
+    one over `ITEM_NOTE_CHARS` (60,000) characters once its bare `@name`s are in code spans,
+    one holding any of the factory's hidden comment markers,
+    a new note past the attempt's `ITEM_NOTES_PER_ATTEMPT` (10),
+    or an attempt the run never made gets 400.
   - `POST /transition` takes `{ event: ItemEvent, question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string } }, scenariosSha?: string, lockedFiles?: string[], prNumber?: number, prUrl?: string, resumeAt?: string, noCredit?: boolean, tier?: "Low" | "Medium" | "High", tierReasons?: string[], featureChange?: { path: string; reason: string; before: string; after: string }[] }`.
     A cell may send only `scenarios_written`,
     `blocked`,

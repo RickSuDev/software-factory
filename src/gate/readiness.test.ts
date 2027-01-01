@@ -759,6 +759,7 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       [["Spec §6"], `${path}, red proof and the address stage`],
       [["Spec §5", "Spec §6"], `${path} and sections 5 and 6`],
       [[], `${path}, the line about leases`],
+      [[], `${path}, used at the PR review stage`],
     ] as [string[], ...string[]][]) {
       const line = await check([path, ...places], rules);
       assert.equal(line.status, "passed", `${rules}: ${line.reason}`);
@@ -767,6 +768,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       [["Spec §6"], "the state machine", `${path} and the state machine`],
       [["Spec §5"], "red proof", `${path} and red proof`],
       [["Spec §5"], "section 6", `${path} and sections 5 and 6`],
+      [["Spec §6"], "section 5", `${path} and sections 4-6`],
+      [[], "the state machine", `${path} (the line on red proof) and the state machine`],
       [["Spec §5"], "red proof in the state machine", `${path}, red proof in the state machine`],
       // The same words as an entry of their own still have no section that covers them.
       [["Spec §5"], "the state machine", `${path} and the state machine`, "the state machine"],

@@ -106,12 +106,23 @@ const RULE_BESIDE_PATH = new RegExp(String.raw`${ENGINE_RULES}|\bstates\b(?!\s+\
 const STAGE_LISTED = /\bstages?\b(?!['’]s)/i;
 /** A whole section number, so neither the "5" of "5.1" nor the "10" of "10-minute" is one. */
 const SECTION_NUMBER = String.raw`\d+(?!\.?\d|-?[A-Za-z])`;
-/** #1646: "section 5", or a list such as "sections 5 and 6", written without a "§". */
-const SECTIONS_IN_WORDS = new RegExp(String.raw`\bsections?\s+${SECTION_NUMBER}(?:\s*(?:,\s*(?:and|or)\b|[,/&–-]|\b(?:and|or|to)\b)\s*${SECTION_NUMBER})*`, "gi");
+/** #1646: "section 5", or a list or range such as "sections 5 and 6" or "sections 4-6", written without a "§". */
+const SECTIONS_IN_WORDS = new RegExp(String.raw`\bsections?\s+${SECTION_NUMBER}(?:\s*(?:,\s*(?:and|or)\b|[,/&–-]|\b(?:and|or|to|through)\b)\s*${SECTION_NUMBER})*`, "gi");
+/** The numbers in `list`, a SECTIONS_IN_WORDS match. A range also gives 5 and 6 when it spans them, the only two that name a rule. */
+function sectionNumbers(list: string): number[] {
+  const out: number[] = [];
+  for (const m of list.matchAll(/([–-]|\b(?:to|through)\b)?\s*(\d+)/gi)) {
+    const n = Number(m[2]);
+    const from = out.at(-1);
+    if (m[1] && from !== undefined) out.push(...[5, 6].filter((k) => k > Math.min(from, n) && k < Math.max(from, n)));
+    out.push(n);
+  }
+  return out;
+}
 /** What parts one listed name from the next in an entry. */
 const LIST_JOINER = /([,;&+\n]|\b(?:and|or|plus|as\s+well\s+as|along\s+with)\b)/i;
-/** A listed part that opens with one of these tells of the file before it, as in "policy/pr-review.md, for the PR review stage". */
-const TELLS_OF_FILE = /^[\s(]*(?:on|in|for|of|at|under|about|from)\b/i;
+/** A listed part that opens with one of these tells of the file before it, as in "policy/pr-review.md, for the PR review stage" or "..., which the PR review stage reads". "Which stages ..." may name a rule. */
+const TELLS_OF_FILE = /^[\s(]*(?:on|in|for|of|at|under|about|from|by|(?:which|that|whose)(?!\s+stages?\b)|(?:(?:only|also|as)\s+)?(?:used|read|applied|followed|loaded))(?![\w-])/i;
 /** #1646: words for a part of a policy file. Words that hold one say what changes in the file, as in "the approval counting line". */
 const FILE_PART = String.raw`\b(?:lines?|rubrics?|wording|criteri(?:on|a)|headings?|bullets?)\b`;
 const NAMES_FILE_PART = new RegExp(FILE_PART, "i");
@@ -141,20 +152,20 @@ function rulesInWords(text: string): EntryPlace[] {
   // "\0" stands where a policy file's path stood, so a part that holds one is about that file. "\x01" stands
   // before each number of "sections 5 and 6", so the list isn't parted. A "/" with spaces round it parts the list as a
   // new line does, and would go as a path otherwise.
-  const marked = withoutPaths(text.replace(POLICY_IN_TEXT, "\0").replace(/(?<=\s)\/(?=\s)/g, "\n")).replace(SECTIONS_IN_WORDS, (list) => `section ${list.match(/\d+/g)!.map((n) => `\x01${n}`).join("")}`);
+  const marked = withoutPaths(text.replace(POLICY_IN_TEXT, "\0").replace(/(?<=\s)\/(?=\s)/g, "\n")).replace(SECTIONS_IN_WORDS, (list) => `section ${sectionNumbers(list).map((n) => `\x01${n}`).join("")}`);
   const pieces = marked.split(LIST_JOINER);
   // Set while the parts still say what a line of the file is about, as in "the line about leases and red proof": through
-  // "and" and "or", and inside brackets up to their end.
+  // "and" and "or", and inside brackets. A bracket that closes ends it, so a rule after one is a rule of its own.
   let about = false;
   let brackets = false;
   for (let i = 0; i < pieces.length; i += 2) {
     let part = pieces[i];
     if (about && (brackets || /^(?:and|or|&)$/i.test(pieces[i - 1]))) {
-      const end = brackets ? part.indexOf(")") : -1;
+      const end = part.indexOf(")");
       if (end < 0) continue;
       part = part.slice(end + 1);
     }
-    about = FILE_PART_ABOUT.test(part);
+    about = FILE_PART_ABOUT.test(part.slice(part.lastIndexOf(")") + 1));
     brackets = part.lastIndexOf("(") > part.lastIndexOf(")");
     if (part.includes("§")) continue;
     const listed = !part.includes("\0") && !TELLS_OF_FILE.test(part);

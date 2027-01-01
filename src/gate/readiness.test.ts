@@ -714,93 +714,32 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     }
   });
 
-  test("#1581: a section that covers a policy file covers it named without its folder, and no other file or folder", async () => {
-    const policyRules = async (path: string) => (["policy/pr-review.md", ".factory/dor.md"].includes(path) ? "The item fits one Sprint." : null);
-    const covering = (path: string) => `Lead.\n\n## Changes the factory's rules\n\n### ${path}\n**Before**\n> The item fits one Sprint.\n\n**After**\n> It fits half a Sprint.\n`;
-    const check = async (path: string, rule: string) => {
-      const s = await setup(DOR, { body: covering(path) });
-      const out = await gate(s.item, s.ctx(reply([rule], { index: 2, reason: "Not covered." }), { factoryRules: policyRules }));
-      return { line: out.results.find((r) => r.index === 2)!, waits: out.results.some((r) => r.criterion === APPROVAL_CRITERION) };
+  test("#1581: a section that covers a policy file covers its bare name standing alone, and no entry with other text", async () => {
+    const check = async (path: string, rules: string[]) => {
+      const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n### ${path}\n**Before**\n> The item fits one Sprint.\n\n**After**\n> It fits half a Sprint.\n` });
+      const out = await gate(s.item, s.ctx(reply(rules, { index: 2, reason: "Not covered." }), { factoryRules: async () => "The item fits one Sprint." }));
+      return out.results.find((r) => r.index === 2)!;
     };
-    for (const [path, rule] of [["policy/pr-review.md", "pr-review.md"], [".factory/dor.md", "dor.md"], [".factory/dor.md", "the rules line of `dor.md`"],
-      ["policy/pr-review.md", "policy/pr-review.md review stage"], ["policy/pr-review.md", "policy/pr-review.md (the review stage's rubric)"],
-      ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md, read at the plan and review stages"],
-      ["policy/pr-review.md", "pr-review.md and the review stage's rubric"], ["policy/pr-review.md", `pr-review.md and ${SPEC_PATH} section 7`], ["policy/pr-review.md", "pr-review.md in the Policy folder"],
-      [".factory/dor.md", "dor.md's line about the state machine"], [".factory/dor.md", "the rules line of dor.md, on what a stage does"],
-      ...["pr-review.md (review stage)", "pr-review.md review stage", "pr-review.md (the review and address stages)",
-        "pr-review.md: every finding names a file and a line", "pr-review.md severity scale", "pr-review.md's checklist", "pr-review.md (the severity scale)"].map((r) => ["policy/pr-review.md", r]),
-      [".factory/dor.md", "dor.md rules line (what a stage does)"],
-      // A folder given apart from the file doesn't part it from the words attached to it.
-      ...["the repo's .factory dor.md", "dor.md in .factory/ (the item fits one Sprint)", "the Sprint line in .factory dor.md", "dor.md in the repo's .factory/ (the item fits one Sprint)",
-        "dor.md (in .factory/) (the item fits one Sprint)", "the line about leases in the .factory folder's dor.md", "dor.md in `.factory/`: the item fits one Sprint"].map((r) => [".factory/dor.md", r]),
-      ["policy/pr-review.md", "pr-review.md in policy/ (every finding names a file)"],
-      ["policy/pr-review.md", "policy/pr-review.md and the review stage that reads it"]]) {
-      const { line, waits } = await check(path, rule);
-      assert.deepEqual([line.status, waits], ["passed", true], `${rule}: ${line.reason}`);
-    }
-    for (const [path, rule] of [["policy/pr-review.md", "dor.md"], ["policy/pr-review.md", "review.md"], [".factory/dor.md", "policy/dor.md"]]) {
-      const { line, waits } = await check(path, rule);
-      assert.deepEqual([line.status, waits], ["failed", false], rule);
-      assert.ok(line.reason.includes(`The item changes ${rule}, so`), line.reason);
-    }
-    // A rule in words beside the file, or the other folder's file however its folder is given, isn't covered.
-    for (const [path, rule, named] of [
-      ["policy/pr-review.md", "pr-review.md and the state machine", "pr-review.md and the state machine"],
-      ...["pr-review.md, the state machine", "pr-review.md; the state machine", "pr-review.md + the state machine", "pr-review.md plus the state machine",
-        "pr-review.md or the state machine", "the state machine, pr-review.md", "pr-review.md (and the state machine)",
-        "pr-review.md (leases, the state machine)", "pr-review.md (section 5)", "pr-review.md's findings line and the state machine",
-        "pr-review.md and spec section 5", "section 5 and pr-review.md", "pr-review.md and the review stage's row",
-        "pr-review.md and the lease's length", "the state machine's transitions and pr-review.md",
-        "pr-review.md, the review stage's rubric and the state machine", "pr-review.md, the review stage's rubric, and the state machine",
-        ...["the length of a lease", "the way the engine counts approvals", "the rules for the scenario lock", "how leases expire", "a new row in the stage table"]
-          .flatMap((words) => [`pr-review.md and ${words}`, `${words} and pr-review.md`]),
-        ...["item states", "the list of states", "how approvals are counted", "the format of a policy file", "the lock on scenarios", "the floors for paths", "the review stage"].map((words) => `pr-review.md and ${words}`),
-        "pr-review.md, the review stage", "pr-review.md (item states)", "pr-review.md: how approvals are counted", "pr-review.md's checklist and claims",
-        "pr-review.md findings and how leases expire", "pr-review.md, the length of a lease",
-        "pr-review.md, its rubric and the state machine", `${SPEC_PATH} section 5 and pr-review.md`].map((r) => ["policy/pr-review.md", r, r]),
-      [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
-      [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],
-      ...["dor.md in .factory/ and the state machine", "dor.md in .factory/, claims", "claims and the .factory dor.md", "dor.md in .factory/ (item states)",
-        "dor.md in .factory/ (and claims)"].map((r) => [".factory/dor.md", r, r]),
-      // The spec named by its path needs cover, since the judge didn't say which section.
-      ...[`pr-review.md and ${SPEC_PATH}`, `${SPEC_PATH} and pr-review.md`, `pr-review.md, read at the review stage, and ${SPEC_PATH}`].map((r) => ["policy/pr-review.md", r, SPEC_PATH]),
-      // An escape the judge left in its text is no part of the path.
-      ["policy/pr-review.md", '\\"policy/dor.md\\"', "policy/dor.md"],
-      ["policy/pr-review.md", "\\`policy/dor.md\\`", "policy/dor.md"],
-      ["policy/pr-review.md", "\\`dor.md\\`", "dor.md"],
-      ["policy/pr-review.md", "policy/dor.md\\n", "policy/dor.md"],
-      [".factory/dor.md", "policy\\/dor.md", "policy/dor.md"],
+    for (const [path, ...rules] of [
+      ["policy/pr-review.md", "pr-review.md"], ["policy/pr-review.md", " `pr-review.md` "], ["policy/pr-review.md", '"pr-review.md"'], ["policy/pr-review.md", "'pr-review.md'"],
+      ["policy/pr-review.md", "pr-review.md", "policy/pr-review.md and the state machine"],
+      [".factory/dor.md", "dor.md"], ["policy/dor.md", "dor.md"],
     ]) {
-      const { line, waits } = await check(path, rule);
-      assert.deepEqual([line.status, waits], ["failed", false], rule);
+      const line = await check(path, rules);
+      assert.equal(line.status, "passed", `${rules.join(" | ")}: ${line.reason}`);
+    }
+    for (const [path, named, ...rules] of [
+      ...["dor.md", "review.md"].map((r) => ["policy/pr-review.md", r, r]),
+      ...["pr-review.md and the state machine", "pr-review.md / section 5", "pr-review.md: item states", "leases / the review stage's rubric and pr-review.md"].map((r) => ["policy/pr-review.md", "pr-review.md", r]),
+      // The same name alone in another entry doesn't hide the words, in either order.
+      ["policy/pr-review.md", "pr-review.md", "pr-review.md", "pr-review.md and the state machine"],
+      ["policy/pr-review.md", "pr-review.md", "pr-review.md and the state machine", "pr-review.md"],
+      // A full path needs an entry for that very path.
+      [".factory/dor.md", "policy/dor.md", "policy/dor.md"],
+    ]) {
+      const line = await check(path, rules);
+      assert.equal(line.status, "failed", rules.join(" | "));
       assert.ok(line.reason.includes(`The item changes ${named}, so`), line.reason);
-    }
-  });
-
-  test("#1581: a rule in words joined to a bare file name is covered by an entry for the spec section that holds it", async () => {
-    const spec = ["05", "06"].map((n) => `<section id="s${n}">\n<h2><span class="n">${n}</span>Rules</h2>\n<p>The item fits one Sprint.</p>\n</section>`).join("\n");
-    const rules = async (path: string) => (path === SPEC_PATH ? spec : path === "policy/pr-review.md" ? "The item fits one Sprint." : null);
-    const entry = (heading: string) => `### ${heading}\n**Before**\n> The item fits one Sprint.\n\n**After**\n> It fits half a Sprint.\n`;
-    for (const [rule, section, status] of [
-      ["pr-review.md and the state machine", "§5", "passed"], ["policy/pr-review.md and the state machine", "§5", "passed"],
-      ["the state machine, pr-review.md", "§5", "passed"], ["pr-review.md, leases", "§6", "passed"], ["pr-review.md and the NotReady state", "§6", "passed"],
-      ["pr-review.md and spec section 5", "§5", "passed"], ["section 5 and pr-review.md", "§5", "passed"], ["pr-review.md and the review stage's row", "§6", "passed"],
-      ["pr-review.md and the length of a lease", "§6", "passed"], ["how leases expire and pr-review.md", "§6", "passed"], ["pr-review.md and the length of a lease", "§5", "failed"],
-      ["§6 leases and pr-review.md", "§6", "passed"], ["§6, pr-review.md and the state machine", "§6", "failed"], ["§6, pr-review.md and the state machine", "§5 §6", "passed"], ["pr-review.md and spec section 5", "§6", "failed"],
-      // A wording the engine doesn't know may be a rule of either section, unless a word places it in §6.
-      ["pr-review.md and item states", "§5", "passed"], ["pr-review.md and item states", "§6", "passed"],
-      ["pr-review.md and how approvals are counted", "§6", "passed"], ["pr-review.md and how approvals are counted", "§5", "failed"],
-      // A section that holds another rule doesn't cover it, and neither does one that holds only the first of two.
-      ["pr-review.md, the review stage's rubric and the state machine", "§5", "passed"], ["pr-review.md, the review stage's rubric and the state machine", "§6", "failed"],
-      [`${SPEC_PATH} section 5 and pr-review.md`, "§5", "passed"], [`${SPEC_PATH} (the state machine) and pr-review.md`, "§5", "passed"],
-      [`pr-review.md and ${SPEC_PATH} §5`, "§5", "passed"], [`§5 of ${SPEC_PATH}, read at the review stage, and pr-review.md`, "§5", "passed"],
-      ["pr-review.md and the state machine", "§6", "failed"], ["pr-review.md, leases", "§5", "failed"], ["pr-review.md, the state machine, leases", "§5", "failed"],
-    ]) {
-      const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n${[entry("policy/pr-review.md"), ...section.split(" ").map((n) => entry(`Spec ${n}`))].join("\n")}` });
-      const out = await gate(s.item, s.ctx(reply([rule], { index: 2, reason: "Not covered." }), { factoryRules: rules }));
-      const line = out.results.find((r) => r.index === 2)!;
-      assert.equal(line.status, status, `${rule} with ${section}: ${line.reason}`);
-      assert.equal(line.reason.includes(`The item changes ${rule}, so`), status === "failed", line.reason);
     }
   });
 

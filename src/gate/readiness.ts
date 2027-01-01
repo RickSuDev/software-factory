@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
 import { proposedBody } from "./propose.ts";
-import { checkRuleChanges, coversRule, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeKeys, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
+import { checkRuleChanges, coversRule, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
 import { codingModelOf, itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
@@ -240,7 +240,6 @@ async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict
   const changes = await checkRuleChanges(parseRuleChanges(item.body), ctx.factoryRules);
   const results = judged.map((r) => ({ ...r }));
   for (const c of changes) if (c.problem) results.push({ ...engine(c.problem), criterion: "rule change" });
-  const covered = new Set(changes.flatMap((c) => placeKeys(c.place)));
   const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
   const sectionHolds = readable && changes.length > 0 && changes.every((c) => !c.problem);
   // PBI 687: an item with no section at all whose judge named only §7 or §8 (`outside`, read from the judge's raw list,
@@ -253,7 +252,7 @@ async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict
   // another rule in words, so its key needs cover (`rule`), whether or not the section holds and whatever else the judge
   // named. When only plain §7 or §8 entries were named and the engine can't pass the line on them, as when the judge's
   // reason names another rule or the item has a section the engine can't read, the line asks for the section too.
-  const missing = found.filter((f) => !coversRule(covered, f) && (f.rule || (onlyOutside && !outsidePass && !sectionHolds)));
+  const missing = found.filter((f) => !changes.some((c) => coversRule(c.place, f)) && (f.rule || (onlyOutside && !outsidePass && !sectionHolds)));
   if (missing.length > 0) {
     const cover = `The item changes ${names(missing.map((m) => m.name))}, so its "${RULES_HEADING.slice(3)}" section has to cover ${missing.length === 1 ? "it" : "each"}, quoting the rule's text on main as Before and giving its After.`;
     if (line) {

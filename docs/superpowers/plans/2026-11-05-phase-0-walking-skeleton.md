@@ -5774,25 +5774,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so PBI 687 raised `READINESS_VERSION` to 6.
     Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
     so PBI 857 raised `READINESS_VERSION` to 7.
-    A section entry for a policy file also covers the file's name without its folder (#1581):
-    `placeKeys` gives both, so an entry for `policy/pr-review.md` covers a judged `pr-review.md`.
-    `policy/dor.md` and `.factory/dor.md` share the name `dor.md`, so an entry for either covers it,
-    while a judged full path still needs an entry for that very path.
-    So does a bare name whose folder the judge gives apart from it, such as `dor.md in policy/` or `policy\dor.md`.
-    With several bare names in one entry, which of them a folder goes with can't be told, so each stays bare.
-    A rule in words joined to a file named without its folder, such as `pr-review.md and the state machine` or `pr-review.md, leases`, needs cover of its own,
-    from an entry for the spec section that holds it: §5 for the state machine, §5 or §6 for a state, §N for a "section N", and §6 for the rest.
-    A `§N` in the same entry answers only for the rules that section holds, so `§6, pr-review.md and the state machine` still needs §5.
-    The spec's own path beside such a file, with no section named, needs cover too, and no entry gives it, since the judge didn't say which section.
-    Words that only describe the file, such as `pr-review.md (the review stage's rubric)`, don't, and nor do words beside a file's full path.
-    Nor do words that name a line of the file by its topic, such as `dor.md's line about the state machine`, up to the next "and", comma or the like.
-    Nor does a stage's name right after the file, such as `pr-review.md (review stage)`, though `pr-review.md, the review stage` does.
-    Words attached to the file, with no "and", comma or the like between, say which of its own rules is meant, so they need no cover either,
-    such as `pr-review.md: every finding names a file and a line`, `pr-review.md (severity scale)` or `pr-review.md's checklist`.
-    After a colon or a dash, an "and", "or" or comma is read as part of the file's own rule.
-    A rule from elsewhere that the engine knows still asks for cover there, such as `pr-review.md: how leases expire` or `pr-review.md (item states)`.
-    Any other words a joiner parts from the file ask for cover, such as `pr-review.md and item states`.
-    An entry for §5 or §6 covers words the engine doesn't know, and only §6 does when a word such as "approvals" or "lock" places them there.
+    A section entry for a policy file also covers the file's name without its folder, when the name is the judge's whole entry (#1581):
+    an entry for `policy/pr-review.md` covers a judged `pr-review.md`, with or without spaces, backticks or quotes round it.
+    `policy/dor.md` and `.factory/dor.md` share the name `dor.md`, so an entry for either covers it.
+    A bare name with any other text in its entry, such as `pr-review.md and the state machine`, isn't covered that way,
+    even when another entry gives the name alone.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
     This is an engine rule too,
     so `READINESS_VERSION` is 8,

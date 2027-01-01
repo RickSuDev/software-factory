@@ -7608,10 +7608,8 @@ Feature: Export invoices to CSV
     so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
-    A section that covers a policy file also covers that file named without its folder (#1581),
+    A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
     so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.
-    A rule in words joined to a file named that way, such as <code>pr-review.md and the state machine</code>, needs an entry for the spec section that holds the rule too.
-    Beside a policy file named by its full path, such words ask for no entry of their own.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 

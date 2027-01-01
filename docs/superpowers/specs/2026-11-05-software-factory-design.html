@@ -1492,6 +1492,12 @@ stateDiagram-v2
 
     such as its kept slot lent to or taken by a named item, a hold, an open dependency, a pause, a drain, a usage pause, a red <code>main</code>, or an item ahead of it in the claim order.
 
+    To tell when a wait ended, a tick reads CI on its commit until the event is logged,
+
+    even when the tick has nothing to claim, as when every slot is taken or the factory is paused or draining,
+
+    but not while GitHub's rate limit holds the factory's reads back.
+
     A later commit begins a wait of its own, with an event of its own.
 
     "Production Line" then shows the item as overdue for its CI re-check until it's claimed, not as waiting on CI (#893).

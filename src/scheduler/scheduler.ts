@@ -1031,7 +1031,8 @@ async function claimFree(
   // the count. One handed back on a CI loan goes to its lender only when a slot is free, as under PBI 735.
   const returned = await returnedLoans(d.pool);
   // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot, no slot handed
-  // back and no Start now item to claim stops here. It asks the repo host nothing.
+  // back and no Start now item to claim stops here. Its claims ask the repo host nothing,
+  // though the report at the tick's end still reads CI for a wait it hasn't logged yet (#893).
   if (free <= 0 && returned.length === 0 && (!counts.start_now || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
   // finishes or the repo's `ci_pending_minutes` is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.

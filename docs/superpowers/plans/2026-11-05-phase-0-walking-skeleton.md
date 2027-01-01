@@ -7475,6 +7475,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     One that doesn't say when it finished counts from the tick that first saw it finished, and required-check rules that can't be read require nothing, as for a claim.
     Before the limit it answers null while CI on the commit is unfinished or can't be read, whatever freed the item for a claim, and nothing is logged until a later tick.
     A wait that began during the tick is left to the next tick, and a free slot kept for an item that can't be claimed is a reason that names that item.
+    A wait not logged yet is read from CI on every tick, even one with nothing to claim, such as in a full or paused factory.
     A wait already logged isn't read from CI again, and while GitHub's rate limit holds reads back, only a wait past its limit counts as ended.
     `floor` gives such a row `ci_overdue: { since, reasons }` in place of `waiting_on_ci`, read through `overdueItems`.
     The worker prints the line in `src/worker/start-lines/893.ts` as it starts, as #893's live evidence.
@@ -8622,9 +8623,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     no Start now item gets a cell over `current_wip`.
     A break with no bug item holds back no Start now item,
     and an item whose stage waits on CI is still passed over (PBI 515).
-    `tick` reads CI on those waiting items only when it has something to claim,
-    so a full factory with no Start now item asks the repo host nothing.
-    #596: so it is with the PRs of the items a claim could take,
+    To claim, `tick` reads CI on those waiting items only when it has something to claim,
+    so the claiming steps of a full factory with no Start now item ask the repo host nothing.
+    #893: the report at the tick's end, `reportOverdueWaits`, still asks it, in a full, paused, draining or killed factory too,
+    while a Queued item has a CI wait with no `ci_wait_overdue` event yet.
+    When the claiming steps didn't read CI, it calls `waitingOnCi` itself,
+    and `waitEndedAt` then reads the checks and statuses of each such commit that no longer holds its item, to date the wait's end.
+    With no such wait, or while GitHub's rate limit holds reads back, the report asks the repo host nothing.
+    #596: likewise, only a tick with something to claim reads the PRs of the items a claim could take,
     Queued or answered and neither held nor blocked,
     whose run records a PR, whatever stage it resumes at (#1340).
     `prGone` in `src/store/pr-gone.ts` reads each such PR once, all at once,

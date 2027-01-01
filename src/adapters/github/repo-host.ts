@@ -22,21 +22,24 @@ export type AppLike = {
   getInstallationOctokit(installationId: number): Promise<unknown>;
 };
 
-// A cell token can push code, open a PR, comment, and post and resolve the PR review stage's own review threads. With nothing on statuses or checks it can't mark its own PR
-// green, which only the control plane's risk-approval check may do (spec §9). Without an explicit set, GitHub gives
-// the token every permission the App holds.
-export const CELL_PERMISSIONS = { contents: "write", pull_requests: "write", issues: "write" } as const;
+// A cell token can push code, open a PR, comment on it, and post and resolve the PR review stage's own review threads. With nothing on statuses or checks it can't mark its own PR
+// green, which only the control plane's risk-approval check may do (spec §9). With nothing on issues it can't write to
+// one, so a cell hands its item's comments to the cell API (#983). Without an explicit set, GitHub gives the token every
+// permission the App holds.
+export const CELL_PERMISSIONS = { contents: "write", pull_requests: "write" } as const;
+/** What the factory's App itself needs on a repo: a cell token's set, and issues, which only the control plane writes to (#983). */
+export const APP_PERMISSIONS = { ...CELL_PERMISSIONS, issues: "write" } as const;
 /** PBI 1076: a cache fill only clones, so its token reads contents and does nothing else. */
 export const READ_PERMISSIONS = { contents: "read" } as const;
 
 const LEVEL = { read: 1, write: 2, admin: 3 } as Record<string, number>;
 
 /**
- * Each of CELL_PERMISSIONS the installation holds below the level asked, as "name: level" (PBI 264). The readiness
- * gate needs the same set: it comments on and edits issues, and the cell it hands an item to pushes and opens a PR.
+ * Each of APP_PERMISSIONS the installation holds below the level asked, as "name: level" (PBI 264). The readiness
+ * gate needs the whole set: it comments on and edits issues, and the cell it hands an item to pushes and opens a PR.
  */
 export function permissionsMissing(granted: Record<string, string> | undefined): string[] {
-  return Object.entries(CELL_PERMISSIONS)
+  return Object.entries(APP_PERMISSIONS)
     .filter(([name, level]) => (LEVEL[granted?.[name] ?? ""] ?? 0) < LEVEL[level])
     .map(([name, level]) => `${name}: ${level}`);
 }

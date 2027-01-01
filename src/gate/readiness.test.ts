@@ -730,6 +730,10 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ...["pr-review.md (review stage)", "pr-review.md review stage", "pr-review.md (the review and address stages)",
         "pr-review.md: every finding names a file and a line", "pr-review.md severity scale", "pr-review.md's checklist", "pr-review.md (the severity scale)"].map((r) => ["policy/pr-review.md", r]),
       [".factory/dor.md", "dor.md rules line (what a stage does)"],
+      // A folder given apart from the file doesn't part it from the words attached to it.
+      ...["the repo's .factory dor.md", "dor.md in .factory/ (the item fits one Sprint)", "the Sprint line in .factory dor.md", "dor.md in the repo's .factory/ (the item fits one Sprint)",
+        "dor.md (in .factory/) (the item fits one Sprint)", "the line about leases in the .factory folder's dor.md", "dor.md in `.factory/`: the item fits one Sprint"].map((r) => [".factory/dor.md", r]),
+      ["policy/pr-review.md", "pr-review.md in policy/ (every finding names a file)"],
       ["policy/pr-review.md", "policy/pr-review.md and the review stage that reads it"]]) {
       const { line, waits } = await check(path, rule);
       assert.deepEqual([line.status, waits], ["passed", true], `${rule}: ${line.reason}`);
@@ -756,6 +760,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
         "pr-review.md, its rubric and the state machine", `${SPEC_PATH} section 5 and pr-review.md`].map((r) => ["policy/pr-review.md", r, r]),
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],
       [".factory/dor.md", "dor.md in policy/", "policy/dor.md"],
+      ...["dor.md in .factory/ and the state machine", "dor.md in .factory/, claims", "claims and the .factory dor.md", "dor.md in .factory/ (item states)",
+        "dor.md in .factory/ (and claims)"].map((r) => [".factory/dor.md", r, r]),
       // The spec named by its path needs cover, since the judge didn't say which section.
       ...[`pr-review.md and ${SPEC_PATH}`, `${SPEC_PATH} and pr-review.md`, `pr-review.md, read at the review stage, and ${SPEC_PATH}`].map((r) => ["policy/pr-review.md", r, SPEC_PATH]),
       // An escape the judge left in its text is no part of the path.

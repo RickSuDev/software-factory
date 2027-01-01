@@ -74,6 +74,10 @@ const JOINING_SLASH = /(?<=\.(?:md|[cm]?[jt]sx?|ya?ml|json|html?)|§\s*\d+(?:\.\
 const BARE_MD_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?!(?:CLAUDE|AGENTS|README)\.md)([A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/gi;
 /** A policy folder named on its own, as in "dor.md in policy/", "the .factory dor.md" or "the policy folder", and not as part of a file's path. */
 const FOLDER_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?:(policy|\.factory)\/(?![\w-]|\.\w)|(\.factory)(?![\w/-]|\.\w)|(policy)(?=`?\s+(?:folder|directory)\b))/gi;
+/** A file's folder given right after it, as in "<file> in policy/" or "<file> (.factory/)", or right before it, as in ".factory <file>" or "the policy folder's <file>". */
+const FOLDER_NAME = String.raw`(?:\.?\/)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?`;
+const FOLDER_AFTER_FILE = new RegExp(String.raw`<file>(?:\s+(?:in|under|from)\s+(?:the\s+)?${FOLDER_NAME}|\s*\(\s*(?:(?:in|under|from)\s+)?(?:the\s+)?${FOLDER_NAME}\s*\))`, "gi");
+const FOLDER_BEFORE_FILE = new RegExp(String.raw`(?<![\w./-])${FOLDER_NAME}(?:['’]s?)?\s+(?=<file>)`, "gi");
 /** The extensions that make a word with no "/" a file's name, so "e.g" isn't one. */
 const BARE_FILE = /^[\w-]+(?:\.[\w-]+)*\.(?:md|[cm]?[jt]sx?|ya?ml|json|toml|html?|css|sql|sh|feature)$/i;
 
@@ -227,6 +231,9 @@ function onlyDescribes(words: string): boolean {
  */
 function rulesBesideFile(paths: string): { known: string; other: string[] } {
   const files = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "").replace(/\\+[nrt]?(?!\w)/g, " ")
+    // The file's folder goes first, or the "." and "/" in it would part the file from the words attached to it.
+    .replace(FOLDER_AFTER_FILE, "<file>").replace(FOLDER_BEFORE_FILE, "")
+    .replace(FOLDER_IN_TEXT, (_, ...names: (string | undefined)[]) => (names[0] ?? names[1] ?? names[2])!.replace(".", ""))
     // A bracket is read like words between commas, so "(leases)" asks for cover, unless it only describes the file before it.
     .replace(/\([^()]*\)/g, (b, at: number, all: string) => {
       if (b.includes("<file>") || BRACKET_OPENS_WITH_JOINER.test(b)) return ` ${b.slice(1, -1)} `;
@@ -235,8 +242,7 @@ function rulesBesideFile(paths: string): { known: string; other: string[] } {
       const own = ENDS_ATTACHED.test(before) && !REWORDED_RULE.test(b);
       return !RULE_BESIDE_FILE.test(b) && (own || onlyDescribes(b)) ? " " : ` , ${b.slice(1, -1)} , `;
     })
-    .replace(/,(?:\s*,)+/g, ",")
-    .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>");
+    .replace(/,(?:\s*,)+/g, ",");
   // Another file's path, such as `src/gate/lease.ts`, names no rule.
   const text = withoutPaths(files).replace(FILE_USE, "$1").replace(FILE_LABEL, "$1").replace(FILE_LINE, "<file>").replace(USE_BEFORE_FILE, " ").replace(FILE_SECTION, " ").replace(FILE_DESCRIPTION, " ");
   // The state machine is read first, or "the state" in it would read as a state.

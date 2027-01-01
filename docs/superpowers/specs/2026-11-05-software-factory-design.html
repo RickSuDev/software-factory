@@ -3574,6 +3574,10 @@ stateDiagram-v2
 
       or, when nothing is open, what the reviewer checked.
 
+      It ends with each criterion of <code>pr-review.md</code> and the reviewer's verdict on it, passed or failed,
+
+      or "no verdict" for one the reviewer's answer gave none for (#1376).
+
       The review is still posted as a comment,
 
       so "Approved" in its body approves nothing on GitHub.
@@ -7013,6 +7017,12 @@ Feature: Export invoices to CSV
     It reviews the one PR head its brief names against <code>pr-review.md</code>, together with the PR's title and body, which the stage reads through the cell API at the start of each round and puts in the brief as the PR's text to review, since the cell has no <code>gh</code>.
     It says for each open thread in its brief whether that head settles it, and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
     A round whose title and body can't be read fails its attempt with a message naming that read, rather than reviewing without them.
+
+    Each round's brief also lists every path the PR's diff changes at that head, however many there are, with both paths of a rename,
+
+    and asks for a passed or failed verdict on each <code>pr-review.md</code> criterion and on each of the factory's own checks, with the files read for it, before the last line.
+
+    The verdicts only inform the reader of the review: a failed or missing one doesn't change what <code>APPROVED</code> or <code>OPEN</code> does, and the review shows the criteria's verdicts, not the checks' (#1376).
 
     An answer the stage can't read gets one restate before the item asks a person:
 

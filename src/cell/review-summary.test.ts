@@ -111,6 +111,25 @@ describe("summaryFindings (#1549)", () => {
   });
 });
 
+describe("the verdicts on the criteria (#1376)", () => {
+  const verdicts = [{ index: 1, criterion: "It works", status: "failed" as const }, { index: 2, criterion: "It has a test", status: "no verdict" as const }];
+  const list = "\n\nThe reviewer's verdict on each `pr-review.md` criterion:\n\n1. **failed** · It works\n2. **no verdict** · It has a test";
+
+  test("close the body, after the findings or what was checked", () => {
+    for (const p of [{ findings: [at("Plain.")] }, { checked: ["The VAT"] }, {}]) {
+      assert.equal(reviewBody({ ...base, ...p, verdicts }), reviewBody({ ...base, ...p }) + list);
+    }
+  });
+
+  test("are no part of the last finding read back from the body", () => {
+    const f = at("Plain.\n\nMore.", 90);
+    const body = reviewBody({ ...base, findings: [{ ...f, outside: true }], verdicts });
+    for (const b of [body, body.replace(/\n/g, "\r\n")]) assert.deepEqual(summaryFindings(b, []), [f]);
+    // A line comment's bullet mustn't look like a finding in full because the verdicts follow it.
+    assert.deepEqual(summaryFindings(reviewBody({ ...base, findings: [at(`### ${High} Spec · No VAT`)], verdicts }), []), []);
+  });
+});
+
 describe("linkFindings (#1533)", () => {
   test("a finding that names a tag is linked to the comment the adapter posted with the tag in a code span (#1560)", () => {
     const found = linkFindings([{ path: "a.ts", line: 3, body: "This breaks @pbi-7." }], [{ path: "a.ts", line: 3, body: "This breaks `@pbi-7`.", url: "u" }]);

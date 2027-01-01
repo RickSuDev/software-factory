@@ -1,5 +1,6 @@
 // #1533: the body of the factory's PR review: its first line, then a bullet for each finding, the most severe first,
-// each thread the reviewer still holds, or each thing an approving reviewer says it checked.
+// each thread the reviewer still holds, or each thing an approving reviewer says it checked. #1376: the repo's pr-review.md
+// criteria close it, each with the reviewer's verdict.
 //
 // - A finding is in the layout when its text opens with `### <icon> <kind> · <title>`, the heading the PR review's prompt
 //   asks for, with one of SEVERITY_ICONS as its icon.
@@ -8,6 +9,7 @@
 //   links and then edits it to add them.
 import type { LineComment, OpenedThread } from "../adapters/types.ts";
 import { safeMentions } from "../core/mentions.ts";
+import type { CriterionVerdict } from "./review-verdicts.ts";
 
 /** How bad a finding is, the worst first. */
 export type Severity = "High" | "Medium" | "Low";
@@ -35,6 +37,9 @@ const WHY_IN_FULL = {
   diff: "Each finding given in full below names a line outside the PR's diff, so GitHub can't place it as a line comment.",
   "422": "GitHub turned down this review with its line comments, so every new finding is here in full instead.",
 };
+
+/** What opens the list of verdicts, at the body's end. Every line of a finding after its first is indented or blank, so none can be this one. */
+const VERDICTS_INTRO = "The reviewer's verdict on each `pr-review.md` criterion:";
 
 const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
@@ -110,9 +115,10 @@ function bySeverity<F extends LineComment>(findings: F[]): F[] {
  * The body of the factory's review for a round: its first line, then a bullet for each new finding and each thread still
  * held, or, when nothing is open, for each thing the reviewer checked. A finding GitHub can't place as a line comment is
  * whole under its bullet, and `why` says why it's there: its line is outside the diff, or GitHub's 422 (PBI 266).
+ * Last, whatever is open, comes each criterion with its verdict, or with "no verdict" (#1376).
  */
 export function reviewBody(p: {
-  repo: string; round: number; head: string; findings: ListedFinding[]; held: HeldFinding[]; checked: string[]; why: "diff" | "422";
+  repo: string; round: number; head: string; findings: ListedFinding[]; held: HeldFinding[]; checked: string[]; verdicts?: CriterionVerdict[]; why: "diff" | "422";
 }): string {
   const first = reviewFirstLine({ ...p, findings: p.findings.length, held: p.held.length });
   const bullets = p.findings.length || p.held.length ? [
@@ -120,7 +126,8 @@ export function reviewBody(p: {
     ...bySeverity(p.held).map((t) => `${bullet(t)}${t.inSummary ? IN_EARLIER : " (still open)"}`),
   ] : p.checked.map((c) => `- ${c.trim().replace(/\s*\n\s*/g, " ")}`);
   const why = !p.findings.some((f) => f.outside) ? [] : [WHY_IN_FULL[p.why]];
-  return [first, ...why, ...(bullets.length ? [bullets.join("\n")] : [])].join("\n\n");
+  const verdicts = p.verdicts?.length ? [VERDICTS_INTRO, p.verdicts.map((v) => `${v.index}. **${v.status}** · ${v.criterion}`).join("\n")] : [];
+  return [first, ...why, ...(bullets.length ? [bullets.join("\n")] : []), ...verdicts].join("\n\n");
 }
 
 /**
@@ -139,7 +146,8 @@ export function summaryFindings(body: string, earlier: string[]): LineComment[] 
 function readBullets(body: string): { whole: LineComment[]; held: string[] } {
   const whole: LineComment[] = [];
   const held: string[] = [];
-  const text = body.replace(/\r\n/g, "\n");
+  // The verdicts after the last bullet are no part of it (#1376).
+  const [text = ""] = body.replace(/\r\n/g, "\n").split(`\n\n${VERDICTS_INTRO}\n`, 1);
   for (const item of text.split(/\n(?=- )/).slice(1)) {
     const [first = ""] = item.split("\n", 1);
     const rest = item.slice(first.length).replace(/\n {2}/g, "\n").trim();

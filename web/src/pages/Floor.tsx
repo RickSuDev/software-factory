@@ -2,17 +2,19 @@
 // (PBI 430), and an operator's Controls, as today's Floor in src/http/views.ts shows them. Since step 8c (PBI 280) it
 // also shows when the worker last ticked, with the count of outbox rows set aside beside it, and a "Scheduler not
 // ticking" banner once that heartbeat is more than a minute old. Since PBI 337 it lists every Failed item under
-// "Failed", with when and why it failed.
+// "Failed", with when and why it failed. Since #1623 a line under "Waiting on you" counts and links to the Not ready
+// items on hold, which that list leaves out.
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { CiFailure, ClaimKey, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
-import { failedLine } from "../../../src/http/format.ts";
+import { failedLine, localTime } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
+import { drainDone } from "../drain-done.ts";
 import { FLOOR_KINDS } from "../forms.ts";
-import { PATHS, runPath } from "../routes.ts";
+import { runPath } from "../routes.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
 import { A, Banner, CostCell, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, Standing, WaitsOnOwner } from "./parts.tsx";
 
@@ -36,12 +38,22 @@ function WaitsOnYou({ w, zone }: { w: WaitingOnYouRow; zone: string }) {
   switch (w.why) {
     case "sign-off": return <>Waits on your sign-off.</>;
     case "question": return <>Waits on your answer to the question “{w.question ?? ""}”</>;
-    case "review": return <>Waits on your review of {w.state === "InReview" && w.pr_url && w.pr_number != null ? <A href={w.pr_url}>PR #{w.pr_number}</A> : "its PR"}.</>;
+    case "review": return <>Waits on your review of its PR.</>;
     case "feature-change": return <WaitsOnOwner path={runPath(w.id)} />;
     case "not-ready": return <>Not ready. The readiness gate turned it down, failing:<ul className="ml-6 list-disc">{(w.failed ?? []).map((l, i) => <li key={i}>{l}</li>)}</ul></>;
     case "failed-on-main": return <>{recheckLine(w.rechecked ?? null, zone, false)}.</>;
     case "live-evidence": return <LiveEvidenceLine e={w.live_evidence} />;
   }
+}
+
+/** #1623: how many Not ready items are on hold, with a link to each one's Run detail. Without one there's no line. */
+function OnHoldLine({ items }: { items: NonNullable<FloorData["notReadyOnHold"]> }) {
+  if (items.length === 0) return null;
+  return (
+    <Empty>
+      {items.length} Not ready {items.length === 1 ? "item is" : "items are"} on hold: {items.map((r, i) => <span key={r.id}>{i > 0 && ", "}<ItemName r={r} /></span>)}.
+    </Empty>
+  );
 }
 
 /** PBI 960: an Accepted item whose live evidence hasn't shown: the check, what the factory found and the commit it runs. */
@@ -79,7 +91,7 @@ function LineRow({ r, now, k }: { r: ProductionLineRow; now: Date; k: ClaimKey |
   return (
     <TableRow>
       <TableCell className="whitespace-normal">
-        <ItemName r={r} /><PartOfLink p={r.partOf} />
+        <ItemName r={r} pr={r} /><PartOfLink p={r.partOf} />
         {r.badges.map((b) => <span key={b}> <Badge variant="secondary">{b}</Badge></span>)}
         <Standing k={k} waiting={r.claimable === true} />
         {r.waitsOn.length > 0 && <> <span className="text-muted-foreground">{blockedReason(r.waitsOn)}</span></>}
@@ -134,7 +146,7 @@ function MainBreakLine({ r }: { r: MainBreak }) {
 const serverNow = (f: FloorData, now: Date) => (f.at ? new Date(f.at) : now);
 
 /** The factory's state and what needs attention, each as a banner, as today's Floor shows them. */
-function Banners({ f, now }: { f: FloorData; now: Date }) {
+function Banners({ f, now, zone }: { f: FloorData; now: Date; zone: string }) {
   const stale = schedulerBanner(f.workerHeartbeat, serverNow(f, now));
   return (
     <>
@@ -146,8 +158,9 @@ function Banners({ f, now }: { f: FloorData; now: Date }) {
         </Banner>
       )}
       {f.factory.map((o, i) => o.kind === "drain"
-        ? <Banner key={i}>{drainLine(o.reason, f.running)}</Banner>
+        ? <Banner key={i} done={drainDone(f)}>{drainLine(o.reason, f.running)}</Banner>
         : FACTORY_STATE[o.kind] ? <Banner key={i}>{FACTORY_STATE[o.kind]}: {o.reason}</Banner> : null)}
+      {f.runWaitsUntil && <Banner>No item starts until {localTime(new Date(f.runWaitsUntil), zone)}, when the run's wait ends.</Banner>}
       {f.restart && <Banner>{restartLine(f.restart)}</Banner>}
       {f.cellImage && (
         <p className="text-muted-foreground">
@@ -194,19 +207,20 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
     <div>
       <h1 className="mb-3 text-2xl font-semibold">Floor</h1>
       <Message text={message} />
-      <Banners f={f} now={now} />
+      <Banners f={f} now={now} zone={zone} />
       <WorkerLine f={f} now={now} />
       <p>
-        {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs. <A href={PATHS.activity}>Activity</A> <A href={PATHS.phase0}>Phase 0 report</A> <A href={PATHS.configuration}>Configuration</A>
+        {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs.
       </p>
       <H2>Waiting on you</H2>
       <List empty="Nothing waits on you." rows={f.waitingOnYou.map((w) => (
         <li key={w.id}>
-          <ItemName r={w} /><PartOfLink p={w.partOf} /> <span className="text-muted-foreground">{w.state}{w.since ? `, waiting ${age(w.since, now)}` : ""}</span>
+          <ItemName r={w} pr={w} /><PartOfLink p={w.partOf} /> <span className="text-muted-foreground">{w.state}{w.since ? `, waiting ${age(w.since, now)}` : ""}</span>
           {st(w.id)} <WaitsOnYou w={w} zone={zone} />
           {w.merge_withheld && <> <MergeWithheldLine m={w.merge_withheld} /></>}
         </li>
       ))} />
+      <OnHoldLine items={f.notReadyOnHold ?? []} />
       <H2>Production Line</H2>
       {f.productionLine.length ? (
         <Table>
@@ -224,7 +238,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <H2>Failed</H2>
       <List empty="No item has failed." rows={(f.failed ?? []).map((r) => (
         <li key={r.id}>
-          <ItemName r={r} /><PartOfLink p={r.partOf} />{" "}
+          <ItemName r={r} pr={r} /><PartOfLink p={r.partOf} />{" "}
           <span className="text-muted-foreground">{failedLine(r.event, r.failed_at ? new Date(r.failed_at) : null, zone, r.stage ?? null)}</span>
         </li>
       ))} />

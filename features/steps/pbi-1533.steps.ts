@@ -24,6 +24,7 @@ import { Given, Then, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { LineComment, OpenedThread, ReviewComment } from "../../src/adapters/types.ts";
 import { reviewFirstLine, SEVERITY_ICONS, type Severity } from "../../src/cell/review-summary.ts";
+import { parseCriteria, type Policy, type PolicyName } from "../../src/policy/policy.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import {
   briefEntries, ctx as pr128, done, newPass, ordinal, raise, review, REVIEWER, reviewerCall, that, threadFor,
@@ -68,6 +69,9 @@ function cell(world: object): CellCtx {
   assert.ok(pbi18, "no run was set up");
   return pbi18;
 }
+
+/** The issue's text a scenario gave, and the parts of it that must stay in its block, for #1543's steps. */
+export const givenIssue = (world: object): { issue: string | null; issueParts: string[] } => state(world);
 
 function state(world: object): Mine {
   const w = world as { pbi1533?: Mine };
@@ -352,6 +356,12 @@ Given("the PR reviewer approves on its first review and names these things it ch
 
 Given("the PR reviewer approves on its first review and names nothing it checked", function () {
   approves(this, []);
+  // #1376: a review also names each pr-review.md criterion with no verdict, and #18's rubric holds one. This answer's
+  // review is one line only for a repo whose pr-review.md holds no criterion, so that's the repo it gets.
+  const { pbi18: c } = this as unknown as { pbi18: CellCtx };
+  const policy = (name: PolicyName, text: string): Policy => ({ name, source: "repo", sha: name, text, criteria: name === "dod" ? parseCriteria(text) : [] });
+  c.deps = { ...c.deps, policies: { scenarios: policy("scenarios", "Write in business language.\n"), prReview: policy("pr-review", "Read the change with care.\n"),
+    risk: policy("risk", "Low by default.\n"), dod: policy("dod", c.dod) } };
 });
 
 // ---- Givens: the PR addresser ----
@@ -699,7 +709,8 @@ function fences(lines: string[]): Fence[] {
 /** The paragraph right before a block. */
 const introOf = (lines: string[], f: Fence) => lines.slice(0, f.from).join("\n").trimEnd().split(/\n\s*\n/).at(-1) ?? "";
 
-function issueBlock(world: object, brief: string, who: string) {
+/** The issue's block in a brief: the paragraph before it, and the brief without it. #1543 reads its briefs with it too. */
+export function issueBlock(world: object, brief: string, who: string) {
   const { issue } = state(world);
   assert.ok(issue, "the scenario gives the issue no text");
   const lines = brief.split("\n");

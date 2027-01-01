@@ -51,6 +51,27 @@ test("App shows the page its address names, before its one read comes back", () 
   assert.match(renderToString(pageFor({ kind: "app" }, call, "/settings")), /No such page/);
 });
 
+test("the header's menu links to Floor, Activity, Phase 0 Report and Configuration, in that order, on every page (#722)", () => {
+  for (const path of ["/", "/runs/482", "/runs/482/transcripts/green/1", "/activity", "/phase0", "/configuration", "/settings"]) {
+    const nav = /<nav\b[^>]*>([\s\S]*?)<\/nav>/.exec(renderToString(pageFor({ kind: "app" }, call, path)))?.[1] ?? "";
+    const links = [...nav.matchAll(/<a\b[^>]*\bhref="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map(([, href, name]) => [name, href]);
+    assert.deepEqual(links, [["Floor", "/"], ["Activity", "/activity"], ["Phase 0 Report", "/phase0"], ["Configuration", "/configuration"]], path);
+  }
+});
+
+test("Floor's waiting line ends after its counts, with no link (#722)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2026-11-20T12:00:00Z");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, waitingCount: 3, openPrs: 2, capacity: 5, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false,
+    claudeToken: null, workerHeartbeat: at.toISOString(), outboxSetAside: 0, at: at.toISOString(),
+  };
+  const html = renderToString(createElement(Floor, { data, zone: "UTC", now: at })).replace(/<!-- -->/g, "");
+  assert.match(html, /<p>3 waiting\. 2 of 5 open factory PRs\.<\/p>/);
+});
+
 test("Floor ages the worker's heartbeat against the API's time, not the viewer's clock", async () => {
   const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
   const { createElement } = await import("react");
@@ -66,6 +87,20 @@ test("Floor ages the worker's heartbeat against the API's time, not the viewer's
   assert.match(fast, /last ticked under a minute ago/);
   const slow = { ...data, workerHeartbeat: new Date(at.getTime() - 61_000).toISOString() };
   assert.match(render(new Date(at.getTime() - 90_000), slow), /Scheduler not ticking/, "nor does one running 90 s slow hide it");
+});
+
+test("Floor says until when no item starts while a run waits, in the viewer's zone, and nothing when none does (#1620)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2026-12-05T13:20:00Z");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, waitingCount: 0, capacity: 1, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null, at: at.toISOString(),
+  };
+  const render = (d: object) => renderToString(createElement(Floor, { data: d, zone: "Australia/Sydney", now: at })).replace(/<!-- -->/g, "");
+  assert.match(render({ ...data, runWaitsUntil: "2026-12-05T14:00:00Z" }), /No item starts until 2026-12-06 01:00, when the run&#x27;s wait ends/);
+  assert.doesNotMatch(render({ ...data, runWaitsUntil: null }), /No item starts/);
+  assert.doesNotMatch(render(data), /No item starts/, "an API older than #1620 gives no time");
 });
 
 test("Floor links an item in FeatureChangeRequest to its request on Run detail, and no other item (PBI 366)", async () => {
@@ -141,14 +176,31 @@ test("the Configuration page offers an operator a form for each setting they can
   assert.match(render(data(false, null), { message: "Review capacity must be a whole number of at least 1." }), /role="alert"[\s\S]*Review capacity must be a whole number of at least 1./);
 });
 
-test("Floor links to the Configuration page (PBI 175)", async () => {
+test("Floor names an item's PR between its number and its title in each list, once in the row, and leaves out a PR it can't link (#717)", async () => {
   const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
   const { createElement } = await import("react");
+  const url = (n: number) => issueUrl("acme/widgets", String(n))!.replace("issues", "pull");
+  const row = (n: number, pr: object) => ({ id: `i${n}`, external_id: String(n), repo: "acme/widgets", title: `Item ${n}`, since: null, partOf: null, ...pr });
+  const line = { state: "InProgress", stage: "green", cost: "0", message: null, ci_failure: null, badges: [], waitsOn: [] };
   const data = {
-    waitingOnYou: [], productionLine: [], productionMore: 0, failed: [], waitingCount: 0, capacity: 1, factory: [], keys: {},
+    waitingOnYou: [
+      { ...row(1, { pr_number: 11, pr_url: url(11) }), state: "InReview", why: "review" },
+      { ...row(2, { pr_number: 12, pr_url: null }), state: "InReview", why: "review" },
+    ],
+    productionLine: [{ ...row(3, { pr_number: 13, pr_url: url(13) }), ...line }, { ...row(4, { pr_number: null, pr_url: null }), ...line }],
+    failed: [{ ...row(5, { pr_number: 15, pr_url: url(15) }), failed_at: null, event: null }, { ...row(6, {}), failed_at: null, event: null }],
+    productionMore: 0, waitingCount: 2, capacity: 3, factory: [], keys: {},
     baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null,
   };
-  assert.match(renderToString(createElement(Floor, { data, zone: "UTC", now: new Date() })), /<a [^>]*href="\/configuration"[^>]*>Configuration<\/a>/);
+  const html = renderToString(createElement(Floor, { data, zone: "UTC", now: new Date() })).replace(/<!-- -->/g, "");
+  const shown = html.replace(/<[^>]+>/g, "");
+  for (const n of [1, 3, 5]) {
+    assert.ok(shown.includes(`#${n} / PR #1${n} Item ${n}`), `item ${n}'s row doesn't name its PR: ${shown}`);
+    assert.equal(html.match(new RegExp(`<a [^>]*href="${url(10 + n)}"[^>]*>PR #1${n}</a>`, "g"))?.length, 1);
+  }
+  for (const n of [2, 4, 6]) assert.ok(shown.includes(`#${n} Item ${n}`), `item ${n}'s row names a PR: ${shown}`);
+  assert.doesNotMatch(shown, /PR #12/);
+  assert.equal(shown.match(/Waits on your review of its PR\./g)?.length, 2);
 });
 
 test("Run detail shows a proposed rewrite beside the current body, the changed words marked, and only an owner who may accept it gets its Accept rewrite button (PBI 439)", async () => {
@@ -231,4 +283,25 @@ test("Run detail's Retro section: pending until the Retro runs, then both parts 
       new RegExp(`</span>. Not filed: a check found it ${said}. Lint passed</li>`));
   }
   assert.match(render({ retro: { state: "recorded", filing: "done", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
+});
+
+test("Floor counts the Not ready items on hold in one line that links to each, and shows no line without one (#1623)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, failed: [], waitingCount: 0, capacity: 1, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null,
+  };
+  const item = (n: string) => ({ id: `i-${n}`, external_id: n, title: `Item ${n}`, repo: null });
+  const render = (d: object) => renderToString(createElement(Floor, { data: { ...data, ...d }, zone: "UTC", now: new Date() })).replace(/<!-- -->/g, "");
+  const line = (html: string) => /<p[^>]*>(\d+ Not ready items? (?:is|are) on hold.*?)<\/p>/.exec(html)?.[1];
+  const words = (html: string) => line(html)?.replace(/<[^>]+>/g, "");
+  const one = render({ notReadyOnHold: [item("45")] });
+  assert.equal(words(one), "1 Not ready item is on hold: #45 Item 45.");
+  assert.match(one, /Nothing waits on you\./);
+  const two = render({ notReadyOnHold: [item("45"), item("46")] });
+  assert.equal(words(two), "2 Not ready items are on hold: #45 Item 45, #46 Item 46.");
+  assert.deepEqual([...line(two)!.matchAll(/href="(\/runs\/[^"]+)"/g)].map((m) => m[1]), ["/runs/i-45", "/runs/i-46"]);
+  assert.doesNotMatch(render({ notReadyOnHold: [] }), /on hold/);
+  assert.doesNotMatch(render({}), /on hold/, "an API older than the line sends no such field");
 });

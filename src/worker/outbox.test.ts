@@ -5,6 +5,7 @@ import { RateLimited } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter } from "../adapters/types.ts";
 import { announcement, decide, OFF_BOARD_ANSWER } from "../control/decisions.ts";
 import { withTx } from "../store/db.ts";
+import { appendEvent } from "../store/events.ts";
 import { overrideItem, transitionItem } from "../store/items.ts";
 import { writeOutboxRows } from "../store/outbox.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
@@ -249,6 +250,20 @@ describe("workOutbox", dbTest, () => {
     await runRowEffects(deps(), row);
     await runRowEffects(deps(), row);
     assert.deepEqual(await board.comments("1"), [announcement("answer", "Use euros")]);
+  });
+
+  test("#983: an item note's row posts one comment naming its stage and attempt, however often it's handled", async () => {
+    const id = await item("1", "InProgress");
+    const eventId = await withTx(db.pool, async (c) => {
+      const e = await appendEvent(c, { actor: "agent", actorId: "run", itemId: id, kind: "item_note", payload: { runId: "run", stageId: "green", attempt: 2, text: "It wrote 42 rows." } });
+      await writeOutboxRows(c, "item_note", e, [id]);
+      return e;
+    });
+    const row: OutboxRow = { seq: (await outbox())[0].seq, consumer: "item_note", eventId, itemId: id };
+    await runRowEffects(deps(), row);
+    await workOutbox(deps());
+    assert.deepEqual(await board.comments("1"), ["Note from the `green` stage, attempt 2:\n\nIt wrote 42 rows."]);
+    assert.deepEqual(await outbox(), []);
   });
 
   test("an answer on an item off the board is announced on its issue in its stored repo, saying it waits to be back on the board (PBI 583)", async () => {

@@ -16,6 +16,7 @@
 // run's item and its repo, so the cell sends only the commit and its re-runs: each check, both runs' URLs and the tests.
 import { githubFailed } from "../adapters/github/errors.ts";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
+import { codeSpan } from "../core/fence.ts";
 import type { RepoLabel, RetroIssue, RetroTracker } from "./retro-filing.ts";
 
 /**
@@ -85,16 +86,6 @@ export function namesTest(text: string, test: string): boolean {
  */
 export function flakyMarker(rerun: Pick<FlakyRerun, "check" | "sha" | "firstRunUrl">, test: string): string {
   return `<!-- factory-flaky-run: ${rerun.firstRunUrl || `${rerun.check}@${rerun.sha}`} test: ${encodeURIComponent(test)} -->`;
-}
-
-/**
- * A test's name as GitHub shows it without acting on it: in a code span, so an `@name` in it mentions no one and a `#12`
- * links nothing. The span's fence is one backtick longer than any run of backticks in the name.
- */
-export function codeSpan(test: string): string {
-  const fence = "`".repeat(Math.max(0, ...[...test.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
-  const pad = test.startsWith("`") || test.endsWith("`") ? " " : "";
-  return `${fence}${pad}${test}${pad}${fence}`;
 }
 
 const quoteChecks = (runs: FlakyRerun[]) => {

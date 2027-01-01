@@ -509,6 +509,11 @@ Then("the item moves to {word}", function (state: string) {
 export function resumesFrom(world: object): string {
   const c = ctx(world);
   assert.equal(c.error, null, `the cell failed: ${String(c.error)}`);
+  return resumeStage(c);
+}
+
+/** The stage the run resumes from after this claim, as resumesFrom gives it, for a claim that may have failed (#1549). */
+export function resumeStage(c: Ctx): string {
   const sop = loadSop(readFileSync(join(repo, "sop/default.yml"), "utf8"));
   let at = c.nextStage;
   for (const x of c.calls) {

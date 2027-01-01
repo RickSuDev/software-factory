@@ -111,6 +111,14 @@ describe("a repo's package cache (PBI 1076)", () => {
     assert.deepEqual(args.slice(-5, -2), ["--entrypoint", "sh", "factory-cell"]);
   });
 
+  test("a fill given another network and proxy, as a test run's is, runs on them (#1597)", async () => {
+    let args: string[] = [];
+    await dockerCacheFill({ image: "i", net: { network: "n", proxy: "p" }, run: async (_f, a) => { args = a; return { stdout: "" }; } })(job);
+    assert.equal(args[args.indexOf("--network") + 1], "n");
+    assert.ok(args.includes("HTTPS_PROXY=http://p:3128"));
+    assert.ok(args.every((a) => !a.includes("factory-egress") && a !== "factory-cells"));
+  });
+
   test("a fill's token reaches docker through its environment, never its arguments", async () => {
     const calls: { args: string[]; env?: Record<string, string> }[] = [];
     await dockerCacheFill({ image: "i", token: async () => "ghs_TOKEN", run: async (_f, args, env) => { calls.push({ args, env }); return { stdout: "" }; } })(job);

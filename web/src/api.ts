@@ -23,8 +23,8 @@ export type Call = Shell["call"];
 /** The issue an item is: its number, and its GitHub repo as owner/name, or null when the factory can't tell. */
 export type Issue = { external_id: string; repo: string | null };
 export type Named = Issue & { id: string; title: string };
-/** The PR an item's open run holds. A row with no open run, or a run with no PR yet, leaves these null. */
-export type OpenPr = { pr_number?: number | null; pr_url?: string | null };
+/** The PR the item's newest run with one holds (#717), whether that run is open or has ended. Null or absent without one. */
+export type ItemPr = { pr_number?: number | null; pr_url?: string | null };
 
 /** An item's claim key (PBI 320, PBI 378). */
 export type ClaimKey = {
@@ -59,8 +59,10 @@ export type MainBreak = {
 };
 
 export type FloorData = {
-  /** PBI 430: every item that waits on the owner, oldest first by when it began waiting. */
+  /** PBI 430: every item that waits on the owner, but a Not ready one on hold (#1623), oldest first by when it began waiting. */
   waitingOnYou: WaitingOnYouRow[];
+  /** #1623: the Not ready items on hold, which aren't in waitingOnYou, oldest first. Absent from an API older than #1623. */
+  notReadyOnHold?: Named[];
   /** PBI 430: up to 10 rows, the InProgress items, then the claimable ones in claim order, then the rest of the queue, then those waiting on another PBI. */
   productionLine: ProductionLineRow[];
   /** PBI 430: how many queued items didn't fit in productionLine. */
@@ -81,6 +83,8 @@ export type FloorData = {
   restart: { running: number; reason?: string } | null;
   /** The cells still running, while a drain or a restart is in force. Absent when the factory gives no count. */
   running?: number;
+  /** #1620: when the last wait of an open run ends, before which no item starts, or null while none waits. Absent from an older API. */
+  runWaitsUntil?: string | null;
   cellImage: { started?: string; built: string | null; restart: string | null } | null;
   canOperate: boolean;
   claudeToken: { createdAt: string; ageDays: number; banner: string | null } | null;
@@ -98,7 +102,7 @@ export type PartOf = { id: string; external_id: string } | null;
  * PBI 430: a row of "Waiting on you". `since` is when it began waiting, as an ISO time: the oldest open question's
  * asked_at, the move to InReview, FeatureChangeRequest, NotReady or Failed. `why` says what it waits on.
  */
-export type WaitingOnYouRow = Named & OpenPr & {
+export type WaitingOnYouRow = Named & ItemPr & {
   state: string;
   since: string | null;
   why: "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
@@ -124,10 +128,10 @@ export type WaitingOnYouRow = Named & OpenPr & {
  * PBI 337: a row of "Failed". `failed_at` is its last move to Failed, as an ISO time, and `event` the event it moved on:
  * `retries_exhausted`, `dod_failed`, or another. `stage` is the stage that move names, as `cell_died` does (PBI 549).
  */
-export type FailedRow = Named & { failed_at: string | null; event: string | null; stage?: string | null; partOf: PartOf };
+export type FailedRow = Named & ItemPr & { failed_at: string | null; event: string | null; stage?: string | null; partOf: PartOf };
 
 /** PBI 430: a row of "Production Line", with In flight's columns for an InProgress item and null ones for a queued item. */
-export type ProductionLineRow = Named & OpenPr & {
+export type ProductionLineRow = Named & ItemPr & {
   state: string;
   stage: string | null;
   since: string | null;

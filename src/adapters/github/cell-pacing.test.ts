@@ -152,3 +152,72 @@ test("#1166: a cell told by GET /rate-limit that its lease is lost sends no writ
   await assert.rejects(host.openOrUpdatePr({ repo: "acme/widgets", branch: "b", base: "main", title: "t", body: "b" }), LeaseLost);
   assert.deepEqual(sent, ["GET /repos/acme/widgets/pulls"]);
 });
+
+/** A cell's repo host whose GitHub accepts every review and answers the lookup of its threads from `lookups`, in turn. */
+function accepting(lookups: (() => Response)[], lease: () => { stop: boolean } = () => ({ stop: false })) {
+  const t = { sent: [] as string[], sleeps: [] as number[] };
+  const host = cellRepoHost(async () => "ghs_test", {
+    log: () => {}, now: () => at("14:20"), sleep: async (ms) => void t.sleeps.push(ms),
+    api: { lease: async () => lease(), reportRateLimit: async () => {}, rateLimitHold: async () => null },
+    fetch: (async (u: string, i: RequestInit) => {
+      const { pathname } = new URL(u);
+      t.sent.push(`${i.method} ${pathname}`);
+      if (pathname === "/graphql") return (lookups.length > 1 ? lookups.shift()! : lookups[0]!)();
+      return json(200, { id: 42 });
+    }) as typeof fetch,
+  });
+  const post = () => host.postReview({ repo: "acme/widgets", prNumber: 57, commitSha: "abc", body: "One", comments: [{ path: "a.ts", line: 4, body: "Name it" }] });
+  return { t, post };
+}
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+const REVIEW_POST = "POST /repos/acme/widgets/pulls/57/reviews";
+const found = () => json(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: [
+  { id: "T1", path: "a.ts", line: 4, comments: { nodes: [{ body: "Name it", pullRequestReview: { databaseId: 42 } }] } }] } } } } });
+
+test("#1549: a failed lookup of an accepted review's threads is asked again, and the review is posted once", async () => {
+  const failures: Record<string, () => Response> = {
+    "a 502": () => json(502, { message: "Server Error" }),
+    "a dropped connection": () => { throw new TypeError("fetch failed"); },
+    "GraphQL's own error": () => json(200, { errors: [{ message: "Something went wrong while executing your query." }] }),
+  };
+  for (const [name, fail] of Object.entries(failures)) {
+    const { t, post } = accepting([fail, found]);
+    assert.deepEqual(await post(), { reviewId: "42", threads: [{ threadId: "T1", path: "a.ts", line: 4, body: "Name it" }] }, name);
+    assert.deepEqual(t.sent, [REVIEW_POST, "POST /graphql", "POST /graphql"], name);
+    assert.equal(t.sleeps.length, 1, name);
+  }
+});
+
+test("#1549: a lookup that keeps failing gives up after its tries, never as a 422, which would mean GitHub refused the review", async () => {
+  for (const status of [502, 422]) {
+    const { t, post } = accepting([() => json(status, { message: "no" })]);
+    await assert.rejects(post(), (e: Error & { status?: number }) => {
+      assert.equal(e.name, "NetworkError");
+      assert.equal(e.status, undefined);
+      assert.match(e.message, /threads of review 42, which GitHub accepted on PR acme\/widgets#57/);
+      return true;
+    });
+    assert.equal(t.sent.filter((x) => x === REVIEW_POST).length, 1);
+    assert.equal(t.sent.length, 6);
+  }
+});
+
+test("#1549: a lookup refused for the rate limit stops the attempt at once, with no other try", async () => {
+  const { t, post } = accepting([() => json(429, { message: "API rate limit exceeded" }, { "retry-after": "1200" })]);
+  await assert.rejects(post(), RateLimitedCall);
+  assert.deepEqual(t.sent, [REVIEW_POST, "POST /graphql"]);
+});
+
+test("#1549: a run stopped, or whose lease is lost, while it waits to look the threads up again asks GitHub no more", async () => {
+  const ends: [() => { stop: boolean }, typeof Stop | typeof LeaseLost][] = [
+    [() => ({ stop: true }), Stop],
+    [() => { throw new LeaseLost("/lease: the lease generation moved on"); }, LeaseLost],
+  ];
+  for (const [lease, error] of ends) {
+    const { t, post } = accepting([() => json(502, { message: "Server Error" }), found], lease);
+    await assert.rejects(post(), error);
+    assert.deepEqual(t.sent, [REVIEW_POST, "POST /graphql"], error.name);
+    assert.equal(t.sleeps.length, 1, error.name);
+  }
+});

@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { readActivity, readFloor, readItem, readPhase0, readTranscript, type Call, type FormName, type ItemData, type Submitted } from "./api.ts";
 import { submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "./forms.ts";
+import { askToNotify, startDrainWatch, type DrainWatch } from "./drain-done.ts";
 import { readConfiguration } from "./api.ts";
 import { submitSetting } from "./forms.ts";
 import { Activity } from "./pages/Activity.tsx";
@@ -17,6 +18,9 @@ import { Phase0 } from "./pages/Phase0.tsx";
 import { RunDetail } from "./pages/RunDetail.tsx";
 import { Transcript } from "./pages/Transcript.tsx";
 import { PATHS, routeOf } from "./routes.ts";
+
+/** The header menu's links, in order, the same on every page (#722). */
+const MENU = [["Floor", PATHS.floor], ["Activity", PATHS.activity], ["Phase 0 Report", PATHS.phase0], ["Configuration", PATHS.configuration]] as const;
 
 /** The viewer's own time zone, as their browser tells it, or UTC when it can't. */
 const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -79,16 +83,32 @@ function FloorPage({ call }: { call: Call }) {
       live.current = undefined;
     };
   }, [loaded, call, setState]);
+  // The tab's title and a notification say when a drain finishes (#743), from each floor Floor draws.
+  const drainWatch = useRef<DrainWatch | undefined>(undefined);
+  useEffect(() => {
+    const w = startDrainWatch({ document, window, Notification: window.Notification });
+    drainWatch.current = w;
+    return () => {
+      w.stop();
+      drainWatch.current = undefined;
+    };
+  }, []);
+  useEffect(() => {
+    if (state.data) drainWatch.current?.drew(state.data);
+  }, [state.data]);
   return (
     <Shown state={state} what="floor">
       {(data) => (
         <Floor
           data={data} zone={viewerZone()} now={new Date()} message={state.message}
           controlsKey={sentForms}
-          onSubmit={(_f, b, v) => took(emptiedOnAccept(submitFloorControls(call, b, v), () => {
-            setSentForms((n) => n + 1);
-            live.current?.reasonField({ value: "", focused: false });
-          }))}
+          onSubmit={(_f, b, v) => {
+            if (b === "Drain") void askToNotify(window.Notification);
+            took(emptiedOnAccept(submitFloorControls(call, b, v), () => {
+              setSentForms((n) => n + 1);
+              live.current?.reasonField({ value: "", focused: false });
+            }));
+          }}
           onReasonField={(f) => live.current?.reasonField(f)}
         />
       )}
@@ -182,9 +202,9 @@ export function App({ call, path = "/" }: { call: Call; path?: string }) {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="flex items-center justify-between border-b px-6 py-3">
-        <nav className="flex items-center gap-4">
+        <nav className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="text-lg font-semibold">Software factory</span>
-          <a className="underline-offset-4 hover:underline" href={PATHS.floor}>Floor</a>
+          {MENU.map(([name, href]) => <a key={href} className="underline-offset-4 hover:underline" href={href}>{name}</a>)}
         </nav>
         {subject && <Badge variant="secondary">Signed in as {subject}</Badge>}
       </header>

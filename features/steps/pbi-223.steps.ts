@@ -21,8 +21,8 @@
 // false`. The cell API serves PBI 2's probes (POST /internal/cells/ping, GET /probe/sas, GET /probe/env and GET
 // /probe/runs) only when `local` is true.
 //
-// The @local scenarios use PBI 6's aspire helpers. A cell container runs on the cells' network, factory-cells, and
-// reaches out only through the factory-egress proxy the worker set up, at the cell API's address the worker hands cells
+// The @local scenarios use PBI 6's aspire helpers. A cell container runs on the test run's own cell network,
+// and reaches out only through the egress proxy its worker set up there (#1597), at the cell API's address the worker hands cells
 // (its CELL_CONTROL_URL).
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
@@ -34,12 +34,12 @@ import { runToken } from "../../src/control/cell-api.ts";
 import { freePort, scenarioPorts } from "../../src/bdd/ports.ts";
 import { startOnFreePort } from "../support/port-clash.ts";
 import { startOnPort } from "../../src/bdd/start-on-port.ts";
-import { CELL_NETWORK, EGRESS, egressAllow, ensureEgress } from "../../src/scheduler/launcher.ts";
+import { EGRESS, egressAllow, ensureEgress } from "../../src/scheduler/launcher.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
 import { ctx as p16ctx, stageBody, routeCall } from "./pbi-16.steps.ts";
 import { answers, cellCall, ctx as p222ctx, deps, record, SECRET } from "./pbi-222.steps.ts";
 import { bearer, ctx as p284ctx, startIssuer, stopAll as stopPbi284, validToken } from "./pbi-284.steps.ts";
-import { APPHOST, ctx as p6ctx, describe, sh, startAspire } from "./pbi-6.steps.ts";
+import { APPHOST, ctx as p6ctx, describe, sh, startAspire, testRunNet } from "./pbi-6.steps.ts";
 
 const PROXY_SCRIPT = fileURLToPath(new URL("../../src/scheduler/egress-proxy.mjs", import.meta.url));
 const BLOB = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=a2V5;BlobEndpoint=http://blob.test:7410/devstoreaccount1;";
@@ -443,7 +443,8 @@ const fromCell = (url: string) => url.replace(/\/\/(localhost|127\.0\.0\.1)(?=[:
 
 /** Runs curl in a cell container on the cells' network, through the egress proxy, and gives back the status it printed. */
 function curlInCell(image: string, args: string): number | null {
-  const r = sh(`docker run --rm --network ${CELL_NETWORK} ${image} curl -s -o /dev/null -w "%{http_code}" --proxy http://${EGRESS}:3128 ${args}`);
+  const net = testRunNet();
+  const r = sh(`docker run --rm --network ${net.network} ${image} curl -s -o /dev/null -w "%{http_code}" --proxy http://${net.proxy}:3128 ${args}`);
   return Number.parseInt(r.stdout.trim(), 10) || null;
 }
 
@@ -498,7 +499,8 @@ When("a {string} container gets an upload URL from {string} on the cell API thro
   const base = cellControlUrl();
   c.uploadUrl = null;
   if (!p6ctx(this).imageBuilt || !base) return;
-  const r = sh(`docker run --rm --network ${CELL_NETWORK} ${image} curl -s --proxy http://${EGRESS}:3128 ${base}${path}`);
+  const net = testRunNet();
+  const r = sh(`docker run --rm --network ${net.network} ${image} curl -s --proxy http://${net.proxy}:3128 ${base}${path}`);
   try {
     const url = (JSON.parse(r.stdout) as { url?: unknown }).url;
     c.uploadUrl = typeof url === "string" ? url : null;

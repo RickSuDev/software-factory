@@ -335,7 +335,7 @@ describe("parseGitHubWebhook", () => {
 });
 
 describe("githubBacklog: one board read per poll (PBI 470)", () => {
-  type Node = { id: string; number: number; repo: string; labels?: string[] };
+  type Node = { id: string; number: number; repo: string; labels?: string[]; /** Left out of the issue's own project items. */ unlisted?: boolean };
   /** An org board of `nodes`, 100 a page, counting each page asked for, each REST call, and answering `noProject` on that page. */
   type Field = { id: string; name: string; options?: { id: string; name: string }[] };
   function pagedBoard(nodes: Node[], noProject?: { page: number; answer: unknown }, priority: () => Field[] = () => []) {
@@ -343,6 +343,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     const pages: number[] = [];
     const rest: { route: string; params: Record<string, any> }[] = [];
     const sets: string[] = [];
+    const asked: string[] = [];
     const client = {
       async request(route: string, params: Record<string, any> = {}) {
         rest.push({ route, params });
@@ -365,6 +366,14 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
           if (!nodes.some((x) => x.id === vars.item)) throw new Error(`Could not resolve to a node with the global id of '${vars.item}'`);
           return {};
         }
+        if (query.includes("projectItems(")) {
+          asked.push(`${vars.owner}/${vars.name}#${vars.number}`);
+          const there = nodes.filter((x) => x.number === vars.number && x.repo === `${vars.owner}/${vars.name}`);
+          // GitHub answers an issue it can't find with an error, which Octokit throws.
+          if (!there.length) throw new Error(`Could not resolve to an Issue with the number of ${vars.number}.`);
+          // The issue is on another project too, listed first.
+          return { repository: { issue: { projectItems: { nodes: [{ id: "elsewhere", project: { id: "P2" } }, ...there.filter((x) => !x.unlisted).map((x) => ({ id: x.id, project: { id: "P1" } }))] } } } };
+        }
         const n = vars.after ? Number(vars.after) + 1 : 1;
         pages.push(n);
         if (noProject?.page === n) return noProject.answer;
@@ -376,7 +385,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       },
     };
     const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
-    return { adapter, pages, rest, sets, written };
+    return { adapter, pages, rest, sets, written, asked };
   }
   const many = (count: number): Node[] => Array.from({ length: count }, (_, k) => ({ id: `I${k + 1}`, number: k + 1, repo: k % 2 ? "o/b" : "o/a" }));
 
@@ -489,6 +498,60 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     const { adapter, written } = pagedBoard(many(3), undefined, () => priorityField("1", "2"));
     await adapter.setPriority("2", 1);
     assert.deepEqual(written, [{ project: "P1", item: "I2", field: "F2", option: "P-1" }]);
+  });
+
+  test("a pick on a fresh adapter asks for the one issue and reads no board page, and the next pick asks nothing (#755)", async () => {
+    // #7 is in both repos, and a low number like it is in the text of many other issues.
+    const { adapter, pages, sets, asked } = pagedBoard([...many(1500), { id: "B7", number: 7, repo: "o/b" }], undefined, () => priorityField("1", "2"));
+    await adapter.setPriority("1432", 1, undefined, "o/b");
+    await adapter.setPriority("1432", 2, undefined, "o/b");
+    await adapter.setPriority("7", 1, undefined, "o/b");
+    assert.deepEqual(sets, ["I1432", "I1432", "B7"]);
+    assert.deepEqual(asked, ["o/b#1432", "o/b#7"]);
+    assert.deepEqual(pages, []);
+  });
+
+  test("a pick on an item added to the board, or put back on it, since the last read reads no page for it (#755)", async () => {
+    const nodes = many(150);
+    const { adapter, pages, sets } = pagedBoard(nodes, undefined, () => priorityField("1"));
+    await adapter.listEligible(null);
+    nodes.push({ id: "I900", number: 900, repo: "o/a" });
+    nodes[130] = { ...nodes[130], id: "J131" };
+    await adapter.setPriority("900", 1, undefined, "o/a");
+    await adapter.setPriority("131", 1, undefined, "o/a");
+    assert.deepEqual(sets, ["I900", "I131", "J131"]);
+    assert.deepEqual(pages, [1, 2]);
+  });
+
+  for (const [how, repo, node] of [
+    ["with no repo known", null, {}],
+    ["whose issue isn't in the repo given, as after a transfer", "o/gone", {}],
+    ["whose issue doesn't list the board", "o/a", { unlisted: true }],
+  ] as const) {
+    test(`a pick on a fresh adapter for an item ${how} finds it by reading the board (#755)`, async (t) => {
+      t.mock.method(console, "error", () => {});
+      const nodes = many(150);
+      nodes[130] = { ...nodes[130], ...node };
+      const { adapter, pages, sets } = pagedBoard(nodes, undefined, () => priorityField("1"));
+      await adapter.setPriority("131", 1, undefined, repo);
+      assert.deepEqual(sets, ["I131"]);
+      assert.deepEqual(pages, [1, 2]);
+    });
+  }
+
+  test("a pick given up while its issue is asked for reads no board and writes nothing (#755)", async () => {
+    const { adapter, pages, sets, asked } = pagedBoard(many(3), undefined, () => priorityField("1"));
+    const giveUp = new AbortController();
+    const push = asked.push.bind(asked);
+    asked.push = (...items) => {
+      giveUp.abort(new Error("gave up"));
+      return push(...items);
+    };
+    // The issue isn't in the repo given, so the question fails too.
+    await assert.rejects(adapter.setPriority("2", 1, giveUp.signal, "o/gone"), /gave up/);
+    assert.equal(asked.length, 1);
+    assert.deepEqual(pages, []);
+    assert.deepEqual(sets, []);
   });
 
   test("a priority the board has no option for throws and writes nothing, and the next call reads the options again (#755)", async () => {

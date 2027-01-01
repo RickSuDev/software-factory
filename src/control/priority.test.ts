@@ -62,6 +62,14 @@ describe("setting an item's priority", dbTest, () => {
     assert.equal((await backlog.adapter.getItem("7"))?.fields.Priority, String(log[1].to));
   });
 
+  test("the board is given the repo the item's issue is in, so it finds the item without reading the whole board", async () => {
+    await db.pool.query("update item set repo = 'o/r' where id = $1", [id]);
+    const repos: unknown[] = [];
+    backlog.adapter.setPriority = async (_id, _priority, _signal, repo) => void repos.push(repo);
+    await change(1);
+    assert.deepEqual(repos, ["o/r"]);
+  });
+
   test("the priority the item has already is set on the board again and logs no change", async () => {
     await backlog.adapter.setPriority("7", 5);
     assert.deepEqual(await change(3), { outcome: "changed", from: 3 });

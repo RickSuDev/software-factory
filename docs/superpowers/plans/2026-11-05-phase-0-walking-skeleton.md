@@ -4393,7 +4393,7 @@ export interface BacklogAdapter {
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
   labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
-  priorityOptions(): Promise<number[]>; setPriority(externalId: string, priority: number, signal?: AbortSignal): Promise<void>; // the board's Priority options now, in its order, and setting the field to one; throws when the board doesn't take it, and sends nothing once `signal` aborts (#755)
+  priorityOptions(): Promise<number[]>; setPriority(externalId: string, priority: number, signal?: AbortSignal, repo?: string | null): Promise<void>; // the board's Priority options now, in its order, and setting the field to one; throws when the board doesn't take it, and sends nothing once `signal` aborts; given the repo, no whole board read finds the item first (#755)
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
   fileItem(p: { title: string; body: string; labels: string[]; repo: string | null }, dedupeKey: string): Promise<string>; // files a new item, once per key (PBI 255)
@@ -4575,6 +4575,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `setPriority` does the same for the `Priority` field (#755),
       but once its `signal` aborts it sends no change,
       neither that second try nor a request that was waiting out a rate-limit hold.
+      Given the issue's repo,
+      it asks GitHub for that one issue's project items when it remembers none,
+      or when GitHub refuses the one it remembers.
+      So the first pick after the API starts takes two or three requests on a board of any size.
+      It reads the whole board only when that finds no item on it.
       `priorityOptions` lists that field's options that are a whole number from 1 to 5,
       and reads the project's fields again on each call,
       so the picker follows a change to the board's options.
@@ -8517,6 +8522,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     counts as 3.
     The owner sets it from the item's page too (#755):
     `changePriority` in `src/control/priority.ts` sets the board's field through the adapter's `setPriority`,
+    given the item's stored `repo`,
     then writes `board_priority` and `priority_set_at` and logs a `priority` event with its `from` and `to`,
     in one transaction that holds an advisory lock on the item.
     It reads `from` again under a row lock once the board has the change,

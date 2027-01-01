@@ -40,14 +40,14 @@ export async function changePriority(
   let taken = false;
   const change = withTx<PriorityChanged>(pool, async (c) => {
     await c.query("select pg_advisory_xact_lock(755, hashtext($1))", [a.itemId]);
-    const item = (await c.query<{ source_id: string; external_id: string; own: number }>(
-      "select source_id, external_id, coalesce(board_priority, 3)::int as own from item where id = $1", [a.itemId],
+    const item = (await c.query<{ source_id: string; external_id: string; repo: string | null; own: number }>(
+      "select source_id, external_id, repo, coalesce(board_priority, 3)::int as own from item where id = $1", [a.itemId],
     )).rows[0];
     if (!item) return { outcome: "unknown" };
     try {
       signal.throwIfAborted();
       // Raced too, so a board that hangs doesn't keep the transaction and its connection open.
-      await Promise.race([backlogFor(item.source_id).setPriority(item.external_id, a.priority, signal), late]);
+      await Promise.race([backlogFor(item.source_id).setPriority(item.external_id, a.priority, signal, item.repo), late]);
       taken = true;
     } catch (error) {
       return { outcome: "refused", error: signal.aborted ? tooLate : error };

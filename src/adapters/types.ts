@@ -93,8 +93,9 @@ export interface BacklogAdapter {
   /**
    * #755: sets the item's Priority field on the board to the option `priority`. It throws when the board doesn't take the
    * change. Once `signal` aborts, it sends the board no change, not even one already waiting to go.
+   * Given the issue's `repo`, it finds the item without reading the whole board, which takes longer the more it holds.
    */
-  setPriority(externalId: string, priority: number, signal?: AbortSignal): Promise<void>;
+  setPriority(externalId: string, priority: number, signal?: AbortSignal, repo?: string | null): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
   /**

@@ -3,7 +3,7 @@
 import type pg from "pg";
 import type { RepoHost } from "../adapters/types.ts";
 import { cancelledWaitEnds, NONE_AFTER_MS } from "../core/ci-wait.ts";
-import { ciOnHead, ciWaits, rerunNotShown, type CiWait } from "./ci-wait.ts";
+import { ciOnHead, ciWaits, rerunNotShown, unfinishedOnHead, type AnsweredCi, type CiWait } from "./ci-wait.ts";
 import { withTx } from "./db.ts";
 import { appendEvent, type Actor } from "./events.ts";
 
@@ -15,18 +15,19 @@ export type Overdue = { since: Date; reasons: string[] };
 /**
  * A Queued item's current CI wait: the `ci_pending` transition that began it, and what is kept of it once a tick passed
  * the item over after it ended, or null before that. At address, once the PR's head moved on from the commit the stage
- * pushed, the item waits on the new head (#725), so `sha` and `since` are that head's, and its wait is one of its own.
+ * pushed, the item waits on the new head (#725), so `sha` and `since` are that head's, and its wait is one of its own (`moved`).
+ * `headPr` is the PR of an item at address, whose head's rule holds it too, and null for any other.
  */
-export type CurrentWait = CiWait & { waitEvent: string; overdue: Overdue | null };
+export type CurrentWait = CiWait & { waitEvent: string; overdue: Overdue | null; headPr: number | null; moved: boolean };
 
 export async function currentWaits(c: pg.Pool | pg.PoolClient): Promise<CurrentWait[]> {
   const waits = await ciWaits(c);
   if (waits.length === 0) return [];
-  const rows = (await c.query<{ id: string; wait_event: string; head_sha: string | null; head_since: Date | null; over_event: string | null; over_sha: string | null; ended_at: Date | null; reasons: string[] | null }>(
-    `select i.id, e.id as wait_event, h.sha as head_sha, h.since as head_since, o.wait_event as over_event, o.sha as over_sha, o.ended_at, o.reasons
+  const rows = (await c.query<{ id: string; wait_event: string; head_pr: number | null; head_sha: string | null; head_since: Date | null; over_event: string | null; over_sha: string | null; ended_at: Date | null; reasons: string[] | null }>(
+    `select i.id, e.id as wait_event, case when r.next_stage = 'address' then r.pr_number end as head_pr, h.sha as head_sha, h.since as head_since, o.wait_event as over_event, o.sha as over_sha, o.ended_at, o.reasons
      from item i
      join lateral (select id, payload from event e where e.item_id = i.id and e.kind = 'transition' order by e.at desc, e.id desc limit 1) e on true
-     join lateral (select next_stage from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
+     join lateral (select next_stage, pr_number from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
      left join head_wait h on h.item_id = i.id and r.next_stage = 'address' and h.queued_at = (e.payload->>'since')::timestamptz
      left join ci_wait_overdue o on o.item_id = i.id
      where i.id = any($1::uuid[]) and e.payload->>'event' = 'ci_pending'`,
@@ -38,10 +39,11 @@ export async function currentWaits(c: pg.Pool | pg.PoolClient): Promise<CurrentW
     if (!r) return [];
     const { itemId, repo, capMs } = w;
     // What the transition says of a re-run or a cancelled run is about the commit the stage pushed, not the new head.
-    const on: CiWait = r.head_sha && r.head_since && r.head_sha !== w.sha
-      ? { itemId, repo, sha: r.head_sha, since: r.head_since, ...(capMs === undefined ? {} : { capMs }) } : w;
+    const moved = r.head_sha !== null && r.head_since !== null && r.head_sha !== w.sha;
+    const on: CiWait = moved
+      ? { itemId, repo, sha: r.head_sha!, since: r.head_since!, ...(capMs === undefined ? {} : { capMs }) } : w;
     const kept = r.over_event === r.wait_event && r.over_sha === on.sha;
-    return [{ ...on, waitEvent: r.wait_event, overdue: kept ? { since: r.ended_at!, reasons: r.reasons! } : null }];
+    return [{ ...on, waitEvent: r.wait_event, headPr: r.head_pr, moved, overdue: kept ? { since: r.ended_at!, reasons: r.reasons! } : null }];
   });
 }
 
@@ -51,32 +53,55 @@ export function waitLimit(w: CiWait, capMs: number): Date {
   return new Date(w.cancelledAt ? Math.max(cap, cancelledWaitEnds(w.since, w.cancelledAt).getTime()) : cap);
 }
 
-type EndReader = Pick<RepoHost, "ciChecksOnSha"> & Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks">>;
+type EndReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks" | "prState">>;
+type EndingWait = CiWait & Partial<Pick<CurrentWait, "headPr" | "moved">>;
 
 /**
- * When a wait that is over ended. CI ended it when the last check on the commit finished, if that was before `limit`. A
- * commit no check ever reported on ended it NONE_AFTER_MS after it began, and a run a person cancelled when its hour
- * was up. Any other wait ended at `limit`, or `now` when that hasn't come, such as one whose CI can't be read. With no
- * `host`, as while GitHub's rate limit holds reads back, CI isn't read.
+ * When CI ended the wait, or null while it hasn't, by the rules that let the scheduler claim the item (heldOnCi and, at
+ * address, heldOnHead), whether or not the item is on Hold or blocked. It is when the last check on the commit finished.
+ * A commit with no check, or one a required check is missing on where that alone doesn't hold the item to the limit,
+ * ends its wait no sooner than NONE_AFTER_MS after it began, and a run a person cancelled when its hour is up. Null too
+ * when a finished check doesn't say when it finished. A read that fails rejects. The reads that download no log come
+ * first, since a wait that hasn't ended is asked about again each tick.
  */
-export async function waitEndedAt(w: CiWait, limit: Date, host: EndReader | null, now: Date): Promise<Date> {
-  const latest = Math.min(now.getTime(), limit.getTime());
-  const at = (ms: number) => new Date(Math.max(w.since.getTime(), Math.min(ms, latest)));
-  if (!host) return at(latest);
-  try {
-    const required = (await host.requiredChecks?.(w.repo, "main")) ?? [];
-    const checks = (await host.ciChecksOnSha(w.repo, w.sha)) ?? [];
-    const unfinished = await ciOnHead(host, w.repo, w.sha, required);
-    if (checks.length === 0 && unfinished.every((x) => x.kind === "missing")) return at(w.since.getTime() + NONE_AFTER_MS);
-    if (unfinished.length > 0 || checks.some((x) => x.conclusion === "pending")) return at(latest);
-    if (w.rerunOld && rerunNotShown(w.rerunOld, checks)) return at(latest);
-    if (w.cancelledAt && checks.some((x) => x.conclusion === "cancelled")) return at(cancelledWaitEnds(w.since, w.cancelledAt).getTime());
-    const finished = checks.map((x) => Date.parse(x.completedAt ?? "")).filter((t) => !Number.isNaN(t));
-    return at(finished.length ? Math.max(...finished) : latest);
-  } catch (e) {
-    console.error(`reading when CI on ${w.sha} for item ${w.itemId} finished failed, so its wait counts as ended ${at(latest).toISOString()}:`, e);
-    return at(latest);
+async function ciEndedAt(w: EndingWait, host: EndReader, now: Date, answered: AnsweredCi[]): Promise<Date | null> {
+  const status = await host.checksOnSha(w.repo, w.sha);
+  // A head that moved on from the commit the stage pushed is held by the head's rule alone, which reads statuses itself.
+  if (!w.moved && status === "pending") return null;
+  let from = w.since.getTime();
+  if (w.cancelledAt && status === "cancelled") from = cancelledWaitEnds(w.since, w.cancelledAt).getTime();
+  else {
+    if (w.headPr != null && (await unfinishedOnHead(host, w.repo, w.sha, w.headPr, answered, true)).length > 0) return null;
+    if (!w.moved && status !== "cancelled") {
+      const required = (await host.requiredChecks?.(w.repo, "main")) ?? [];
+      const missing = required.length > 0 && (await ciOnHead(host, w.repo, w.sha, required)).some((x) => x.kind === "missing");
+      if (status === "none" || missing) from += NONE_AFTER_MS;
+    }
   }
+  if (now.getTime() < from) return null;
+  const checks = (await host.ciChecksOnSha(w.repo, w.sha)) ?? [];
+  if (checks.some((x) => x.conclusion === "pending") || (w.rerunOld && rerunNotShown(w.rerunOld, checks))) return null;
+  // Only commit statuses reported, and the host doesn't say when those finished.
+  if (checks.length === 0 && status !== "none") return null;
+  const finished = checks.map((x) => Date.parse(x.completedAt ?? ""));
+  if (finished.some(Number.isNaN)) return null;
+  // CI's clock may run ahead of this one, so a check that has finished never finished later than now.
+  return new Date(Math.max(from, Math.min(now.getTime(), Math.max(from, ...finished))));
+}
+
+/**
+ * When the wait ended: when CI ended it (ciEndedAt), or at `limit` once that has passed, whichever came first. Null while
+ * neither has happened. CI that can't be read hasn't ended the wait, and a later tick reads it again. With no `host`, as
+ * while GitHub's rate limit holds reads back, only the limit ends it. `answered` holds the pending-CI questions about
+ * the commit that a person answered.
+ */
+export async function waitEndedAt(w: EndingWait, limit: Date, host: EndReader | null, now: Date, answered: AnsweredCi[] = []): Promise<Date | null> {
+  const ended = host && await ciEndedAt(w, host, now, answered).catch((e: unknown) => {
+    console.error(`reading whether CI on ${w.sha} for item ${w.itemId} has finished failed, so only its limit, ${limit.toISOString()}, ends its wait:`, e);
+    return null;
+  });
+  if (ended && ended < limit) return ended;
+  return now >= limit ? limit : null;
 }
 
 /** Keeps the latest tick's reasons for an overdue wait, and logs its one event the first time. */

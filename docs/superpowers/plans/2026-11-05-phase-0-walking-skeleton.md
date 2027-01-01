@@ -7445,6 +7445,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     For each item still Queued after its CI wait ended, it appends one `ci_wait_overdue` event, `{ sha, endedAt, reasons }`, and keeps the tick's reasons in the `ci_wait_overdue` table.
     A wait is its `ci_pending` transition and the commit the item waits on, which at address is the PR's head once `head_wait` says it moved on.
     `waitEndedAt` takes the latest `completedAt` of the commit's checks, or the limit when CI was still unfinished then.
+    Before the limit it answers null while CI on the commit is unfinished or can't be read, whatever freed the item for a claim, and nothing is logged until a later tick.
+    A wait that began during the tick is left to the next tick, and a free slot kept for an item that can't be claimed is a reason that names that item.
     A wait already logged isn't read from CI again, and while GitHub's rate limit holds reads back, only a wait past its limit counts as ended.
     `floor` gives such a row `ci_overdue: { since, reasons }` in place of `waiting_on_ci`, read through `overdueItems`.
     The worker prints the line in `src/worker/start-lines/893.ts` as it starts, as #893's live evidence.

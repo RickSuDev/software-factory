@@ -15,6 +15,7 @@ import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { CLAIM_KEYS, claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { ciWaits, overdueHeadWait, waitingOnCi } from "../store/ci-wait.ts";
+import { currentWaits } from "../store/ci-wait-overdue.ts";
 import { prGone, type GoneItems } from "../store/pr-gone.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
@@ -153,6 +154,7 @@ export async function tick(d: TickDeps): Promise<TickResult> {
 async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   const tally: Tally = { started: [], stopped: [], expired: [], claimed: [], halted: false };
   try {
+    tally.before = new Set((await currentWaits(d.pool)).map((x) => x.waitEvent));
     await claimingSteps(d, w, tally);
   } catch (e) {
     tally.failed = e instanceof Error ? e.message : String(e);
@@ -1066,6 +1068,8 @@ async function claimFree(
   }
   const work = free > 0 ? (await lendingWork(d.pool, skip)).filter((w) => !gone.has(w.id)) : [];
   const share = shareSlots(free, work, policy.review_capacity);
+  // #893: the same list, so a kept slot a Start now item takes below leaves it too.
+  result.kept = share.kept;
   // PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead
   // of the slots kept for PR work and the rest, as it comes first in the claim order. One that keeps a slot itself takes
   // its own; any other takes first a slot the rest would take, then the last kept one. A slot lent while its PR item

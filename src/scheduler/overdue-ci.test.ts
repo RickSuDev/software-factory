@@ -27,3 +27,11 @@ test("an item without a PR has every slot and review capacity as reasons, and PR
 test("a free slot is no reason", () => {
   assert.deepEqual(slotReasons(PR, [runs("2", { lentBy: "b" })], ["2"], policy), []);
 });
+test("a free slot kept for an item that can't be claimed names that item, beside what has the other slots", () => {
+  const kept = "The free WIP slot is kept for #5, which can't be claimed now";
+  assert.deepEqual(slotReasons(NEW, [], [], { ...policy, wip: 1 }, ["5"]), [kept]);
+  assert.deepEqual(slotReasons(NEW, [runs("2")], [], policy, ["5"]), ["The other WIP slots are taken, by #2", kept]);
+  assert.deepEqual(slotReasons(PR, [runs("2")], [], policy, ["5"]), [kept]);
+  assert.deepEqual(slotReasons(NEW, [], [], policy, ["5", "6"]), ["The free WIP slots are kept for #5 and #6, which can't be claimed now"]);
+  assert.deepEqual(slotReasons(NEW, [], [], policy, ["5"]), [], "a slot no item keeps is free too");
+});

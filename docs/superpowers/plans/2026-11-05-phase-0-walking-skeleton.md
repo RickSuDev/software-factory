@@ -3968,6 +3968,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and gives 400 for one that isn't a string.
     `/context` hands on the newest passed Understand attempt's as `understandNotes`,
     and leaves it out when that attempt stored none.
+  - `stage_run.test_runs int` and `stage_run.wall_ms int`,
+    added by `db/migrations/045_stage_run_test_runs.sql` (#524),
+    for a Red attempt's number of test runs and its wall time in milliseconds.
+    Both are null on every attempt until the cell reports them.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,

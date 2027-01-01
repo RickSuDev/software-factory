@@ -9728,8 +9728,13 @@ from spec §6 rows 1 to 7:
   `leaveFixes` pushes the commits its fix passes made through the engine's `push` before the cell posts `blocked` (#1699).
   The question says the fixes are on the item's branch and names the last commit,
   so the claim after the answer clones the branch with them and reviews the fixed code.
-  When the push fails,
+  The commit it names is the last one from the fix passes, under the SHA GitHub holds after any rewording,
+  and never the merge the push makes with a commit that landed on the branch meanwhile.
+  When the push fails before the fixes reach the branch,
   the question says the fixes aren't on the branch and gives the push's error.
+  When the fixes reached the branch and only the follow-up push that restores a locked feature file failed,
+  the question still says they're on the branch and names the last commit,
+  and the push's error goes to the cell's log alone.
   When the fix passes committed nothing,
   the cell pushes nothing and the question says nothing of fixes.
   A stop, a lost lease, or GitHub's rate limit still in force after the push's wait ends the claim without the question, as at any other push.

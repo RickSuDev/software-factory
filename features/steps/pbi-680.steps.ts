@@ -76,9 +76,14 @@ function cell(world: object): CellCtx {
 }
 
 Before({ tags: "@pbi-680" }, function () {
-  start389(this);
-  (this as { pbi680?: Mine }).pbi680 = { earlier: null, handBack: null, fixLabel: null, branchAt: null, ci: new Map(), drainAfter: null };
+  enter680(this);
 });
+
+/** Puts a world on this harness, as the Before does for a @pbi-680 scenario. #1686's runs are set up on it too. */
+export function enter680(world: object): Mine {
+  start389(world);
+  return (world as { pbi680?: Mine }).pbi680 = { earlier: null, handBack: null, fixLabel: null, branchAt: null, ci: new Map(), drainAfter: null };
+}
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 

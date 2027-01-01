@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { parseCriteria, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
-import { checkDefinitionOfDone, ciGateBriefNote, gateCover, gateNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
+import { checkDefinitionOfDone, ciGateBriefNote, fixPassSuiteNote, gateCover, gateNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -274,6 +274,21 @@ describe("suitePassedAt", () => {
   test("a passed check no ci: line names doesn't stand in", () => {
     assert.equal(suitePassedAt(head, [], named, [{ ...passed, name: "lint" }]), null);
     assert.equal(suitePassedAt(head, [], dodOf("Tests pass. `run: npm test`"), [passed]), null);
+  });
+});
+
+describe("fixPassSuiteNote", () => {
+  test("leaves the full suite to CI, and allows single scenarios and single test files (#1686)", () => {
+    const n = fixPassSuiteNote('npm run bdd -- --tags "not @local"', "@pbi-7");
+    assert.match(n, /^## The full suite\n/);
+    assert.match(n, /Don't run the full suite, in one run or split into shards: CI runs it on the commit Self-review pushes\./);
+    assert.match(n, /even when a finding asks for a full run/);
+    assert.ok(n.includes('`npm run bdd -- --tags "not @local" --tags "@pbi-7 and @ac-1"`'), n);
+    assert.match(n, /You may also run single test files/);
+  });
+
+  test("keeps another runner's own command (#1686)", () => {
+    assert.ok(fixPassSuiteNote("npx cucumber-js --profile ci", "@pbi-7").includes('`npx cucumber-js --profile ci --tags "@pbi-7 and @ac-1"`'));
   });
 });
 

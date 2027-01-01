@@ -70,18 +70,35 @@ export async function clearItemOverrides(c: pg.Pool | pg.PoolClient, itemId: str
 
 /**
  * Applies the item's release `releaseId` (an `unhold`): it and every hold and release set before it are used up, and the
- * item is on hold only when an operator has held it again since (#1562). The rows are read here rather than taken from
- * the tick's own read, since a hold may have been set after it. They're compared in the database, to the microsecond,
- * in activeOverrides' order. Run it in a transaction: the item's row is locked first, so a label's hold, which sets
- * `held` and its override under that lock, comes wholly before or wholly after.
+ * item is on hold only when an operator has held it again since (#1562). Run it in a transaction, as endUpTo says.
  */
 export async function applyRelease(c: pg.PoolClient, itemId: string, releaseId: string, now: Date): Promise<void> {
+  await endUpTo(c, itemId, releaseId, now, ["hold", "unhold"]);
+}
+
+/**
+ * Applies the item's re-queue `requeueId` to its overrides: it and every override set before it, of any kind, are used
+ * up, and the item is on hold only when an operator has held it again since (#1602). Moving the item is the scheduler's.
+ * Run it in a transaction, as endUpTo says.
+ */
+export async function applyRequeue(c: pg.PoolClient, itemId: string, requeueId: string, now: Date): Promise<void> {
+  await endUpTo(c, itemId, requeueId, now);
+}
+
+/**
+ * Ends the item's override `lastId` and those set before it, of the given kinds or of all when `kinds` is omitted, and
+ * sets `held` from the holds and releases left. The rows are read here rather than taken from the tick's own read, since
+ * a hold may have been set after it. They're compared in the database, to the microsecond, in activeOverrides' order.
+ * Run it in a transaction: the item's row is locked first, so a label's hold, which sets `held` and its override under
+ * that lock, comes wholly before or wholly after.
+ */
+async function endUpTo(c: pg.PoolClient, itemId: string, lastId: string, now: Date, kinds?: OverrideKind[]): Promise<void> {
   await c.query("select 1 from item where id = $1 for update", [itemId]);
   await c.query(
-    `update override o set cleared_at = now() from override released
-     where released.id = $2 and o.cleared_at is null and o.scope = 'item' and o.target_id = $1 and o.kind in ('hold', 'unhold')
-       and (o.created_at, o.id) <= (released.created_at, released.id)`,
-    [itemId, releaseId],
+    `update override o set cleared_at = now() from override last
+     where last.id = $2 and o.cleared_at is null and o.scope = 'item' and o.target_id = $1 and ($3::text[] is null or o.kind = any($3))
+       and (o.created_at, o.id) <= (last.created_at, last.id)`,
+    [itemId, lastId, kinds ?? null],
   );
   await c.query(
     `update item set held = coalesce((

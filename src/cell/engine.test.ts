@@ -5249,9 +5249,9 @@ describe("runCell", () => {
 
   /**
    * A run at self-review whose fix pass commits a fix in round 1, or with `fix` false rebuts, and whose reviewer commits
-   * what `edit` does to the checkout in round 2 and answers DEADLOCK (#1699).
+   * what `edit` does to the checkout in round 2, leaves what `leave` does uncommitted and answers DEADLOCK (#1699).
    */
-  const deadlockCommit = (edit: (dir: string) => void, fix = true) => {
+  const deadlockCommit = (edit: (dir: string) => void, fix = true, leave: (dir: string) => void = () => {}) => {
     let round = 0;
     const made: string[] = [];
     const commit = (dir: string, message: string) => {
@@ -5266,6 +5266,7 @@ describe("runCell", () => {
         commit(a.cwd, "Try a scenario");
         // Left uncommitted, so a restore that sweeps it in changes more than the locked file.
         writeFileSync(join(a.cwd, "scratch.txt"), "scratch\n");
+        leave(a.cwd);
         return { text: "app.txt:1: unclear\nDEADLOCK" };
       }
       if (!a.prompt.startsWith("# Fix review findings")) return;
@@ -5276,10 +5277,10 @@ describe("runCell", () => {
     } });
     return { h, made, asked: (): string => h.transitions().at(-1).question.body };
   };
-  const lockedEdits: [string, (dir: string) => void][] = [
-    ["changes", (dir) => writeFileSync(join(dir, FEATURE), "@pbi-482\nFeature: Edited in the deadlock round\n")],
-    ["deletes", (dir) => rmSync(join(dir, FEATURE))],
-    ["renames", (dir) => renameSync(join(dir, FEATURE), join(dir, "features/moved.feature"))],
+  const lockedEdits: [string, (dir: string, file?: string) => void][] = [
+    ["changes", (dir, file = FEATURE) => writeFileSync(join(dir, file), "@pbi-482\nFeature: Edited in the deadlock round\n")],
+    ["deletes", (dir, file = FEATURE) => rmSync(join(dir, file))],
+    ["renames", (dir, file = FEATURE) => renameSync(join(dir, file), join(dir, "features/moved.feature"))],
   ];
   for (const [does, edit] of lockedEdits) {
     test(`a commit of the DEADLOCK round that ${does} a locked feature file reaches the branch only with the file put back (#1699)`, async () => {
@@ -5290,6 +5291,27 @@ describe("runCell", () => {
       // A rename also adds a file that isn't locked, so its commit is the last one that counts.
       const last = does === "renames" ? made[1]! : made[0]!;
       assert.ok(asked().startsWith(`Self-review deadlocked. The fixes it made are on the item's branch, and the last one is commit ${last.slice(0, 7)}.`), asked());
+    });
+  }
+
+  // The restore's commit takes in whatever the round left uncommitted, so an edit to another locked file must go too.
+  const SECOND = "features/second.feature";
+  for (const [does, edit] of lockedEdits) for (const staged of [false, true]) {
+    test(`a DEADLOCK round that commits an edit to one locked feature file and ${does} another, left ${staged ? "staged" : "unstaged"}, reaches the branch only with both put back (#1699)`, async () => {
+      const { h, asked, made } = deadlockCommit(lockedEdits[0]![1], true, (dir) => {
+        edit(dir, SECOND);
+        if (staged) git(dir, "add", "-A");
+      });
+      writeFileSync(join(h.dir, SECOND), "@pbi-482\nFeature: Second\n");
+      git(h.dir, "add", "-A");
+      git(h.dir, "commit", "-q", "-m", "second");
+      git(h.dir, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+      git(h.dir, "fetch", "-q", "origin");
+      const lockSha = h.deps.ctx.lockSha = git(h.dir, "rev-parse", "HEAD");
+      h.deps.ctx.lockedFiles = [FEATURE, SECOND];
+      assert.equal(await h.run(), "waiting");
+      assert.equal(git(h.origin, "diff", "--name-only", lockSha, BRANCH, "--", FEATURE, SECOND), "");
+      assert.ok(asked().startsWith(`Self-review deadlocked. The fixes it made are on the item's branch, and the last one is commit ${made[0]!.slice(0, 7)}.`), asked());
     });
   }
 

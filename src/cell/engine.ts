@@ -2120,12 +2120,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   });
   // #713: puts back a locked feature file that a commit from outside the cell edited, in a commit of its own, as keepLock
   // does. It commits nothing when the lock held. True when it restored one.
+  // #1699: restoreLock sees only committed edits, and commitAll also commits whatever was left uncommitted, such as an
+  // edit to another locked file. So it's repeated until the lock holds at HEAD.
   const restoreOutsideEdit = async (): Promise<boolean> => {
-    const restored = ctx.lockSha && ctx.lockedFiles.length ? await restoreLock(dir, ctx.lockSha, ctx.lockedFiles) : [];
-    if (!restored.length) return false;
-    await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+    if (!ctx.lockSha || !ctx.lockedFiles.length) return false;
+    const all = new Set<string>();
+    for (let restored; (restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles)).length;) {
+      await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+      for (const path of restored) all.add(path);
+    }
+    if (!all.size) return false;
     await rewordNew();
-    restoredNote(restored, []);
+    restoredNote([...all], []);
     return true;
   };
   // #1132, #1560: the commits it adds are reworded first, by rewordNew, so CI runs on them and they mention no one, and

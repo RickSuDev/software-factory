@@ -9740,6 +9740,8 @@ from spec §6 rows 1 to 7:
   since it's an edit the factory undid or the factory's own commit that restores the files.
   Before the push, `leaveFixes` puts back with `restoreOutsideEdit` any locked feature file that a commit of the `DEADLOCK` round edited,
   since no `keepLock` ran after that round.
+  The restore's commit takes in whatever that round left uncommitted, which may be an edit to another locked feature file,
+  so `restoreOutsideEdit` repeats the restore until every locked file at `HEAD` matches the lock commit.
   When the push fails before the fixes reach the branch,
   the question says the fixes aren't on the branch and gives the push's error.
   When the fixes reached the branch and only the follow-up push that restores a locked feature file failed,

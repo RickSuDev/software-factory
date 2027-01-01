@@ -4,7 +4,7 @@
 // run at address and PBI 258's people's threads, or, where a claim ends while CI still runs, PBI 130's run and thread
 // with PBI 515's first claim and fake clock and PBI 423's next claim. The allowlist is the cell context's
 // `trustedLogins`, through PBI 328's hook. Thens other files own, such as "the factory resolved the thread <t>", hand
-// this feature's scenarios to this file through `pbi1637`. On top of those:
+// this feature's scenarios to this file through `pbi1637Thens` on the world. On top of those:
 //
 // - The PR addresser at address is this file's. A step scripts what its first, second and later calls do with each thread
 //   their brief holds, in the reply file the brief names, one JSON line per thread:
@@ -104,6 +104,7 @@ Before({ tags: "@pbi-1637" }, function () {
   (this as { pbi1637?: Mine }).pbi1637 = {
     passes: [], always: new Map(), calls: [], commits: new Map(), log: [], repliesAtClaimEnd: null, that: null, installedOn: null, loaded: {},
   };
+  (this as Pbi1637World).pbi1637Thens = thens;
 });
 
 function addresser(world: object, a: { prompt: string; cwd: string; model: string; mode: string; agent?: string }) {
@@ -666,8 +667,13 @@ function resolvedAt(world: object, body: string): number {
   return at;
 }
 
-export const pbi1637 = {
-  active: (world: object) => (world as { pbi1637?: Mine }).pbi1637 !== undefined,
+/**
+ * The checks the steps of PBI 128, PBI 258 and #1074 hand this feature's scenarios to. They reach them on the scenario's
+ * world, and import only the type: importing this file from there would load PBI 515's harness early, and so change the
+ * order the step files' hooks run in for every other feature.
+ */
+export type Pbi1637World = { pbi1637Thens?: typeof thens };
+const thens = {
   /** PBI 258's "the factory resolved the thread <t>". */
   resolvedThread(world: object, body: string) {
     resolvedAt(world, body);

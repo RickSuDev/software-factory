@@ -1,7 +1,7 @@
 // Run detail in the SPA (redesign step 8b): the item, where it stands and what its run is pinned to, its stages, time,
 // policies, readiness checks and scenario verdicts, the Sign off and Answer forms, an operator's Controls, a feature
 // change request with the Product Owner's decision on it (PBI 365, PBI 366) and the item's rule changes with the
-// owner's approval (PBI 395), as today's Run detail in src/http/views.ts shows them.
+// owner's approval (PBI 395), and the owner's priority picker (#755), as today's Run detail in src/http/views.ts shows them.
 import { useEffect, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +23,7 @@ import { claimLines, dependencyNext, recheckLine } from "../lines.ts";
 import { CheckLink } from "./Floor.tsx";
 import { A, Banner, CostCell, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
 
-export { submitAnswer, submitFeatureChange, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "../forms.ts";
+export { submitAnswer, submitFeatureChange, submitItemControls, submitPriority, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "../forms.ts";
 
 function Head({ columns }: { columns: string[] }) {
   return (
@@ -236,6 +236,24 @@ function ProposedRewrite({ r, onSubmit }: { r: NonNullable<ItemData["rewrite"]>;
   );
 }
 
+/**
+ * #755: the owner's priority picker, which sends a priority as it's picked. It always shows the item's own priority, so
+ * a pick the board didn't take goes back to it. An item whose priority isn't one of the board's options, such as one
+ * with the field unset, which counts as 3, shows it as an entry that can't be picked.
+ */
+function PriorityPicker({ p, onSubmit }: { p: NonNullable<ItemData["priority"]>; onSubmit?: OnSubmit }) {
+  if (!p.options.length) return <p className="text-muted-foreground">The factory found no Priority options on the board, so the priority can't be changed here.</p>;
+  return (
+    <p className="my-2">
+      <label htmlFor="item-priority" className="mr-2 text-sm font-medium">Priority on the board</label>
+      <select id="item-priority" name="priority" className="rounded-md border bg-background px-2 py-1 text-sm" value={p.own} onChange={(e) => onSubmit?.("Priority", "", e.currentTarget.value)}>
+        {!p.options.includes(p.own) && <option value={p.own} disabled>{p.own}</option>}
+        {p.options.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    </p>
+  );
+}
+
 /** Feature files, each under its path with its text as written. */
 function Files({ files }: { files: { path: string; text: string }[] }) {
   return files.map((f) => (
@@ -350,6 +368,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.featuresMissing && <p>{featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files)}</p>}
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
       {d.claim && <p>{claimLines(d.claim)}</p>}
+      {d.priority && <PriorityPicker p={d.priority} onSubmit={onSubmit} />}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}
       {d.startNow && d.openDependencies?.length ? <OpenDependencies deps={d.openDependencies} /> : null}
       {/* PBI 358: an active unlock, badged as Floor badges an item with an active override. */}

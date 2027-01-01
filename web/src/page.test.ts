@@ -232,3 +232,17 @@ test("Run detail's Retro section: pending until the Retro runs, then both parts 
   }
   assert.match(render({ retro: { state: "recorded", filing: "done", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
 });
+
+test("the priority picker shows an own priority the board has no option for, and says when the board gave none (#755)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const render = (priority: object | null) => renderToString(createElement(RunDetail, { zone: "UTC", now: new Date("2026-11-20T12:00:00Z"), data: {
+    item: { id: "i-1", external_id: "46", repo: null, title: "Add search", state: "Queued" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null, priority,
+  } }));
+  assert.match(render({ own: 3, options: [1, 2] }), /<option value="3" disabled="" selected="">3<\/option><option value="1">1<\/option><option value="2">2<\/option>/);
+  const none = render({ own: 3, options: [] });
+  assert.doesNotMatch(none, /<select/);
+  assert.match(none, /no Priority options on the board/);
+  assert.doesNotMatch(render(null), /<select|Priority options/);
+});

@@ -41,6 +41,9 @@ type RawItem = {
 };
 type Located = { item: FactoryItem; itemId: string };
 
+/** The board field the claims are ordered by (PBI 320), and the owner sets from an item's page (#755). */
+const PRIORITY = "Priority";
+
 const PROJECT = (scope: "user" | "organization") => `query($login: String!, $number: Int!) {
   ${scope}(login: $login) { projectV2(number: $number) { id fields(first: 50) { nodes {
     ... on ProjectV2FieldCommon { id name }
@@ -55,7 +58,7 @@ const ITEMS = `query($id: ID!, $after: String) { node(id: $id) { ... on ProjectV
       ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } } } }
     content { ... on Issue { number title body state createdAt updatedAt repository { nameWithOwner } labels(first: 50) { nodes { name } } } } } } } } }`;
 
-const SET_STATUS = `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+const SET_OPTION = `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
   updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id } } }`;
 
 // PBI 264: who has edited an issue's body. Each node names an editor, the App's own bot included; a deleted
@@ -233,8 +236,8 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       repo: c.repository.nameWithOwner,
       // The Priority field orders the claims (PBI 320), so it comes through beside the readiness fields. It's judged only
       // when the repo lists it as a readiness field too.
-      fields: Object.fromEntries([...new Set([...cfg.fieldMap.readinessFields, "Priority"])].filter((f) => values.has(f)).map((f) => [f, values.get(f)!])),
-      ...(cfg.fieldMap.readinessFields.includes("Priority") ? {} : { orderOnly: ["Priority"] }),
+      fields: Object.fromEntries([...new Set([...cfg.fieldMap.readinessFields, PRIORITY])].filter((f) => values.has(f)).map((f) => [f, values.get(f)!])),
+      ...(cfg.fieldMap.readinessFields.includes(PRIORITY) ? {} : { orderOnly: [PRIORITY] }),
       closed: c.state !== "OPEN", updatedAt: [raw.updatedAt, c.updatedAt ?? ""].sort().at(-1)!,
       ...(c.createdAt ? { createdAt: c.createdAt } : {}),
     };
@@ -245,7 +248,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   // saw, so none of them reads the board again. An item that read didn't see is looked for in a fresh read.
   // externalId is the issue number, so a board mixing repos with clashing numbers resolves to the first one, and the
   // poller resolves its board the same way. What a read saw is kept until the next read, a write made between polls
-  // included, so setStatus retries a refused project item with a fresh read.
+  // included, so writeItem retries a refused project item with a fresh read.
   let seen = new Map<string, Located>();
   const boardName = `the board ${cfg.owner.login} project ${cfg.projectNumber}`;
   const scan = async (): Promise<Located[]> => {
@@ -286,12 +289,27 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     return owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
   };
 
-  const setItemStatus = async (itemId: string, status: string) => {
+  const setItemOption = async (itemId: string, fieldName: string, name: string) => {
     const p = await resolve();
-    const field = p.fields.find((f) => f.name === cfg.fieldMap.statusField);
-    const option = field?.options?.find((o) => o.name === status);
-    if (!field || !option) throw new Error(`project ${cfg.projectNumber} has no ${cfg.fieldMap.statusField} option "${status}"`);
-    await (await board()).graphql(SET_STATUS, { project: p.id, item: itemId, field: field.id, option: option.id });
+    const field = p.fields.find((f) => f.name === fieldName);
+    const option = field?.options?.find((o) => o.name.trim() === name.trim());
+    if (!field || !option) throw new Error(`project ${cfg.projectNumber} has no ${fieldName} option "${name}"`);
+    await (await board()).graphql(SET_OPTION, { project: p.id, item: itemId, field: field.id, option: option.id });
+  };
+  const setItemStatus = (itemId: string, status: string) => setItemOption(itemId, cfg.fieldMap.statusField, status);
+
+  // The last read's project item goes stale when the issue is taken off the board and put back, which gives it a
+  // new one, so a write refused for a remembered one tries again with a fresh read.
+  const writeItem = async (externalId: string, write: (itemId: string) => Promise<void>) => {
+    const remembered = seen.get(externalId);
+    if (remembered) {
+      try {
+        return await write(remembered.itemId);
+      } catch {
+        seen.delete(externalId);
+      }
+    }
+    await write((await locate(externalId)).itemId);
   };
 
   // A child the factory just filed isn't on the board yet, so filing remembers each issue's repo as it learns it.
@@ -504,27 +522,23 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     },
 
     async setStatus(externalId, status) {
-      // The last read's project item goes stale when the issue is taken off the board and put back, which gives it a
-      // new one, so a write refused for a remembered one tries again with a fresh read.
-      const remembered = seen.get(externalId);
-      if (remembered) {
-        try {
-          return await setItemStatus(remembered.itemId, status);
-        } catch {
-          seen.delete(externalId);
-        }
-      }
-      const { itemId } = await locate(externalId);
-      await setItemStatus(itemId, status);
+      await writeItem(externalId, (itemId) => setItemStatus(itemId, status));
     },
 
-    // #755: a stub with no behaviour yet.
+    // The options that are a priority, 1 to 5, as the poller reads the field (boardPriority). Any other name is left out.
     async priorityOptions() {
-      throw new Error("priorityOptions isn't built yet");
+      const field = (await resolve()).fields.find((f) => f.name === PRIORITY);
+      return (field?.options ?? []).map((o) => o.name.trim()).filter((n) => /^[1-5]$/.test(n)).map(Number);
     },
 
-    async setPriority() {
-      throw new Error("setPriority isn't built yet");
+    async setPriority(externalId, priority) {
+      try {
+        await writeItem(externalId, (itemId) => setItemOption(itemId, PRIORITY, String(priority)));
+      } catch (e) {
+        // The field's options may have changed on the board since they were read, so the next call reads them again.
+        project = undefined;
+        throw e;
+      }
     },
 
     async linkPr(externalId, prUrl) {

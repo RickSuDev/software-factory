@@ -2,11 +2,11 @@
 // the button pressed, by its text, and the form's field as typed. An override goes to /bff/v1/overrides, sign-off
 // and answers to /bff/v1/items/{id}/decisions, the Product Owner's decision on a feature change request to
 // /bff/v1/items/{id}/feature-change (PBI 365) and the owner's approval of a rule change to
-// /bff/v1/items/{id}/rule-approval (PBI 395). Once the factory accepts it, the handler reads the page's data again.
+// /bff/v1/items/{id}/rule-approval (PBI 395), and the priority the owner picks to /bff/v1/items/{id}/priority (#755). Once the factory accepts it, the handler reads the page's data again.
 // An override needs a reason and an answer needs text, so a field left empty or holding only spaces sends nothing, as
 // the field's `required` stops the browser sending an empty one.
 import {
-  readFloor, readItem, type Call, type DecisionSent, type FeatureChangeSent, type FloorData, type ItemData, type OverrideSent, type RewriteAcceptanceSent, type RuleApprovalSent,
+  readFloor, readItem, type Call, type DecisionSent, type FeatureChangeSent, type FloorData, type ItemData, type OverrideSent, type PrioritySent, type RewriteAcceptanceSent, type RuleApprovalSent,
   type Submitted,
 } from "./api.ts";
 import { readConfiguration, type ConfigurationData, type SettingSent } from "./api.ts";
@@ -87,15 +87,14 @@ export async function submitAnswer(call: Call, item: ItemData, button: string, a
   return decide(call, item, { kind: "answer", text: answer.trim() });
 }
 
-/**
- * #755: sends the priority the owner picked in Run detail's priority picker, and reads the item again once the board has
- * taken it. A stub with no behaviour yet: it sends nothing.
- */
-export async function submitPriority(_call: Call, _item: ItemData, _priority: string): Promise<Submitted<ItemData>> {
-  return { outcome: "refused", field: "Priority" };
-}
-
 const itemPath = (item: ItemData, what: string) => `/bff/v1/items/${encodeURIComponent(item.item.id)}/${what}`;
+
+/** #755: sends the priority the owner picked in Run detail's priority picker, and reads the item again once the board has taken it. */
+export async function submitPriority(call: Call, item: ItemData, priority: string): Promise<Submitted<ItemData>> {
+  if (!priority) return { outcome: "refused", field: "Priority" };
+  const body: PrioritySent = { priority: Number(priority) };
+  return send(call, itemPath(item, "priority"), body, () => readItem(call, item.item.id));
+}
 
 /** Sends the Product Owner's decision on the item's feature change request with their note, which may be empty (PBI 365). */
 export async function submitFeatureChange(call: Call, item: ItemData, button: string, note: string): Promise<Submitted<ItemData>> {

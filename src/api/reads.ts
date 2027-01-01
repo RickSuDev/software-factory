@@ -258,7 +258,8 @@ export async function phase0(pool: pg.Pool): Promise<Phase0Row[]> {
 /**
  * The 100 newest events, newest first, for the activity log (PBI 105). Only `from`, `to` and `event` leave the
  * payload, so a decision's text or a readiness detail never reaches the page. A setting change (PBI 175) also gives its
- * setting, and its reason (PBI 176), which an operator wrote for everyone to read. A factory-wide event has no item.
+ * setting, and its reason (PBI 176), which an operator wrote for everyone to read. A setting change and a priority
+ * change (#755) name who made them. A factory-wide event has no item.
  */
 export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
   const rows = (await pool.query<Omit<ActivityRow, "repo"> & { item_id: string | null }>(
@@ -267,7 +268,7 @@ export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
        case when e.kind = 'setting' then e.payload->>'reason' end as reason,
        e.kind = 'setting' and coalesce(e.payload->>'cleared', '') = 'true' as cleared
      from event e left join item i on i.id = e.item_id
-       ${actorJoin("e.kind = 'setting'")}
+       ${actorJoin("e.kind in ('setting', 'priority')")}
      order by e.at desc, e.id desc limit 100`,
   )).rows;
   const repos = await issueRepos(pool, [...new Set(rows.flatMap((r) => (r.item_id ? [r.item_id] : [])))]);

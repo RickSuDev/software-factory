@@ -3948,6 +3948,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     added by `043_item_control_labels.sql`,
     hold whether the item's issue carries each label as the factory last knew it,
     and `on_hold_label_written_at` and `start_now_label_written_at` when the factory last wrote each (#1548).
+    `item.priority_set_at`,
+    added by `044_item_priority_set.sql`,
+    holds when the owner last set the item's priority on its page (#755).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -4286,6 +4289,7 @@ export interface BacklogAdapter {
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
   labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
   setStatus(externalId: string, status: string): Promise<void>;
+  priorityOptions(): Promise<number[]>; setPriority(externalId: string, priority: number): Promise<void>; // the board's Priority options, in its order, and setting the field to one; throws when the board doesn't take it (#755)
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
   fileItem(p: { title: string; body: string; labels: string[]; repo: string | null }, dedupeKey: string): Promise<string>; // files a new item, once per key (PBI 255)
@@ -4462,6 +4466,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `setStatus` also reads the board again when GitHub refuses the project item the last read saw,
       as it does once an issue is taken off the board and put back with a new project item,
       and writes the one the fresh read finds.
+      `setPriority` does the same for the `Priority` field (#755).
+      `priorityOptions` lists that field's options that are a whole number from 1 to 5,
+      from the project's fields as first read,
+      which a failed `setPriority` drops so the next call reads them again.
       The issue number is the item's `externalId`,
       so a board holding one number from two repos resolves it to its first copy,
       in the adapter's writes and in the poller's lookups alike.
@@ -8264,6 +8272,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Null,
     before any poll,
     counts as 3.
+    The owner sets it from the item's page too (#755):
+    `changePriority` in `src/control/priority.ts` sets the board's field through the adapter's `setPriority`,
+    then writes `board_priority` and `priority_set_at` and logs a `priority` event with its `from` and `to`,
+    in one transaction that holds an advisory lock on the item.
+    A board that doesn't take the change leaves all three as they were.
+    A poll that began before `priority_set_at` leaves `board_priority` alone,
+    since its board read may be older than the change,
+    and the next poll writes the board's again.
     The GitHub adapter reads `Priority` beside the readiness fields and lists it in `orderOnly` unless `fieldMap.readinessFields` names it.
     `judgePrompt` and `readinessItemHash` take the fields through `judgedFields`,
     which drops the `orderOnly` ones.
@@ -9979,7 +9995,8 @@ from spec §6 rows 1 to 7:
   `event` for a transition,
   and for a setting change its actor,
   setting,
-  old and new values and reason.
+  old and new values and reason,
+  and for a priority change its actor and its old and new priority (#755).
   No other field of a payload reaches the response.
   `POST /v1/items/{id}/decisions` takes `{kind, text}` and runs `decide`,
   answering 403 when it's forbidden and 409 when it's ignored.
@@ -10372,6 +10389,21 @@ from spec §6 rows 1 to 7:
   Run detail's Proposed rewrite section has the form labelled "Rewrite acceptance" with the Accept rewrite button,
   which `submitRewriteAcceptance` in `web/src/forms.ts` sends,
   so PBI 439's steps, on PBI 395's harness, and PBI 444's drive the API.
+  `POST /v1/items/{id}/priority` takes `{ priority }`,
+  a whole number from 1 to 5,
+  and needs owner (#755).
+  It answers 200,
+  400 for any other priority,
+  404 for an unknown item,
+  502 saying the priority didn't change when the board didn't take it,
+  and 503 without `backlogFor`.
+  `GET /v1/items/{id}` gives the owner `priority`,
+  with the item's `own` priority and the board's `options`,
+  and null to anyone else or without `backlogFor`.
+  The options are empty when the board can't be read within ten seconds,
+  and Run detail then says it found none.
+  Otherwise it shows them as a `<select name="priority">`,
+  whose pick `submitPriority` in `web/src/forms.ts` sends.
   `aspire-apphost/apphost.mts` starts `src/api/main.ts` as the `api` resource on 7402,
   floating under `FACTORY_FLOAT_PORTS=1`,
   after migrate exits and,

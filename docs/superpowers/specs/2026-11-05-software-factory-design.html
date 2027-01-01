@@ -1335,6 +1335,14 @@ stateDiagram-v2
 
     read from the board's <code>Priority</code> field on each poll.
 
+    The owner can also set it on the item's page (#755).
+
+    The board's field is set first,
+
+    then the factory claims by the new priority at once,
+
+    before the next poll.
+
     A missing value,
 
     or one that isn't a whole number from 1 to 5,
@@ -9076,6 +9084,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and a transition shows the event behind it.
 
+      A priority the owner set on an item's page shows who set it,
+
+      and the old and new priority (#755).
+
       A change on the Configuration page shows who made it,
 
       the setting,
@@ -9353,6 +9365,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       the words that change marked,
 
       and for the owner alone an "Accept rewrite" button.
+
+      The owner alone gets a priority picker (#755),
+
+      which shows the item's own priority and lists the options the board's <code>Priority</code> field has.
+
+      Picking one sets the field on the board.
+
+      When the board doesn't take the change,
+
+      the page says the priority didn't change,
+
+      and the item keeps its old one.
 
       An item in FeatureChangeRequest shows a Feature change request section (PBI 364):
 
@@ -12747,7 +12771,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       on_hold_label_written_at and start_now_label_written_at (when the factory last wrote each label on GitHub,
 
-      null when it never has)</td></tr>
+      null when it never has),
+
+      priority_set_at (when the owner last set the item's priority on its page,
+
+      null when nobody has, #755)</td></tr>
 
       <tr><td>run</td>
 

@@ -143,13 +143,14 @@ export function recheckLine(at: string | null, zone: string, sentence: boolean):
 /** Only a move between states shows where it came from and went. An SOP move (PBI 173) shows its old and new versions. */
 const MOVES = new Set(["transition", "override", "sop_moved"]);
 
-/** Activity's Move cell: a move, a setting change with who made it and why (PBI 175, PBI 176), or nothing. */
+/** Activity's Move cell: a move, a setting change with who made it and why (PBI 175, PBI 176), a priority change with who made it (#755), or nothing. */
 export function moveLine(e: ActivityData["events"][number]): string {
   if (e.kind === "setting") {
     // #1404: a cleared coding model names the model set before it and the SOP's, in use again.
     if (e.cleared) return `${e.actor ?? ""} cleared ${e.setting ?? ""} from ${e.from ?? "not set"}, back to ${e.to ?? "not set"}${e.reason ? ` because ${e.reason}` : ""}`;
     return `${e.actor ?? ""} changed ${e.setting ?? ""} from ${e.from ?? "not set"} to ${e.to ?? "not set"}${e.reason ? ` because ${e.reason}` : ""}`;
   }
+  if (e.kind === "priority") return `${e.actor ?? ""} changed the priority from ${e.from ?? ""} to ${e.to ?? ""}`;
   if (!MOVES.has(e.kind)) return "";
   return `${e.from ?? ""} → ${e.to ?? ""}${e.kind === "transition" && e.event ? ` (${e.event})` : ""}`;
 }

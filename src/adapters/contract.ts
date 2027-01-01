@@ -50,6 +50,14 @@ export function backlogContract(name: string, make: () => Promise<ContractTarget
       assert.equal((await t.adapter.getItem(id))?.status, "Done");
     });
 
+    test("setPriority round-trips through getItem, for an option the board has (#755)", async () => {
+      const t = await make();
+      const id = await t.seed({ labels: [OPT_IN_LABEL] });
+      const to = (await t.adapter.priorityOptions())[0];
+      await t.adapter.setPriority(id, to);
+      assert.equal((await t.adapter.getItem(id))?.fields.Priority, String(to));
+    });
+
     test("parseWebhook on an unknown payload returns ignored", async () => {
       const t = await make();
       for (const body of [{}, null, "x", { action: "nonsense" }]) {

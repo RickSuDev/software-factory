@@ -337,7 +337,9 @@ describe("parseGitHubWebhook", () => {
 describe("githubBacklog: one board read per poll (PBI 470)", () => {
   type Node = { id: string; number: number; repo: string; labels?: string[] };
   /** An org board of `nodes`, 100 a page, counting each page asked for, each REST call, and answering `noProject` on that page. */
-  function pagedBoard(nodes: Node[], noProject?: { page: number; answer: unknown }) {
+  type Field = { id: string; name: string; options?: { id: string; name: string }[] };
+  function pagedBoard(nodes: Node[], noProject?: { page: number; answer: unknown }, priority: () => Field[] = () => []) {
+    const written: Record<string, unknown>[] = [];
     const pages: number[] = [];
     const rest: { route: string; params: Record<string, any> }[] = [];
     const sets: string[] = [];
@@ -355,10 +357,11 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       },
       async graphql(query: string, vars: Record<string, any> = {}) {
         if (query.includes("projectV2(number")) {
-          return { organization: { projectV2: { id: "P1", fields: { nodes: [{ id: "F1", name: "Status", options: [{ id: "O1", name: "Todo" }] }] } } } };
+          return { organization: { projectV2: { id: "P1", fields: { nodes: [{ id: "F1", name: "Status", options: [{ id: "O1", name: "Todo" }] }, ...priority()] } } } };
         }
         if (query.includes("updateProjectV2ItemFieldValue")) {
           sets.push(vars.item);
+          written.push(vars);
           if (!nodes.some((x) => x.id === vars.item)) throw new Error(`Could not resolve to a node with the global id of '${vars.item}'`);
           return {};
         }
@@ -373,7 +376,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       },
     };
     const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
-    return { adapter, pages, rest, sets };
+    return { adapter, pages, rest, sets, written };
   }
   const many = (count: number): Node[] => Array.from({ length: count }, (_, k) => ({ id: `I${k + 1}`, number: k + 1, repo: k % 2 ? "o/b" : "o/a" }));
 
@@ -471,6 +474,32 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     await adapter.setStatus("131", "Todo");
     assert.deepEqual(sets, ["I131", "J131"]);
     assert.deepEqual(pages, [1, 2, 1, 2]);
+  });
+
+  const priorityField = (...names: string[]): Field[] => [{ id: "F2", name: "Priority", options: names.map((name) => ({ id: `P-${name}`, name })) }];
+
+  test("the Priority options are the board's, in its order, without any that isn't a priority from 1 to 5 (#755)", async () => {
+    const options = (fields: Field[]) => pagedBoard(many(1), undefined, () => fields).adapter.priorityOptions();
+    assert.deepEqual(await options(priorityField("3", "1", "High", "6", " 2 ")), [3, 1, 2]);
+    assert.deepEqual(await options([{ id: "F2", name: "Priority" }]), [], "a number field has no options");
+    assert.deepEqual(await options([]), []);
+  });
+
+  test("setting a priority writes the option of that name to the item's Priority field (#755)", async () => {
+    const { adapter, written } = pagedBoard(many(3), undefined, () => priorityField("1", "2"));
+    await adapter.setPriority("2", 1);
+    assert.deepEqual(written, [{ project: "P1", item: "I2", field: "F2", option: "P-1" }]);
+  });
+
+  test("a priority the board has no option for throws and writes nothing, and the next call reads the options again (#755)", async () => {
+    let fields = priorityField("1", "2");
+    const { adapter, written } = pagedBoard(many(3), undefined, () => fields);
+    await assert.rejects(adapter.setPriority("2", 5), /project 7 has no Priority option "5"/);
+    assert.equal(written.length, 0);
+    fields = priorityField("1", "2", "5");
+    assert.deepEqual(await adapter.priorityOptions(), [1, 2, 5]);
+    await adapter.setPriority("2", 5);
+    assert.deepEqual(written.map((w) => w.option), ["P-5"]);
   });
 
   for (const [how, answer] of [["names the project as null", { node: null }], ["leaves the project out", {}]] as const) {

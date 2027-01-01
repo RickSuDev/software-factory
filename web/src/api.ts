@@ -234,6 +234,11 @@ export type ItemData = {
    * it here, which needs an API that can edit the issue.
    */
   rewrite?: { id?: string; canAccept?: boolean; current: DiffWord[][]; proposed: DiffWord[][] } | null;
+  /**
+   * #755: the owner's priority picker: the item's own priority and the board's Priority options, in its order, none when
+   * the board couldn't be read. Null for anyone else.
+   */
+  priority?: { own: number; options: number[] } | null;
   /** PBI 453: the item's Retro, pending until it has run. Without it, no Retro section shows. */
   retro?: RetroData;
 };
@@ -312,6 +317,8 @@ export type FeatureChangeSent = { decision: "approve" | "changes"; note: string 
 export type RuleApprovalSent = { ruleChangesHash: string };
 /** What POST /bff/v1/items/{id}/rewrite-acceptance takes: the id of the proposed rewrite the page showed (PBI 439). */
 export type RewriteAcceptanceSent = { rewrite: string };
+/** What POST /bff/v1/items/{id}/priority takes: the priority the owner picked (#755). */
+export type PrioritySent = { priority: number };
 
 /**
  * What a form's submit handler did:
@@ -328,7 +335,7 @@ export type Submitted<T> =
 /** What each page draws with. `zone` is the viewer's IANA time zone, and `now` the time ages and running attempts count to. */
 /** `onSubmit` takes a form's submit, with the button pressed by its text and the form's field as typed. Without it, as
  * when react-dom/server renders the page, a submit does nothing. */
-export type FormName = "Controls" | "Sign off" | "Answer" | "Feature change" | "Rule approval" | "Rewrite acceptance";
+export type FormName = "Controls" | "Sign off" | "Answer" | "Feature change" | "Rule approval" | "Rewrite acceptance" | "Priority";
 export type OnSubmit = (form: FormName, button: string, value: string) => void;
 export type FloorProps = {
   data: FloorData; zone: string; now: Date; message?: string | null; onSubmit?: OnSubmit;
@@ -362,6 +369,7 @@ export type RunDetailModule = {
   submitFeatureChange(call: Call, item: ItemData, button: string, note: string): Promise<Submitted<ItemData>>;
   submitRuleApproval(call: Call, item: ItemData, button: string, value: string): Promise<Submitted<ItemData>>;
   submitRewriteAcceptance(call: Call, item: ItemData, button: string, value: string): Promise<Submitted<ItemData>>;
+  submitPriority(call: Call, item: ItemData, priority: string): Promise<Submitted<ItemData>>;
 };
 
 /** Reads `path` from the BFF as JSON. Any answer but a 2xx rejects, naming the status and the API's error. */

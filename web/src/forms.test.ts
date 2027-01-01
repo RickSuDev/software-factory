@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFloor, readItem, type Call, type ItemData } from "./api.ts";
-import { buttonsFor, submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSetting, submitSignOff } from "./forms.ts";
+import { buttonsFor, submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitPriority, submitRewriteAcceptance, submitRuleApproval, submitSetting, submitSignOff } from "./forms.ts";
 
 type Sent = { path: string; method: string; body: unknown };
 
@@ -156,4 +156,16 @@ test("a setting change with no reason sends nothing, and one the factory turns d
   assert.equal(sent.length, 0);
   assert.deepEqual(await submitSetting(call, "review_capacity", "0", "r"), { outcome: "failed", message: "Review capacity must be a whole number of at least 1." });
   assert.equal(sent.length, 1, "a refused change reads nothing again");
+});
+
+test("a picked priority goes to the item as a number, then the item is read again, and a refusal says why (#755)", async () => {
+  const { call, sent } = stub({ post: [200, { ok: true }], read: { item: { id: "i-1" } } });
+  assert.deepEqual(await submitPriority(call, item, "1"), { outcome: "accepted", data: { item: { id: "i-1" } } });
+  assert.deepEqual(sent, [
+    { path: "/bff/v1/items/i-1/priority", method: "POST", body: { priority: 1 } },
+    { path: "/bff/v1/items/i-1", method: "GET", body: undefined },
+  ]);
+  const refused = stub({ post: [502, { error: "the priority didn't change, because the board didn't take it: Forbidden" }] });
+  assert.deepEqual(await submitPriority(refused.call, item, "1"), { outcome: "failed", message: "The priority didn't change, because the board didn't take it: Forbidden." });
+  assert.equal(refused.sent.length, 1, "nothing is read again after a refusal");
 });

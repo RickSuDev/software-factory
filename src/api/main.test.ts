@@ -430,6 +430,19 @@ describe("the API", dbTest, () => {
     assert.equal((await post("olga", { rewrite })).status, 503, "this API was started with no board to edit");
   });
 
+  test("only the owner sets a priority, a whole number from 1 to 5, and only where the API reaches the board (#755)", async () => {
+    const post = (sub: string, b: unknown, id = itemId) => as(sub, `/v1/items/${id}/priority`, { method: "POST", body: JSON.stringify(b) });
+    for (const sub of ["vera", "otto"]) {
+      const r = await post(sub, { priority: 1 });
+      assert.equal(r.status, 403);
+      assert.deepEqual(await r.json(), { error: "only an owner can change an item's priority" });
+    }
+    for (const priority of [0, 6, 1.5, "1", null, undefined]) assert.equal((await post("olga", { priority })).status, 400, String(priority));
+    assert.equal((await post("olga", { priority: 1 }, "nope")).status, 404);
+    assert.equal((await post("olga", { priority: 1 })).status, 503, "this API was started with no board to edit");
+    assert.equal((await (await as("olga", `/v1/items/${itemId}`)).json()).priority, null, "and its page has no picker");
+  });
+
   test("an owner's acceptance edits the issue, checks the item again, and a withdrawn or unknown proposal is refused (PBI 439)", async () => {
     const edits: [string, string][] = [];
     const rechecks: string[] = [];

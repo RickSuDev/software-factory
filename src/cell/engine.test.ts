@@ -7443,6 +7443,19 @@ describe("the PR review stage", () => {
     assert.match(h.prs.at(-1)!.body, /PR review took 1 round\./);
   });
 
+  test("the restate asks for the verdicts again, and the posted review shows the restated ones (#1376)", async () => {
+    const verdict = (status: string) => JSON.stringify({ index: 1, status, files: ["app.txt"] });
+    const { h, reviewerCalls } = restating(`${verdict("failed")}\nLooks fine to me overall.`, `${verdict("passed")}\nAPPROVED`);
+    assert.equal(await h.run(), "done");
+    assert.match(reviewerCalls()[1].prompt, /one JSON line per verdict your brief asks for, with its index, status and files/);
+    const [posted, ...more] = h.calls.filter((c) => c.route === "/repo/postReview").map((c) => String(c.body.body));
+    assert.deepEqual(more, []);
+    const line = posted.split("\n").filter((l) => l.includes("Code is readable."));
+    assert.equal(line.length, 1, posted);
+    assert.match(line[0], /\bpassed\b/);
+    assert.doesNotMatch(line[0], /\bfailed\b|no verdict/);
+  });
+
   test("a restate that is still unreadable blocks with the restated answer's reason, and the second ask is logged", async () => {
     const { h, reviewerCalls, report } = restating("Looks fine to me overall.", "Sorry, it looks fine.");
     assert.equal(await h.run(), "waiting");

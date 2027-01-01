@@ -23,9 +23,9 @@ const SHAPES: [RegExp, string][] = [
   // An Authorization header's value, whatever its scheme.
   [/\b(Authorization:\s*(?:Bearer|Basic|token)\s+)[^\s"']+/gi, `$1${REMOVED}`],
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/g, `$1${REMOVED}`],
-  // A password in a URL: scheme://user:password@host. The scheme's length is bounded, since without a bound a long run
-  // of dotted words is scanned to its end again from every word.
-  [/\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${REMOVED}@`],
+  // A password in a URL: scheme://user:password@host. Only the scheme's last character is looked at, since matching the
+  // whole scheme scans a long run of dotted words to its end again from every word.
+  [/(?<=[a-z0-9+.-]:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `${REMOVED}@`],
 ];
 
 /** `text` with each credential it holds replaced by REMOVED. */

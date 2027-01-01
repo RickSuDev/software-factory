@@ -86,6 +86,34 @@ test("lifting a finished drain brings the title back and closes its notification
   assert.ok(made[0].closed);
 });
 
+test("a cell that starts again under the same drain takes back the title and the notification, and its end is announced again", () => {
+  const { tab, made } = stand();
+  const w = startDrainWatch(tab);
+  w.drew(floor(1));
+  w.drew(floor(0));
+  w.drew(floor(1));
+  assert.equal(tab.document.title, "Usual");
+  assert.equal(made.length, 1);
+  assert.ok(made[0].closed);
+  w.drew(floor(0));
+  assert.match(tab.document.title, /^Drain done/);
+  assert.equal(made.length, 2);
+  assert.ok(!made[1].closed);
+});
+
+test("a finished drain whose count goes missing takes back the title and the notification, and isn't announced again when the count returns as 0", () => {
+  const { tab, made } = stand();
+  const w = startDrainWatch(tab);
+  w.drew(floor(1));
+  w.drew(floor(0));
+  w.drew(floor(undefined));
+  assert.equal(tab.document.title, "Usual");
+  assert.ok(made[0].closed);
+  w.drew(floor(0));
+  assert.match(tab.document.title, /^Drain done/);
+  assert.equal(made.length, 1);
+});
+
 test("stopping leaves the tab its usual title", () => {
   const { tab } = stand();
   const w = startDrainWatch(tab);

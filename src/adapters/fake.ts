@@ -383,8 +383,9 @@ export function fakeRepoHost(): RepoHost & {
       pr(repo, n).reviewers = [...fallback];
       return [...fallback];
     },
-    async requestReviewFrom() {
-      throw new Error("requestReviewFrom isn't implemented yet (#1638)");
+    async requestReviewFrom(repo, n, logins) {
+      const p = pr(repo, n);
+      p.reviewers = [...new Set([...p.reviewers, ...logins])];
     },
     async prState(repo, n, trustedLogins, trustedBot) {
       const p = pr(repo, n);

@@ -267,8 +267,9 @@ function prMethods(client: () => Promise<PostClient>, { sleep = realSleep, befor
       return { number: created.number, url: created.html_url };
     },
 
-    async requestReviewFrom() {
-      throw new Error("requestReviewFrom isn't implemented yet (#1638)");
+    async requestReviewFrom(repo, prNumber, logins) {
+      if (!logins.length) return;
+      await (await client()).request("POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers", { ...split(repo), pull_number: prNumber, reviewers: logins });
     },
 
     async requestReviewers(repo, prNumber, fallback) {

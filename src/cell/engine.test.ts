@@ -21,7 +21,7 @@ import { ciFindings } from "./ci-failure.ts";
 import { stallFindings } from "../scheduler/stall.ts";
 import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { reviewBody, reviewFirstLine } from "./review-summary.ts";
-import { FAILED_LOG_CHARS } from "../adapters/types.ts";
+import { FAILED_LOG_CHARS, type Review } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
@@ -7078,6 +7078,62 @@ describe("the PR review stage", () => {
     assert.deepEqual(order.slice(-3), ["pr-review:started", "pr-review:passed", "/transition"]);
     assert.deepEqual(h.transitions(), [{ event: "pr_opened", prNumber: 7 }]);
     assert.ok(!h.routes().includes("/repo/requestReviewers"), "the PR already has its reviewers");
+  });
+
+  // #1638: who is asked to look again when a PR address worked on goes back to people.
+  const lookAgain = (o: { nextStage?: "address" | "pr-review" | "green"; stageAttempts?: Record<string, number> } = {}) => {
+    const h = harness({ nextStage: o.nextStage ?? "address",
+      ctx: { trustedComments: [ownerComment], prNumber: 7, trustedLogins: ["Octo", "ricksu978"], stageAttempts: o.stageAttempts ?? {} }, script: reviewer([]) });
+    const review = (author: string, state: Review["state"]): Review => ({ id: `${author}-${state}`, author, state, body: "" });
+    h.deps.repoHost.prReviews = async () => [review("ricksu978", "changes_requested"), review("octo", "changes_requested"), review("mallory", "changes_requested"),
+      review("ricksu978", "approved"), review("octo", "commented")];
+    const asked: string[] = [];
+    h.deps.repoHost.requestReviewFrom = async (_r, n, logins) => {
+      assert.equal(n, 7);
+      asked.push(...logins);
+      h.calls.push({ route: "/repo/requestReviewFrom", body: { logins } });
+    };
+    return { h, asked };
+  };
+
+  for (const [when, o] of [
+    ["after address", {}],
+    ["in a later claim that resumes at pr-review", { nextStage: "pr-review", stageAttempts: { address: 1 } }],
+    ["in a later claim that resumes at green after address", { nextStage: "green", stageAttempts: { address: 1 } }],
+  ] as const) {
+    test(`${when}, only a trusted person whose latest review asks for changes is asked, inside the pr-review attempt (#1638)`, async () => {
+      const { h, asked } = lookAgain(o);
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(asked, ["octo"]);
+      const order = h.calls.map((c) => c.route === "/stage" ? `${c.body.stageId}:${c.body.status}` : c.route);
+      const at = order.indexOf("/repo/requestReviewFrom");
+      assert.ok(at > order.lastIndexOf("/repo/postReview") && at < order.lastIndexOf("pr-review:passed"));
+      assert.ok(!order.includes("/repo/requestReviewers"), "the repo's own list isn't asked again");
+    });
+  }
+
+  test("after address on a host with no review methods, the person is asked before the item returns to InReview (#1638)", async () => {
+    const { h, asked } = lookAgain();
+    delete (h.deps.repoHost as { postReview?: unknown }).postReview;
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(asked, ["octo"]);
+    assert.ok(h.routes().indexOf("/repo/requestReviewFrom") < h.routes().indexOf("/transition"));
+  });
+
+  test("a person GitHub won't take as a reviewer is noted, and the item still returns to InReview (#1638)", async () => {
+    const { h } = lookAgain();
+    h.deps.repoHost.requestReviewFrom = async () => { throw Object.assign(new Error("Reviews may only be requested from collaborators."), { status: 422 }); };
+    assert.equal(await h.run(), "done");
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "passed")!.body;
+    assert.match(passed.message, /GitHub wouldn't request a review from octo.*only be requested from collaborators/);
+    assert.deepEqual(h.transitions(), [{ event: "pr_opened", prNumber: 7 }]);
+  });
+
+  test("any other error while asking a person to look again fails the pr-review attempt, and moves no item (#1638)", async () => {
+    const { h } = lookAgain();
+    h.deps.repoHost.requestReviewFrom = async () => { throw new Error("GitHub answered 502"); };
+    await assert.rejects(h.run(), /GitHub answered 502/);
+    assert.deepEqual(h.transitions(), []);
   });
 
   test("after address, a PR review finding still held blocks, and the item never returns to InReview", async () => {

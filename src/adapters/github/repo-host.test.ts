@@ -117,6 +117,14 @@ describe("githubRepoHost", () => {
     assert.deepEqual([req.reviewers, req.team_reviewers], [["writer"], ["docs-team"]]);
   });
 
+  test("requestReviewFrom asks the people it's given and nobody else, without reading CODEOWNERS (#1638)", async () => {
+    const { calls, host } = stubGitHub({ "POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers": () => ({}) });
+    await host.requestReviewFrom("o/r", 3, []);
+    assert.equal(calls.length, 0, "nobody to ask, so no call");
+    await host.requestReviewFrom("o/r", 3, ["octo"]);
+    assert.deepEqual(calls.map((c) => c.params), [{ owner: "o", repo: "r", pull_number: 3, reviewers: ["octo"] }]);
+  });
+
   test("requestReviewers falls back when the repo has no CODEOWNERS", async () => {
     const { calls, host } = stubGitHub({
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => pr,
@@ -405,7 +413,7 @@ describe("githubRepoHost", () => {
 
   test("the cell's repo host can post a review, resolve a thread and read the open threads", () => {
     const host = cellRepoHost(async () => "t");
-    for (const k of ["postReview", "editReview", "resolveThread", "openReviewComments", "prReviews"] as const) assert.equal(typeof host[k], "function", k);
+    for (const k of ["postReview", "editReview", "resolveThread", "openReviewComments", "prReviews", "requestReviewFrom"] as const) assert.equal(typeof host[k], "function", k);
   });
 
   test("prReviews lists the PR's submitted reviews oldest first, with each author's login and state (PBI 318)", async () => {

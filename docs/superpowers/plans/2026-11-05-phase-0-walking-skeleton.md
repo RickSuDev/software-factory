@@ -7360,10 +7360,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     a note a stage's agent records on its item (#983).
     It appends one `item_note` event with payload `{ runId, stageId, attempt, text }` and its `item_note` outbox row in one transaction,
     so the worker posts a note the cell API took even when the claim ends right after.
+    `removeCredentials` takes any credential out of the text first.
     The same text sent again for the same attempt gets `{ ok: true }` and nothing is written.
     A blank text,
-    one over `ITEM_NOTE_CHARS` (60,000) characters,
-    one holding the factory's own comment marker,
+    one over `ITEM_NOTE_CHARS` (60,000) characters once its bare `@name`s are in code spans,
+    one holding any of the factory's hidden comment markers,
+    a new note past the attempt's `ITEM_NOTES_PER_ATTEMPT` (10),
     or an attempt the run never made gets 400.
   - `POST /transition` takes `{ event: ItemEvent, question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string } }, scenariosSha?: string, lockedFiles?: string[], prNumber?: number, prUrl?: string, resumeAt?: string, tier?: "Low" | "Medium" | "High", tierReasons?: string[], featureChange?: { path: string; reason: string; before: string; after: string }[] }`.
     A cell may send only `scenarios_written`,

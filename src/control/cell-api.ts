@@ -17,7 +17,8 @@ import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
-import { noteRefusal } from "../core/item-note.ts";
+import { removeCredentials } from "../core/credentials.ts";
+import { ITEM_NOTES_PER_ATTEMPT, noteRefusal } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
@@ -1777,8 +1778,9 @@ const routes: Record<string, Route> = {
   "POST item-note": async (_deps, { c, run, body }) => {
     const stageId = str(body.stageId, "stageId");
     const attempt = int(body.attempt, "attempt");
-    // Postgres stores neither a NUL nor half a surrogate pair in jsonb.
-    const text = withoutNul(str(body.text, "text").toWellFormed());
+    // Postgres stores neither a NUL nor half a surrogate pair in jsonb. The issue may be public, so neither the event nor
+    // the comment holds a credential the note quotes.
+    const text = removeCredentials(withoutNul(str(body.text, "text").toWellFormed()));
     const refusal = noteRefusal(text);
     if (refusal) throw new BadRequest(refusal);
     // The comment names the attempt, so it has to be one the run made.
@@ -1787,6 +1789,8 @@ const routes: Record<string, Route> = {
     const payload = { runId: run.run_id, stageId, attempt, text };
     const sent = await c.query("select from event where item_id = $1 and kind = $2 and payload = $3::jsonb limit 1", [run.item_id, ITEM_NOTE, JSON.stringify(payload)]);
     if (sent.rowCount === 0) {
+      const taken = await c.query("select from event where item_id = $1 and kind = $2 and payload @> $3::jsonb", [run.item_id, ITEM_NOTE, JSON.stringify({ runId: run.run_id, stageId, attempt })]);
+      if (taken.rowCount! >= ITEM_NOTES_PER_ATTEMPT) throw new BadRequest(`this attempt has sent ${ITEM_NOTES_PER_ATTEMPT} notes, the most it may, so send no more`);
       const eventId = await appendEvent(c, { actor: "agent", actorId: run.run_id, itemId: run.item_id, kind: ITEM_NOTE, payload });
       await writeOutboxRows(c, CONSUMER.itemNote, eventId, [run.item_id]);
     }

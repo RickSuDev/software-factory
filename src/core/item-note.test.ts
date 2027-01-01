@@ -12,4 +12,13 @@ test("a note that is blank, too long or holds the factory's marker is refused, a
   assert.match(noteRefusal(" \n")!, /blanks/);
   assert.match(noteRefusal("a".repeat(ITEM_NOTE_CHARS + 1))!, /over 60000 characters/);
   assert.match(noteRefusal("x <!-- factory:pr:https://github.com/o/r/pull/1 -->")!, /marker/);
+  assert.match(noteRefusal("x <!-- factory-flaky-run: https://github.com/o/r/actions/runs/1 -->")!, /marker/);
+  assert.match(noteRefusal("x <!-- factory-retro r#0 -->")!, /marker/);
+});
+
+test("a note's length is measured as posted, with each bare name in a code span", () => {
+  const tagged = "@ac-1 passed\n".repeat(4_600);
+  assert.ok(tagged.length < ITEM_NOTE_CHARS);
+  assert.match(noteRefusal(tagged)!, /over 60000 characters/);
+  assert.equal(noteRefusal("@ac-1 passed\n".repeat(3_900)), null);
 });

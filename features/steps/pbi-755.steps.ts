@@ -53,6 +53,7 @@ function ctx(world: object): Ctx {
 }
 
 const pool = () => need().pool;
+// Cucumber hands a step a `(\d+)` as a number.
 const re = (s: string) => new RegExp(`^${s}$`);
 const numbers = (list: string) => [...list.matchAll(/\d+/g)].map((m) => Number(m[0]));
 const NUMS = `(\\d+(?:(?:, | and )\\d+)*)`;
@@ -116,11 +117,11 @@ Given(re(`the board refuses the change the first time the factory sets a Priorit
   ctx(this).failure = { how: "refuses the change", left: 1 };
 });
 
-Then(re(`item "([^"]+)"'s Priority field on the board reads (\\d+)`), async function (name: string, p: string) {
+Then(re(`item "([^"]+)"'s Priority field on the board reads (\\d+)`), async function (name: string, p: number) {
   couldPick(this);
   const fi = await p89(this).fake!.adapter.getItem(itemOf(this, name).ext);
   assert.ok(fi, `the board has no item "${name}"`);
-  assert.equal(fi.fields.Priority, p, `item "${name}"'s Priority field on the board`);
+  assert.equal(fi.fields.Priority, String(p), `item "${name}"'s Priority field on the board`);
 });
 
 // ---- people ----
@@ -196,14 +197,14 @@ function pickerOnPage(world: object): NonNullable<ReturnType<typeof picker>> {
 
 // The owner picks on the page they have open, or opens the item's page first. What a missing picker would have stopped
 // is kept for the Thens to report, so a pick no browser could make never counts as made.
-When(re(`"([^"]+)" picks (\\d+) in the priority picker on item "([^"]+)"'s page`), long, async function (login: string, p: string, name: string) {
+When(re(`"([^"]+)" picks (\\d+) in the priority picker on item "([^"]+)"'s page`), long, async function (login: string, p: number, name: string) {
   const c = ctx(this);
   if (c.shown?.name !== name || c.shown.login !== login) await openAs(this, login, name);
   const shown = c.shown!;
   const found = picker(lastPage(this));
   if (!found) c.cantPick ??= `"${login}" couldn't pick ${p}: item "${name}"'s page has no priority picker`;
-  else if (!found.options.includes(p)) c.cantPick ??= `"${login}" couldn't pick ${p}: the priority picker lists ${found.options.join(", ")}`;
-  const r = await submitPriority(await callAs(this, login), shown.data, p);
+  else if (!found.options.includes(String(p))) c.cantPick ??= `"${login}" couldn't pick ${p}: the priority picker lists ${found.options.join(", ")}`;
+  const r = await submitPriority(await callAs(this, login), shown.data, String(p));
   // As App.tsx's useRead takes what a submit handler did.
   await draw(this, r.outcome === "accepted" ? { ...shown, data: r.data, message: null }
     : { ...shown, message: r.outcome === "failed" ? r.message : `${r.field} can't be empty.` });
@@ -214,9 +215,9 @@ function couldPick(world: object): void {
   if (why) assert.fail(why);
 }
 
-Then(re(`the page's priority picker shows (\\d+)`), function (p: string) {
+Then(re(`the page's priority picker shows (\\d+)`), function (p: number) {
   couldPick(this);
-  assert.equal(pickerOnPage(this).shows, p, "the priority picker shows");
+  assert.equal(pickerOnPage(this).shows, String(p), "the priority picker shows");
 });
 
 Then(re(`the priority picker lists the options ${NUMS}, in that order`), function (list: string) {
@@ -227,7 +228,7 @@ Then(re(`the page has no priority picker`), function () {
   assert.equal(picker(lastPage(this)), null, "the page has a priority picker");
 });
 
-Then(re(`the page shows item "([^"]+)" with priority (\\d+)`), function (name: string, p: string) {
+Then(re(`the page shows item "([^"]+)" with priority (\\d+)`), function (name: string, p: number) {
   const t = text(lastPage(this));
   assert.ok(t.includes(`Item ${name}`), `the page isn't item "${name}"'s: ${t.slice(0, 300)}`);
   assert.match(t, new RegExp(`\\bpriority:?\\s+${p}\\b`, "i"), `the page doesn't show priority ${p}`);
@@ -247,9 +248,9 @@ Then(re(`the page no longer says the priority didn't change`), function () {
 
 // ---- a change sent without the picker ----
 
-When(re(`"([^"]+)" sends the dashboard a change of item "([^"]+)"'s priority to (\\d+)`), long, async function (login: string, name: string, p: string) {
+When(re(`"([^"]+)" sends the dashboard a change of item "([^"]+)"'s priority to (\\d+)`), long, async function (login: string, name: string, p: number) {
   const dash = p89(this).dash!;
-  const r = await viaBff(dash, await browserOf(dash, login), "POST", `/bff/v1/items/${itemOf(this, name).id}/priority`, { priority: Number(p) });
+  const r = await viaBff(dash, await browserOf(dash, login), "POST", `/bff/v1/items/${itemOf(this, name).id}/priority`, { priority: p });
   ctx(this).answer = { status: r.status, body: r.body };
 });
 
@@ -280,9 +281,9 @@ async function priorityChanges(world: object, name: string): Promise<Change[]> {
   return events.map((e) => ({ from: e.from, to: e.to, by: e.actor ?? null })).reverse();
 }
 
-Then(re(`item "([^"]+)"'s activity records one priority change, from (\\d+) to (\\d+) by "([^"]+)"`), long, async function (name: string, from: string, to: string, by: string) {
+Then(re(`item "([^"]+)"'s activity records one priority change, from (\\d+) to (\\d+) by "([^"]+)"`), long, async function (name: string, from: number, to: number, by: string) {
   couldPick(this);
-  assert.deepEqual(await priorityChanges(this, name), [{ from, to, by }], `item "${name}"'s priority changes`);
+  assert.deepEqual(await priorityChanges(this, name), [{ from: String(from), to: String(to), by }], `item "${name}"'s priority changes`);
 });
 
 Then(re(`item "([^"]+)"'s activity records these priority changes, oldest first:`), long, async function (name: string, table: { hashes(): Record<string, string>[] }) {

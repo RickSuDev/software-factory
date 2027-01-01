@@ -6,6 +6,7 @@ Feature: The factory asks a reviewer to look again once it has dealt with the ch
   With this item, the factory requests a review on GitHub from each trusted person whose latest review still asks
   for changes, once its own PR review has passed and before the item reaches In review. A person whose latest
   review approves the PR is left alone. While CI or the PR review still has work to send back, nobody is asked.
+  A later review that only comments changes nothing: as on GitHub, the earlier approval or request still stands.
   The scenarios run the cell engine against a fake control plane, a fake agent and a fake repo host, so cells run
   them all. "octo" and "ricksu978" are trusted people and "mallory" isn't. The repo's own list of reviewers, whom
   the factory asks when it first hands a PR over, names only "quinn" unless a scenario says otherwise.
@@ -114,6 +115,15 @@ Feature: The factory asks a reviewer to look again once it has dealt with the ch
       When the cell runs
       Then the factory requested a review from "ricksu978" 1 time
       And the factory requested a review from "octo" 1 time
+
+    @ac-3
+    Scenario: A person who asked for changes and later left a review that only comments is asked
+      Given "octo" has since left a review on the PR that only comments
+      And the PR addresser fixes the person's thread with a new commit
+      And the PR reviewer finds nothing on its first review
+      When the cell runs
+      Then the factory requested a review from "octo" 1 time
+      And the factory requested that review after the PR review passed and before the item moved to InReview
 
     @ac-3
     Scenario: A person who approved the PR isn't asked after a trip back to Green, even when the repo's own list names them

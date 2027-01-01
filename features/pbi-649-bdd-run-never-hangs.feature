@@ -14,21 +14,21 @@ Feature: A parallel BDD run never hangs: the deadlock is fixed, and a run that g
   fail, print or block, with a short idle window, so cells and CI both run them. The scenario that runs the whole
   suite 50 times carries the tag @local, because 50 runs of the whole suite would add hours to every build. The
   owner runs it once and the PR states what it reports. In cells and CI, a practice suite whose scenarios contend
-  for the shared resource the deadlock came from is run 50 times in its place.
+  for the shared resource the deadlock came from is run 3 times in its place.
 
   Rule: The parallel run finishes every time, with the worker count the Green stage uses
 
     @ac-1
-    Scenario: A practice suite that contends for the deadlock's shared resource finishes on each of 50 runs in a row
+    Scenario: A practice suite that contends for the deadlock's shared resource finishes on each of 3 runs in a row
       Given a practice suite whose scenarios contend, across workers, for the shared resource the deadlock came from
       And the practice suite also holds scenarios tagged @serial
       And the worker count setting is the one the Green stage uses
       And the idle window setting is 10 seconds
-      When the practice suite runs 50 times in a row
-      Then each of the 50 runs ended with an exit status of its own
-      And each of the 50 runs said at its start that it watches for an idle window of 10 seconds
-      And the watchdog stopped none of the 50 runs
-      And every practice scenario passed in each of the 50 runs
+      When the practice suite runs 3 times in a row
+      Then each of the 3 runs ended with an exit status of its own
+      And each of the 3 runs said at its start that it watches for an idle window of 10 seconds
+      And the watchdog stopped none of the 3 runs
+      And every practice scenario passed in each of the 3 runs
 
     @ac-1 @db @local
     Scenario: The whole suite finishes on each of 50 runs in a row

@@ -1,13 +1,14 @@
-// #1562: what features/pbi-1562-hold-set-while-release-applies.feature leaves out of applying a release.
+// #1562 and #1602: what features/pbi-1562-hold-set-while-release-applies.feature and
+// features/pbi-1602-hold-set-while-requeue-applies.feature leave out of applying a release and a re-queue.
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { applyRelease } from "./overrides.ts";
+import { applyRelease, applyRequeue } from "./overrides.ts";
 import { withTx } from "./db.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const NOW = new Date("2026-11-06T10:00:00Z");
 
-describe("applying a release", dbTest, () => {
+describe("applying a release or a re-queue", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
   let id: string;
 
@@ -29,6 +30,7 @@ describe("applying a release", dbTest, () => {
       "insert into override (scope, target_id, kind, reason, created_at, expires_at) values ('item', $1, $2, 'unit', $3, $4) returning id", [id, kind, at, expiresAt],
     )).rows[0].id;
   const release = (releaseId: string) => withTx(db.pool, (c) => applyRelease(c, id, releaseId, NOW));
+  const requeue = (requeueId: string) => withTx(db.pool, (c) => applyRequeue(c, id, requeueId, NOW));
   const held = async () => (await db.pool.query("select held from item where id = $1", [id])).rows[0].held;
   const active = async () =>
     (await db.pool.query("select id from override where cleared_at is null order by created_at")).rows.map((r) => r.id);
@@ -65,6 +67,33 @@ describe("applying a release", dbTest, () => {
     const start = await set("start_now", "2026-11-06T08:00:00Z");
     await release(await set("unhold", "2026-11-06T09:00:00Z"));
     assert.deepEqual(await active(), [start]);
+    assert.equal(await held(), false);
+  });
+
+  test("a re-queue ends every kind set before it, and nothing set after it, to the microsecond", async () => {
+    for (const [i, kind] of ["hold", "unhold", "stop_run", "start_now", "move_up", "requeue"].entries()) {
+      await set(kind, `2026-11-06T09:00:00.00010${i}Z`);
+    }
+    const requeued = await set("requeue", "2026-11-06T09:00:00.000200Z");
+    const start = await set("start_now", "2026-11-06T09:00:00.000300Z");
+    const hold = await set("hold", "2026-11-06T09:00:00.000400Z");
+    await requeue(requeued);
+    assert.deepEqual(await active(), [start, hold]);
+    assert.equal(await held(), true);
+  });
+
+  test("a re-queue takes an item off hold when a later hold was released again, and leaves the release for its own turn", async () => {
+    const requeued = await set("requeue", "2026-11-06T09:00:00Z");
+    const hold = await set("hold", "2026-11-06T09:00:01Z");
+    const released = await set("unhold", "2026-11-06T09:00:02Z");
+    await requeue(requeued);
+    assert.deepEqual(await active(), [hold, released]);
+    assert.equal(await held(), false);
+  });
+
+  test("a re-queue releases an item held with no hold override", async () => {
+    await requeue(await set("requeue", "2026-11-06T09:00:00Z"));
+    assert.deepEqual(await active(), []);
     assert.equal(await held(), false);
   });
 });

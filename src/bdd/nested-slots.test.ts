@@ -69,7 +69,7 @@ test(`${WORKERS} workers taking nested-run slots each get one in turn, and never
 
 test("a process that had this process's id and died holding every slot leaves no slot taken for this one", { timeout: 60_000 }, async () => {
   const tmp = mkdtempSync(join(scratch, "reused-id-"));
-  // What a cucumber-js killed while it held both slots left behind, under the id this process has got again.
+  // What a cucumber-js killed while it held every slot left behind, under the id this process has got again.
   for (let i = 0; i < NESTED_SLOTS; i++) {
     const slot = join(tmp, `bdd-nested-slots-${process.pid}`, String(i));
     mkdirSync(slot, { recursive: true });

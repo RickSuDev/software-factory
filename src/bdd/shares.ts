@@ -16,8 +16,10 @@
 // it gets that much less of the suite. That never puts another machine's scenarios above the even share by more than
 // the longest one: a machine a scenario would take past that is passed over.
 // A scenario the file gives no number for has no measured time. A file that's missing or can't be read gives none,
-// and the scenarios are then dealt out in turn. `node scripts/scenario-times.ts` writes the file from CI's reports.
+// and the scenarios are then dealt out in turn. Its key CI_RUN holds the URL of the CI run the times came from, which the
+// sharing passes over. `node scripts/scenario-times.ts` writes the file from that run's reports.
 import { readFileSync } from "node:fs";
+import { classify } from "./messages.ts";
 
 /** The times file, relative to the directory the run starts in. */
 export const TIMES_FILE = "features/scenario-times.json";
@@ -27,6 +29,10 @@ export const UNIT_TESTS = "npm test";
 
 /** The times file's key for the URL of the CI run its times came from (#1636). The sharing passes over it. */
 export const CI_RUN = "CI run";
+
+/** Whether `value` is the URL of a GitHub Actions run of this repo, or of one attempt at it. Only its form is looked at. */
+export const isCiRun = (value: unknown): value is string =>
+  typeof value === "string" && /^https:\/\/github\.com\/RickSuDev\/software-factory\/actions\/runs\/\d+(?:\/attempts\/\d+)?$/.test(value);
 
 /** A scenario to share out, as a pickle names it. */
 export type SharedScenario = { uri: string; name: string };
@@ -49,6 +55,12 @@ function readTimes(path: string): unknown {
 /** `key`'s value in `from`, or undefined when `from` isn't an object or list that holds it. */
 function held(from: unknown, key: string | number): unknown {
   return typeof from === "object" && from !== null && Object.hasOwn(from, key) ? (from as Record<string | number, unknown>)[key] : undefined;
+}
+
+/** The URL of the CI run that the times file at `path` names, or undefined when it names none or can't be read. */
+export function ciRunOf(path: string): string | undefined {
+  const run = held(readTimes(path), CI_RUN);
+  return isCiRun(run) ? run : undefined;
 }
 
 /** `value` when it's a number of seconds, or undefined. */
@@ -145,6 +157,11 @@ export function timesFrom(reports: readonly string[]): Times {
     if (seconds !== undefined) ((times[uri] ??= {})[name] ??= []).push(Math.round(seconds * 100) / 100);
   }
   return times;
+}
+
+/** The names of the scenarios that ran in `reports` and didn't pass, as Green judges them (`greenGate` in messages.ts). */
+export function failedIn(reports: readonly string[]): string[] {
+  return reports.flatMap((report) => [...classify(report).values()].filter((r) => r.verdict !== "green").map((r) => r.name));
 }
 
 /**

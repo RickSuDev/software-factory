@@ -1,4 +1,5 @@
 {
+ "CI run": "https://github.com/RickSuDev/software-factory/actions/runs/53055341531",
  "npm test": 1021,
  "features/pbi-10-adapters.feature": {
   "The fake adapter passes every case in the shared contract suite": [

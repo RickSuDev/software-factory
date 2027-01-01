@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { runToken } from "../../src/control/cell-api.ts";
+import { testRunNet } from "./pbi-6.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 600_000 };
@@ -58,6 +59,10 @@ function stub(meta) {
           if (typeof args[0] === 'string') meta.resource.env[args[0]] = args[1];
           return p;
         }
+        if (prop === 'withDataVolume' && meta.resource) {
+          meta.resource.volumes.push(args[0]?.name ?? null);
+          return p;
+        }
         if (prop === 'runAsEmulator' && meta.resource) {
           const configure = args[0]?.configureContainer;
           if (typeof configure === 'function') pending.push(Promise.resolve(configure(stub({ resource: meta.resource }))));
@@ -67,7 +72,7 @@ function stub(meta) {
           return stub({ kind: 'parameter', name: args[0], args: args.slice(1) });
         }
         if (/^add/.test(prop) && typeof args[0] === 'string') {
-          const resource = { name: args[0], kind: prop, env: {} };
+          const resource = { name: args[0], kind: prop, env: {}, volumes: [] };
           resources.push(resource);
           return stub({ kind: prop === 'addBlobs' ? 'blobs' : 'resource', name: args[0], resource });
         }
@@ -104,7 +109,7 @@ function resolve(v) {
   return '<' + meta.name + '>';
 }
 function dump() {
-  return { resources: resources.map((r) => ({ name: r.name, kind: r.kind, env: Object.fromEntries(Object.entries(r.env).map(([k, v]) => [k, resolve(v)])) })) };
+  return { resources: resources.map((r) => ({ name: r.name, kind: r.kind, volumes: r.volumes, env: Object.fromEntries(Object.entries(r.env).map(([k, v]) => [k, resolve(v)])) })) };
 }
 export async function createBuilder() { return stub({ kind: 'builder', name: 'builder' }); }
 export const EndpointProperty = new Proxy({}, { get: (_t, k) => k });
@@ -113,7 +118,8 @@ export const refExpr = (strings, ...values) => ({ [REF]: true, strings: [...stri
 
 const FAKE_NODE_START = `export async function runAppHostStart(_repo, startResources) { await startResources(); }\n`;
 
-export type Wiring = { resources: { name: string; kind: string; env: Record<string, string> }[] };
+/** `volumes` holds the name given to each data volume of the resource, or null for one whose name is left to Aspire. */
+export type Wiring = { resources: { name: string; kind: string; env: Record<string, string>; volumes: (string | null)[] }[] };
 type Ac1 = { floatPorts: boolean; wiring?: Wiring; error?: string };
 
 function ac1(world: object): Ac1 {
@@ -130,27 +136,36 @@ function ac1(world: object): Ac1 {
 export function readWiring(floatPorts: boolean, runMode = true, settings?: Record<string, string>): Wiring {
   const dir = mkdtempSync(join(tmpdir(), "pbi-84-apphost-"));
   try {
-    const hostDir = join(dir, "aspire-apphost");
-    cpSync(join(repo, "aspire-apphost"), hostDir, {
-      recursive: true,
-      filter: (src) => !/[\\/](node_modules|\.aspire|dist)([\\/]|$)/.test(src.slice(join(repo, "aspire-apphost").length)),
-    });
-    mkdirSync(join(hostDir, ".aspire", "modules"), { recursive: true });
-    writeFileSync(join(hostDir, ".aspire", "modules", "aspire.mjs"), FAKE_ASPIRE);
-    mkdirSync(join(dir, "src", "apphost"), { recursive: true });
-    writeFileSync(join(dir, "src", "apphost", "node-start.ts"), FAKE_NODE_START);
-    const out = join(dir, "wiring.json");
-    const r = spawnSync(process.execPath, [join(hostDir, "apphost.mts")], {
-      cwd: hostDir,
-      encoding: "utf8",
-      env: { ...process.env, WIRING_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FACTORY_FLOAT_PORTS: floatPorts ? "1" : "",
-        FAKE_SETTINGS: settings ? JSON.stringify(settings) : "" },
-    });
-    assert.equal(r.status, 0, `apphost.mts failed against the stand-in for Aspire:\n${r.stderr}${r.stdout}`);
-    return JSON.parse(readFileSync(out, "utf8")) as Wiring;
+    return readWiringIn(dir, floatPorts ? "1" : "", runMode, settings);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * readWiring() in the folder `dir`, which stands for the checkout and is left for the caller to remove, so a scenario can
+ * build the AppHost of one checkout more than once (#1647). `floatPorts` is FACTORY_FLOAT_PORTS, or undefined when it's not set.
+ */
+export function readWiringIn(dir: string, floatPorts: string | undefined, runMode = true, settings?: Record<string, string>): Wiring {
+  const hostDir = join(dir, "aspire-apphost");
+  cpSync(join(repo, "aspire-apphost"), hostDir, {
+    recursive: true,
+    filter: (src) => !/[\\/](node_modules|\.aspire|dist)([\\/]|$)/.test(src.slice(join(repo, "aspire-apphost").length)),
+  });
+  mkdirSync(join(hostDir, ".aspire", "modules"), { recursive: true });
+  writeFileSync(join(hostDir, ".aspire", "modules", "aspire.mjs"), FAKE_ASPIRE);
+  mkdirSync(join(dir, "src", "apphost"), { recursive: true });
+  writeFileSync(join(dir, "src", "apphost", "node-start.ts"), FAKE_NODE_START);
+  const out = join(dir, "wiring.json");
+  const { FACTORY_FLOAT_PORTS: _, ...inherited } = process.env;
+  const r = spawnSync(process.execPath, [join(hostDir, "apphost.mts")], {
+    cwd: hostDir,
+    encoding: "utf8",
+    env: { ...inherited, WIRING_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", ...(floatPorts === undefined ? {} : { FACTORY_FLOAT_PORTS: floatPorts }),
+      FAKE_SETTINGS: settings ? JSON.stringify(settings) : "" },
+  });
+  assert.equal(r.status, 0, `apphost.mts failed against the stand-in for Aspire:\n${r.stderr}${r.stdout}`);
+  return JSON.parse(readFileSync(out, "utf8")) as Wiring;
 }
 
 function wiring(world: object): Wiring {
@@ -160,7 +175,7 @@ function wiring(world: object): Wiring {
 }
 
 /** The Azurite container: the storage resource, whose env carries what configureContainer gave the container. */
-function azurite(w: Wiring) {
+export function azurite(w: Wiring) {
   const r = w.resources.find((x) => x.kind === "addAzureStorage");
   assert.ok(r, "the AppHost adds no Azure Storage resource");
   return r;
@@ -269,7 +284,6 @@ Then("none of them carries the published development key", function () {
 // the URL to a factory-cell:local container, which sends it through the egress proxy as a cell would.
 
 const APPHOST = "--apphost . --non-interactive --nologo";
-const EGRESS_PROXY = "http://factory-egress:3128";
 
 type Local = {
   /** Control's real FACTORY_BLOB, from `aspire describe`. */
@@ -340,11 +354,11 @@ function cellBlobEndpoint(world: object): string | undefined {
   return u.toString().replace(/\/$/, "");
 }
 
-/** Waits until the worker has started the egress proxy, for up to two minutes. */
-function egressUp(): boolean {
+/** Waits until the worker has started the egress proxy `name`, for up to two minutes. */
+function egressUp(name: string): boolean {
   const end = Date.now() + 120_000;
   while (Date.now() < end) {
-    const r = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", "factory-egress"], { encoding: "utf8" });
+    const r = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", name], { encoding: "utf8" });
     if ((r.stdout ?? "").trim() === "true") return true;
     spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 2000)"]);
   }
@@ -353,10 +367,12 @@ function egressUp(): boolean {
 
 /** curl in a factory-cell:local container on the cell network, through the egress proxy. Returns status and body. */
 function curlInCell(args: string[]): { status: number | null; body: string } {
-  if (!egressUp()) return { status: null, body: "" };
+  const net = testRunNet();
+  if (!egressUp(net.proxy)) return { status: null, body: "" };
+  const proxy = `http://${net.proxy}:3128`;
   const r = spawnSync("docker", [
-    "run", "--rm", "--network", "factory-cells",
-    "-e", `http_proxy=${EGRESS_PROXY}`, "-e", `HTTP_PROXY=${EGRESS_PROXY}`, "-e", `https_proxy=${EGRESS_PROXY}`, "-e", `HTTPS_PROXY=${EGRESS_PROXY}`,
+    "run", "--rm", "--network", net.network,
+    "-e", `http_proxy=${proxy}`, "-e", `HTTP_PROXY=${proxy}`, "-e", `https_proxy=${proxy}`, "-e", `HTTPS_PROXY=${proxy}`,
     "factory-cell:local", "curl", "-s", "-w", "\n%{http_code}", ...args,
   ], { encoding: "utf8" });
   const out = (r.stdout ?? "").replace(/\r?\n$/, "");

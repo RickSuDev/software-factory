@@ -23,6 +23,8 @@ const scripts = {};
 const waits = [];
 const params = [];
 const env = {};
+const volumes = {};
+const pending = [];
 const names = new WeakMap();
 function stub(name) {
   const target = function () {};
@@ -31,9 +33,11 @@ function stub(name) {
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return undefined;
       return (...args) => {
-        if (prop === 'build') return { run: async () => writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits, params, env })) };
+        if (prop === 'build') return { run: async () => { await Promise.all(pending); writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits, params, env, volumes })); } };
         if (prop === 'isRunMode') return process.env.FAKE_RUN_MODE === '1';
         if (prop === 'getConfigValue') return JSON.parse(process.env.FAKE_SECRETS)[args[0].replace('Parameters:', '')] ?? '';
+        if (prop === 'runAsEmulator') pending.push(args[0].configureContainer(p));
+        if (prop === 'withDataVolume') volumes[name] = args[0]?.name ?? null;
         if (prop === 'withEnvironment') {
           (env[name] ??= {})[args[0]] = typeof args[1] === 'string' ? args[1] : names.get(args[1]) ?? null;
           return p;
@@ -72,11 +76,10 @@ export async function runAppHostStart(_repo, startResources) {
 }
 `;
 
-type Graph = { params: string[]; env: Record<string, Record<string, string | null>>; apps: string[]; scripts: Record<string, string>; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
+type Graph = { volumes: Record<string, string | null>; params: string[]; env: Record<string, Record<string, string | null>>; apps: string[]; scripts: Record<string, string>; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
 
 /** Runs the real apphost.mts against the fakes, in run mode or not, with `secrets` in its user secrets by parameter name, and returns what it wired up. */
-function runAppHost(runMode: boolean, secrets: Record<string, string> = {}): Graph {
-  const dir = mkdtempSync(join(tmpdir(), "apphost-graph-"));
+function runAppHost(runMode: boolean, secrets: Record<string, string> = {}, floatPorts = "", dir = mkdtempSync(join(tmpdir(), "apphost-graph-"))): Graph {
   try {
     const hostDir = join(dir, "aspire-apphost");
     mkdirSync(join(hostDir, ".aspire", "modules"), { recursive: true });
@@ -88,7 +91,7 @@ function runAppHost(runMode: boolean, secrets: Record<string, string> = {}): Gra
     const r = spawnSync(process.execPath, [join(hostDir, "apphost.mts")], {
       cwd: hostDir,
       encoding: "utf8",
-      env: { ...process.env, GRAPH_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FAKE_SECRETS: JSON.stringify(secrets), FACTORY_FLOAT_PORTS: "" },
+      env: { ...process.env, GRAPH_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FAKE_SECRETS: JSON.stringify(secrets), FACTORY_FLOAT_PORTS: floatPorts },
     });
     assert.equal(r.status, 0, `apphost.mts failed against the fake Aspire:\n${r.stderr}${r.stdout}`);
     return JSON.parse(readFileSync(out, "utf8")) as Graph;
@@ -181,4 +184,32 @@ test("the AppHost tells the worker whether an API key is set, without its value,
 
 test("aspire publish adds no spa-build resource", () => {
   assert.ok(!runAppHost(false).apps.includes("spa-build"));
+});
+
+test("the AppHost tells migrate and the worker whether this is a test run", () => {
+  for (const [set, handed] of [["1", "1"], ["", "0"]] as const) {
+    const { env } = runAppHost(true, {}, set);
+    assert.deepEqual([env.migrate!.FACTORY_FLOAT_PORTS, env.worker!.FACTORY_FLOAT_PORTS], [handed, handed]);
+  }
+});
+
+// The volume's name comes from the checkout's path, so each start here runs from the same one.
+test("a test run's Postgres has a data volume apart from the real factory's, so it never reads a board a real start seeded (#1597)", () => {
+  const dir = join(tmpdir(), `apphost-volume-${process.pid}`);
+  const volume = (floatPorts: string) => runAppHost(true, {}, floatPorts, dir).volumes.pg;
+  const real = volume("");
+  assert.match(real ?? "", /^pg17-[0-9a-f]{10}-data$/);
+  assert.equal(volume("0"), real);
+  assert.equal(volume("1"), real!.replace(/-data$/, "-test-data"));
+});
+
+test("a test run's Azurite has a data volume of its own for each checkout, and a real start leaves the name to Aspire (#1647)", () => {
+  const volume = (floatPorts: string, checkout: string) =>
+    runAppHost(true, {}, floatPorts, join(tmpdir(), `apphost-azurite-${checkout}-${process.pid}`)).volumes.storage;
+  // null is a data volume with no name given, which Aspire then names after the checkout.
+  for (const real of ["", "0"]) assert.equal(volume(real, "a"), null);
+  const own = volume("1", "a");
+  assert.match(own ?? "", /^azurite-[0-9a-f]{10}-test-data$/);
+  assert.equal(volume("1", "a"), own);
+  assert.notEqual(volume("1", "b"), own);
 });

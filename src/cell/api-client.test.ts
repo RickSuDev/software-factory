@@ -82,6 +82,7 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
   { method: "moveSop", route: "POST /sop-move", send: (api) => api.moveSop({ from: "0.1.0", to: "0.2.0" }) },
   { method: "upload", route: "POST /upload-url", send: (api) => api.upload({ kind: "report", stageId: "red", attempt: 1, body: "{}" }) },
   { method: "reportRateLimit", route: "POST /rate-limit", send: (api) => api.reportRateLimit({ status: 429, headers: { "retry-after": "300" } }) },
+  { method: "itemNote", route: "POST /item-note", send: (api) => api.itemNote({ stageId: "green", attempt: 1, text: "The export drops the last row." }) },
 ];
 
 // The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.

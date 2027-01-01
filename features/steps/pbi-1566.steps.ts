@@ -1,4 +1,5 @@
-// Step definitions for features/pbi-1566-watch-floor-sets-priority-by-board-entry.feature.
+// Step definitions for features/pbi-1566-watch-floor-sets-priority-by-board-entry.feature. The scenarios of
+// features/pbi-1648-watch-floor-priority-costs-few-points.feature use them too, with those in pbi-1648.steps.ts.
 //
 // The command scenarios run the real .claude/skills/watch-floor/watch-floor.mjs with a stand-in `gh` first on PATH,
 // features/fixtures/pbi-1566-stand-in-gh.ts, which holds the board and records every call.
@@ -22,18 +23,18 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Board, Call, Entry } from "../fixtures/pbi-1566-stand-in-gh.ts";
 
-const SKILL_DIR = join(process.cwd(), ".claude", "skills", "watch-floor");
+export const SKILL_DIR = join(process.cwd(), ".claude", "skills", "watch-floor");
 const STAND_IN = join(process.cwd(), "features", "fixtures", "pbi-1566-stand-in-gh.ts");
 
 type Run = { status: number | null; signal: string | null; watching: boolean; stdout: string; stderr: string };
 type Ctx = { board?: Board; dir?: string; child?: ChildProcess; run?: Run; skill?: string; setStep?: string };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi1566?: Ctx };
   return (w.pbi1566 ??= {});
 }
 
-After({ tags: "@pbi-1566" }, async function () {
+After({ tags: "@pbi-1566 or @pbi-1648" }, async function () {
   const { child, dir } = ctx(this);
   if (child && child.exitCode === null && child.signalCode === null) {
     const exited = once(child, "exit");
@@ -45,14 +46,14 @@ After({ tags: "@pbi-1566" }, async function () {
 
 // ---- The stand-in gh -----------------------------------------------------------------------------------------------
 
-function boardOf(world: object): Board {
+export function boardOf(world: object): Board {
   const b = ctx(world).board;
   assert.ok(b, "the scenario set up no board");
   return b;
 }
 
 /** Sets the scenario's board up, once it has checked that each entry is one a board could hold. */
-function holds(world: object, entries: Entry[]): void {
+export function holds(world: object, entries: Entry[]): void {
   assert.equal(ctx(world).board, undefined, "the scenario already set up a board");
   for (const e of entries) {
     const shown = JSON.stringify(e);
@@ -148,14 +149,14 @@ function ran(world: object): Run {
   return r;
 }
 
-function calls(world: object): Call[] {
+export function calls(world: object): Call[] {
   const file = join(ctx(world).dir!, "calls.ndjson");
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Call);
 }
 
 /** What the run did, for a failed assertion's message. */
-function story(world: object): string {
+export function story(world: object): string {
   const r = ran(world);
   const end = r.watching ? "it started watching the Floor" : `it exited with ${r.status ?? r.signal}`;
   const asked = calls(world).map((c) => `  gh ${c.args.join(" ")}`).join("\n") || "  nothing";
@@ -199,7 +200,7 @@ Then("the watch-floor command ends with an error", function () {
 });
 
 /** The run's error message: an uncaught error's own message, or all it printed on stderr when there is none. */
-function errorMessage(world: object): string {
+export function errorMessage(world: object): string {
   const { stderr } = ran(world);
   const thrown = /^(?:Uncaught )?\w*Error(?: \[\w+\])?: ([\s\S]*?)(?=\n\s+at |\n\nNode\.js v|(?![\s\S]))/m.exec(stderr);
   return thrown?.[1] ?? stderr;

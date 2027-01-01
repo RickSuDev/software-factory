@@ -2713,13 +2713,33 @@ stateDiagram-v2
 
       which says the same.
 
-      Its brief is the item's title and acceptance criteria, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
+      Its brief is the item's title and acceptance criteria,
+
+      the run's Understand notes,
+
+      the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
 
       every step definition asserts something,
 
       no scenario is pending or skipped,
 
       and no tag hides a scenario from the run.
+
+      The reviewer checks the diff against each point of the Understand notes,
+
+      and a point that still applies and that the diff doesn't cover is a finding.
+
+      When the run has no stored notes,
+
+      the brief says so.
+
+      The reviewer also finds every place in the repo that reads each state move, event kind or attempt message the diff adds,
+
+      such as the board mirror for a state move and Floor's last agent message for an attempt message,
+
+      whether or not the diff changes that place.
+
+      A reader that doesn't handle the new one as the acceptance criteria and the spec ask is a finding.
 
       The builder fixes or rebuts each finding and sends it back,
 
@@ -3697,6 +3717,10 @@ stateDiagram-v2
       Whenever the factory writes the PR body again, it keeps a summary a person edited on the PR and updates only the parts it writes itself.
 
       Only then does the factory request reviewers and move the item to In review.
+      When it hands back a PR that address worked on, it requests a review again from each trusted person whose latest review asks for changes, since GitHub takes a reviewer off the PR's list once they submit a review.
+      It doesn't ask a person whose latest review approves the PR.
+      It does ask a person whose latest review was dismissed, as when a push dismisses an approval, since the PR needs their review again.
+      A PR the run opens after a person closed the one address worked on is new to people, so its reviewers are requested as for a first PR.
 
       A person's thread is never one of the factory's.
 
@@ -3719,6 +3743,18 @@ stateDiagram-v2
       The addresser gets the same conversation, so its fix or reply answers the person too.
 
       A reply from someone not on the allowlist never reaches the reviewer or the addresser.
+
+      Here and at address, the addresser's brief says a finding's counterexample stands for a class of inputs: name the class, fix all of it in one commit with a test for each kind of input in it, and say in the thread reply which class it fixed.
+
+      It rules out a case, a regex branch or a word-list entry for the one input alone.
+
+      When more patterns can't cover the class, the addresser says so in its reply and changes the approach, for example by parsing the structure instead of matching words.
+
+      The brief also lists the findings already resolved on the files the current findings are on, each with its path and text, and says repeated findings on one file mean the approach needs changing.
+
+      It lists only findings by the factory's own reviewer or a person on the allowlist, and none when no such file has one.
+
+      A reply on a thread the addresser marked fixed doesn't count towards the 2 replies after which a finding still held goes to a person (#1419).
 
       So a thread an earlier claim left open is checked again at the new head,
 
@@ -3895,6 +3931,8 @@ stateDiagram-v2
       has no fix CI could pass on,
 
       so it stays unresolved unless address also replied in it.
+
+      A thread address fixed with a commit and replied in stays unresolved until CI passes on that commit (#1419).
 
       A thread it didn't answer stays unresolved.
 
@@ -7698,6 +7736,9 @@ Feature: Export invoices to CSV
     so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
+    An entry such as <code>policy/pr-review.md and the state machine</code> names two rules, and a section that covers only the file fails the line, its finding naming the state machine (#1646).
+    In an entry that names a policy file by its full path, each part that "and", a comma or a semicolon sets apart needs the cover it would need as an entry of its own,
+    even when it may only describe the file, since asking once too often is better than letting a rule through.
     A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
     so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.
 
@@ -7826,7 +7867,7 @@ Feature: Export invoices to CSV
 
     The newest check that judged a line sets how many lines show, so a check that judged none, such as one that only raised a flag, leaves each line's newest result (PBI 478).
 
-    Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed.
+    Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed, unless the item is on hold (#1623).
 
     The PR body carries the <code>dod.md</code> checklist with the cell's results,
 
@@ -8861,6 +8902,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and an item that failed on <code>main</code> from its move to Failed.
 
       Each row says why it waits.
+
+      A Not ready item on hold isn't in the list.
+
+      A line under the list counts the Not ready items on hold and links to each one's Run detail,
+
+      and it shows only while there is one.
+
+      Releasing the hold puts the item back in the list at the scheduler's next tick.
+
+      An item on hold that waits on anything else,
+
+      such as a sign-off,
+
+      stays in the list (#1623).
 
       A question or review row whose PR the poller passes over for a failed Definition of Done line also says the factory won't merge the PR,
 
@@ -10096,6 +10151,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Abandoned or Split.
 
+    Each scheduler tick ends only the overrides it has read,
+
+    so a hold set on a Failed item while a tick runs is applied by the next tick,
+
+    which then ends it and leaves the item on Hold (#1642).
+
     A factory or backlog override lasts until cleared or until its expiry,
 
     and the dashboard flags any that have been active for more than 24 hours.
@@ -10290,13 +10351,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The control plane mints the cell's GitHub token with an explicit <code>permissions</code> set:
 
-    write on <code>contents</code>,
+    write on <code>contents</code> and <code>pull_requests</code>,
 
-    <code>pull_requests</code> and <code>issues</code>,
+    and nothing on <code>issues</code>, <code>statuses</code> or <code>checks</code>.
 
-    for item comments,
+    A cell hands a comment for its item to the control plane,
 
-    and nothing on <code>statuses</code> or <code>checks</code>.
+    which posts it on the item's issue.
 
     Without that set the token gets "all of the permissions that were granted to the app" (<a href="https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app" target="_blank" rel="noopener">GitHub</a>),
 
@@ -11099,6 +11160,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the skill names that commit too (#1598).
 
+    The skill lists priorities from the factory's database,
+
+    and sets an issue's board Priority by reading the board 100 entries to a page until it finds the issue,
+
+    so a top-up doesn't use up the GraphQL points the factory shares (#1648).
+
     The build reads only the fetched commit,
 
     written from the checkout's object store into a temporary directory through an index of its own,
@@ -11880,6 +11947,25 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so a suite run on <code>main</code> never moves the checkout or waits on a credential prompt.
 
     It still checks Docker.
+    It seeds no board and no repo from <code>config/sources.yml</code>,
+    and its Postgres has a data volume apart from the real factory's,
+    so it never takes the real board's items.
+    Its Azurite has a data volume of its own too,
+    named after the checkout's path,
+    so its stored files never mix with the real factory's,
+    and a real start's keeps the name Aspire gives it.
+    With no board,
+    a test run's worker logs that it's a test run that takes no item,
+    where a real start's says to add <code>config/sources.yml</code> (#1647).
+    Its worker sets up an egress proxy and a cell network under names of its own,
+    beside the running factory's <code>factory-egress</code> and <code>factory-cells</code>,
+    and removes both when the run stops,
+    with any cell of its own still running (#1597).
+    A docker command of that removal is killed after 10 seconds,
+    and a network that still has active endpoints is tried up to 5 times.
+    If the removal still fails,
+    the worker resource logs why and exits,
+    and what it left is removed when the next test run from that checkout stops.
 
     <code>aspire publish</code> starts nothing,
 
@@ -13038,7 +13124,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       denied_tools,
 
-      red_evidence.
+      red_evidence,
+
+      understand_notes.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -13054,7 +13142,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
-      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
+
+      with each NUL or unpaired surrogate replaced by U+FFFD.
+
+      It is null for any other attempt, and for one that passed before the column existed (#1535).</td></tr>
 
       <tr><td>readiness_check</td>
 

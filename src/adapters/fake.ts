@@ -395,6 +395,10 @@ export function fakeRepoHost(): RepoHost & {
       pr(repo, n).reviewers = [...fallback];
       return [...fallback];
     },
+    async requestReviewFrom(repo, n, logins) {
+      const p = pr(repo, n);
+      p.reviewers = [...new Set([...p.reviewers, ...logins])];
+    },
     async prState(repo, n, trustedLogins, trustedBot) {
       const p = pr(repo, n);
       const settled = Date.now() - THREAD_SETTLE_MS;
@@ -449,6 +453,11 @@ export function fakeRepoHost(): RepoHost & {
         .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))
         .map((r, i) => ({ id: `review-${i + 1}`, author: r.author, state: r.state, body: r.body ?? "" }));
       return [...comments, ...standingSummaries(reviews)];
+    },
+    async resolvedFindings(repo, n) {
+      const opened = new Map<string, ReviewComment & { resolved?: boolean; submittedAt?: string }>();
+      for (const c of reviewComments.get(`${repo}#${n}`) ?? []) if (!opened.has(c.threadId)) opened.set(c.threadId, c);
+      return [...opened.values()].filter((c) => c.resolved).map(({ resolved: _, submittedAt: __, ...c }) => c);
     },
     async replyToThread(repo, threadId, body) {
       const key = [...reviewComments.keys()].find((k) => k.startsWith(`${repo}#`) && reviewComments.get(k)!.some((c) => c.threadId === threadId));

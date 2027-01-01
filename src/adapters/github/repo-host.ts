@@ -22,21 +22,24 @@ export type AppLike = {
   getInstallationOctokit(installationId: number): Promise<unknown>;
 };
 
-// A cell token can push code, open a PR, comment, and post and resolve the PR review stage's own review threads. With nothing on statuses or checks it can't mark its own PR
-// green, which only the control plane's risk-approval check may do (spec §9). Without an explicit set, GitHub gives
-// the token every permission the App holds.
-export const CELL_PERMISSIONS = { contents: "write", pull_requests: "write", issues: "write" } as const;
+// A cell token can push code, open a PR, comment on it, and post and resolve the PR review stage's own review threads. With nothing on statuses or checks it can't mark its own PR
+// green, which only the control plane's risk-approval check may do (spec §9). With nothing on issues it can't write to
+// one, so a cell hands its item's comments to the cell API (#983). Without an explicit set, GitHub gives the token every
+// permission the App holds.
+export const CELL_PERMISSIONS = { contents: "write", pull_requests: "write" } as const;
+/** What the factory's App itself needs on a repo: a cell token's set, and issues, which only the control plane writes to (#983). */
+export const APP_PERMISSIONS = { ...CELL_PERMISSIONS, issues: "write" } as const;
 /** PBI 1076: a cache fill only clones, so its token reads contents and does nothing else. */
 export const READ_PERMISSIONS = { contents: "read" } as const;
 
 const LEVEL = { read: 1, write: 2, admin: 3 } as Record<string, number>;
 
 /**
- * Each of CELL_PERMISSIONS the installation holds below the level asked, as "name: level" (PBI 264). The readiness
- * gate needs the same set: it comments on and edits issues, and the cell it hands an item to pushes and opens a PR.
+ * Each of APP_PERMISSIONS the installation holds below the level asked, as "name: level" (PBI 264). The readiness
+ * gate needs the whole set: it comments on and edits issues, and the cell it hands an item to pushes and opens a PR.
  */
 export function permissionsMissing(granted: Record<string, string> | undefined): string[] {
-  return Object.entries(CELL_PERMISSIONS)
+  return Object.entries(APP_PERMISSIONS)
     .filter(([name, level]) => (LEVEL[granted?.[name] ?? ""] ?? 0) < LEVEL[level])
     .map(([name, level]) => `${name}: ${level}`);
 }
@@ -106,8 +109,8 @@ const split = (repo: string) => {
 };
 const notFound = (e: unknown) => (e as { status?: number }).status === 404;
 
-type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "replyToThread" | "commentOnPr" | "prState"
-  | "openReviewComments" | "prReviews" | "postReview" | "resolveThread" | "diffLines"> & Required<Pick<RepoHost, "editReview">>;
+type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "requestReviewFrom" | "replyToThread" | "commentOnPr" | "prState"
+  | "openReviewComments" | "resolvedFindings" | "prReviews" | "postReview" | "resolveThread" | "diffLines"> & Required<Pick<RepoHost, "editReview">>;
 
 const REPLY = `mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } } }`;
@@ -138,16 +141,21 @@ function prMethods(client: () => Promise<PostClient>, { sleep = realSleep, befor
     async openReviewComments(repo, prNumber) {
       const r = split(repo);
       const res = await (await client()).graphql<any>(THREADS, { owner: r.owner, repo: r.repo, number: prNumber });
-      const threads = res.repository.pullRequest.reviewThreads.nodes as { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: { author: Author; body: string; url?: string; pullRequestReview?: { databaseId: number | null } | null }[] } }[];
-      const comments = threads.filter((t) => !t.isResolved).flatMap((t) =>
-        t.comments.nodes.map((c): ReviewComment => ({ threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}),
-          ...(c.pullRequestReview?.databaseId ? { review: String(c.pullRequestReview.databaseId) } : {}) })),
-      );
+      const threads = res.repository.pullRequest.reviewThreads.nodes as Thread[];
+      const comments = threads.filter((t) => !t.isResolved).flatMap((t) => t.comments.nodes.map((c) => threadComment(t, c)));
       // ponytail: one page of 100 reviews, oldest first, as in prState; a PR with more would miss the newest summaries.
       const reviews = (res.repository.pullRequest.reviews.nodes as { id: string; state: string; body: string; author: Author }[])
         .filter((v) => v.state !== "PENDING")
         .map((v): Review => ({ id: v.id, author: authorLogin(v.author), state: v.state.toLowerCase() as Review["state"], body: v.body }));
       return [...comments, ...standingSummaries(reviews)];
+    },
+
+    async resolvedFindings(repo, prNumber) {
+      // ponytail: the PR's first 100 threads, oldest first, as in openReviewComments; past that the newest go unlisted.
+      const r = split(repo);
+      const res = await (await client()).graphql<any>(THREADS, { owner: r.owner, repo: r.repo, number: prNumber });
+      return (res.repository.pullRequest.reviewThreads.nodes as Thread[]).filter((t) => t.isResolved)
+        .flatMap((t) => t.comments.nodes.slice(0, 1).map((c) => threadComment(t, c)));
     },
 
     async prReviews(repo, prNumber) {
@@ -265,6 +273,11 @@ function prMethods(client: () => Promise<PostClient>, { sleep = realSleep, befor
       }
       const created = (await gh.request("POST /repos/{owner}/{repo}/pulls", { ...r, head: branch, base, title, body }, post)).data;
       return { number: created.number, url: created.html_url };
+    },
+
+    async requestReviewFrom(repo, prNumber, logins) {
+      if (!logins.length) return;
+      await (await client()).request("POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers", { ...split(repo), pull_number: prNumber, reviewers: logins });
     },
 
     async requestReviewers(repo, prNumber, fallback) {
@@ -635,6 +648,13 @@ const THREADS = `query($owner: String!, $repo: String!, $number: Int!) {
   reviews(first: 100) { nodes { id state body author { __typename login } } } } } }`;
 
 type Author = { __typename: string; login: string } | null;
+type ThreadComment = { author: Author; body: string; url?: string; pullRequestReview?: { databaseId: number | null } | null };
+type Thread = { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: ThreadComment[] } };
+
+const threadComment = (t: Thread, c: ThreadComment): ReviewComment => ({
+  threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}),
+  ...(c.pullRequestReview?.databaseId ? { review: String(c.pullRequestReview.databaseId) } : {}),
+});
 
 /** GraphQL names a bot without the "[bot]" suffix REST adds. Adding it back keeps a user with the same name apart (issue #79). */
 function authorLogin(a: Author): string {

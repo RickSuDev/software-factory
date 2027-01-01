@@ -2414,7 +2414,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
   Machine 1 runs `npm test` as well, so the file also holds what those `<seconds>` count as in scenarios' time, and machine 1 starts from it and gets that much less of the suite.
   Even so, no machine's scenarios go above the even share by more than the longest one.
-  The file the repo holds was timed in a factory cell on 2026-12-31, not on CI, whose artifacts need a GitHub credential to download.
+  The times the repo holds come from CI's run 53055341531, on `main` at 839f5d8 on 2026-12-31. Downloading a run's artifacts needs a GitHub credential.
   The script can write it again from a CI run's reports.
   A scenario with no time in it counts as the mean of those that have one.
   With no times file, or one that can't be read, the scenarios are dealt out in turn.

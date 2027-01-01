@@ -10456,6 +10456,11 @@ from spec §6 rows 1 to 7:
   routed by `web/src/routes.ts`,
   which also names the addresses the pages link to,
   and drawn by `web/src/App.tsx`.
+  Since #722 the header's menu in `web/src/App.tsx` links to Floor,
+  Activity,
+  Phase 0 Report and Configuration on every page,
+  in that order,
+  and Floor's waiting line holds only its counts.
   An issue's GitHub address comes from `issueUrl` in `src/core/links.ts`,
   which today's dashboard uses too.
   They show what today's pages in `src/http/views.ts` show,
@@ -10595,7 +10600,7 @@ from spec §6 rows 1 to 7:
   `GET /v1/configuration` lists the runtime and env-backed settings with `canOperate`,
   `POST /v1/configuration` takes an operator's `{ setting, value, reason }` by `src/http/configuration.ts`'s rules and logs it as today's page does,
   and `web/src/pages/Configuration.tsx` draws the page at `/configuration`,
-  which Floor links to,
+  which the header's menu links to (#722),
   so PBI 175's steps and those that share them drive the API.
   The API and the SPA now take PBI 439's acceptance of a proposed rewrite too.
   `GET /v1/items/{id}` gives the rewrite its `id` and `canAccept`,
@@ -10856,7 +10861,7 @@ from spec §6 rows 1 to 7:
     - `POST /users` needs owner.
     - `GET /activity` is the activity log (PBI 105),
       which any signed-in user can read,
-      and Floor links to it.
+      and the header's menu links to it (#722).
       It lists the 100 newest events,
       newest first,
       by `at`.
@@ -10877,7 +10882,7 @@ from spec §6 rows 1 to 7:
       `006_event_at.sql` indexes `event (at desc, id desc)` for it.
     - `GET /configuration` is the Configuration page (PBI 175),
       which any signed-in user can read,
-      and Floor links to it.
+      and the header's menu links to it (#722).
       `src/http/configuration.ts` holds its settings.
       Under `<h2>Runtime settings</h2>` it lists `RUNTIME_SETTINGS`,
       the `wip_policy` row as it is now.

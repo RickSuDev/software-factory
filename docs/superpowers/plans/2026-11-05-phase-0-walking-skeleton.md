@@ -6154,7 +6154,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The spec is some 400,000 characters, so such a call gets `WITH_RULES_TIMEOUT_MS`, 10 minutes, in place of 2.
     `authoringFaults(body, dor, read)` runs `checkRuleChanges` over the body's rules section,
     and, when `dor.md` has a line on the plan task or spec section an item implements, `namesWhatItImplements` over the body.
-    That wants a section or a task by its number or quoted name, so an issue or a feature file alone isn't enough,
+    That wants a section or a task by its number or its name, quoted or not, so an issue or a feature file alone isn't enough,
     and it reads past the text a rule change quotes.
     In the gate, `sendBack` runs it on each body the coding model wrote and asks for one correction through `rewritePrompt`,
     whose `by` is then `"check"`, with each fault's reason.

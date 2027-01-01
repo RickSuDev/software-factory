@@ -11,6 +11,7 @@ const spec = '<section><h2><span class="n">06</span> Engine</h2><p>A lease lasts
 const main = async (path: string) => (path === SPEC_PATH ? spec : path === "policy/dor.md" ? "- [ ] The item fits one Sprint.\n" : null);
 const entry = (heading: string, before: string | null, after: string | null) =>
   `### ${heading}\n\n${before === null ? "" : `**Before**\n> ${before}\n\n`}${after === null ? "" : `**After**\n> ${after}\n`}`;
+const NO_PLACE = `isn't a spec section or a policy file of the factory. Each rule changed needs a "### Spec §N" heading for a spec section, or a "### <path>" heading for a policy file.`;
 const body = (...entries: string[]) => `Implements spec §6.\n\n${RULES_HEADING}\n\n${entries.join("\n")}`;
 
 describe("authoringFaults (#538)", () => {
@@ -26,9 +27,15 @@ describe("authoringFaults (#538)", () => {
     assert.deepEqual(faults.map((f) => f.reason), [
       "The Before quoted for spec section §6 doesn't match main word for word.",
       "The entry for policy/dor.md gives no Before.",
-      "README.md isn't a spec section or a policy file of the factory.",
+      `The heading "### README.md" ${NO_PLACE}`,
       "The entry for spec section §6 gives no After.",
     ]);
+  });
+
+  test("a heading of several words that names no place is given whole, so each such entry is told apart", async () => {
+    const headings = ["The NotReady state", "The scenario lock", "Approval counting", "Spec section 6"];
+    const faults = await authoringFaults(body(...headings.map((h) => entry(h, "x", "y"))), dor(RULES, NAMES), main);
+    assert.deepEqual(faults.map((f) => f.reason), headings.map((h) => `The heading "### ${h}" ${NO_PLACE}`));
   });
 
   const good = entry("Spec §6", "A lease lasts ten minutes.", "A lease lasts five.");
@@ -66,15 +73,22 @@ describe("authoringFaults (#538)", () => {
     assert.equal(rest.length, 0);
     assert.deepEqual([f.index, f.criterion], [2, NAMES]);
     assert.match(f.reason, /names nothing it implements/);
+    for (const form of ['plan task "Name"', 'spec section "Name"']) {
+      assert.ok(f.reason.includes(form), f.reason);
+      assert.deepEqual(await authoringFaults(`Implements ${form}.`, dor(RULES, NAMES), main), []);
+    }
     assert.deepEqual(await authoringFaults("It does what #426 asks.", dor(RULES), main), []);
   });
 });
 
 describe("namesWhatItImplements (#538)", () => {
-  for (const b of ["Implements spec §6.", "See §§5, 6", "spec section 6", 'the spec section "Login"', "Task 9 of docs/plan.md", 'plan task "Sign in"', `${RULES_HEADING}\n\n### Spec §6`]) {
+  for (const b of ["Implements spec §6.", "See §§5, 6", "spec section 6", 'the spec section "Login"', "Task 9 of docs/plan.md", 'plan task "Sign in"',
+    "Implements the Login section of the spec.", 'Implements the "Login" section of the spec', "the error handling section of docs/spec.md", "the spec's Login section",
+    "docs/spec.md, section Login", "Spec section: Login", "Implements plan task T-12", "the Sign in task of the plan", `${RULES_HEADING}\n\n### Spec §6`]) {
     test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
   }
   for (const b of ["", "As #426 asks.", "features/pbi-426-task-list.feature", "It names no plan task or spec section it implements.", "Task #12",
+    "It names no section of the spec.", "See the relevant section of the spec.", "This section says why.", "Adds a settings section to the page.", "No task in the plan covers it.",
     `${RULES_HEADING}\n\n### policy/dor.md\n\n**Before**\n> Cites §6.\n\n**After** > Cites §5.`]) {
     test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));
   }

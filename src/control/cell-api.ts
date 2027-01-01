@@ -61,6 +61,11 @@ export type CellApiDeps = {
   stageAfter: (sopVersion: string | null, stageId: string) => string | null;
   /** A write-only URL for a blob path, valid for 15 minutes. `blobUploadUrl` makes one from Azurite. */
   uploadUrl: (path: string) => Promise<string>;
+  /**
+   * #1674: reads a stored blob by its path, such as `reports/<run>/red-1.ndjson`, or null when none is stored there, for
+   * the red and green results of the run's stored reports. `blobReader` makes one. Nothing reads through it yet.
+   */
+  readBlob?: (path: string) => Promise<string | null>;
   gateway: { upstream: string; ownerToken: () => string | null; apiKey?: ApiKeyFirst };
   /** The web tools a repo config allows: `(text) => parseRepoConfig(text).webTools` from Task 9. Throws on a bad config. */
   webToolsOf: (configYaml: string | null) => WebTool[];

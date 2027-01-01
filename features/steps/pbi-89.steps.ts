@@ -213,6 +213,8 @@ export async function startControlPlane(world: object): Promise<void> {
     now: (world as { apiNow?: () => Date }).apiNow,
     // The board a proposed rewrite is accepted on, which a feature that needs one (PBI 461) hands over as `controlRewrites`.
     rewrites: (world as { controlRewrites?: RewriteDeps }).controlRewrites,
+    // The board as the API itself reaches it, which a feature whose API writes to the board (#755) asks for with `apiReachesBoard`.
+    backlogFor: (world as { apiReachesBoard?: boolean }).apiReachesBoard ? () => c.fake!.adapter : undefined,
     cell: cellApiHandler({ pool: pool(), sources, repoHost: c.host, secret: CELL_SECRET, claudeToken: "unused", modelUpstream: "http://127.0.0.1:9", uploadUrl }),
   });
   running = c.dash;

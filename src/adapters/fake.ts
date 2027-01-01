@@ -111,6 +111,13 @@ export function fakeBacklog(): ContractTarget & {
           i.status = status;
         });
       },
+      // #755: a stub with no behaviour yet.
+      async priorityOptions() {
+        throw new Error("priorityOptions isn't built yet");
+      },
+      async setPriority() {
+        throw new Error("setPriority isn't built yet");
+      },
       async linkPr(id, prUrl) {
         touch(id, (i) => {
           i.fields.pr = prUrl;

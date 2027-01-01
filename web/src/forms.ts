@@ -87,6 +87,14 @@ export async function submitAnswer(call: Call, item: ItemData, button: string, a
   return decide(call, item, { kind: "answer", text: answer.trim() });
 }
 
+/**
+ * #755: sends the priority the owner picked in Run detail's priority picker, and reads the item again once the board has
+ * taken it. A stub with no behaviour yet: it sends nothing.
+ */
+export async function submitPriority(_call: Call, _item: ItemData, _priority: string): Promise<Submitted<ItemData>> {
+  return { outcome: "refused", field: "Priority" };
+}
+
 const itemPath = (item: ItemData, what: string) => `/bff/v1/items/${encodeURIComponent(item.item.id)}/${what}`;
 
 /** Sends the Product Owner's decision on the item's feature change request with their note, which may be empty (PBI 365). */

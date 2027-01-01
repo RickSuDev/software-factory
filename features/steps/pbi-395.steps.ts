@@ -466,6 +466,8 @@ Given("item {string} is waiting for the owner's approval of its change to spec s
 Given(new RegExp(`^"([^"]+)", (?:an|the) (operator|owner), is signed in$`), long, async function (login: string, role: Role) {
   ctx(this).roles.set(login, role);
   await user(login, role, true);
+  // A feature whose people use the BFF (#755) signs them in there.
+  await (this as { signInAs?: (login: string, role: Role) => Promise<void> }).signInAs?.(login, role);
 });
 
 Given("{string}, the owner, approved item {string}'s change to spec section {string} at {string}", long, async function (login: string, ext: string, section: string, at: string) {

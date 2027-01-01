@@ -518,6 +518,15 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       await setItemStatus(itemId, status);
     },
 
+    // #755: a stub with no behaviour yet.
+    async priorityOptions() {
+      throw new Error("priorityOptions isn't built yet");
+    },
+
+    async setPriority() {
+      throw new Error("setPriority isn't built yet");
+    },
+
     async linkPr(externalId, prUrl) {
       await this.comment(externalId, `Pull request: ${prUrl}`, `pr:${prUrl}`);
     },

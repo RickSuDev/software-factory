@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { CiFailure, ClaimKey, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
 import { failedLine } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
+import { drainDone } from "../drain-done.ts";
 import { FLOOR_KINDS } from "../forms.ts";
 import { PATHS, runPath } from "../routes.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
@@ -146,7 +147,7 @@ function Banners({ f, now }: { f: FloorData; now: Date }) {
         </Banner>
       )}
       {f.factory.map((o, i) => o.kind === "drain"
-        ? <Banner key={i}>{drainLine(o.reason, f.running)}</Banner>
+        ? <Banner key={i} done={drainDone(f)}>{drainLine(o.reason, f.running)}</Banner>
         : FACTORY_STATE[o.kind] ? <Banner key={i}>{FACTORY_STATE[o.kind]}: {o.reason}</Banner> : null)}
       {f.restart && <Banner>{restartLine(f.restart)}</Banner>}
       {f.cellImage && (

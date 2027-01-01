@@ -8435,12 +8435,23 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     an InProgress item with a live lease,
     as "Draining:
     2 cells still running.",
-    and once none runs it shows "Drain done.
+    and once none runs it shows "✅ Drain done.
     No cell is running,
     so it's safe to restart the factory or stop Docker."
     (PBI 316).
     Both lines read one count,
     so they agree.
+    The done banner has the `done` class and is green.
+    `startDrainWatch` in `web/src/drain-done.ts`,
+    which `FloorPage` in `web/src/App.tsx` tells of each floor it draws,
+    starts the tab's title with "Drain done" until the drain is lifted,
+    and shows one browser notification when a drain it saw with a cell running reaches 0.
+    Clicking the notification brings the tab forward,
+    and lifting the drain closes it.
+    Opening Floor on a drain already done shows no notification.
+    `askToNotify` asks for permission when the owner presses Drain,
+    and only if they haven't answered yet.
+    Without permission the title and the banner still say it (#743).
   - **Prepare restart (PBI 140).**
     A factory `restart` override starts nothing,
     however long it has been set and whatever current WIP is,

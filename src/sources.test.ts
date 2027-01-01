@@ -8,8 +8,17 @@ test("a blob whose store hasn't answered at the read's time limit fails to open 
 });
 
 test("a blob that stops arriving partway fails at the read's time limit (#1674)", async (t) => {
-  const blob = await blobOpener(await slowBlobStore(t, "the start"), 500)("reports/run/red-1.ndjson");
+  // The test fires the limit itself, once the first chunk is read, so a busy machine can't fire it sooner.
+  const limit = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => limit.signal);
+  const blob = await blobOpener(await slowBlobStore(t, "the start"), 20_000)("reports/run/red-1.ndjson");
+  assert.deepEqual(timeout.mock.calls.map((c) => c.arguments), [[20_000]]);
   let got = "";
-  await assert.rejects(async () => { for await (const chunk of blob!) got += chunk; }, { name: "AbortError" });
+  await assert.rejects(async () => {
+    for await (const chunk of blob!) {
+      got += chunk;
+      if (got === "the start") limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    }
+  }, { name: "AbortError" });
   assert.equal(got, "the start");
 });

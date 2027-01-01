@@ -2897,6 +2897,8 @@ Azure comes in Task 19.
     The tag comes before `withDataVolume()`,
     which picks the data path from it,
     and the volume is new because 17 can't open an 18 data directory ([aspire.dev](https://aspire.dev/integrations/databases/postgres/postgres-host/)).
+    A test run's volume name ends in `-test-data` instead,
+    so it never opens the database a real start seeded with the real board (#1597).
     The volume is what keeps items,
     runs and events across restarts,
     because a container with the default session lifetime is disposed of when the AppHost stops ([aspire.dev](https://aspire.dev/app-host/resource-lifetimes/)).
@@ -3052,6 +3054,12 @@ Azure comes in Task 19.
     89 and 156 start the AppHost,
     runs no git at all,
     so it never moves the checkout or waits on a credential prompt (PBI 208).
+    It also seeds no board and no repo from `config/sources.yml` (Task 4),
+    and its worker sets up an egress proxy and a cell network of its own,
+    leaves `factory-egress` and `factory-cells` alone,
+    and removes its own when the run stops,
+    unless Docker fails or doesn't answer in time (#1597,
+    Task 13).
     `nodeStartDeps` hands the start the AppHost's `FACTORY_FLOAT_PORTS`.
     Then,
     when `docker version` fails,
@@ -3106,6 +3114,9 @@ Azure comes in Task 19.
   so neither it nor control and the worker,
   which wait for migrate,
   wait on Keycloak.
+  The worker gets `FACTORY_FLOAT_PORTS` as `1` or `0` as well,
+  which tells it whether to set up an egress proxy and a cell network of its own (#1597,
+  Task 13).
 
   `control` also gets:
   - `FACTORY_BLOB` from the blob resource's `ConnectionString`.
@@ -3450,6 +3461,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   then upserts one `repo` row and one `backlog_source` row for each entry in the YAML file at `FACTORY_SOURCES`,
   default `config/sources.yml`,
   and skips that step when the file is absent.
+  A test run,
+  with `FACTORY_FLOAT_PORTS=1`,
+  skips it too,
+  and its Postgres has a data volume of its own,
+  so its worker never takes the real board's items (#1597).
   Each entry names `repo`,
   `installationId`,
   `owner`,
@@ -8109,6 +8125,47 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
         the running proxy stays,
         because rebuilding it would cut every live cell's open connections,
         the agent's model stream included.
+      - **Test runs (#1597).**
+        A test run,
+        with `FACTORY_FLOAT_PORTS=1`,
+        often runs beside the real factory,
+        and its ports differ,
+        so sharing `factory-egress` would replace the real proxy.
+        `cellDocker` in `src/scheduler/cell-docker.ts` gives the worker its Docker side.
+        A real start gets `factory-egress` and `factory-cells`.
+        A test run gets a proxy and an internal network named after a hash of its checkout's path,
+        such as `factory-egress-test-1a2b3c4d5e` and `factory-cells-test-1a2b3c4d5e`,
+        and its cells and cache fills run on that network and go out through that proxy.
+        The names are the same after a restart of its worker,
+        so it finds the ones it set up.
+        They are the same for the next test run from that checkout too,
+        so it replaces the proxy a killed test run left,
+        and removes that run's network and cells as it stops.
+        When the test run stops,
+        the worker removes its proxy,
+        every container still on its network and then the network,
+        since Docker refuses to remove a network a container is on.
+        `src/worker/restart.ts` removes them once more after the worker has stopped,
+        for a worker that crashed or was waiting to be started again.
+        Each of these two removals has limits,
+        so a Docker that doesn't answer can't keep the stop waiting.
+        A docker command still running after 10 seconds (`STOP_COMMAND_MS`) is killed,
+        and that removal gives up.
+        While Docker says the network still has active endpoints,
+        the removal is tried up to 5 times (`STOP_TRIES`),
+        500 ms apart (`STOP_PAUSE_MS`).
+        Any other docker error ends it at once,
+        except one that says the thing is already gone or being removed.
+        When the supervisor's removal gives up,
+        it logs "The worker resource couldn't remove the test run's egress proxy and cell network",
+        with the reason,
+        and still exits with code 0.
+        The proxy,
+        the network or a cell may then still be there,
+        until the next test run from that checkout replaces the proxy and removes them as it stops.
+        A real start's stop removes nothing.
+        `src/scheduler/cell-docker.test.ts` and `features/pbi-1597-test-run-leaves-real-board-and-egress-proxy-alone.feature` cover it,
+        and `src/worker/docker-wiring.test.ts` runs the worker's and the supervisor's own processes against a stand-in `docker`.
       - **Cell variables.**
         Cells run with `--network factory-cells`.
         Both cases of each proxy variable,

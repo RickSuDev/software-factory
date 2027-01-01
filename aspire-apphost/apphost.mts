@@ -9,7 +9,9 @@ const repo = '..';
 // The factory pins its ports, the BFF on 7400 and Azurite's blobs on 7410 among them, so the egress proxy's allowlisted
 // ports and its label survive restarts (Task 13). Pinned ports are machine-wide, though, and `aspire start --isolated` doesn't move them,
 // so a test run sets FACTORY_FLOAT_PORTS=1 to let Aspire pick both, and AppHosts in different worktrees then never
-// clash. Two from the same worktree still share its named data volumes.
+// clash. Two test runs from the same worktree still share its named data volumes, egress proxy and cell network. A test
+// run's migrate seeds no board and no repo from config/sources.yml, and its Postgres has a volume of its own, so a board
+// a real start seeded isn't there for it to read either (#1597).
 const floatPorts = process.env.FACTORY_FLOAT_PORTS === '1';
 
 // Postgres 17, not Aspire's default 18. On this ARM64 Docker host, 18's async-I/O read path wedges: a backend spins
@@ -18,7 +20,9 @@ const floatPorts = process.env.FACTORY_FLOAT_PORTS === '1';
 // The tag goes before withDataVolume(), which picks 17's data path from it. 17 can't open the 18 volume, so it gets
 // its own, named per checkout like Aspire's default so worktrees still don't share one. The path is lowercased first:
 // Windows paths ignore case, but import.meta.dirname keeps whatever casing the AppHost was launched with.
-const pgVolume = `pg17-${createHash('sha256').update(import.meta.dirname.toLowerCase()).digest('hex').slice(0, 10)}-data`;
+// A test run's is apart from the real factory's, which holds the real board (#1597). cellNet in
+// src/scheduler/cell-docker.ts names a test run's egress proxy and cell network with the same hash.
+const pgVolume = `pg17-${createHash('sha256').update(import.meta.dirname.toLowerCase()).digest('hex').slice(0, 10)}${floatPorts ? '-test' : ''}-data`;
 const postgres = await builder.addPostgres('pg').withImageTag('17').withDataVolume({ name: pgVolume });
 const db = await postgres.addDatabase('factory-db', { databaseName: 'factory' });
 const dbUri = await db.uriExpression();
@@ -226,6 +230,8 @@ if (runMode) {
   // The worker and the cell API sign no one in, so they need local mode but no dev login. In local mode the cell API
   // serves PBI 2's probes (redesign step 4b).
   for (const app of [worker, cellApi]) await app.withEnvironment('FACTORY_ENV', 'local');
+  // A test run's worker sets up an egress proxy and a cell network of its own, and removes both as it stops (#1597).
+  await worker.withEnvironment('FACTORY_FLOAT_PORTS', floatPorts ? '1' : '0');
 }
 
 // Before any resource starts, the AppHost pulls main fast-forward-only and brings Docker up (PBI 205,

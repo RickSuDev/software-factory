@@ -11862,6 +11862,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so a suite run on <code>main</code> never moves the checkout or waits on a credential prompt.
 
     It still checks Docker.
+    It seeds no board and no repo from <code>config/sources.yml</code>,
+    and its Postgres has a data volume apart from the real factory's,
+    so it never takes the real board's items.
+    Its worker sets up an egress proxy and a cell network under names of its own,
+    beside the running factory's <code>factory-egress</code> and <code>factory-cells</code>,
+    and removes both when the run stops,
+    with any cell of its own still running (#1597).
+    A docker command of that removal is killed after 10 seconds,
+    and a network that still has active endpoints is tried up to 5 times.
+    If the removal still fails,
+    the worker resource logs why and exits,
+    and what it left is removed when the next test run from that checkout stops.
 
     <code>aspire publish</code> starts nothing,
 

@@ -6195,6 +6195,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and, when `dor.md` has a line on the plan task or spec section an item implements, `namesWhatItImplements` over the body.
     That wants a section or a task by its number or its name, before or after the word, quoted, emphasised or plain, so an issue or a feature file alone isn't enough,
     and it reads past the text a rule change quotes.
+    A mention in a clause that says the section or task is unchanged, not changed or not touched doesn't count either, as in "Spec §5 and §6 are unchanged".
+    `withoutExclusions` in `src/gate/excluded-mentions.ts` leaves those clauses out, so "Implements spec §6 and leaves §5 unchanged" still names §6.
     In the gate, `sendBack` runs it on each body the coding model wrote and asks for one correction through `rewritePrompt`,
     whose `by` is then `"check"`, with each fault's reason.
     The judge isn't asked meanwhile, so no readiness round is recorded.

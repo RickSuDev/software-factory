@@ -4,6 +4,7 @@
 // held to `main` as the readiness check does, and its body to dor.md's line that it names the plan task or spec section
 // it implements. One that fails goes back to its writer once, with the reasons, and that uses no readiness round.
 import type { Policy, Verdict } from "../policy/policy.ts";
+import { withoutExclusions } from "./excluded-mentions.ts";
 import { checkRuleChanges, parseRuleChanges, POLICY_PATH, ruleChangeAfters, RULES_HEADING, rulesSection, SPEC_PATH, specSections } from "./rule-changes.ts";
 
 /** The dor.md line about the factory's own rules, as the repo words it: the one that names "the factory's rules". */
@@ -138,14 +139,25 @@ const names = (line: string) => {
 };
 
 /**
+ * `line` as withoutExclusions reads it: its links as their text and its emphasis gone, with a quote mark where the
+ * emphasis told a name after "spec section" or "plan task" apart.
+ */
+const forClauses = (line: string) =>
+  unemphasised(line.replace(LINK, "$1").replace(new RegExp(EMPHASISED_AFTER, "giu"), (m) => `${m.slice(0, m.search(/[*_]/))}‘${m.at(-1)}`));
+
+/** True when `line` names one it doesn't say is unchanged, as "Spec §5 and §6 are unchanged" does of both. */
+const namesOneToImplement = (line: string) => names(line) && withoutExclusions(forClauses(line)).some(names);
+
+/**
  * True when `body` names a plan task or a spec section. The text a rule change quotes doesn't count, since it's the
- * rule's own, but the entry's heading does. An issue or a feature file alone names neither.
+ * rule's own, but the entry's heading does. An issue or a feature file alone names neither, and a section or task the
+ * body only says is unchanged doesn't count.
  */
 export function namesWhatItImplements(body: string): boolean {
   let inRules = false;
   return body.split(/\r?\n/).some((line) => {
     if (/^#{1,2}\s/.test(line)) inRules = line.trim() === RULES_HEADING;
-    return !(inRules && /^\s*(?:>|\*\*(?:Before|After))/i.test(line)) && names(line);
+    return !(inRules && /^\s*(?:>|\*\*(?:Before|After))/i.test(line)) && namesOneToImplement(line);
   });
 }
 
@@ -192,7 +204,7 @@ export async function authoringFaults(body: string, dor: Pick<Policy, "criteria"
   if (implementsLine && !namesWhatItImplements(body)) {
     faults.push({
       index: implementsLine.index, criterion: implementsLine.text, status: "failed",
-      reason: 'The item names nothing it implements. Its body has to name the plan task or spec section it implements, by its number, as "Task N" or "spec §N", or by its name in quotes, as plan task "Name" or spec section "Name". Never make up a number. An issue or a feature file alone doesn\'t count.',
+      reason: 'The item names nothing it implements. Its body has to name the plan task or spec section it implements, by its number, as "Task N" or "spec §N", or by its name in quotes, as plan task "Name" or spec section "Name". Never make up a number. An issue or a feature file alone doesn\'t count, nor does a section or task it only says is unchanged.',
     });
   }
   return faults;

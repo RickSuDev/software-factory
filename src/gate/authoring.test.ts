@@ -75,6 +75,7 @@ describe("authoringFaults (#538)", () => {
     assert.equal(rest.length, 0);
     assert.deepEqual([f.index, f.criterion], [2, NAMES]);
     assert.match(f.reason, /names nothing it implements/);
+    assert.deepEqual(await authoringFaults("It does what #426 asks. Spec §5 and §6 are unchanged.", dor(RULES, NAMES), main), [f]);
     for (const form of ['plan task "Name"', 'spec section "Name"']) {
       assert.ok(f.reason.includes(form), f.reason);
       assert.deepEqual(await authoringFaults(`Implements ${form}.`, dor(RULES, NAMES), main), []);
@@ -106,6 +107,24 @@ describe("namesWhatItImplements (#538)", () => {
     test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));
   }
   for (const b of ["the [Login](docs/spec.md#login_(new)) spec section", "(the error handling spec section)", "See [the [Login](x) spec section"]) {
+    test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
+  }
+  // #681 and #683 were held for naming a section only to say it stays as it is.
+  for (const b of ["It does what #435 and features/pbi-435-x.feature ask. Spec §5 and §6 are unchanged.", "It does what #435 asks. It changes no §5 or §6 rule.",
+    "It does what #435 asks. It touches only the dashboard, so no rule in §6 changes.", "It changes how long the suite takes, so no §5 or §6 rule changes.",
+    "§5, §6 and §7 are unchanged.", "Spec §5, §6, and §7 aren't touched.", "It doesn't change spec §6.", "It does what #435 asks without changing §5 or §6.", "Neither §5 nor §6 changes.",
+    "The state machine in §5 and the engine mechanics in §6 are unchanged.", "It changes nothing in the spec's §6.", "It changes no stage, state or §6 rule.", "It changes no rule in §5 and none in §6.",
+    "- Spec §5 and §6: unchanged", "**Unchanged:** spec §5 and §6.", "Spec §5 and §6 are **not** changed.", "Spec §6 (the engine) is not touched.", "Spec §6 (unchanged)", "Spec §6, which doesn't change.",
+    "It leaves §5 and §6 as they are.", "It implements #435 and §5 is unchanged.", "It implements #435 and changes no §6 rule.", 'The spec section "Login" is unchanged.', "Spec section **login** is unchanged.",
+    "The Login section of the spec stays the same.", "Plan task 9 is not affected.", "It does not implement spec §6.",
+    "The item does not change the state machine in §5, any other §6 mechanic (states, leases, path floors), any other stage's row, or any policy file."]) {
+    test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));
+  }
+  for (const b of ["Implements spec §6. §5 is unchanged.", "It implements spec §6 and leaves §5 unchanged.", "Implements §6 with no change to §5.", "Implements spec §6, so no §5 rule changes.",
+    "Implements §6 and §5 is unchanged.", "Implements spec §6 without changing §5.", "Spec §6 gets a new row, but §5 doesn't change.", "Spec §5 is unchanged, and this builds spec §6.", "Implements spec §6 (§5 is unchanged).",
+    "This changes §6 and leaves §5 alone.", "It changes no rule except §6.", "Implements spec §6's rule that nothing changes a locked file.", "As spec §6 asks, a worker never touches main.",
+    'Implements spec section "Unchanged items".', "Implements spec section **login**, and §5 is unchanged.", "Spec §5 is unchanged.\nImplements spec §6.",
+    'This implements spec `docs/spec.html` §6, "BDD rules", the rule "Running the suite in parallel", which exists "so CI is fast". It changes how long the suite takes, not what any stage, state or the red proof does, so no §5 or §6 rule changes.']) {
     test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
   }
   // #538: lines of up to a million characters and more that a pattern could start over on. A reader that does takes

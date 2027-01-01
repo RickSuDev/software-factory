@@ -1417,7 +1417,7 @@ const routes: Record<string, Route> = {
       ...(answered ? { answered } : {}),
       // #638: the item's body as the board holds it now. Its "## Changes the factory's rules" section gives the After
       // texts Green's and the PR addresser's briefs carry as owner-approved, and self-review checks the branch for
-      // (src/cell/approved-text.ts). The poller ends a run whose section was edited only on its next poll, so a body
+      // (src/cell/approved-text.ts). Every stage's brief holds the whole of it as data (#1533, #1543). The poller ends a run whose section was edited only on its next poll, so a body
       // whose section isn't the one the owner last approved isn't handed over, as rulesEdited compares them. Absent
       // then, and for an empty body.
       ...(item?.body && await rulesApproved(c, run.item_id, item.body) ? { itemBody: item.body } : {}),

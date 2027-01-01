@@ -149,15 +149,17 @@ function hasItem(prompt: string): boolean {
   return prompt.includes("The item follows as JSON");
 }
 
-function briefOf(world: object, stage: string): string {
+/** Self-review's own agent is the self-reviewer, which no other stage's brief is read from (#1543). */
+export function briefOf(world: object, stage: string): string {
   const c = cell(world);
-  const call = c.agentCalls.find((x) => x.stage === stage && isOwn(x) && hasItem(x.prompt));
+  const own = (x: CellCtx["agentCalls"][number]) => stage === "self-review" ? x.agent === "factory-self-reviewer" : isOwn(x);
+  const call = c.agentCalls.find((x) => x.stage === stage && own(x) && hasItem(x.prompt));
   assert.ok(call, `the cell built no ${stage} brief that carries the item${c.error ? `: the cell failed: ${String(c.error)}` : ""}`);
   return call.prompt;
 }
 
 /** The prompt of the first Green call in attempt n. */
-function attemptBrief(world: object, n: number): string {
+export function attemptBrief(world: object, n: number): string {
   const c = cell(world);
   assert.equal(c.error, null, `the cell failed: ${String(c.error)}`);
   const own = c.agentCalls.filter((x) => x.stage === "green" && isOwn(x) && hasItem(x.prompt));

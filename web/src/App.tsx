@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { readActivity, readFloor, readItem, readPhase0, readTranscript, type Call, type FormName, type ItemData, type Submitted } from "./api.ts";
 import { submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "./forms.ts";
+import { askToNotify, startDrainWatch, type DrainWatch } from "./drain-done.ts";
 import { readConfiguration } from "./api.ts";
 import { submitSetting } from "./forms.ts";
 import { Activity } from "./pages/Activity.tsx";
@@ -79,16 +80,32 @@ function FloorPage({ call }: { call: Call }) {
       live.current = undefined;
     };
   }, [loaded, call, setState]);
+  // The tab's title and a notification say when a drain finishes (#743), from each floor Floor draws.
+  const drainWatch = useRef<DrainWatch | undefined>(undefined);
+  useEffect(() => {
+    const w = startDrainWatch({ document, window, Notification: window.Notification });
+    drainWatch.current = w;
+    return () => {
+      w.stop();
+      drainWatch.current = undefined;
+    };
+  }, []);
+  useEffect(() => {
+    if (state.data) drainWatch.current?.drew(state.data);
+  }, [state.data]);
   return (
     <Shown state={state} what="floor">
       {(data) => (
         <Floor
           data={data} zone={viewerZone()} now={new Date()} message={state.message}
           controlsKey={sentForms}
-          onSubmit={(_f, b, v) => took(emptiedOnAccept(submitFloorControls(call, b, v), () => {
-            setSentForms((n) => n + 1);
-            live.current?.reasonField({ value: "", focused: false });
-          }))}
+          onSubmit={(_f, b, v) => {
+            if (b === "Drain") void askToNotify(window.Notification);
+            took(emptiedOnAccept(submitFloorControls(call, b, v), () => {
+              setSentForms((n) => n + 1);
+              live.current?.reasonField({ value: "", focused: false });
+            }));
+          }}
           onReasonField={(f) => live.current?.reasonField(f)}
         />
       )}

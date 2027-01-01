@@ -154,7 +154,7 @@ test("Floor links to the Configuration page (PBI 175)", async () => {
 test("Floor names an item's PR between its number and its title in each list, once in the row, and leaves out a PR it can't link (#717)", async () => {
   const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
   const { createElement } = await import("react");
-  const url = (n: number) => `https://github.com/acme/widgets/pull/${n}`;
+  const url = (n: number) => issueUrl("acme/widgets", String(n))!.replace("issues", "pull");
   const row = (n: number, pr: object) => ({ id: `i${n}`, external_id: String(n), repo: "acme/widgets", title: `Item ${n}`, since: null, partOf: null, ...pr });
   const line = { state: "InProgress", stage: "green", cost: "0", message: null, ci_failure: null, badges: [], waitsOn: [] };
   const data = {

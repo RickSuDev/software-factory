@@ -6021,7 +6021,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     An invalid split,
     an unreadable reply or a failed run posts none,
     and a not-ready item's readiness comment says "a split couldn't be proposed because" and the reason.
-    For a failed or thrown run the reason is "the coding model gave no answer".
+    For a failed or thrown run the reason is "the coding model gave no answer",
+    and the log gives the run's own reason, such as a request that is too long (#538).
     `splitUnanswered(split)` is true for that outcome.
     Its readiness comment goes under `dedupeKey = "readiness:split-unanswered:" + itemTextHash(item) + ":" + ctx.readinessSha`,
     not the `updatedAt` key,
@@ -6198,6 +6199,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     whose `by` is then `"check"`, with each fault's reason.
     The judge isn't asked meanwhile, so no readiness round is recorded.
     What still fails then stops the split, leaves a filed child's issue unedited, or keeps no proposal.
+    The split's comment gives the reasons, and the log does for the other two, as it does for a rewrite whose reply holds no body.
     The worker prints the line in `src/worker/start-lines/538.ts` as it starts, as #538's live evidence.
   - **Gating split children (PBI 264).**
     With `ctx.split.file` set,
@@ -6216,7 +6218,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `maxTurns: 1`,
     a 2-minute timeout, or `WITH_RULES_TIMEOUT_MS`, 10 minutes, when the request carries the factory's rules (#538),
     and it is recorded as a `split` readiness check against the parent.
-    A run that fails or throws throws,
+    A run that fails or throws throws, with the run's own reason in the error (#538),
     so the item stays Eligible.
     The rewritten child is judged once more.
     When any child still fails,

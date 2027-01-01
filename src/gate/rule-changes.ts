@@ -330,7 +330,7 @@ export function ruleChangeAfters(body: string): { heading: string; after: string
     let end = lines.length;
     while (start < end && !lines[start]!.trim()) start++;
     while (end > start && !lines[end - 1]!.trim()) end--;
-    const text = lines.slice(start, end).map((l) => l.replace(/\s+$/, "")).join("\n");
+    const text = lines.slice(start, end).map((l) => l.trimEnd()).join("\n");
     return { heading: e.heading, after: text.trim() ? text : null };
   });
 }
@@ -345,23 +345,25 @@ function ruleEntries(body: string): RawEntry[] {
     if (cur) out.push(cur);
   };
   for (const line of lines) {
-    const h = /^###\s+(.+?)\s*#*\s*$/.exec(line);
+    const h = /^###\s(.+)$/.exec(line);
     if (h) {
       flush();
-      const name = h[1].replace(/`/g, "").trim();
+      // The "#" marks that may close a heading aren't its text, unless it has no other.
+      const text = h[1].trim();
+      const name = (text.replace(/(?<!#)#+$/, "") || text.slice(0, 1)).replace(/`/g, "").trim();
       const spec = /^spec\s+§\s*(\d+)/i.exec(name);
       // A policy heading names its file by its first word, so a description may follow it, as one may follow "Spec §N".
-      const path = name.split(/\s+/)[0].replace(/[,:;.]+$/, "");
+      const path = name.split(/\s+/)[0].replace(/(?<![,:;.])[,:;.]+$/, "");
       cur = { heading: name, place: spec ? { kind: "spec", section: `§${Number(spec[1])}` } : { kind: "policy", path }, before: null, after: null };
       part = null;
       continue;
     }
     if (!cur) continue;
-    const label = /^\s*\*\*(Before|After):?\*\*:?\s*(.*)$/i.exec(line);
+    const label = /^\s*\*\*(Before|After):?\*\*:?(.*)$/i.exec(line);
     if (label) {
       part = label[1].toLowerCase() as "before" | "after";
       cur[part] = [];
-      const inline = /^>\s?(.*)$/.exec(label[2]);
+      const inline = /^>\s?(.*)$/.exec(label[2].trimStart());
       if (inline) cur[part]!.push(inline[1]);
       continue;
     }

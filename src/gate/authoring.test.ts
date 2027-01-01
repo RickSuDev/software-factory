@@ -103,6 +103,28 @@ describe("namesWhatItImplements (#538)", () => {
     `${RULES_HEADING}\n\n### policy/dor.md\n\n**Before**\n> Cites §6.\n\n**After** > Cites §5.`]) {
     test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));
   }
+  for (const b of ["the [Login](docs/spec.md#login_(new)) spec section", "(the error handling spec section)", "See [the [Login](x) spec section"]) {
+    test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
+  }
+  // One line of each kind that a pattern could start over on: a long run of one sign, and a short piece over and over.
+  const lines = {
+    "a word": "a".repeat(60_000), "opening brackets": "[".repeat(60_000), "section signs": "§".repeat(60_000), "emphasis marks": "*_".repeat(30_000),
+    "spaces": `x${" ".repeat(60_000)}x`, "signs in a word": `a${".".repeat(60_000)}b spec section`, "a word before the name": `${"a".repeat(60_000)} b spec section`,
+    "links with no end": "[a](".repeat(15_000), "links with an open bracket": "[a](b(c)".repeat(8_000), "spec sections": "or spec section ".repeat(4_000),
+    "sections of": "a section of ".repeat(5_000), "a spec's": "spec's a ".repeat(7_000), "a data URI": `data:image/png;base64,${"iVBORw0K+/".repeat(6_000)}`,
+    "spaces in an entry's heading": `### a${" ".repeat(60_000)}x`, "marks in an entry's heading": `### a${"#".repeat(60_000)}x`, "signs in an entry's path": `### a${".".repeat(60_000)}x`,
+    "spaces after a label": `### Spec §6\n\n**After**${" ".repeat(60_000)}\rx`, "spaces that open a heading": `###${" ".repeat(60_000)}\rx`,
+    "spaces in an After": `### Spec §6\n\n**After**\n> a${" ".repeat(60_000)}x`,
+  };
+  for (const [name, line] of Object.entries(lines)) {
+    test(`a long line of ${name} is checked in well under a second`, async () => {
+      const from = performance.now();
+      namesWhatItImplements(line);
+      await authoringFaults(`${RULES_HEADING}\n\n${line}`, dor(RULES, NAMES), main);
+      const ms = performance.now() - from;
+      assert.ok(ms < 1_000, `it took ${Math.round(ms)} ms`);
+    });
+  }
   test("a quote outside the rules section counts", () => assert.equal(namesWhatItImplements(`${RULES_HEADING}\n\n## Why\n\n> Spec §6 says so.`), true));
 });
 

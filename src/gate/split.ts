@@ -155,13 +155,14 @@ export function checkSplit(reply: string, criterionCount: number): SplitOutcome 
 /**
  * Asks the SOP's coding model for a split and checks it. A failed or thrown run is no answer, never a split, and isn't
  * kept: the poller leaves that item Eligible so the next poll asks again (see `splitUnanswered`). Any other outcome is
- * kept in `deps.seen` by split key and returned from there for the same text, without a new run.
+ * kept in `deps.seen` by split key and returned from there for the same text, without a new run. `log` is told why a
+ * run gave no answer, since the outcome's reason is the same for a refusal and for an outage.
  */
-export async function proposeSplit(item: FactoryItem, deps: SplitDeps, dor?: SplitDor, rules?: RulesFile[]): Promise<SplitOutcome> {
+export async function proposeSplit(item: FactoryItem, deps: SplitDeps, dor?: SplitDor, rules?: RulesFile[], log: (line: string) => void = console.error): Promise<SplitOutcome> {
   const key = splitKey(item, deps);
   const known = deps.seen?.get(key);
   if (known) return known;
-  const out = await askForSplit(item, deps, dor, rules);
+  const out = await askForSplit(item, deps, dor, rules, log);
   if (deps.seen && !splitUnanswered(out)) {
     deps.seen.set(key, out);
     if (deps.seen.size > SPLIT_SEEN_MAX) deps.seen.delete(deps.seen.keys().next().value!);
@@ -171,14 +172,17 @@ export async function proposeSplit(item: FactoryItem, deps: SplitDeps, dor?: Spl
 
 /** The reason a split carries when the coding model's run failed, threw or timed out. */
 export const SPLIT_NO_ANSWER = "the coding model gave no answer";
-const NO_ANSWER = SPLIT_NO_ANSWER;
 
 /** True when the coding model gave no answer, so the split is still due and the item must be gated again. */
 export function splitUnanswered(out: SplitOutcome | null | undefined): boolean {
   return !!out && !out.proposed && out.reason === SPLIT_NO_ANSWER;
 }
 
-async function askForSplit(item: FactoryItem, deps: SplitDeps, dor: SplitDor | undefined, rules: RulesFile[] | undefined): Promise<SplitOutcome> {
+async function askForSplit(item: FactoryItem, deps: SplitDeps, dor: SplitDor | undefined, rules: RulesFile[] | undefined, log: (line: string) => void): Promise<SplitOutcome> {
+  const unanswered = (why: string): SplitOutcome => {
+    log(`readiness: the coding model gave no answer for the split of item ${item.externalId}${why ? `: ${why}` : ""}`);
+    return { proposed: false, reason: SPLIT_NO_ANSWER };
+  };
   let r: AgentResult;
   try {
     // Judge mode: the parent's text is untrusted and this runs in the control plane, so the model gets no tool. The
@@ -187,10 +191,10 @@ async function askForSplit(item: FactoryItem, deps: SplitDeps, dor: SplitDor | u
     const model = await codingModelOf(deps);
     r = await deps.agent({ prompt: promptFor(item, deps, dor, rules), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
       signal: AbortSignal.timeout(rules?.length ? WITH_RULES_TIMEOUT_MS : SPLIT_TIMEOUT_MS) });
-  } catch {
-    return { proposed: false, reason: NO_ANSWER };
+  } catch (e) {
+    return unanswered(e instanceof Error ? e.message : String(e));
   }
-  if (!r.ok) return { proposed: false, reason: NO_ANSWER };
+  if (!r.ok) return unanswered(r.text);
   return checkSplit(r.text, item.acceptanceCriteria.length);
 }
 

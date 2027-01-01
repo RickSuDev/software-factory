@@ -627,17 +627,46 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     assert.equal(out.filed, true);
   });
 
-  test("a filed child's issue isn't edited to a rewrite that still fails the check after it went back (#538)", async () => {
+  test("a split or a rewrite whose call fails says why: a split in the log, a rewrite in the error (#538)", async () => {
+    const agent = async (a: AgentArgs) => ({ ...answer("Prompt is too long"), ok: false, model: a.model });
+    const s = await setup(NAMES_DOR, { title: "T", body: "b", acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const logs: string[] = [];
+    const extra = { split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent }, log: (l: string) => void logs.push(l) };
+    await gate(s.item, s.ctx("", { ...extra, judge: async (_i, d) => verdicts(d, false, true) }));
+    assert.deepEqual(logs, [`readiness: the coding model gave no answer for the split of item ${s.id}: Prompt is too long`]);
+    const rewrites = { fresh: true, asked: async () => null, keep: async () => {} };
+    await assert.rejects(gate(s.item, s.ctx("", { ...extra, rewrites, judge: async (_i, d) => verdicts(d, true) })),
+      { message: 'the coding model gave no answer for the rewrite of "T": Prompt is too long' });
+  });
+
+  test("a rewrite whose reply holds no body is logged, for a filed child and for a person's item (#538)", async () => {
+    const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
+    const child = childBody(parent, { title: "A", body: "a", criteria: [1], needs: [] }, 1, "Acceptance criteria");
+    for (const [body, line] of [[child, "of filed child ID came back with no body to use, so its issue isn't edited"], ["b", "proposed for item ID came back with no body to use, so it isn't kept"]]) {
+      const s = await setup(NAMES_DOR, { title: "A", body, acceptanceCriteria: ["one"], repo: "o/r" });
+      const logs: string[] = [];
+      await gate(s.item, s.ctx("", {
+        split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent: async () => answer("no JSON"), file: board(new Map()).file },
+        rewrites: { fresh: true, asked: async () => null, keep: async () => {} }, log: (l) => logs.push(l), judge: async (_i, d) => verdicts(d, true),
+      }));
+      assert.deepEqual(logs, [`readiness: the rewrite ${line.replace("ID", s.id)}`]);
+    }
+  });
+
+  test("a filed child's issue isn't edited to a rewrite that still fails the check after it went back, and the log says why (#538)", async () => {
     const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
     const body = childBody(parent, { title: "A", body: "a for Task 1", criteria: [1], needs: [] }, 1, "Acceptance criteria");
     for (const [rewrites, edited] of [[["a titled", "a titled again"], undefined], [["a titled", "a titled for Task 1"], "a titled for Task 1"]] as const) {
       const s = await setup(NAMES_DOR, { title: "A", body, acceptanceCriteria: ["one"], repo: "o/r" });
       const bodies = new Map<string, string>();
       const c = coding([], [...rewrites]);
+      const logs: string[] = [];
       const out = await gate(s.item, s.ctx("", {
         split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent: c.agent, file: board(bodies).file },
-        judge: async (i, d) => verdicts(d, i.body.startsWith("a for Task 1")),
+        judge: async (i, d) => verdicts(d, i.body.startsWith("a for Task 1")), log: (l) => logs.push(l),
       }));
+      assert.equal(logs.length, edited === undefined ? 1 : 0);
+      if (edited === undefined) assert.match(logs[0], new RegExp(`the rewrite of filed child ${s.id} still fails after it went back \\(The item names nothing it implements\\..*, so its issue isn't edited`));
       assert.equal(c.prompts.length, 2);
       assert.equal(bodies.get(s.id)?.split("\n")[0], edited);
       assert.equal(out.ready, edited !== undefined);

@@ -7630,6 +7630,8 @@ Feature: Export invoices to CSV
 
     and the next poll gates it and asks again (PBI 143).
 
+    The worker's log gives the run's own reason, so a request that is too long doesn't read as an outage (#538).
+
     Before a new split is saved or filed,
 
     each child is held to <code>main</code> and to what it implements,
@@ -7698,7 +7700,7 @@ Feature: Export invoices to CSV
 
     and that result stands.
 
-    A rewritten body that still fails the check before Readiness after it went back is dropped, and the issue isn't edited (#538).
+    A rewritten body that still fails the check before Readiness after it went back is dropped, the issue isn't edited, and the worker's log says why (#538).
 
     It edits only an issue its own App opened,
 

@@ -56,9 +56,15 @@ test("the split is asked of the SOP's coding model, with no tool, and a failed r
   assert.equal(asked[0].model, "model-c");
   assert.equal(asked[0].effort, "medium");
   assert.equal(asked[0].mode, "judge");
-  assert.deepEqual(await proposeSplit(item, { sop, effort, agent: run(false, "API error") }), { proposed: false, reason: "the coding model gave no answer" });
-  const thrown = await proposeSplit(item, { sop, effort, agent: async () => { throw new Error("boom"); } });
-  assert.deepEqual(thrown, { proposed: false, reason: "the coding model gave no answer" });
+  // The log says why, and the outcome's reason stays the one splitUnanswered knows.
+  const logs: string[] = [];
+  const log = (l: string) => void logs.push(l);
+  const boom = async () => { throw new Error("boom"); };
+  for (const agent of [run(false, "Prompt is too long"), run(false, ""), boom]) {
+    assert.deepEqual(await proposeSplit(item, { sop, effort, agent }, undefined, undefined, log), { proposed: false, reason: "the coding model gave no answer" });
+  }
+  const line = "readiness: the coding model gave no answer for the split of item 1";
+  assert.deepEqual(logs, [`${line}: Prompt is too long`, line, `${line}: boom`]);
 });
 
 test("each split call names the coding model setting as it is when it runs, and the SOP's while none is set (#1404)", async () => {

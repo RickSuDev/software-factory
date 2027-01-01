@@ -171,7 +171,7 @@ function spending(agent: SplitDeps["agent"], spent: (s: JudgeSpend) => void): Sp
 /** Asks for a split through `recorded`, so the coding model's call is a `split` readiness check. A cached split asks nothing. */
 async function recordedSplit(item: FactoryItem, ctx: GateContext, deps: SplitDeps): Promise<SplitOutcome> {
   const rules = await rulesFor(ctx.dor, ctx);
-  return recorded(item, ctx, "split", (spent) => proposeSplit(item, { ...deps, agent: spending(deps.agent, spent) }, ctx.dor ?? undefined, rules));
+  return recorded(item, ctx, "split", (spent) => proposeSplit(item, { ...deps, agent: spending(deps.agent, spent) }, ctx.dor ?? undefined, rules, ctx.log));
 }
 
 /**
@@ -312,6 +312,10 @@ async function rewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict
 /** #538: a body the coding model wrote, with what the check before Readiness still finds wrong with it, if anything. */
 type Written = { body: string; faults: Verdict[] };
 
+/** Why a rewrite that was asked for isn't used, as the log lines about it say: its reply held no body, or the check still finds `faults`. */
+const NO_BODY = "came back with no body to use";
+const stillFails = (faults: Verdict[]) => `still fails after it went back (${faults.map((f) => f.reason).join(" ")})`;
+
 /**
  * #538: holds `subject`'s body, which the coding model wrote, to `main` and to what dor.md asks an item to name, before
  * the judge is asked about it or its issue is edited. One that fails goes back to the coding model once, with the
@@ -338,7 +342,7 @@ async function askRewrite(subject: FactoryItem, owner: FactoryItem, failed: Verd
     prompt: rewritePrompt(subject, asked, failed, of, rules, by), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
     signal: AbortSignal.timeout(rules ? WITH_RULES_TIMEOUT_MS : REWRITE_TIMEOUT_MS),
   }));
-  if (!r.ok) throw new Error(`the coding model gave no answer for the rewrite of "${subject.title}"`);
+  if (!r.ok) throw new Error(`the coding model gave no answer for the rewrite of "${subject.title}"${r.text ? `: ${r.text}` : ""}`);
   const text = readRewrite(r.text);
   return text !== null && needsNoRules ? withoutRulesSection(text) || null : text;
 }
@@ -398,7 +402,7 @@ async function checkChildren(parent: FactoryItem, children: SplitChild[], dor: P
  * where it came from word for word, and returns it as edited. Null when the factory may not edit it: the board can't
  * say who wrote it, it isn't an issue the App opened with a split marker and nobody has edited since, an engine rule
  * or flag failed beside the lines, the coding model's reply carries no body, or the body still fails the check before
- * Readiness after it went back (#538).
+ * Readiness after it went back (#538). A rewrite that was asked for and isn't used is logged with the reason.
  */
 async function repairChild(item: FactoryItem, failed: Verdict[], ctx: GateContext): Promise<FactoryItem | null> {
   const deps = ctx.split;
@@ -410,7 +414,11 @@ async function repairChild(item: FactoryItem, failed: Verdict[], ctx: GateContex
   const heading = deps.file!.criteriaHeading;
   const written = await rewrite({ ...item, body: leadOf(item.body, heading) }, item, failed, ctx.dor, ctx, deps, "child", item.body);
   const kept = written === null || written.faults.length > 0 ? null : keepingCriteria(item.body, written.body, heading);
-  if (kept === null) return null;
+  if (written === null || kept === null) {
+    const why = written === null ? NO_BODY : written.faults.length > 0 ? stillFails(written.faults) : `has no "${heading}" section in the filed body to keep`;
+    (ctx.log ?? console.error)(`readiness: the rewrite of filed child ${item.externalId} ${why}, so its issue isn't edited`);
+    return null;
+  }
   // #1560: editBody posts a body as given, and this one is the factory's own text, so it's made safe as createIssue did.
   const body = safeMentions(kept);
   await board.editBody(item.externalId, body);
@@ -440,7 +448,10 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   // is still kept, so this version of the text doesn't ask the coding model again. #538: nor is one that still fails the
   // check before Readiness after it went back.
   const body = proposed !== null && written!.faults.length === 0 && (await rulesHold(proposed, ctx)) ? proposed : null;
-  if (proposed !== null && body === null) (ctx.log ?? console.error)(`readiness: the rewrite proposed for item ${item.externalId} ${written!.faults.length > 0 ? `still fails after it went back (${written!.faults.map((f) => f.reason).join(" ")})` : "quotes a rule that doesn't hold against main"}, so it isn't kept`);
+  if (body === null) {
+    const why = written === null ? NO_BODY : written.faults.length > 0 ? stillFails(written.faults) : "quotes a rule that doesn't hold against main";
+    (ctx.log ?? console.error)(`readiness: the rewrite proposed for item ${item.externalId} ${why}, so it isn't kept`);
+  }
   await ctx.rewrites.keep(item, body);
   return body !== null;
 }

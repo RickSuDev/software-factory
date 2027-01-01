@@ -118,11 +118,37 @@ export function answeredThreads(comments: ReviewComment[], trustedBot: string | 
   });
 }
 
+/** The line a question about threads on a PR opens with, after its count. */
+const needsPersonOn = (repo: string, prNumber: number) => ` a person on [PR #${prNumber}](${prUrl(repo, prNumber)}):`;
+
+/** True when `question` is one personQuestion wrote about this PR's threads. */
+export const asksAboutThreads = (question: string, repo: string, prNumber: number): boolean =>
+  question.split("\n", 1)[0]!.endsWith(needsPersonOn(repo, prNumber));
+
+/** True when one of `question`'s bullets has no link and is on `path`, as a finding only a review's summary held is. */
+function namesUnlinkedOn(question: string, path: string): boolean {
+  const withLine = codeSpan(`${path}:0`);
+  const upToLine = withLine.slice(0, withLine.lastIndexOf(":") + 1);
+  return question.split("\n").some((l) => l.startsWith(`- ${upToLine}`) || l.startsWith(`- ${codeSpan(path)}, "`));
+}
+
+/**
+ * The owner's answers about the factory's own open threads, for PR review's addresser, whether or not another stage's
+ * agent used them: for each thread, the newest of `questions` that names it. A finding only a review's summary held has
+ * no thread a later claim knows it by, and the next review may word it anew, so a thread no question names gets the
+ * newest answer about such a finding on its file.
+ */
+export function answersAbout(threads: NamedThread[], questions: AnsweredQuestion[]): AnsweredQuestion[] {
+  const newestFirst = [...questions].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return [...new Set(threads.flatMap((t) => newestFirst.find((q) => names(q.question, t))
+    ?? newestFirst.find((q) => t.path !== null && namesUnlinkedOn(q.question, t.path)) ?? []))];
+}
+
 /** The question an item moves to Needs input with: each thread left for a person and its reason. */
 export function personQuestion(p: { repo: string; prNumber: number; threads: (NamedThread & { reason: string })[]; ciFailed?: boolean }): string {
   const one = p.threads.length === 1;
   return [
-    `${one ? "A review comment needs" : `${p.threads.length} review comments need`} a person on [PR #${p.prNumber}](${prUrl(p.repo, p.prNumber)}):`,
+    `${one ? "A review comment needs" : `${p.threads.length} review comments need`}${needsPersonOn(p.repo, p.prNumber)}`,
     p.threads.map((t) => `${bulletOf(t)}${underBullet(t.reason)}`).join("\n"),
     p.ciFailed ? "CI also failed on the PR's head. The factory goes back to that once you've answered." : "",
     `What should the factory do about ${one ? "it" : "each"}? The PR addresser works ${one ? "the thread" : "the threads"} again with your answer.`,

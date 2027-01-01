@@ -26,6 +26,7 @@ import { FAILED_LOG_CHARS, type Review } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
+import { personQuestion } from "./thread-answers.ts";
 import { PushFailure } from "./push.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { issueBrief } from "./item-data.ts";
@@ -7728,6 +7729,34 @@ describe("the PR review stage", () => {
     assert.deepEqual(t.map((x) => x.event), ["blocked"]);
     assert.match(t[0].question.body, /app\.txt:1.*Rename it\.": Every fix fails the tests\./);
   });
+
+  // Address runs first in the claim after the owner's answer, and a review's summary comes back to it every round.
+  for (const used of ["by address in this claim", "by address in an earlier claim"]) {
+    test(`an answer about a PR review finding still reaches PR review's addresser once it was used ${used} (#1637)`, async () => {
+      const url = "https://github.com/acme/app/pull/7#discussion_r1";
+      const at = "2026-12-20T12:30:00.000Z";
+      const answer = { question: personQuestion({ repo: "acme/app", prNumber: 7, threads: [{ threadId: "FT-1", path: "app.txt", line: 1, body: "Rename it.", url, reason: "Every fix fails the tests." }] }), answer: "Call it net.", at };
+      const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedBot: "factory[bot]", personAnswers: [answer], ...(used.endsWith("this claim") ? { answered: answer } : {}),
+        trustedComments: [{ threadId: "R1", path: null, line: null, author: "octo", body: "Looks close." }] }, script: async (a, stage) => {
+        if (a.agent === "factory-pr-addresser") {
+          const line = stage === "address" ? { threadId: "R1", body: "Nothing to change." }
+            : a.prompt.includes("Call it net.") ? { threadId: "FT-1", body: "It is called net." } : { threadId: "FT-1", needsPerson: true, body: "Every fix fails the tests." };
+          appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!, JSON.stringify(line) + "\n");
+          return stage === "address" ? { text: ADDRESS_DONE } : undefined;
+        }
+        if (a.agent !== "factory-pr-reviewer") return;
+        const settled = a.prompt.includes("It is called net.");
+        return { text: `${JSON.stringify({ thread: "FT-1", settled, reason: settled ? "ok" : "still" })}\n${settled ? "APPROVED" : "OPEN: 1"}` };
+      } });
+      h.deps.repoHost.openReviewComments = async () => [
+        { threadId: "FT-1", path: "app.txt", line: 1, author: "factory[bot]", body: "Rename it.", url },
+        { threadId: "FT-1", path: "app.txt", line: 1, author: "factory[bot]", body: "### 🟥 Needs a human.\n\nEvery fix fails the tests." }];
+      assert.equal(await h.run(), "done");
+      const briefs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => [a.stage, a.prompt.split("Call it net.").length - 1]);
+      assert.deepEqual(briefs, [["address", used.endsWith("this claim") ? 1 : 0], ["pr-review", 1]]);
+      assert.deepEqual(h.transitions().map((t) => t.event), ["pr_opened"]);
+    });
+  }
 
   test("the blocked question keeps a held finding's paragraphs, and its reason's, under the finding's bullet (#413)", async () => {
     const h = harness({ nextStage: "open-pr", script: async (a) => {

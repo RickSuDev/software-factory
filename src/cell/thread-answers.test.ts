@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ReviewComment } from "../adapters/types.ts";
-import { answeredThreads, answersIn, cameBack, declinedReply, fixedReply, missingNote, needsHumanReply, personQuestion, waitsForPerson } from "./thread-answers.ts";
+import { answeredThreads, answersAbout, answersIn, asksAboutThreads, cameBack, declinedReply, fixedReply, missingNote, needsHumanReply, personQuestion, waitsForPerson } from "./thread-answers.ts";
 
 const SHA = "a".repeat(40);
 const thread = (...comments: [string, string][]): ReviewComment[] => comments.map(([author, body]) => ({ threadId: "T1", path: "a.ts", line: 3, author, body }));
@@ -104,6 +104,38 @@ describe("answeredThreads (#1637)", () => {
     assert.deepEqual(ids(bare, q(ask(bare[0]!))), [["T1", "Use the old rate."]]);
     assert.deepEqual(ids(bare, q(ask({ ...bare[0]!, body: "Why not?" }))), []);
     assert.deepEqual(ids(thread(["octo", "Why?"], [BOT, "Done."]), q(ask(bare[0]!))), []);
+  });
+});
+
+describe("answersAbout (#1637)", () => {
+  const url = "https://github.com/acme/app/pull/7#discussion_r12";
+  const finding = { threadId: "F1", path: "a.ts", line: 3, body: "Rename it.", url };
+  const inSummary = { threadId: "summary-1-1", path: "a.ts", line: 90, body: "Charged twice." };
+  const ask = (...threads: Parameters<typeof personQuestion>[0]["threads"][number][]) => personQuestion({ repo: "acme/app", prNumber: 7, threads });
+  const q = (question: string, at: string) => ({ question, answer: at, at });
+  const about = (t: Parameters<typeof answersAbout>[0][number], ...questions: ReturnType<typeof q>[]) => answersAbout([t], questions).map((a) => a.at);
+
+  test("gives the newest answer to a question that names the thread, once for several threads", () => {
+    const old = q(ask({ ...finding, reason: "r" }), "2026-12-20T11:00:00Z");
+    const other = { ...finding, threadId: "F2", url: `${url}3` };
+    const both = q(ask({ ...finding, reason: "r" }, { ...other, reason: "r" }), "2026-12-20T12:00:00Z");
+    assert.deepEqual(answersAbout([finding, other], [old, both]), [both]);
+    assert.deepEqual(about(other, old), [], "a linked thread on the same file is another finding");
+  });
+
+  test("a finding only a summary held is matched by its file, since the next review words it anew, and a named thread's answer comes first", () => {
+    const summary = q(ask({ ...inSummary, reason: "r" }), "2026-12-20T12:00:00Z");
+    assert.deepEqual(about({ ...finding, body: "Refunds are charged two times." }, summary), [summary.at]);
+    assert.deepEqual(about({ ...finding, path: "a.tsx" }, summary), []);
+    assert.deepEqual(about(finding, summary, q(ask({ ...finding, reason: "r" }), "2026-12-20T11:00:00Z")), ["2026-12-20T11:00:00Z"]);
+  });
+
+  test("asksAboutThreads knows the question for one thread and for several, on that PR only", () => {
+    for (const body of [ask({ ...finding, reason: "r" }), ask({ ...finding, reason: "r" }, { ...inSummary, reason: "r" })]) {
+      assert.ok(asksAboutThreads(body, "acme/app", 7));
+      assert.ok(!asksAboutThreads(body, "acme/app", 77));
+    }
+    assert.ok(!asksAboutThreads("Which total?", "acme/app", 7));
   });
 });
 

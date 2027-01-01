@@ -1724,6 +1724,13 @@ describe("cell API", dbTest, () => {
     const after = await context();
     assert.equal(after.answered, undefined, "the answer is used");
     assert.deepEqual(after.answeredThreads, want);
+    // PR review's addresser gets the person's answers about this PR's threads too, at whatever stage the claim starts.
+    const given = want.map(({ threadId: _, ...a }) => a);
+    assert.deepEqual(after.personAnswers, given);
+    await db.pool.query("update run set next_stage = 'open-pr' where id = $1", [cell.runId]);
+    const later = await context();
+    assert.equal(later.answeredThreads, undefined);
+    assert.deepEqual(later.personAnswers, given);
   });
 
   // #1102: Green's work usually passes only in the claim that takes over its CI wait, with no agent and no answeredAt.

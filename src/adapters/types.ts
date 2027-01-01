@@ -192,22 +192,22 @@ export type Review = {
 };
 
 /**
- * Each reviewer's latest review that still requests changes, from a PR's reviews in the order they were submitted. As in
- * GitHub's own reviewer state, a review that only comments changes nothing, and an approval or a dismissal ends a request.
+ * Each reviewer's latest review, from a PR's reviews in the order they were submitted. As in GitHub's own reviewer
+ * state, a review that only comments changes nothing, and an approval or a dismissal ends a request.
  */
-export function standingRequests(reviews: Review[]): Review[] {
+export function latestReviews(reviews: Review[]): Review[] {
   const latest = new Map<string, Review>();
   for (const r of reviews) if (r.state !== "commented") latest.set(loginKey(r.author), r);
-  return [...latest.values()].filter((r) => r.state === "changes_requested");
+  return [...latest.values()];
 }
 
 /**
  * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
- * so it counts while its reviewer's latest review requests changes, as `standingRequests` reads it (issue #28).
+ * so it counts while its reviewer's latest review requests changes, as `latestReviews` reads it (issue #28).
  */
 export function standingSummaries(reviews: Review[]): ReviewComment[] {
-  return standingRequests(reviews)
-    .filter((r) => r.body.trim() !== "")
+  return latestReviews(reviews)
+    .filter((r) => r.state === "changes_requested" && r.body.trim() !== "")
     .map((r) => ({ threadId: r.id, path: null, line: null, author: r.author, body: r.body }));
 }
 

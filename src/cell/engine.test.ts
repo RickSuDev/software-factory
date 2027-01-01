@@ -7112,6 +7112,18 @@ describe("the PR review stage", () => {
     });
   }
 
+  for (const nextStage of ["address", "green"] as const) {
+    test(`from ${nextStage}, a trusted person whose approval a push dismissed is asked, and one whose approval stands isn't (#1638)`, async () => {
+      const { h, asked } = lookAgain({ nextStage, stageAttempts: { address: 1 } });
+      const review = (author: string, state: Review["state"]): Review => ({ id: `${author}-${state}`, author, state, body: "" });
+      h.deps.repoHost.prReviews = async () => [review("octo", "changes_requested"), review("octo", "dismissed"),
+        review("mallory", "dismissed"), review("ricksu978", "dismissed"), review("ricksu978", "approved")];
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(asked, ["octo"]);
+      assert.deepEqual(h.transitions().map((t) => t.event), ["pr_opened"]);
+    });
+  }
+
   // A person closed the PR address worked on, so the run opens, or has opened, another that nobody has reviewed.
   for (const [when, nextStage, ctx] of [
     ["the claim that opens it", "open-pr", { prNumber: null }],

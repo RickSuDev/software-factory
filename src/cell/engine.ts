@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
-import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, standingRequests, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
+import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
@@ -4446,17 +4446,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // failure ends the attempt failed with its message.
   // #1638: a PR address worked on, in this claim or an earlier one, has been with people already, so CODEOWNERS and the
   // repo's own list aren't asked again. GitHub takes a reviewer off the PR's list once they submit a review, so each
-  // trusted person whose latest review asks for changes is asked to look again. The reviews are read now, since a person
-  // may have approved meanwhile. A PR opened after a person closed the one address worked on is new to people, whether
-  // this claim opened it or an earlier one did, so it's handed over as a first PR is.
+  // trusted person whose latest review asks for changes is asked to look again. So is one whose latest review was
+  // dismissed, as a push does to an approval where the repo's rules say so: the PR needs their review afresh. The
+  // reviews are read now, since a person may have approved meanwhile. A PR opened after a person closed the one address
+  // worked on is new to people, whether this claim opened it or an earlier one did, so it's handed over as a first PR is.
   const addressed = (prNumber: number) => prNumber === ctx.prNumber
     && (ctx.nextStage === "address" || ((ctx.stageAttempts.address ?? 0) > 0 && !ctx.prSinceAddress));
   const askPeople = async (prNumber: number) => {
     if (!addressed(prNumber)) { await d.repoHost.requestReviewers(ctx.repo, prNumber, config.reviewers); return; }
     if (!d.repoHost.prReviews || !d.repoHost.requestReviewFrom) return;
     const trusted = new Set((ctx.trustedLogins ?? []).map(loginKey));
-    for (const { author } of standingRequests(await d.repoHost.prReviews(ctx.repo, prNumber))) {
-      if (!trusted.has(loginKey(author))) continue;
+    for (const { author, state } of latestReviews(await d.repoHost.prReviews(ctx.repo, prNumber))) {
+      if (state === "approved" || !trusted.has(loginKey(author))) continue;
       await d.repoHost.requestReviewFrom(ctx.repo, prNumber, [author]);
     }
   };

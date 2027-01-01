@@ -5775,21 +5775,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A policy file counts by its GitHub link, through the repo's name or in a slash-joined list too,
     and a file with no extension, such as `cell/Dockerfile` or `.gitignore`, is a path like any other.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
-    #1646: in an entry that names a policy file by its full path, `rulesInWords` also gives each rule named in words as a rule of its own,
+    #1646: an entry that names a policy file by its full path is split at each "and", comma and semicolon,
+    and `partsInWords` gives each part that names no file and no section, which is then read as an entry of its own,
     such as `the state machine` in `policy/pr-review.md and the state machine` or `policy/pr-review.md, the state machine`.
-    Only the rules `dor.md` names in words count, so words that tell of the file, such as `the review rubric`, name none.
-    Words that say which line, rubric, criterion, heading, bullet or wording of the file changes name none either, such as `policy/dor.md, the line about leases and red proof`.
-    There a rule joined to the line's own rule by "and" or "or", or in the same brackets, is part of what the line is about, and one after a comma, a closed bracket, the policy file's path or a spec section is a rule of its own,
-    such as `the state machine` in `the line on red proof in policy/pr-review.md and the state machine`.
-    A stage, or spec section 5 or 6 written without its `§`, counts only when it's listed beside the path, as after a comma, "and" or a slash with spaces round it,
-    since `policy/pr-review.md (PR review stage)` tells of the file.
-    Words after a comma that say where the file is used, such as `used at the PR review stage` or `which the PR review stage reads`, tell of the file too.
-    A list such as `sections 5 and 6` gives each of the two as a rule of its own, and so does a range that spans them, such as `sections 4-6`.
-    `coversRule` takes an entry for the spec section that holds such a rule as its cover:
-    §5 for the state machine, §5 or §6 for a state or a lease, since both sections give rules on them, the section itself for `section 5` or `section 6`, and §6 for any other.
-    Words that name rules of both sections need both.
-    A rule given in words with no policy file's full path beside it has no such cover, as before.
-    Words in the same part of the list as a `§N` belong to that section.
+    A part that only describes the file, such as `the line about leases` in `policy/dor.md, the line about leases`, is asked about too, since asking once too often is better than letting a rule through.
+    A list such as `§§5, 6` stays whole, line numbers such as `lines 2 and 5` name no rule, and an entry with none of those joiners, such as `policy/pr-review.md (the review rubric)`, is read as before.
     The worker prints the line in `src/worker/start-lines/1646.ts` as it starts, as #1646's live evidence.
     After the judge,
     an entry with no Before,

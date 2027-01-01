@@ -253,7 +253,7 @@ async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict
   // another rule in words, so its key needs cover (`rule`), whether or not the section holds and whatever else the judge
   // named. When only plain §7 or §8 entries were named and the engine can't pass the line on them, as when the judge's
   // reason names another rule or the item has a section the engine can't read, the line asks for the section too.
-  const missing = found.filter((f) => !coversRule(changes.map((c) => c.place), f) && (f.rule || (onlyOutside && !outsidePass && !sectionHolds)));
+  const missing = found.filter((f) => !changes.some((c) => coversRule(c.place, f)) && (f.rule || (onlyOutside && !outsidePass && !sectionHolds)));
   if (missing.length > 0) {
     const cover = `The item changes ${names(missing.map((m) => m.name))}, so its "${RULES_HEADING.slice(3)}" section has to cover ${missing.length === 1 ? "it" : "each"}, quoting the rule's text on main as Before and giving its After.`;
     if (line) {

@@ -187,66 +187,41 @@ test("#857: a policy file the judge names is kept whatever words surround its pa
   assert.deepEqual(judgedRules(["policy/pr-review.md and .factory/dor.md"]), ["policy/pr-review.md", ".factory/dor.md"]);
 });
 
-test("#1646: a rule named in words beside a policy file's full path is a rule of its own", () => {
+test("#1646: each part in words beside a policy file's full path is a rule of its own", () => {
   const path = "policy/pr-review.md";
   for (const [named, ...words] of [
     [`${path} and the state machine`, "the state machine"],
     [`${path}, the state machine`, "the state machine"],
-    [`\`${path}\`, and \`the state machine\`.`, "the state machine"],
+    [`${path}; who may approve a PR`, "who may approve a PR"],
+    [`\`${path}\`, and \`the state machine\``, "the state machine"],
     [`the state machine and ${path}`, "the state machine"],
-    [`the state machine in ${path}`, "the state machine"],
-    [`${path} (the state machine)`, "the state machine"],
+    [`${path} and/or the state machine`, "the state machine"],
+    [`${path} and the merge rules`, "the merge rules"],
     [`${path}, leases and red proof`, "leases", "red proof"],
-    [`${path} as well as the item states`, "the item states"],
-    [`${path} & the address stage`, "the address stage"],
     [`${path} and section 5`, "section 5"],
-    [`${path} and sections 5 and 6`, "section 5", "section 6"],
-    [`${path}, sections 5, 6 and 7`, "section 5", "section 6"],
-    [`${path} and sections 5/6`, "section 5", "section 6"],
-    [`${path}, section 5 and 10-minute leases`, "section 5", "10-minute leases"],
-    [`${path} / section 6`, "section 6"],
-    [`${path} and sections 4-6`, "section 5", "section 6"],
-    [`${path} and sections 4 to 7`, "section 5", "section 6"],
-    [`${path} and sections 4 through 6`, "section 5", "section 6"],
-    [`${path} and sections 5–7`, "section 5", "section 6"],
-    [`${path} and sections 2, 4-5 and 8`, "section 5"],
-    [`${path} (the line on red proof) and the state machine`, "the state machine"],
-    [`${path} (the rubric for the PR review stage) and the state machine`, "the state machine"],
-    [`${path} (criterion on the scenario lock) and leases`, "leases"],
-    [`${path} (the rubric, the line on leases and red proof) and the state machine`, "the state machine"],
-    [`the line on red proof in ${path} and the state machine`, "the state machine"],
-    [`the line about leases in ${path} and the state machine`, "the state machine"],
-    [`the rubric for the PR review stage in ${path} and the state machine`, "the state machine"],
-    [`the line about leases and red proof in ${path} and the state machine`, "the state machine"],
-    [`${path} and which stages need approval`, "which stages need approval"],
-    [`${path}, the line on red proof, the state machine`, "the state machine"],
-    [`${path} (the line on red proof, leases) and the state machine`, "the state machine"],
-    [`${path} line 5 / the state machine`, "the state machine"],
-    [`${path}, the rubric on tests and the state machine`, "the state machine"],
-    [`${path} and the policy file format`, "the policy file format"],
-    [`https://github.com/RickSuDev/software-factory/blob/main/${path}#L8 and the scenario lock`, "the scenario lock"],
     [`${path}, src/store/items.ts and approval counting`, "approval counting"],
+    [`${path} and src/store/items.ts (item states)`, "src/store/items.ts (item states)"],
+    [`https://github.com/RickSuDev/software-factory/blob/main/${path}#L8 and the scenario lock`, "the scenario lock"],
+    // Words that may only describe the file are asked about too, rather than letting a rule through.
+    [`${path}, the line about leases and the state machine`, "the line about leases", "the state machine"],
+    [`${path} and the state machine's wording`, "the state machine's wording"],
   ]) {
     assert.deepEqual(judgedRules([named]), [path, ...words], named);
-    assert.deepEqual(judgedRuleNames([named]).map(({ sections, ...r }) => r), [path, ...words].map((key) => ({ key, name: key, rule: true })), named);
+    assert.deepEqual(judgedRuleNames([named]), [path, ...words].map((key) => ({ key, name: key, rule: true })), named);
   }
   assert.deepEqual(judgedRules([`${path}, §7 and the state machine`]), ["§7", path, "the state machine"]);
-  assert.deepEqual(judgedRules([`policy/dor.md, the line about leases and ${path} and the state machine`]), ["policy/dor.md", path, "the state machine"]);
-  assert.deepEqual(judgedRules([`${path}, the line on red proof in §6 and the state machine`]), ["§6", path, "the state machine"]);
-  assert.deepEqual(judgedRules([`${path}, the line on red proof in section 6 and the state machine`]), [path, "the state machine"]);
+  assert.deepEqual(judgedRules([`${path}, §§5, 6 and the state machine`]), ["§5", "§6", path, "the state machine"]);
 });
 
-test("#1646: words that only tell of the policy file, or belong to a section beside it, name no rule of their own", () => {
+test("#1646: an entry with no joiner, or whose parts each name a file or a section, is read as before", () => {
   const path = "policy/pr-review.md";
-  for (const named of [`${path}, the review rubric`, `${path} (the PR review stage's rubric)`, `${path} (PR review stage)`, `${path}, for the PR review stage`, `${path}, section 5.1`, `${path} section 5`, `${path} sections 5 and 6`, `${path} and sections 7 and 8`, `${path} and sections 1-4`, `${path} and sections 7-10`,
-    `${path}, used at the PR review stage`, `${path}, which the PR review stage reads`, `${path}, read by the PR review stage`, `${path} (the rubric, as applied in the PR review stage)`,
-    `${path}, the line about leases`, `${path} (line on red proof)`, `the approval counting line in ${path}`, `${path}, the wording of the state machine line`,
-    `the line about leases and red proof in ${path}`, `${path} line on leases and red proof`, `${path}, the line about leases and red proof`, `${path} (the line naming the state machine, leases and red proof)`, `${path} and its criterion on the address stage`,
-    `${path}, the review policy`, `${path}, lines 2 and 5`, `${path} and src/worker/lease.ts`, `${path} and the WIP limits`, `${path} and section 7`])
+  for (const named of [`${path} (the state machine)`, `the state machine in ${path}`, `${path} on leases`, `${path}, `, `${path}, lines 2 and 5`, `${path} and src/worker/lease.ts`, `${path} and pr-review.md`])
     assert.deepEqual(judgedRules([named]), [path], named);
   assert.deepEqual(judgedRules([`${path} and policy/dor.md`]), [path, "policy/dor.md"]);
-  assert.deepEqual(judgedRules([`${path} and §6 leases/claims`]), ["§6", path]);
-  assert.deepEqual(judgedRules([`${path}, §6 PR review/address stage`]), ["§6", path]);
+  assert.deepEqual(judgedRules(["policy/search-and-rescue.md"]), ["policy/search-and-rescue.md"]);
+  assert.deepEqual(judgedRules([`${path} and §§5, 6`]), ["§5", "§6", path]);
+  assert.deepEqual(judgedRules([`${path}, §§5 and 6`]), ["§5", "§6", path]);
+  assert.deepEqual(judgedRules([`${path} and §6 address stage`]), ["§6", path]);
 });
 
 test("#857: a policy file named by its GitHub link, through the repo's name or in a slash-joined list still needs cover", () => {

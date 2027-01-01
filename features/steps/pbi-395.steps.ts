@@ -81,6 +81,8 @@ export type Ctx = {
   entries: Entry[];
   section?: string | null;
   lead: string;
+  /** #538: the repo the item is in. Unset, "acme/widgets". */
+  repo?: string;
   /** The item's acceptance criteria. Unset, CRITERIA (PBI 439 sets its own). */
   criteria?: string[];
   /** What the API's acceptance of a proposed rewrite edits the board and checks the item again with (PBI 439). */
@@ -319,13 +321,14 @@ export async function board(world: object): Promise<void> {
   const c = ctx(world);
   const p = pollCtx(world);
   const it = item(world);
+  const repo = c.repo ?? "acme/widgets";
   if (!c.fake) {
     c.fake = fakeBacklog();
     c.host = fakeRepoHost();
     const dor = (world as { pbi348?: { dor?: Policy } }).pbi348?.dor;
     assert.ok(dor, "the repo's dor.md wasn't set up");
-    for (const [path, t] of Object.entries({ ...baseFiles, ".factory/dor.md": dor.text })) c.host.files.set(`acme/widgets@${HEAD}:${path}`, t);
-    c.host.heads.set("acme/widgets", HEAD);
+    for (const [path, t] of Object.entries({ ...baseFiles, ".factory/dor.md": dor.text })) c.host.files.set(`${repo}@${HEAD}:${path}`, t);
+    c.host.heads.set(repo, HEAD);
     p.fake = c.fake;
     p.host = c.host;
     p.sourceId = it.sourceId;
@@ -335,7 +338,7 @@ export async function board(world: object): Promise<void> {
   }
   await c.fake.seed({
     externalId: it.ext, title: it.title, body: body(c), acceptanceCriteria: c.criteria ?? CRITERIA, labels: ["factory"], status: "Backlog", rank: 1,
-    repo: "acme/widgets", fields: {}, closed: false,
+    repo, fields: {}, closed: false,
   });
 }
 

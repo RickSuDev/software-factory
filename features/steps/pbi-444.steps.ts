@@ -320,7 +320,8 @@ Then("that comment raises no flag for child {string}", async function (title: st
 
 const MISMATCH = /isn['’]t on main|not on main|doesn['’]t match|does not match|isn['’]t what|differs/i;
 
-async function namesBefore(world: object, title: string, place: string): Promise<void> {
+/** Checks a split proposal comment says child `title` fails because its Before for `place` isn't on main. #538 reads it too. */
+export async function namesBefore(world: object, title: string, place: string): Promise<void> {
   const all = await proposals(world);
   const says = (l: string) => l.includes(place) && /Before/i.test(l) && /\bmain\b/.test(l) && MISMATCH.test(l);
   assert.ok(all.some((b) => about(b, title).some(says)),

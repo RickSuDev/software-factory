@@ -23,6 +23,21 @@ for (const times of ["0", "-2", "three", "1.5", "2x", ""]) {
   });
 }
 
+test("--load is read in any place, and left out when it isn't given", () => {
+  const want = { times: 3, name: "A", load: 2 };
+  assert.deepEqual(parseRepeatArgs(["--times", "3", "--load", "2", "--name", "A"]), want);
+  assert.deepEqual(parseRepeatArgs(["--load=2", "--name", "A", "--times", "3"]), want);
+  assert.deepEqual(parseRepeatArgs(["--times", "3", "--name", "A"]), { times: 3, name: "A" });
+});
+
+for (const load of [["0"], ["-1"], ["1.5"], ["two"], [""], []]) {
+  test(`a load of ${load.length ? JSON.stringify(load[0]) : "nothing"} is refused`, () => {
+    const r = parseRepeatArgs(["--times", "3", "--name", "A", "--load", ...load]);
+    assert.ok("error" in r);
+    assert.match(r.error, /load must be a whole number above zero/);
+  });
+}
+
 test("a missing run count is refused", () => {
   const r = parseRepeatArgs(["--name", "A"]);
   assert.ok("error" in r && /run count must be a whole number above zero/.test(r.error));
@@ -80,6 +95,12 @@ test("failed runs are named with their output, later runs still go ahead, and th
   assert.match(out, /output of run 2/);
   assert.doesNotMatch(out, /output of run 3/);
   assert.equal(lines.at(-1), "3 of 5 runs passed. Runs 2 and 4 failed.");
+});
+
+test("the last line names the load the runs went on under", async () => {
+  const lines: string[] = [];
+  await repeat(2, runner([true, false]).run, (l) => lines.push(l), undefined, 4);
+  assert.equal(lines.at(-1), "1 of 2 runs passed under a load of 4. Run 2 failed.");
 });
 
 test("once a signal has stopped the runs no further run starts, and it doesn't succeed even when the run passed", async () => {

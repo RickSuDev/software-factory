@@ -2688,6 +2688,18 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and passes it on to cucumber-js, as `npm run bdd` does.
   That run is then swept like any other, no further run starts,
   and the script exits with 128 plus the signal's number.
+  #1026 adds `--load <k>`, which puts a load on the machine while the runs go on.
+  `startLoad` in `src/bdd/load.ts` starts k processes of `src/bdd/load-process.ts`, each of which keeps a processor busy,
+  before the first run,
+  and its `stop` kills them and waits until each is gone before `main` returns, whether the runs passed, failed or were stopped by a signal.
+  Each load process's stdin is a pipe from the script, and it ends when that pipe closes,
+  so a script killed with SIGKILL leaves none running either.
+  `underLoad` in `src/bdd/repeat.ts` fails a run when a load process had ended before it did.
+  The report's first and last lines name the load, as in "3 of 3 runs passed under a load of 2",
+  and without `--load` the report is as it was.
+  `parseRepeatArgs` refuses a load that isn't a whole number above zero, and nothing runs.
+  The issue `flakyIssue` in `src/control/flaky-filing.ts` writes for a flaky test asks for its 20 passing runs with `--load 4`.
+  The worker prints `src/worker/start-lines/1026.ts`'s line as it starts, as #1026's live evidence.
   The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
   whose `heardBy` names how it heard of its lost lock:
   `error` for an error on its lock connection or a failed query on it,

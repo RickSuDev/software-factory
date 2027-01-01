@@ -111,8 +111,8 @@ describe("fileFlaky", () => {
     assert.equal(h.issues[0].comments.length, 0);
   });
 
-  test("asks for the fix to be shown by 20 passing runs of bdd:repeat", () => {
-    assert.match(flakyIssue("totals", "#482", [rerun]).body, /20 passing runs in a row of `npm run bdd:repeat -- --times 20 --name/);
+  test("asks for the fix to be shown by 20 passing runs of bdd:repeat at a load of 4", () => {
+    assert.match(flakyIssue("totals", "#482", [rerun]).body, /20 passing runs in a row of `npm run bdd:repeat -- --times 20 --load 4 --name/);
   });
 
   test("puts the test's name in a code span, so an @name in it mentions no one and a #12 links nothing", async () => {

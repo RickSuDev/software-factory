@@ -119,7 +119,7 @@ export function flakyIssue(test: string, item: string, runs: FlakyRerun[]): { ti
     body: [
       `The test ${codeSpan(test)} failed on ${quoteChecks(runs)} on commit ${short(runs[0].sha)}, and ${pass} when the factory re-ran it, so the test is flaky and needs looking into.`,
       "",
-      "Show the fix with 20 passing runs in a row of `npm run bdd:repeat -- --times 20 --name \"<scenario name>\"`, as \"Proving a scenario steady\" in the design spec requires.",
+      "Show the fix with 20 passing runs in a row of `npm run bdd:repeat -- --times 20 --load 4 --name \"<scenario name>\"`, as \"Proving a scenario steady\" in the design spec requires.",
       "",
       ...facts(test, item, runs),
     ].join("\n"),

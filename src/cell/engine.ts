@@ -4457,13 +4457,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const trusted = new Set((ctx.trustedLogins ?? []).map(loginKey));
     for (const { author } of standingRequests(await d.repoHost.prReviews(ctx.repo, prNumber))) {
       if (!trusted.has(loginKey(author))) continue;
-      try {
-        await d.repoHost.requestReviewFrom(ctx.repo, prNumber, [author]);
-      } catch (e) {
-        // GitHub refuses the same person every time, as one who isn't a collaborator, so a retry of the stage wouldn't help.
-        if ((e as { status?: number })?.status !== 422) throw e;
-        note(`GitHub wouldn't request a review from ${author}, so nobody told them the PR is ready again: ${(e as Error).message}`);
-      }
+      await d.repoHost.requestReviewFrom(ctx.repo, prNumber, [author]);
     }
   };
 

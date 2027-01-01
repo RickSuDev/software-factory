@@ -7139,21 +7139,21 @@ describe("the PR review stage", () => {
     assert.ok(h.routes().indexOf("/repo/requestReviewFrom") < h.routes().indexOf("/transition"));
   });
 
-  test("a person GitHub won't take as a reviewer is noted, and the item still returns to InReview (#1638)", async () => {
-    const { h } = lookAgain();
-    h.deps.repoHost.requestReviewFrom = async () => { throw Object.assign(new Error("Reviews may only be requested from collaborators."), { status: 422 }); };
-    assert.equal(await h.run(), "done");
-    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "passed")!.body;
-    assert.match(passed.message, /GitHub wouldn't request a review from octo.*only be requested from collaborators/);
-    assert.deepEqual(h.transitions(), [{ event: "pr_opened", prNumber: 7 }]);
-  });
-
-  test("any other error while asking a person to look again fails the pr-review attempt, and moves no item (#1638)", async () => {
-    const { h } = lookAgain();
-    h.deps.repoHost.requestReviewFrom = async () => { throw new Error("GitHub answered 502"); };
-    await assert.rejects(h.run(), /GitHub answered 502/);
-    assert.deepEqual(h.transitions(), []);
-  });
+  for (const [what, error] of [
+    ["GitHub refusing the person with a 422", Object.assign(new Error("Reviews may only be requested from collaborators."), { status: 422 })],
+    ["any other error", new Error("GitHub answered 502")],
+  ] as const) {
+    test(`${what} while asking a person to look again fails the pr-review attempt, and moves no item (#1638)`, async () => {
+      const { h } = lookAgain();
+      h.deps.repoHost.requestReviewFrom = async () => { throw error; };
+      await assert.rejects(h.run(), (e: Error) => e.message.includes(error.message));
+      const ends = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status !== "started").map((c) => c.body);
+      assert.equal(ends.at(-1)?.status, "failed");
+      assert.ok(ends.at(-1)?.message.includes(error.message));
+      assert.ok(ends.every((b) => b.status !== "passed"));
+      assert.deepEqual(h.transitions(), []);
+    });
+  }
 
   test("after address, a PR review finding still held blocks, and the item never returns to InReview", async () => {
     const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment], prNumber: 7 }, script: async (a, stage) => {

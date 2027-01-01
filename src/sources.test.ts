@@ -17,7 +17,10 @@ test("a blob that stops arriving partway fails at the read's time limit (#1674)"
   await assert.rejects(async () => {
     for await (const chunk of blob!) {
       got += chunk;
-      if (got === "the start") limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      if (got !== "the start") continue;
+      limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      // The store's own break, later on, reads as an AbortError too, so the limit must have ended the read by here.
+      assert.ok(blob!.destroyed, "the limit didn't end the read");
     }
   }, { name: "AbortError" });
   assert.equal(got, "the start");

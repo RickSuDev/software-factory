@@ -4576,10 +4576,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       but once its `signal` aborts it sends no change,
       neither that second try nor a request that was waiting out a rate-limit hold.
       Given the issue's repo,
-      it asks GitHub for that one issue's project items when it remembers none,
+      it searches the board for that one issue's project item when it remembers none,
       or when GitHub refuses the one it remembers.
       So the first pick after the API starts takes two or three requests on a board of any size.
-      It reads the whole board only when that finds no item on it.
+      It reads the whole board only when that search finds no item,
+      or still finds the one GitHub refused.
       `priorityOptions` lists that field's options that are a whole number from 1 to 5,
       and reads the project's fields again on each call,
       so the picker follows a change to the board's options.

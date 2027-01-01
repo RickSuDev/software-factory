@@ -572,6 +572,28 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     return { prompts, agent };
   };
 
+  test("a proposed child whose first draft still fails the check after it went back stops the split, and the judge isn't asked about it (#538)", async () => {
+    const s = await setup(NAMES_DOR, { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const c = coding([{ title: "A", body: "a for Task 1", criteria: [1], needs: [] }, { title: "B", body: "b", criteria: [2], needs: [1] }], ["b again"]);
+    const judged: string[] = [];
+    const b = board(new Map());
+    const out = await gate(s.item, s.ctx("", {
+      split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent: c.agent, file: b.file },
+      // The judge would pass either child, so only the check before it can stop B.
+      judge: async (i, d) => {
+        judged.push(i.title);
+        return verdicts(d, false, i.title !== "A" && i.title !== "B");
+      },
+    }));
+    assert.equal(c.prompts.length, 1, "only the correction");
+    assert.ok(judged.includes("A"), "the child that passes the check is judged");
+    assert.ok(!judged.includes("B"), "the judge was asked about the faulty child");
+    assert.deepEqual(b.created, []);
+    assert.equal(out.filed, undefined);
+    const proposal = (await s.fake.comments(s.id)).find((x) => x.startsWith("The factory proposes splitting"))!;
+    assert.match(proposal.split("### 2.")[1], /names nothing it implements/);
+  });
+
   test("a proposed child's rewrite that still fails the check after it went back stops the split, and the judge isn't asked about it (#538)", async () => {
     const s = await setup(NAMES_DOR, { acceptanceCriteria: ["one", "two"], repo: "o/r" });
     const c = coding([{ title: "A", body: "a for Task 1", criteria: [1], needs: [] }, { title: "B", body: "b for Task 2", criteria: [2], needs: [1] }], ["b titled", "b titled again"]);

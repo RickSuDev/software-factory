@@ -3942,7 +3942,9 @@ stateDiagram-v2
 
       has no fix CI could pass on,
 
-      so it stays unresolved unless address also replied in it.
+      so it stays unresolved,
+
+      unless the fix is a commit already on the PR's branch that address names (#1637), or the PR's new description.
 
       A thread address fixed with a commit and replied in stays unresolved until CI passes on that commit (#1419).
 

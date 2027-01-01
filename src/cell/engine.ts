@@ -2020,8 +2020,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
   // #1674: fills the Green column before a description is written. When CI ran the gate of the run's newest Green
   // attempt, no report is stored, and CI's pass is the result: every scenario of the item that bdd.run selects passed
-  // there. Otherwise, with no result at all, the table lists the names bdd.parse gives and points at the report.
+  // there. Whatever gave the results, each of the item's scenarios that bdd.parse lists and they lack, such as one
+  // bdd.run leaves out, is listed too and points at the report, so none drops out of the table.
   const fillGreen = async () => {
+    await takeCiPass();
+    const parse = await bdd("parse");
+    if (parse.code !== 0) console.error("the PR's description may leave out a scenario with no green result:", failedRun("bdd.parse", config.bdd.parse, parse));
+    for (const r of classify(parse.report).values())
+      if (r.tags.includes(tag) && !greenResults.has(r.name)) greenResults.set(r.name, "in the run's green report");
+  };
+  const takeCiPass = async () => {
     if (greenRead) return;
     const gate = gateRun ?? ctx.gateRuns?.findLast((g) => g.attempt !== undefined && g.attempt === lastAttempt.get("green"));
     if (gate?.ci?.length && gate.failed === 0) {
@@ -2032,12 +2040,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         greenResults.clear();
         for (const name of names) greenResults.set(name, "green");
         greenRead = true;
-        return;
       }
     }
-    if (greenResults.size) return;
-    const parse = await bdd("parse");
-    for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
   };
 
   // Checks the generation before every push and transition. A stop reply ends the run here.

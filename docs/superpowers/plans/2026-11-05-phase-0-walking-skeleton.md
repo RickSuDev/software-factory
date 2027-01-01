@@ -9644,8 +9644,9 @@ from spec §6 rows 1 to 7:
   the attempt stored no report,
   so the cell shows each of the item's scenarios that `bdd.run` selects as green on CI's pass,
   in that claim or a later one.
-  With no green result from either,
-  the cell takes the scenario names from `bdd.parse` and points at the run's green report.
+  Each of the item's scenarios that `bdd.parse` lists and these green results lack,
+  such as a `@local` one that `bdd.run` leaves out,
+  is listed too and points at the run's green report.
   A Red run in the claim drops the green results,
   since the scenarios may have changed.
   The worker prints the line in `src/worker/start-lines/1674.ts` as it starts, as #1674's live evidence.

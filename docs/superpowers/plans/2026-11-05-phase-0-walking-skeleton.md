@@ -2168,7 +2168,11 @@ A task that touches one of them follows this section and does not restate it.
     - **GitHub rate-limit pacing (#826).**
       `GitHubRateLimits` in `src/adapters/github/rate-limit.ts` keeps each installation's budget from the `x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset` headers on GitHub's answers,
       and a refusal's `retry-after`, a minute when a 429 or the secondary rate limit's message names none.
-      It keeps each `x-ratelimit-resource` apart, REST's `core` and `graphql` among them, since GitHub counts each on its own, and holds on whichever runs low.
+      It keeps each `x-ratelimit-resource` apart, REST's `core` and `graphql` among them, since GitHub counts each on its own, and holds on whichever runs low, save `search`.
+      #1556: GitHub gives searches a small budget of their own, the resource `search`, and a low or used-up one holds no other request: not the installation's other calls, the background reads or the scheduler.
+      With none of it left, `limitReached` and `hold` hold only a search, a request whose path starts with `/search/`, until the budget's reset or the refusal's `retry-after`.
+      A search refused for the secondary rate limit still holds every request on the installation.
+      The request counts (#1318) leave out how much of the `search` budget is left, since their stop, limit and reset lines are about the installation's own budget.
       The worker and the cell API build one App per installation with `pacedApps` in `src/sources.ts`,
       whose Octokit, `githubOctokit`, waits out a hold of a minute or less before a request goes,
       starts the 30-second limit only then,

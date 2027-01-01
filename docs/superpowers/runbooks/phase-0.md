@@ -15,7 +15,7 @@ Floor has Pause, Drain, Resume, Prepare restart and the kill switch. An item's p
 | Keep one item from starting | Hold | It stays on hold until you release it |
 | Load merged code the services run | Prepare restart | Cells end at their next stage boundary, then you restart the services. Floor asks for this when `main` needs it |
 
-With `FACTORY_KILL=1` set when the worker starts, it stops every cell and starts none, even when the dashboard can't be reached.
+Drain, Pause and the kill switch stay on through a restart of the factory until someone presses Resume. Only Prepare restart ends by itself when the worker starts.
 
 ### Tested live on 2027-01-01
 
@@ -34,16 +34,33 @@ Drain and Hold were checked against the factory's own records instead. Across 92
 
 ## Replace a key or token
 
-Stop the factory first, with Drain and then Ctrl+C on `aspire run`. `pwsh scripts/set-local-secrets.ps1` asks for each value in turn, and Enter keeps the current one. Then run `aspire run` again.
+1. Press Prepare restart on Floor, and wait until no item is running.
+2. Press Ctrl+C on `aspire run`.
+3. Run `pwsh scripts/set-local-secrets.ps1`. It asks for each value in turn, and Enter keeps the current one.
+4. Run `aspire run` again. The factory takes work again by itself.
+
+Clear the clipboard and its history after pasting a token.
 
 - **The GitHub App's key.** Generate a new private key on the App's settings page, save the `.pem`, and give its path at `github-app-key-path`. Delete the old key on the same page once the factory has started.
 - **The Claude token.** Run `claude setup-token`, then enter the token at `claude-oauth-token` and today's date at `claude-token-created-at`, which drives the expiry banner.
-- **The board token.** It's your `gh` token, so it changes when you sign in to `gh` again. Run `gh auth token | Set-Clipboard` and paste it at `github-project-token`.
+- **The board token.** It's your `gh` token, so it changes when you sign in to `gh` again. Sign in with `gh auth login -s project`, since a token without that scope can't reach the board. Then run `gh auth token | Set-Clipboard` and paste it at `github-project-token`.
 - **Withdrawing the board token.** In GitHub, open Settings > Applications > Authorized OAuth Apps and revoke GitHub CLI. That signs `gh` out on every machine.
 
 ## Users
 
-Phase 0 has one user, the local realm's `owner`. The dashboard has no form to add another. The API takes one at `POST /v1/users`, and the person also needs an account in `aspire-apphost/keycloak/factory-realm.json`, since Keycloak loads its accounts from that file on every start.
+Phase 0 has one user, the local realm's `owner`, and nobody has added a second. The dashboard has no form for it. From the code, these are the steps:
+
+1. In `aspire-apphost/keycloak/factory-realm.json`, add the account to `users` with an `id` you choose, a new UUID. Keycloak loads its accounts from that file on every start, so an account with no `id` would get a different one each time and lose its access. Put it after `owner`, because the factory makes the first account with an `id` and a password its owner.
+2. Start the factory again and sign in to the dashboard as `owner`.
+3. In that page's browser console, send the user to the API. `role` is `viewer`, `operator` or `owner`, and `product_owner: true` lets the person sign off scenarios. `github_login` is optional.
+
+```js
+await fetch("/bff/v1/users", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ issuer: "http://localhost:7430/realms/factory", subject: "<the id>", role: "viewer", github_login: "<login>" }),
+})
+```
 
 ## How Phase 0 ended
 
@@ -52,8 +69,8 @@ Spec §13 gives the exit conditions. Running in Azure moved to Phase 4 on 2027-0
 | Condition | Result on 2027-01-01 |
 |---|---|
 | One item from the board to Done under `aspire run` | #105, on 2026-11-07, described below |
-| 10 factory PRs merged, each approved by a person | 395 merged. Many of the later approvals came from Claude reviewer sessions that the owner started, given through the owner's account |
-| Cost per item measured | $5,068 at API rates over those runs: a median of $9.86, and $22.41 at the 90th percentile |
+| 10 factory PRs merged, each approved by a person | Met, with 395 merged. The first 24 were approved and merged from the owner's account, before the factory merged PRs itself. Claude reviewer sessions that the owner started also approve through that account, and GitHub doesn't show which approvals were theirs |
+| Cost per item measured | $5,068 at API rates for the 395 items behind those PRs: a median of $9.86, and $22.41 at the 90th percentile |
 | The owner agrees with the shadow tiers | Yes, on a random sample of 15 of 393 tiered PRs |
 
 The sample held 5 High, 6 Medium and 4 Low PRs. The owner agreed with 13 tiers and changed two:
@@ -61,7 +78,7 @@ The sample held 5 High, 6 Medium and 4 Low PRs. The owner agreed with 13 tiers a
 - **#283, PR #436.** Medium, should be High. It added a service that holds the GitHub App's credentials, and the classifier saw only part of its diff (#1634).
 - **#695, PR #1201.** Medium, should be Low. It touched only test helpers.
 
-Of all 39 Low PRs, 31 changed only tests and docs. Two of the others changed the proxy that limits what a cell can reach, harmlessly, which is why #1692 lists this repo's sensitive paths. It should ship before Phase 1 lets a Low PR merge with no person.
+Of all 39 Low PRs, 31 changed only tests and docs. Two of the others changed the proxy that limits what a cell can reach, harmlessly, which is why #1692 asks for a list of this repo's sensitive paths. It should ship before Phase 1 lets a Low PR merge with no person.
 
 ## Live runs
 

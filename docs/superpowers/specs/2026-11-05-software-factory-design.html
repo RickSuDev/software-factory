@@ -5558,6 +5558,26 @@ Feature: Export invoices to CSV
 
     unless a comment on that line says why.
 
+    A script, the time check, warns when the suite gets slow (#1099).
+
+    <code>node scripts/time-check.ts &lt;report&gt;</code> reads the scenario report a run leaves, or several machines' reports joined into one,
+
+    and adds up the scenarios' own times, so the total doesn't depend on how many machines or workers ran them.
+
+    It prints a GitHub warning when the total is over the suite's limit, 100 minutes,
+
+    and one for each scenario that took more than 30 seconds, with its name, feature file and time.
+
+    When the total is over the limit in a run on <code>main</code>, it also opens an issue labelled <code>factory</code>
+
+    that names the limit, the total, the run's URL and the ten slowest scenarios,
+
+    unless the issue an earlier run opened is still open.
+
+    It always exits 0, since a busy machine makes a scenario slower and that isn't the item's fault:
+
+    a report that's missing or can't be read, a missing token or a refusal from GitHub is only printed.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,

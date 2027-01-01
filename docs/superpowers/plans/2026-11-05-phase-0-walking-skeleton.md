@@ -2792,6 +2792,14 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
   and join them as the run's `bdd-report` when a machine failed and every machine's report has its end of run,
   so the factory can later judge a commit's scenarios from CI's run.
+  `scripts/time-check.ts <report>` reads such a report, one machine's or several joined (#1099).
+  `main` in `src/bdd/time-check.ts` holds its work, and `SUITE_LIMIT_MS`, 100 minutes, and `SCENARIO_LIMIT_MS`, 30 seconds, are its limits.
+  It sums each scenario's time from its `testCaseStarted` to its `testCaseFinished`, prints a `::warning::` line for the suite and for each scenario over its limit, and always exits 0.
+  On `refs/heads/main` with the suite over its limit, it opens one issue labelled `factory` through GitHub's REST API with `GH_TOKEN`, which needs `issues: write`,
+  and opens none while an open issue holds `ISSUE_MARK`.
+  It counts a report with no end of run as one it can't read, since a part of a run would read as a faster suite.
+  No workflow runs it yet: the owner adds that step to `ci.yml` by hand, since no cell may change a workflow.
+  The worker prints the line in `src/worker/start-lines/1099.ts` as it starts, as its live evidence.
   Give the step that runs `npm test` a limit of 15 minutes and the one that runs `npm run bdd` 45 (#1282).
   Put them on the steps, since GitHub ends a job past its own limit as cancelled and not as failed
   (`docs/superpowers/spikes/2026-12-26-ci-time-limits.md`),

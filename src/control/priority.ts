@@ -23,6 +23,8 @@ export const PRIORITY_CHANGE_MS = 20_000;
  * isn't locked while the board answers, so a poll or a claim never waits on it. `priority_set_at` is taken after the
  * board has the change, so a poll that began before then doesn't put back the priority it read. Picking the priority
  * the item has still sets the board's field, which may have changed since the last poll, but logs nothing.
+ * A poll may store another priority while the board answers, so the change is from the one the item has by then. When
+ * that's the picked one already, the poll most likely read this very pick, so it's from the one the item had before.
  * A change the board hasn't taken within PRIORITY_CHANGE_MS, the wait for a connection and for an earlier change of the item
  * included, is refused, and nothing is sent to the board after that. A request already on its way then may still reach
  * the board, and the next poll reads what the board has. A change the board took in time is always seen through.
@@ -50,11 +52,13 @@ export async function changePriority(
     } catch (error) {
       return { outcome: "refused", error: signal.aborted ? tooLate : error };
     }
+    const now = (await c.query<{ own: number }>("select coalesce(board_priority, 3)::int as own from item where id = $1 for update", [a.itemId])).rows[0]!.own;
+    const from = now === a.priority ? item.own : now;
     await c.query("update item set board_priority = $2, priority_set_at = clock_timestamp() where id = $1", [a.itemId, a.priority]);
-    if (item.own !== a.priority) {
-      await appendEvent(c, { actor: "human", actorId: a.userId, itemId: a.itemId, kind: "priority", payload: { from: item.own, to: a.priority } });
+    if (from !== a.priority) {
+      await appendEvent(c, { actor: "human", actorId: a.userId, itemId: a.itemId, kind: "priority", payload: { from, to: a.priority } });
     }
-    return { outcome: "changed", from: item.own };
+    return { outcome: "changed", from };
   });
   return Promise.race([change, late.catch((error: unknown) => (taken ? change : { outcome: "refused" as const, error }))]);
 }

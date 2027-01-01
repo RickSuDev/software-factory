@@ -8519,6 +8519,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `changePriority` in `src/control/priority.ts` sets the board's field through the adapter's `setPriority`,
     then writes `board_priority` and `priority_set_at` and logs a `priority` event with its `from` and `to`,
     in one transaction that holds an advisory lock on the item.
+    It reads `from` again under a row lock once the board has the change,
+    since a poll may have stored another priority meanwhile.
+    When that read gives the picked priority already,
+    `from` is the one read before the board was asked.
     A board that doesn't take the change leaves all three as they were.
     So does one that hasn't taken it within `PRIORITY_CHANGE_MS`,
     20 seconds,

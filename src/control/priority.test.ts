@@ -69,6 +69,30 @@ describe("setting an item's priority", dbTest, () => {
     assert.deepEqual(await events(), []);
   });
 
+  /** Runs a poll while the board answers a pick, before or after the board has taken it. */
+  const pollWhilePicking = (when: "before" | "after") => {
+    const { setPriority } = backlog.adapter;
+    backlog.adapter.setPriority = async (...args) => {
+      if (when === "before") await poll();
+      await setPriority(...args);
+      if (when === "after") await poll();
+    };
+  };
+  for (const { name, board, pick, when, from, logged } of [
+    { name: "stores another priority: the change is from that one", board: 2, pick: 1, when: "before", from: 2, logged: true },
+    { name: "moves the item off the picked priority: the change back is logged", board: 5, pick: 3, when: "before", from: 5, logged: true },
+    { name: "reads the pick itself: the change is from the one before it", board: 3, pick: 1, when: "after", from: 3, logged: true },
+    { name: "reads the pick of the priority the item has: no change is logged", board: 5, pick: 3, when: "after", from: 3, logged: false },
+  ] as const) {
+    test(`a poll while the board answers ${name}`, async () => {
+      await backlog.adapter.setPriority("7", board);
+      pollWhilePicking(when);
+      assert.deepEqual(await change(pick), { outcome: "changed", from });
+      assert.deepEqual(await events(), logged ? [{ from, to: pick }] : []);
+      assert.equal(await own(), pick);
+    });
+  }
+
   /** A change whose time is up when the test calls `giveUp`. */
   const limited = (priority: number) => {
     const limit = new AbortController();

@@ -411,6 +411,8 @@ export interface RepoHost {
   branchCommits?(repo: string, branch: string, prNumber: number | null): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[] | null>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
+  /** #1638: requests a review of the PR from each person in `logins`, and nobody else: CODEOWNERS isn't read. */
+  requestReviewFrom(repo: string, prNumber: number, logins: string[]): Promise<void>;
   /**
    * `lastChangesRequestedAt` is the newest trusted review that requests changes or comments in a still-open thread, once
    * that comment has stood two minutes (Run contract 10). A thread `trustedBot` opened, the factory's own review's, never

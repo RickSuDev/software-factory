@@ -829,6 +829,17 @@ describe("filing a Retro", dbTest, () => {
     assert.ok(t.issues[0].body.startsWith(body));
   });
 
+  test("a retro PBI for another repo is held to the factory's rules on the factory's main, not that repo's (#538)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    t.files.set(`acme/shop:${SPEC_PATH}`, specHtml("A lease lasts two minutes."));
+    const body = `Why\n\n${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> A lease lasts ten minutes.\n\n**After**\n\n> A lease lasts one.`;
+    const d = deps(t, [], at, {}, body);
+    await fileDueRetros(d);
+    assert.equal(d.writes.length, 1, "a section that holds on the factory's main went back");
+    assert.deepEqual(t.issues.map((i) => i.repo), ["acme/shop"]);
+  });
+
   test("a second draft that holds the placeholder isn't filed either, and the filing is tried again (#538)", async () => {
     const id = await recorded([{ ...imp, about: "process" }]);
     const t = fake();

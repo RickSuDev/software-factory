@@ -230,6 +230,26 @@ test("#1646: an entry with no joiner, or whose parts each name a file or a secti
   assert.deepEqual(judgedRules([`${path} and §6 address stage`]), [path, "§6"]);
 });
 
+test("#1646: a number after a line number is one more line only when no sign gives it another meaning", () => {
+  const path = "policy/pr-review.md";
+  for (const line of [" line 12", ":12", "#L8", " lines 2, 5", " lines 2-4"]) {
+    for (const joiner of [" and ", ", ", "; "]) {
+      for (const [part, ...keys] of [
+        ["§5", "§5"], ["§ 6", "§6"], ["`§5`", "§5"], ["(§6)", "§6"], ["§5.2", "§5"], ["§§5, 6", "§5", "§6"], ["§7", "§7"],
+        ["#12", "#12"], ["≥ 2", "≥ 2"], ["> 2", "> 2"], ["5%", "5%"], ["$5", "$5"],
+      ]) {
+        const named = `${path}${line}${joiner}${part}`;
+        assert.deepEqual(judgedRules([named]), [path, ...keys], named);
+        assert.deepEqual(judgedRuleNames([named]), judgedRuleNames([path, part]), named);
+      }
+      for (const more of ["14", "L14", "#L14", ":14", "`14`", "(14)", "**14**", "14-16", "14 to 16.", "& 14", "14 –"]) {
+        const named = `${path}${line}${joiner}${more}`;
+        assert.deepEqual(judgedRules([named]), [path], named);
+      }
+    }
+  }
+});
+
 test("#1646: a part joined to a policy file's full path is read just as the same text listed alone", () => {
   const path = "policy/pr-review.md";
   for (const [part, key, needs] of [

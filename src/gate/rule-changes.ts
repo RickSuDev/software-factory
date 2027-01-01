@@ -98,8 +98,12 @@ const RULE_JOINER = /[,;]|(?<![\w\/-])and(?:\/or)?(?![\w-]|\.\w)/i;
 
 /** #1646: a line number that opens a list of them, as in "lines 2 and 5". */
 const LINE_NUMBER = /(?::|#L|\blines?\s+)\d/i;
-/** #1646: a part that is only a number or a range, which goes on with a list of line numbers when it follows one. */
-const NUMBER_ALONE = /^[^\p{L}\p{N}]*L?\d+(?:\s*(?:[-–:]|to\b)\s*L?\d+)*[^\p{L}\p{N}]*$/iu;
+/**
+ * #1646: a part that is only a number or a range, which goes on with a list of line numbers when it follows one. Only
+ * spaces, quotes, brackets, emphasis, "&" and closing punctuation may stand around it. Any other sign, as in "§5", "#12",
+ * "≥ 2" or "5%", makes the number something else than a line's, so its part is read as an entry of its own.
+ */
+const NUMBER_ALONE = /^[\s`'"‘’“”()[\]*_&]*L?\d+(?:\s*(?:[-–:]|to\b)\s*L?\d+)*[\s`'"‘’“”()[\]*_.:!?–—-]*$/i;
 
 /**
  * #1646: the entries one entry of the judge's `rules` list is read as. One that names a policy file by its full path is

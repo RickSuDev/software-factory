@@ -155,6 +155,11 @@ test("a given prompt is what the coding model gets, and the split key and cache 
   assert.notEqual(splitKey(item, {}), splitKey({ ...item, body: "changed" }, {}));
 });
 
+test("the split key follows the prompt's words for the factory's rules (#538)", () => {
+  const reworded: typeof splitPrompt = (i, d, rules) => splitPrompt(i, d, rules).replace("The factory's own rules are", "The factory's rules are");
+  assert.notEqual(splitKey(item, {}), splitKey(item, { prompt: reworded }));
+});
+
 const dor = {
   text: "# Definition of Ready\n\nA ticket names its owner team.\n\n- [ ] Names the screen it changes\n",
   criteria: [{ index: 1, text: "Names the screen it changes" }],

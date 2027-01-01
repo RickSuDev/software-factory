@@ -829,6 +829,19 @@ describe("filing a Retro", dbTest, () => {
     assert.ok(t.issues[0].body.startsWith(body));
   });
 
+  test("a second draft that holds the placeholder isn't filed either, and the filing is tried again (#538)", async () => {
+    const id = await recorded([{ ...imp, about: "process" }]);
+    const t = fake();
+    const body = (before: string) => `Why\n\n${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> ${before}\n\n**After**\n\n> A lease lasts one.`;
+    const first = deps(t, [], at, {}, body("A lease lasts two minutes."));
+    const second = deps(t, [], at, {}, body(PLACEHOLDER));
+    await fileDueRetros({ ...first, writer: (a, repo) => (first.writes.length === 0 ? first : second).writer(a, repo) });
+    assert.deepEqual([first.writes.length, second.writes.length], [1, 1], "the first draft goes back once");
+    assert.equal(t.issues.length, 0);
+    const { rows } = await db.pool.query<{ filing_tries: number }>("select filing_tries from retro where item_id = $1", [id]);
+    assert.equal(rows[0].filing_tries, 1);
+  });
+
   test("each code problem quotes the item's merged diff, read once for its Retro (PBI 917)", async () => {
     const id = await recorded([{ ...imp, part: "src/cart.ts" }, { ...imp, text: "Other", part: "src/cart.ts" }, { ...imp, about: "process" }]);
     const t = fake();

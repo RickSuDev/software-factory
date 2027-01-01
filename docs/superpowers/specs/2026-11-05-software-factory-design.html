@@ -11136,6 +11136,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the skill names that commit too (#1598).
 
+    The skill lists priorities from the factory's database,
+
+    and sets an issue's board Priority by reading the board 100 entries to a page until it finds the issue,
+
+    so a top-up doesn't use up the GraphQL points the factory shares (#1648).
+
     The build reads only the fetched commit,
 
     written from the checkout's object store into a temporary directory through an index of its own,

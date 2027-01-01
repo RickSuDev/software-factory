@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import type pg from "pg";
 import { parse } from "yaml";
+import { isTestRun } from "../apphost/start.ts";
 import { seedOwner } from "../../scripts/seed-owner.ts";
 import { createPool, migrate } from "./db.ts";
 import { localIssuer, readRealm, realmTestOwner } from "./keycloak-owner.ts";
@@ -109,8 +110,10 @@ export async function main(args: string[], env: NodeJS.ProcessEnv): Promise<numb
     // Migration 025 moves the dev owner of earlier versions onto this owner, in the transaction that drops provider.
     await migrate(pool, local ? { "factory.owner_issuer": local.issuer, "factory.owner_subject": local.subject } : {});
     for (const g of principalGrants(env)) await ensurePrincipal(pool, g);
+    // #1597: a test run seeds no board and no repo, so its worker never takes the real board's items. The AppHost gives it
+    // a Postgres volume of its own, so none that a real start seeded is there either.
     const sources = env.FACTORY_SOURCES ?? "config/sources.yml";
-    if (existsSync(sources)) await upsertSources(pool, sources);
+    if (!isTestRun({ env }) && existsSync(sources)) await upsertSources(pool, sources);
     if (local) {
       await seedOwner(pool, localOwnerSeed(local, env));
       // Keeps PBI 2's restart scenario working: each local run adds one probe row.

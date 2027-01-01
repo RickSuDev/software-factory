@@ -9,7 +9,7 @@ import { withTx, withTxOn } from "../store/db.ts";
 import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
 import { expireLeases, transitionItem } from "../store/items.ts";
-import { clearRestartOnStart, clearSubscriptionWaits, setOverride, type OverrideKind } from "../store/overrides.ts";
+import { clearNoCreditWaits, clearRestartOnStart, clearSubscriptionWaits, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { fakeLauncher } from "./launcher.ts";
@@ -54,8 +54,8 @@ describe("scheduler", dbTest, () => {
     stopped = launcher.stopped;
   });
 
-  const run = (now = NOW, killFlag = false, flakyTracker?: FlakyTracker) =>
-    tick({ pool: db.pool, launcher, now, killFlag, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", flakyTracker });
+  const run = (now = NOW, killFlag = false, flakyTracker?: FlakyTracker, pool = db.pool) =>
+    tick({ pool, launcher, now, killFlag, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", flakyTracker });
   async function item(externalId: string, state: string, set = ""): Promise<string> {
     await backlog.seed({ externalId, repo: REPO, acceptanceCriteria: ["it works", "it's fast"] });
     const id = (await db.pool.query<{ id: string }>(
@@ -2094,6 +2094,39 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await kinds(other), [], "with no re-queue to apply, a Failed item's overrides end");
   });
 
+  for (const ended of ["Done", "Failed", "Abandoned", "Split"]) {
+    test(`a tick ends only the overrides it has read on a ${ended} item, whatever their kind, and the next tick ends the rest (#1642)`, async () => {
+      const id = await item("1", ended);
+      const kinds = async () =>
+        (await db.pool.query("select kind from override where target_id = $1 and cleared_at is null order by created_at, id", [id])).rows.map((r) => r.kind);
+      await override("start_now", id);
+      // The operator sets these once the tick has its answer about the overrides, and before it sees it.
+      let read = false;
+      const pool = new Proxy(db.pool, {
+        get(target, key) {
+          const value: unknown = Reflect.get(target, key, target);
+          if (typeof value !== "function") return value;
+          if (key !== "query") return value.bind(target);
+          return async (...args: unknown[]) => {
+            const answer: unknown = await value.apply(target, args);
+            if (!read && /^\s*select\b[^]*\bfrom override\b/.test(String(args[0]))) {
+              read = true;
+              await override("move_up", id);
+              await override("hold", id);
+            }
+            return answer;
+          };
+        },
+      });
+      await run(NOW, false, undefined, pool);
+      assert.deepEqual(await kinds(), ["move_up", "hold"]);
+      assert.deepEqual(await state(id), { state: ended, held: false });
+      await run();
+      assert.deepEqual(await kinds(), []);
+      assert.deepEqual(await state(id), { state: ended, held: true });
+    });
+  }
+
   test("an expired item whose cell exited gets the exit code and output on its started attempt, and one still running doesn't (PBI 719)", async () => {
     await db.pool.query("update wip_policy set current_wip = 0");
     const attempts: Record<string, string> = {};
@@ -2231,19 +2264,35 @@ describe("scheduler", dbTest, () => {
     assert.equal(restarts.at(-1).cleared_by, operator);
   });
 
-  test("clearSubscriptionWaits ends the usage pause and an open run's wait, and leaves an ended run's record", async () => {
+  /** An open run that waits for the usage limit, one that waits on an empty API key, and an ended run of each kind. */
+  async function waitingRuns(url: string) {
     const later = new Date(Date.now() + 86_400_000);
-    await db.pool.query("update wip_policy set usage_paused_until = $1", [later]);
-    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'subscription-waits') returning id")).rows[0].id;
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', $1) returning id", [url])).rows[0].id;
     const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, 'W', 'w', 'Done') returning id", [source])).rows[0].id;
-    const run = async (n: number, ended: Date | null) =>
-      (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, resume_at, ended_at) values ($1, $2, $3, $4) returning id", [item, n, later, ended])).rows[0].id;
-    const open = await run(1, null), ended = await run(2, new Date());
+    const run = async (n: number, noCredit: boolean, ended: Date | null) =>
+      (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, resume_at, resume_no_credit, ended_at) values ($1, $2, $3, $4, $5) returning id", [item, n, later, noCredit, ended])).rows[0].id;
+    const ids = { limit: await run(1, false, null), credit: await run(2, true, null), endedLimit: await run(3, false, new Date()), endedCredit: await run(4, true, new Date()) };
+    const at = async (id: string) => (await db.pool.query<{ resume_at: Date | null }>("select resume_at from run where id = $1", [id])).rows[0].resume_at;
+    return { later, async waits() {
+      return Object.fromEntries(await Promise.all(Object.entries(ids).map(async ([k, id]) => [k, (await at(id))?.getTime() === later.getTime()])));
+    } };
+  }
+
+  test("clearSubscriptionWaits ends the usage pause and an open run's wait for the limit, and leaves an empty key's wait and an ended run's record", async () => {
+    const runs = await waitingRuns("subscription-waits");
+    await db.pool.query("update wip_policy set usage_paused_until = $1", [runs.later]);
     await clearSubscriptionWaits(db.pool);
     assert.equal((await db.pool.query("select usage_paused_until from wip_policy")).rows[0].usage_paused_until, null);
-    const at = async (id: string) => (await db.pool.query("select resume_at from run where id = $1", [id])).rows[0].resume_at;
-    assert.equal(await at(open), null);
-    assert.deepEqual(await at(ended), later);
+    assert.deepEqual(await runs.waits(), { limit: false, credit: true, endedLimit: true, endedCredit: true });
+  });
+
+  test("clearNoCreditWaits ends only an open run's wait on an empty API key, and leaves the usage pause (#1620)", async () => {
+    const runs = await waitingRuns("no-credit-waits");
+    await db.pool.query("update wip_policy set usage_paused_until = $1", [runs.later]);
+    await clearNoCreditWaits(db.pool);
+    assert.deepEqual((await db.pool.query("select usage_paused_until from wip_policy")).rows[0].usage_paused_until, runs.later);
+    assert.deepEqual(await runs.waits(), { limit: true, credit: false, endedLimit: true, endedCredit: true });
+    await db.pool.query("update wip_policy set usage_paused_until = null");
   });
 
   test("an override with a blank reason is refused", async () => {

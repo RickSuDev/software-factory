@@ -23,6 +23,7 @@ const scripts = {};
 const waits = [];
 const params = [];
 const env = {};
+const volumes = {};
 const names = new WeakMap();
 function stub(name) {
   const target = function () {};
@@ -31,11 +32,12 @@ function stub(name) {
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return undefined;
       return (...args) => {
-        if (prop === 'build') return { run: async () => writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits, params, env })) };
+        if (prop === 'build') return { run: async () => writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits, params, env, volumes })) };
         if (prop === 'isRunMode') return process.env.FAKE_RUN_MODE === '1';
-        if (prop === 'getConfigValue') return process.env.FAKE_SECRETS.split(',').includes(args[0].replace('Parameters:', '')) ? 'set' : '';
+        if (prop === 'getConfigValue') return JSON.parse(process.env.FAKE_SECRETS)[args[0].replace('Parameters:', '')] ?? '';
+        if (prop === 'withDataVolume') volumes[name] = args[0]?.name ?? null;
         if (prop === 'withEnvironment') {
-          (env[name] ??= {})[args[0]] = names.get(args[1]) ?? null;
+          (env[name] ??= {})[args[0]] = typeof args[1] === 'string' ? args[1] : names.get(args[1]) ?? null;
           return p;
         }
         if (prop === 'waitFor' || prop === 'waitForCompletion') {
@@ -72,11 +74,10 @@ export async function runAppHostStart(_repo, startResources) {
 }
 `;
 
-type Graph = { params: string[]; env: Record<string, Record<string, string | null>>; apps: string[]; scripts: Record<string, string>; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
+type Graph = { volumes: Record<string, string | null>; params: string[]; env: Record<string, Record<string, string | null>>; apps: string[]; scripts: Record<string, string>; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
 
-/** Runs the real apphost.mts against the fakes, in run mode or not, with `secrets` in its user secrets, and returns what it wired up. */
-function runAppHost(runMode: boolean, secrets: string[] = []): Graph {
-  const dir = mkdtempSync(join(tmpdir(), "apphost-graph-"));
+/** Runs the real apphost.mts against the fakes, in run mode or not, with `secrets` in its user secrets by parameter name, and returns what it wired up. */
+function runAppHost(runMode: boolean, secrets: Record<string, string> = {}, floatPorts = "", dir = mkdtempSync(join(tmpdir(), "apphost-graph-"))): Graph {
   try {
     const hostDir = join(dir, "aspire-apphost");
     mkdirSync(join(hostDir, ".aspire", "modules"), { recursive: true });
@@ -88,7 +89,7 @@ function runAppHost(runMode: boolean, secrets: string[] = []): Graph {
     const r = spawnSync(process.execPath, [join(hostDir, "apphost.mts")], {
       cwd: hostDir,
       encoding: "utf8",
-      env: { ...process.env, GRAPH_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FAKE_SECRETS: secrets.join(","), FACTORY_FLOAT_PORTS: "" },
+      env: { ...process.env, GRAPH_OUT: out, FAKE_RUN_MODE: runMode ? "1" : "0", FAKE_SECRETS: JSON.stringify(secrets), FACTORY_FLOAT_PORTS: floatPorts },
     });
     assert.equal(r.status, 0, `apphost.mts failed against the fake Aspire:\n${r.stderr}${r.stdout}`);
     return JSON.parse(readFileSync(out, "utf8")) as Graph;
@@ -155,7 +156,7 @@ test("under aspire run, the BFF waits for spa-build to complete with exit code 0
 test("the AppHost asks for a Claude token only when it has no API key, and gives each app the credential there is", () => {
   const claude = ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_TOKEN_CREATED_AT"];
   const wired = (...secrets: string[]) => {
-    const g = runAppHost(true, secrets);
+    const g = runAppHost(true, Object.fromEntries(secrets.map((s) => [s, "set"])));
     const of = (app: string) => Object.fromEntries(Object.entries(g.env[app]).filter(([k]) => claude.includes(k)));
     return { params: g.params.filter((p) => p.startsWith("claude-")).sort(), cellApi: of("cell-api"), worker: of("worker"), api: of("api") };
   };
@@ -170,6 +171,32 @@ test("the AppHost asks for a Claude token only when it has no API key, and gives
   });
 });
 
+test("the AppHost tells the worker whether an API key is set, without its value, and a blank one counts as none (#1620)", () => {
+  const told = (secrets: Record<string, string>) => runAppHost(true, secrets).env.worker.CLAUDE_API_KEY_SET;
+  const token = { "claude-oauth-token": "t" };
+  assert.equal(told({ ...token, "claude-api-key": "k" }), "1");
+  assert.equal(told({ "claude-api-key": "k" }), "1");
+  assert.equal(told(token), undefined);
+  assert.equal(told({ ...token, "claude-api-key": "  " }), undefined);
+});
+
 test("aspire publish adds no spa-build resource", () => {
   assert.ok(!runAppHost(false).apps.includes("spa-build"));
+});
+
+test("the AppHost tells migrate and the worker whether this is a test run", () => {
+  for (const [set, handed] of [["1", "1"], ["", "0"]] as const) {
+    const { env } = runAppHost(true, {}, set);
+    assert.deepEqual([env.migrate!.FACTORY_FLOAT_PORTS, env.worker!.FACTORY_FLOAT_PORTS], [handed, handed]);
+  }
+});
+
+// The volume's name comes from the checkout's path, so each start here runs from the same one.
+test("a test run's Postgres has a data volume apart from the real factory's, so it never reads a board a real start seeded (#1597)", () => {
+  const dir = join(tmpdir(), `apphost-volume-${process.pid}`);
+  const volume = (floatPorts: string) => runAppHost(true, {}, floatPorts, dir).volumes.pg;
+  const real = volume("");
+  assert.match(real ?? "", /^pg17-[0-9a-f]{10}-data$/);
+  assert.equal(volume("0"), real);
+  assert.equal(volume("1"), real!.replace(/-data$/, "-test-data"));
 });

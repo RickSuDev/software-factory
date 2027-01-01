@@ -30,7 +30,7 @@ aspire run
 1. pulls `main` fast-forward-only, but only when you're on `main`. A pull that fails stops the start with git's own message. On any other branch it warns and runs your checkout as it is;
 2. starts Docker Desktop if it isn't running, and waits up to 3 minutes for it.
 
-A test run, with `FACTORY_FLOAT_PORTS=1` as the BDD suites start the AppHost, pulls nothing, so it never moves your checkout or waits on a git prompt.
+A test run, with `FACTORY_FLOAT_PORTS=1` as the BDD suites start the AppHost, pulls nothing, so it never moves your checkout or waits on a git prompt. It also seeds no board or repo from `config/sources.yml`, and its Postgres data volume is apart from the one `aspire run` uses, so it never takes the real board's items. Its egress proxy and cell network have names of their own, taken from the checkout's path, such as `factory-egress-test-1a2b3c4d5e`, and it removes both, with any cell still on that network, when it stops. If it's killed before it can, the next test run from the same checkout clears them.
 
 `aspire run` also rebuilds the `factory-cell:local` image that cells run, as a resource named `cell-image` in the Aspire dashboard, so the egress proxy has an image to start from. It builds from your checkout as it is once the pull is done, with the checkout's `cell/Dockerfile`, and the worker starts only once that build has finished. A build that fails shows `cell-image` as failed, with Docker's error in its console, and the worker never starts. When your working tree is clean, the image records HEAD's commit in its `org.opencontainers.image.revision` label. With uncommitted edits it gets no label, and Floor says the image's commit is not known until the worker builds it from `main`.
 
@@ -61,7 +61,7 @@ The factory reads the App's `.pem` from its path on every start, so keep the fil
 
 This is optional. Max, Ultra and Team plans include [API credit each month](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), and what you don't use expires. With an API key set, cells spend that credit first. When it runs out, they move to your subscription. New agent sessions try the key again each hour, so they pick up the next month's credit within an hour of it arriving.
 
-An agent session stays on the account it started on, because Anthropic can refuse one that moves. So a session that is running when the credit runs out may fail. The factory then claims nothing for an hour, and the item goes on from the same stage without spending a retry.
+An agent session stays on the account it started on, because Anthropic can refuse one that moves. So a session that is running when the credit runs out may fail. The factory then claims nothing for an hour, and the item goes on from the same stage without spending a retry. Floor says until when no item starts.
 
 1. On claude.ai, open **Settings > Billing**, and link a Claude Console organization under **API credits**. Only support can change the link later.
 2. In that organization, create a key at [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys), scoped to one workspace.
@@ -69,13 +69,13 @@ An agent session stays on the account it started on, because Anthropic can refus
 
 Leave auto-reload off in the Console, and buy no credit there you want to keep. The factory can't tell credit you bought from the credit in your plan, so it spends both. The readiness judge, Retros and splits run in the worker and stay on the subscription while there is one.
 
-The cell API's log says at start which credentials are set. With a key, it also says which account pays for each cell session, and why when the key can't pay. To stop using the key, run `pwsh scripts/set-local-secrets.ps1 -Remove claude-api-key` and start the factory again.
+The cell API's log says at start which credentials are set. With a key, it also says which account pays for each cell session, and why when the key can't pay. To stop using the key, run `pwsh scripts/set-local-secrets.ps1 -Remove claude-api-key` and start the factory again. If the factory was waiting because the key had no credit left, that wait ends at the start.
 
 #### Run on the API key alone
 
 With `claude-api-key` set, run `pwsh scripts/set-local-secrets.ps1 -Remove claude-oauth-token` and start the factory again. Cells and the worker then use only the key. The factory stops waiting on your subscription's usage limit, one it was already waiting on included, because the key has no such limit.
 
-When the key runs out of credit or reaches a spend limit, no subscription takes over. The factory claims nothing for an hour, then tries again, and spends no retry on the wait. Floor shows nothing while it waits, and the cell API's log says why. A key that Anthropic refuses, such as a revoked one, fails the attempts that use it, so replace it before you start the factory again. If auto-reload is on in the Console, the factory goes on spending your money instead.
+When the key runs out of credit or reaches a spend limit, no subscription takes over. The factory claims nothing for an hour, then tries again, and spends no retry on the wait. Floor says until when no item starts, and the cell API's log says why. A key that Anthropic refuses, such as a revoked one, fails the attempts that use it, so replace it before you start the factory again. If auto-reload is on in the Console, the factory goes on spending your money instead.
 
 ### Sign in
 

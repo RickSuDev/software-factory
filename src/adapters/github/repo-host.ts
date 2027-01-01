@@ -107,7 +107,7 @@ const split = (repo: string) => {
 const notFound = (e: unknown) => (e as { status?: number }).status === 404;
 
 type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "requestReviewFrom" | "replyToThread" | "commentOnPr" | "prState"
-  | "openReviewComments" | "prReviews" | "postReview" | "resolveThread" | "diffLines"> & Required<Pick<RepoHost, "editReview">>;
+  | "openReviewComments" | "resolvedFindings" | "prReviews" | "postReview" | "resolveThread" | "diffLines"> & Required<Pick<RepoHost, "editReview">>;
 
 const REPLY = `mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } } }`;
@@ -138,16 +138,21 @@ function prMethods(client: () => Promise<PostClient>, { sleep = realSleep, befor
     async openReviewComments(repo, prNumber) {
       const r = split(repo);
       const res = await (await client()).graphql<any>(THREADS, { owner: r.owner, repo: r.repo, number: prNumber });
-      const threads = res.repository.pullRequest.reviewThreads.nodes as { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: { author: Author; body: string; url?: string; pullRequestReview?: { databaseId: number | null } | null }[] } }[];
-      const comments = threads.filter((t) => !t.isResolved).flatMap((t) =>
-        t.comments.nodes.map((c): ReviewComment => ({ threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}),
-          ...(c.pullRequestReview?.databaseId ? { review: String(c.pullRequestReview.databaseId) } : {}) })),
-      );
+      const threads = res.repository.pullRequest.reviewThreads.nodes as Thread[];
+      const comments = threads.filter((t) => !t.isResolved).flatMap((t) => t.comments.nodes.map((c) => threadComment(t, c)));
       // ponytail: one page of 100 reviews, oldest first, as in prState; a PR with more would miss the newest summaries.
       const reviews = (res.repository.pullRequest.reviews.nodes as { id: string; state: string; body: string; author: Author }[])
         .filter((v) => v.state !== "PENDING")
         .map((v): Review => ({ id: v.id, author: authorLogin(v.author), state: v.state.toLowerCase() as Review["state"], body: v.body }));
       return [...comments, ...standingSummaries(reviews)];
+    },
+
+    async resolvedFindings(repo, prNumber) {
+      // ponytail: the PR's first 100 threads, oldest first, as in openReviewComments; past that the newest go unlisted.
+      const r = split(repo);
+      const res = await (await client()).graphql<any>(THREADS, { owner: r.owner, repo: r.repo, number: prNumber });
+      return (res.repository.pullRequest.reviewThreads.nodes as Thread[]).filter((t) => t.isResolved)
+        .flatMap((t) => t.comments.nodes.slice(0, 1).map((c) => threadComment(t, c)));
     },
 
     async prReviews(repo, prNumber) {
@@ -640,6 +645,13 @@ const THREADS = `query($owner: String!, $repo: String!, $number: Int!) {
   reviews(first: 100) { nodes { id state body author { __typename login } } } } } }`;
 
 type Author = { __typename: string; login: string } | null;
+type ThreadComment = { author: Author; body: string; url?: string; pullRequestReview?: { databaseId: number | null } | null };
+type Thread = { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: ThreadComment[] } };
+
+const threadComment = (t: Thread, c: ThreadComment): ReviewComment => ({
+  threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}),
+  ...(c.pullRequestReview?.databaseId ? { review: String(c.pullRequestReview.databaseId) } : {}),
+});
 
 /** GraphQL names a bot without the "[bot]" suffix REST adds. Adding it back keeps a user with the same name apart (issue #79). */
 function authorLogin(a: Author): string {
@@ -853,17 +865,20 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       return {
         mergeState: (pr.mergeable_state ?? "unknown") as MergeState, headSha: pr.head?.sha ?? null, body: pr.body ?? "",
         approvedBy: [...latest.values()].filter((v) => v.state === "APPROVED").map((v) => v.login),
-        title: pr.title ?? "",
+        title: pr.title ?? "", author: pr.user?.login ?? null,
       };
     },
 
-    // #1132: each commit's message, which GitHub's squash commit carries, so a skip-CI marker in one can be kept out of
+    // #1132: each commit's message and author, which GitHub's squash commit carries, so a skip-CI marker in one can be kept out of
     // main. Read only just before a merge, so a poll pays no extra request. ponytail: one page of 100 commits, as the
     // reviews; a PR with more misses the newest.
-    async prCommitMessages(repo, prNumber) {
-      const data = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...split(repo), pull_number: prNumber, per_page: 100 })).data as { commit: { message: string }; parents?: unknown[] }[];
+    async prCommits(repo, prNumber) {
+      const data = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...split(repo), pull_number: prNumber, per_page: 100 })).data as { commit: { message: string; author?: { name?: string; email?: string } | null }; author?: { login?: string } | null; parents?: unknown[] }[];
       // GitHub's squash message leaves out merge commits, such as a cell's merge of the base.
-      return data.filter((c) => (c.parents?.length ?? 0) < 2).map((c) => c.commit.message);
+      return data.filter((c) => (c.parents?.length ?? 0) < 2).map((c) => {
+        const by = c.commit.author;
+        return { message: c.commit.message, author: by?.email ? { name: by.name ?? "", email: by.email, login: c.author?.login ?? null } : null };
+      });
     },
 
     // GitHub answers a merge it refuses with 405 (not mergeable), 409 (the head moved) or 422, and its message says why.

@@ -1,5 +1,6 @@
 // Runs the watch-floor skill's script, .claude/skills/watch-floor/watch-floor.mjs, with a stand-in `gh` first on PATH.
-// The board's own scenarios are in features/pbi-1566-watch-floor-sets-priority-by-board-entry.feature.
+// The board's own scenarios are in features/pbi-1566-watch-floor-sets-priority-by-board-entry.feature and
+// features/pbi-1648-watch-floor-priority-costs-few-points.feature.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -41,6 +42,20 @@ describe("watch-floor --priority", posixOnly, () => {
   test("ends with an error when gh doesn't answer", () => {
     const r = priority("7", "1");
     assert.equal(r.status, 1, `it should end by itself, not with ${r.signal}`);
-    assert.match(r.stderr, /gh project item-list failed: no answer within 1000 ms/);
+    assert.match(r.stderr, /gh api graphql failed: no answer within 1000 ms/);
+  });
+
+  test("ends with an error when a page says more follow but gives no cursor to read them from", () => {
+    const pageDir = mkdtempSync(join(tmpdir(), "watch-floor-page-"));
+    try {
+      const page = { data: { user: { projectV2: { items: { nodes: [null], pageInfo: { hasNextPage: true, endCursor: null } } } } } };
+      writeFileSync(join(pageDir, "gh"), `#!/bin/sh\necho '${JSON.stringify(page)}'\n`, { mode: 0o755 });
+      const env = { ...process.env, PATH: `${pageDir}${delimiter}${process.env["PATH"] ?? ""}` };
+      const r = spawnSync(process.execPath, [SCRIPT, "--priority", "7", "1"], { encoding: "utf8", env, timeout: 120_000, killSignal: "SIGKILL" });
+      assert.equal(r.status, 1, `it should end by itself, not with ${r.signal}`);
+      assert.match(r.stderr, /no cursor for the board's next page, so issue #7 wasn't edited/);
+    } finally {
+      rmSync(pageDir, { recursive: true, force: true });
+    }
   });
 });

@@ -7945,6 +7945,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When Floor by then asks for a restart onto a newer commit,
   it also names that commit and still exits with code 0 (#1598).
   A worker that isn't on the commit after 10 minutes ends it on a STOP line.
+  The skill's `watch-floor.mjs --priority <issue> <1 or 2>` sets an issue's Priority on the board.
+  It reads the board with a GraphQL query, 100 entries to a page, and stops at the page that holds the issue (#1648).
+  It never runs `gh project item-list`, which costs about 1,200 of the 5,000 GraphQL points an hour that the factory shares.
+  When a page fails, or no page holds the issue, it exits with an error and edits nothing.
 
 **Interfaces:**
 - Consumes:

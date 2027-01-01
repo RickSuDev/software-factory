@@ -226,6 +226,8 @@ export type TransitionBody = {
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
     pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } }; scenariosSha?: string; lockedFiles?: string[];
+  /** #1620: on `usage_limited`, that an API key with no credit left set the wait `resumeAt` ends. */
+  noCredit?: true;
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];

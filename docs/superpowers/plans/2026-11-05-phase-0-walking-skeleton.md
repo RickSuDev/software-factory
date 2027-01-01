@@ -2406,6 +2406,23 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   starts only when no other runs,
   and none starts while it runs.
   `src/bdd/serial-last.ts` queues the `@serial` scenarios last.
+  `--shard <machine>/<machines>`, as CI gives each machine, shares the scenarios out by the time each was measured to take (#1379),
+  through the plugin `src/bdd/share-plugin.ts` in place of cucumber-js's own `--shard`, which deals them out in turn.
+  `shareOf` in `src/bdd/shares.ts` gives the scenarios out from the longest to the shortest, each to the machine with the least time so far,
+  so no machine's total is above the even share by more than the longest scenario.
+  Each machine works out its own share from the same scenarios and the same times file, so each scenario goes to exactly one.
+  The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
+  Machine 1 runs `npm test` as well, so the file also holds what those `<seconds>` count as in scenarios' time, and machine 1 starts from it and gets that much less of the suite.
+  Even so, no machine's scenarios go above the even share by more than the longest one.
+  The times the repo holds come from CI's run 53055341531, on `main` at 839f5d8 on 2026-12-31.
+  Downloading a run's artifacts needs a GitHub credential.
+  The script can write it again from a CI run's reports.
+  A scenario with no time in it counts as the mean of those that have one.
+  With no times file, or one that can't be read, the scenarios are dealt out in turn.
+  `features/support/step-matching.ts` puts `src/bdd/step-matching.ts`'s faster matching in place of cucumber-js's own (#1379).
+  It turns a definition down when the step doesn't start with the plain text the definition's pattern starts with,
+  and otherwise runs the pattern alone, asking for the arguments only once it matches.
+  It finds the same definitions with the same arguments, which #1379's @ac-2 scenarios check for every step of the suite.
   `features/support/step-limit.ts` sets cucumber-js's default step limit to `DEFAULT_STEP_LIMIT_MS` in `src/bdd/step-limit.ts`, 60 seconds (#1190),
   in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
   A step that sets its own limit keeps it,
@@ -2458,6 +2475,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `features/steps/pbi-1210.steps.ts` breaks the code each changed check guards with a stand-in,
   `features/fixtures/pbi-1210/stand-in-hook.ts` loaded through `NODE_OPTIONS` that edits one source file as it loads,
   and runs the check in a nested run or `node --test` to show it fails.
+  A row of its unit test outline runs only the tests its behaviour names, through `--test-name-pattern`, and fails, naming the behaviour, when the file holds none (#1379).
   For this, `timedOctokit` in `src/adapters/github/rate-limit.ts` builds an Octokit as `TimedOctokit` is with the limit's signal and the fetch a test hands it,
   and the worker prints `GITHUB_REQUEST_LIMIT_LINE` as it starts (`src/worker/start-lines/1210.ts`);
   `waitUntilGone` in `src/bdd/scenario-processes.ts` takes optional hooks for its asks and pauses, so a test counts them.
@@ -2531,13 +2549,14 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and waits for one when every slot is taken.
   `NESTED_SLOTS` comes from `nestedSlotsFor(memoryLimitBytes())` in `src/bdd/memory.ts` (#661):
   the lower of the machine's memory and its cgroup's limit gives 1 slot up to 6 GiB, so in a 4 GiB cell or a factory cell's 6 GiB no two nested suite runs overlap,
-  and 2 above 6 GiB, as on CI's runners.
+  and 4 above 6 GiB, as on CI's runners, one for each of the suite's 4 workers there (#1379).
   The steps that take one are
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   #681 adds one shared helper that starts a nested run, `nestedRun` in `src/bdd/nested-run.ts`, which takes one of those slots itself.
   It runs cucumber-js's bin from the directory it's given, as `npm run bdd` runs it,
   with `features/support/**/*.ts` and from `features/steps` only the files `stepFilesFor` in `src/bdd/step-files.ts` chooses,
   in one worker unless told otherwise, with `--force-exit`, and gives back the run's exit code, output and Cucumber Messages report.
+  A caller whose run's report is too large to hold gives it `readReport`, which gets the lines one at a time, as #1072's dry run of the whole suite does (#1379).
   `stepFilesFor` compiles the run's features to pickles with `@cucumber/gherkin`, keeps those its `--tags` and `--name` select,
   and reads each step file as text: its `Given`, `When`, `Then` and `defineStep` calls, its hooks' tags and its `defineParameterType` calls.
   It chooses each file with a definition that matches one of the steps, through `@cucumber/cucumber-expressions`,
@@ -2575,6 +2594,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `stopRegistered` stops a nested registry's servers too, so the outer run's guard still reaches them if the outer run is killed first.
   `src/bdd/nested-slots.test.ts` drives the slots from `BDD_WORKERS` worker threads after such a process, and hangs against the directory named for the id alone.
   #649's scenario that takes the fix out checks that.
+  Its scenario of a practice suite that contends for the slots runs that suite 3 times (#1379).
   `src/bdd/deadlock.ts`'s `putBackWithoutFix` (#990) puts each file the fix changed back in a scratch copy as it stood in the parent of `1ba833e`, the fix's merge to main, and keeps the regression test as main holds it.
   It once put them back as they stood on main, which held the fix once it merged, so the copy was the fixed code and the scenario failed on main.
   A file named as one the fix changed that `1ba833e` never changed fails the scenario, which names that file alone.
@@ -2757,6 +2777,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and `features/steps/pbi-5.steps.ts` defines their steps.
   One of them runs `npm run bdd` in a scratch copy of the project and checks its report,
   so no separate smoke scenario is needed.
+  Another runs `npm test` in a copy of the repo that holds no test file but the scenario's own, so it doesn't run the whole unit test suite again (#1379).
   Run `npm run bdd`.
   Expected:
   every scenario passes,
@@ -2908,7 +2929,14 @@ Azure comes in Task 19.
     Aspire CLI 17 answers `aspire secret path` with `<profile>\.aspire\secrets\aspire-<hash>\Development.json`,
     so the script saves to `<appdata>\Microsoft\UserSecrets\aspire-<hash>\secrets.json`,
     the file the AppHost reads, and keeps the file's other keys (issue #483).
+    With `-Remove <name>` it asks nothing and takes that one parameter out of the same file,
+    because CLI 17's `aspire secret delete` changes only its own `Development.json` (issue #1588).
     It refuses a path inside the checkout and writes nothing then.
+    A save and a removal each write a temporary file beside `secrets.json`,
+    read it back and swap it in,
+    so a write that stops partway or comes up short leaves the secrets as they were (issue #1588).
+    If Windows fails the swap and takes the original away,
+    the script keeps the temporary file and names it.
   - A `migrate` Node resource,
     `addNodeApp("migrate", "..", "spike/db-probe.ts")`,
     that waits for the database with `waitFor`.
@@ -3756,6 +3784,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `run.reviews_seen_at timestamptz` (Run contract 10) and `run.merge_sha text`.
   - `run.resume_at timestamptz`,
     for usage-limit stalls.
+  - `run.resume_no_credit boolean not null default false`,
+    added by `db/migrations/044_run_resume_no_credit.sql` (#1620),
+    true when an API key with no credit left set the wait `resume_at` ends.
   - `run.scenario_notes text[] not null default '{}'`,
     added by `db/migrations/010_scenario_notes.sql` (PBI 152),
     the approving self-review round's scenario notes,
@@ -4318,7 +4349,7 @@ export interface RepoHost {
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>; // every comment in the PR's unresolved review threads, then the standing review summaries (Run contract 10)
   prReviews(repo: string, prNumber: number): Promise<Review[]>; // the PR's submitted reviews, oldest first, so the PR review finds the last round the factory posted (PBI 318)
   mergeView(repo: string, prNumber: number): Promise<MergeView>; // GitHub's mergeable_state, the head, the body and the approvers (PBI 181)
-  prCommitMessages(repo: string, prNumber: number): Promise<string[]>; // each of the PR's commits' messages, oldest first, which GitHub's squash body carries; apart from mergeView, so only a merge about to happen reads them (#1132)
+  prCommits(repo: string, prNumber: number): Promise<PrCommit[]>; // each of the PR's commits but its merge commits, oldest first: the message GitHub's squash body carries, and the author's name, email and login, whom it credits (#1610); apart from mergeView, so only a merge about to happen reads them (#1132)
   checkRuns(repo: string, sha: string): Promise<CheckRun[]>; // each check run on the sha: { name, status: "pending" | "success" | "failure" | "cancelled", url }, a cancelled run reported as its own status (PBI 255)
   checkLog(repo: string, sha: string, check: string): Promise<string | null>; // the named check's log, or null when the host keeps none (PBI 255)
   firstParent(repo: string, sha: string): Promise<string | null>; // the main commit a merge commit was merged onto (PBI 255)
@@ -4329,7 +4360,7 @@ export interface RepoHost {
   checkAttempts?(repo: string, sha: string, check: string): Promise<number>; // every run of the check on the sha, its re-runs included, through filter=all (#1073)
   mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null; commitTitle?: string; commitMessage?: string }): Promise<MergeResult>; // a refusal returns { merged: false, reason }, never throws (PBI 181); commitTitle and commitMessage replace GitHub's squash subject and body (#1132)
 }
-export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[]; title?: string }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves; title, the PR's title that GitHub's squash subject carries, is #1132's
+export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[]; title?: string; author?: string | null }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves; title, the PR's title that GitHub's squash subject carries, is #1132's; author, the login that opened the PR, is #1610's
 export type MergeResult = { merged: true; sha: string } | { merged: false; reason: string };
 export type ReviewComment = { threadId: string; path: string | null; line: number | null; author: string; body: string }; // a summary has no path
 ```
@@ -5252,17 +5283,22 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `mergePr` squash-merges at the head `mergeView` read,
     with the item row locked and its state and hold read again under the lock,
     so a claim or a Hold that lands first stops the merge.
-    Just before the merge the poller reads the PR's commits' messages through `prCommitMessages`,
-    and sends `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker in the PR's title or a commit's message.
+    Just before the merge the poller reads the PR's commits through `prCommits`,
+    and sends `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker, or a mention outside backticks (`holdsBareMention` in `src/core/mentions.ts`, #1610), in the PR's title or a commit's message.
     They are then the message GitHub would write:
     the title with the PR's number,
     and each commit's message as a `* ` item,
     or, for a PR with one commit, that commit's subject with the PR's number and the rest of its message,
-    each with `dropSkipMarkers` applied,
+    each with `dropSkipMarkers` and `plainMentions` applied until neither changes it, since taking a marker out can make a mention and the other way round,
     and the poller logs that it sent them.
-    `prCommitMessages` leaves out merge commits, as GitHub's squash message does.
-    With no marker it sends neither,
+    They end with the credits GitHub adds only to a message of its own:
+    a `Co-authored-by` line for each commit author but the PR's own, then for each co-author the commits name, one for each address,
+    after a line of dashes when the PR has more than one commit.
+    A PR with one commit has the co-author lines of its message moved there, so each co-author is named once.
+    `prCommits` leaves out merge commits, as GitHub's squash message does.
+    With no marker and no such mention it sends neither,
     so GitHub writes its own squash message.
+    The worker prints the line in `src/worker/start-lines/1610.ts` as it starts.
     A merge moves the item to Accepted through `merged`,
     records `merge_sha` and logs a system event of kind `factory_merged` with `repo`,
     `prNumber`,
@@ -5333,10 +5369,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Another unit test, `src/restart-script.test.ts` (#1324), runs the restart script, `.claude/skills/watch-floor/watch-floor.mjs`, with `--selftest`.
     It fails when the self-test ends with a failure, or is still going after 120 seconds, when it stops the script,
     and it shows all the script printed.
-    `ci.yml` skips `npm test` on a branch that changes only files such as those under `.claude/`,
-    so it doesn't run that test on a branch that changes the script alone.
-    The merge check runs it before the merge when the PR is behind main,
-    and otherwise it first runs on such a change in CI's run on main.
+    No path under `.claude/` is on the list of files `ci.yml` may skip its tests for,
+    so CI runs that test on a branch that changes the script alone.
     An item that lost its label,
     closed or changed criteria is left for step 3,
     which closes its PR unmerged.
@@ -5815,7 +5849,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     PBI 687's pass for a §7 or §8 item is one too,
     so PBI 687 raised `READINESS_VERSION` to 6.
     Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
-    so `READINESS_VERSION` is 7,
+    so PBI 857 raised `READINESS_VERSION` to 7.
+    A section entry for a policy file also covers the file's name without its folder, when the name is the judge's whole entry (#1581):
+    an entry for `policy/pr-review.md` covers a judged `pr-review.md`, with or without spaces, backticks or quotes round it.
+    `policy/dor.md` and `.factory/dor.md` share the name `dor.md`, so an entry for either covers it.
+    A bare name with any other text in its entry, such as `pr-review.md and the state machine`, isn't covered that way,
+    even when another entry gives the name alone.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
+    This is an engine rule too,
+    so `READINESS_VERSION` is 8,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
@@ -7346,7 +7388,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A run already on `to` gets `{ ok: true }` and nothing is written,
     so a repeated call logs the move once.
     A `from` other than the run's `sop_version` gets 400.
-  - `POST /transition` takes `{ event: ItemEvent, question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string } }, scenariosSha?: string, lockedFiles?: string[], prNumber?: number, prUrl?: string, resumeAt?: string, tier?: "Low" | "Medium" | "High", tierReasons?: string[], featureChange?: { path: string; reason: string; before: string; after: string }[] }`.
+  - `POST /transition` takes `{ event: ItemEvent, question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string } }, scenariosSha?: string, lockedFiles?: string[], prNumber?: number, prUrl?: string, resumeAt?: string, noCredit?: boolean, tier?: "Low" | "Medium" | "High", tierReasons?: string[], featureChange?: { path: string; reason: string; before: string; after: string }[] }`.
     A cell may send only `scenarios_written`,
     `blocked`,
     `pr_opened`,
@@ -7907,6 +7949,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so an image holding uncommitted edits has no label.
   Floor then says the commit is not known because the image carries no commit label.
   `src/worker/cell-image.test.ts` covers it.
+  The watch-floor skill's `watch-floor.mjs --restart` answers Floor's request for a restart.
+  It's done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+  When Floor by then asks for a restart onto a newer commit,
+  it also names that commit and still exits with code 0 (#1598).
+  A worker that isn't on the commit after 10 minutes ends it on a STOP line.
 
 **Interfaces:**
 - Consumes:
@@ -8183,6 +8230,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and leaves the item on hold when an operator has held it again since,
     even after the tick read the overrides (#1562).
     The worker prints the line in `src/worker/start-lines/1562.ts` once as it starts, as its live evidence.
+    `applyRequeue(c, itemId, requeueId, now)` does the same for a `requeue`,
+    and ends every kind of override set before it (#1602).
+    While a `requeue` waits to be applied,
+    as when GitHub's answer about the item's PR was an error,
+    the tick also keeps the overrides set after it,
+    though the item is still Failed or Abandoned.
+    The worker prints the line in `src/worker/start-lines/1602.ts` once as it starts, as its live evidence.
     `start_now`,
     `move_up` and `move_down` stay until `requeue` or the item's end,
     and the claim order reads them directly,
@@ -8791,12 +8845,28 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **Usage limit.**
     An item that came back through `usage_limited` has `run.resume_at` in the future.
     It is skipped,
-    and nothing at all starts before the earliest `resume_at`,
+    and nothing at all starts before the last `resume_at` of an open run,
     as spec §7 requires.
+    `GET /v1/floor` carries that time as `runWaitsUntil`,
+    null while no run waits,
+    and Floor says no item starts until then (#1620).
+    As the worker starts,
+    `main` ends the waits its credentials can't be in.
+    With no subscription token,
+    `clearSubscriptionWaits` ends the usage pause and each wait without `resume_no_credit`.
+    With a token and no API key,
+    `clearNoCreditWaits` ends each wait with it.
+    The AppHost hands the worker the token alone when there are both,
+    and sets `CLAUDE_API_KEY_SET` whenever the key isn't blank,
+    so the worker knows that cells still have one.
   - **Expiry.**
     Item overrides end when the item reaches Done,
     Failed,
     Abandoned or Split (PBI 225).
+    A tick ends only the overrides `activeOverrides` gave it,
+    so one set on a finished item after that read stays active until the next tick,
+    which applies it and then ends it (#1642).
+    The worker prints the line in `src/worker/start-lines/1642.ts` once as it starts, as its live evidence.
   - **Timeouts.**
     SignOff and NeedsInput items whose open question is older than 5 days move to Abandoned through `timed_out`.
   - **Reminders.**
@@ -8860,6 +8930,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **Re-queue.**
     A `requeue` item override clears `held` and moves a Failed or Abandoned item to Queued through `requeued`,
     so a stopped run can be restarted.
+    A hold set after the `requeue` stands,
+    so the item is Queued and on hold (#1602).
     Four variants:
     - An Abandoned item whose question is still open goes back to SignOff or NeedsInput,
       through `reopened_signoff` or `reopened_question`,
@@ -9668,6 +9740,7 @@ from spec §6 rows 1 to 7:
     An agent result with `limit.resetsAt` makes the engine commit,
     post `/stage failed`,
     post `/transition` with `usage_limited` and `resumeAt`,
+    and `noCredit` when `limit.noCredit` says an API key couldn't pay (#1620),
     and return `limited`.
     That attempt doesn't count against retries.
   - **Stop.**

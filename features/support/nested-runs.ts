@@ -21,7 +21,7 @@ import { memoryLimitBytes, nestedSlotsFor } from "../../src/bdd/memory.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 
 /**
- * 2 on a machine with more than 6 GiB, as CI's runners have, and 1 on one with 6 GiB or less, as in a factory cell's
+ * 4 on a machine with more than 6 GiB, as CI's runners have, and 1 on one with 6 GiB or less, as in a factory cell's
  * 6 GiB or a cell limited to 4 GiB, where two nested runs of the suite at once took the full suite past its budget and
  * the kernel killed the test process (#661, nestedSlotsFor).
  */

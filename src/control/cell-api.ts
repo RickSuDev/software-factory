@@ -1837,7 +1837,9 @@ const routes: Record<string, Route> = {
     } else if (event === "usage_limited") {
       const resumeAt = optional(body.resumeAt, (v) => str(v, "resumeAt"));
       if (resumeAt !== null && Number.isNaN(Date.parse(resumeAt))) throw new BadRequest("resumeAt must be a time");
-      await c.query("update run set resume_at = $2 where id = $1", [run.run_id, resumeAt]);
+      if (body.noCredit !== undefined && typeof body.noCredit !== "boolean") throw new BadRequest("noCredit must be true or false");
+      // #1620: what set the wait goes with it, so a worker's start ends only the waits its credentials can't be in.
+      await c.query("update run set resume_at = $2, resume_no_credit = $3 where id = $1", [run.run_id, resumeAt, body.noCredit === true]);
     }
     const to = await transitionItem(c, run.item_id, event, { actor: "agent", actorId: run.run_id }, detail);
     return { state: to };

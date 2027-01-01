@@ -144,6 +144,7 @@ export function enter550(world: object): void {
 }
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const quoted = (s: string) => [...s.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
 const short = (sha: string) => sha.slice(0, 7);
 const originHead = (run: CellCtx) => git(run.root, "--git-dir", run.origin, "rev-parse", BRANCH);
 /** How the fake npm's log names a command, as PBI 389's does: npm's arguments lose their quotes on the way in. */
@@ -396,8 +397,8 @@ function thatRun(world: object): Ci {
   return ci;
 }
 
-Given("the job log of that run reports the scenarios {string} and {string} failing", function (a: string, b: string) {
-  thatRun(this).failing = [a, b];
+Given(/^the job log of that run reports the scenarios (".+") failing$/, function (names: string) {
+  thatRun(this).failing = quoted(names);
 });
 
 Given("the job log of that run reports the scenario {string} failing and the scenario {string} passing", function (a: string, b: string) {
@@ -572,9 +573,9 @@ function greenBrief(world: object, nth?: number): string {
   return own[nth - 1]!.prompt;
 }
 
-Then("Green's brief names the scenarios {string} and {string}", function (a: string, b: string) {
+Then(/^Green's brief names the scenarios (".+")$/, function (names: string) {
   const brief = greenBrief(this);
-  for (const s of [a, b]) assert.ok(brief.includes(s), `Green's brief doesn't name the scenario "${s}":\n${brief}`);
+  for (const s of quoted(names)) assert.ok(brief.includes(s), `Green's brief doesn't name the scenario "${s}":\n${brief}`);
 });
 
 Then("Green's brief names the scenario {string}", function (s: string) {

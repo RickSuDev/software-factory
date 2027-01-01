@@ -70,7 +70,7 @@ const ADDRESSER = "factory-pr-addresser";
 const MAX_READS = 40;
 
 /** PBI 423: `cancelled` is a run that ended cancelled; what it reads as is the control plane's reading (ci-reading.ts). */
-type Check = { name: string; conclusion: "success" | "failure" | "cancelled"; url: string; failingTests: string[] };
+type Check = { name: string; conclusion: "success" | "failure" | "cancelled"; url: string; failingTests: string[]; /** #907: the factory couldn't read the failed check's log. */ logUnread?: true };
 type Role = { kind: "head" } | { kind: "address" } | { kind: "fix"; n: number } | { kind: "sha"; sha: string };
 type Ctx = {
   /** Each label's role, as the steps that named the commit gave it. */

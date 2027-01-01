@@ -55,6 +55,8 @@ type Mine = {
   /** The polls begun since each re-run was asked for, by `<sha>#<check>`. */
   pollsSince: Map<string, number>;
   installed: boolean;
+  /** #907: a re-run no step says the end of is still running, in place of never showing. */
+  unsaidRuns?: boolean;
   log: string[];
   restore: (() => void) | null;
 };
@@ -113,7 +115,7 @@ function checksNow(world: object, sha: string): CiCheck[] | null {
     const at = m.rerunAt.get(k);
     if (at === undefined || m.never.has(k)) return base;
     const rule = reruns233?.get(r.name);
-    if (!rule) return base;
+    if (!rule) return m.unsaidRuns ? { name: r.name, conclusion: "pending", url: `${r.url}/rerun`, failingTests: [] } : base;
     if (rule.then === "failed") {
       return { name: r.name, conclusion: "failure", url: rule.url, failingTests: [...rule.failingTests], completedAt: new Date(at + 1000).toISOString() };
     }
@@ -127,7 +129,7 @@ const statusOf = (list: CiCheck[]) =>
   list.some((x) => x.conclusion === "failure") ? "failure" : list.some((x) => x.conclusion === "pending") ? "pending" : "success";
 
 /** Puts the scenario's clock on every poll, counts the polls since each re-run, and has the fake host show re-runs as the scenario says. */
-function install(world: object): void {
+export function install(world: object): void {
   const m = mine(world);
   if (m.installed) return;
   const c = pbi12(world);
@@ -174,6 +176,11 @@ function install(world: object): void {
 BeforeStep({ tags: "@pbi-394" }, function ({ pickleStep }) {
   if (pickleStep.text === "the poller runs once") install(this);
 });
+
+/** #907: a re-run the scenario says nothing about is still running at every read, in place of never showing. */
+export function unsaidRerunsRun(world: object): void {
+  mine(world).unsaidRuns = true;
+}
 
 function neverStarts(world: object, checks: string[], sha: string): void {
   const m = mine(world);

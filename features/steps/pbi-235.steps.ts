@@ -74,7 +74,7 @@ Before({ tags: "@pbi-235 and @db", ...long }, async function () {
 export type Rule = { name: string; conclusion: CiCheck["conclusion"]; url: string; failingTests: string[] };
 
 /** Names `sha` for PBI 292's CI steps, as a plain commit. */
-function nameCommit(world: object, sha: string): void {
+export function nameCommit(world: object, sha: string): void {
   const c = pbi292(world);
   if (!c.roles.has(sha)) c.roles.set(sha, { kind: "sha", sha });
 }
@@ -345,9 +345,9 @@ Then("the item's findings name the test {string}", long, async function (test: s
   assert.ok(f.some((x) => x.includes(test)), `no finding names the test "${test}": ${JSON.stringify(f)}`);
 });
 
-Then("the item's findings name the tests {string} and {string}", long, async function (a: string, b: string) {
+Then(/^the item's findings name the tests (".+")$/, long, async function (names: string) {
   const f = await findings(this);
-  for (const t of [a, b]) assert.ok(f.some((x) => x.includes(t)), `no finding names the test "${t}": ${JSON.stringify(f)}`);
+  for (const [, t] of names.matchAll(/"([^"]+)"/g)) assert.ok(f.some((x) => x.includes(t)), `no finding names the test "${t}": ${JSON.stringify(f)}`);
 });
 
 Then("the item's findings don't name the check {string}", long, async function (check: string) {

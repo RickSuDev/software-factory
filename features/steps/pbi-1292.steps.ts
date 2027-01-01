@@ -62,6 +62,8 @@ import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { addRule, ctx as ci292, install as installCi, namesWord, saysFailedOn, settled, shaOf, tddPrompt } from "./pbi-292.steps.ts";
 import { own as claims315, runFirstClaim } from "./pbi-315.steps.ts";
+import { nextClaim } from "./pbi-423.steps.ts";
+import { pbi907 } from "./pbi-907.steps.ts";
 import {
   attempt as attempt739, call as call739, cellFor, clockReaches, closeCells, ctx as ctx739, failed as failed739, launchEngine,
   openRun, running, setClock, stageAttempts, stallReason, type Cell,
@@ -318,7 +320,9 @@ function firstBrief(world: object): string {
     return b;
   }
   const run = cell(world);
-  assert.ok(mine(world).ran, "the next claim's cell never ran");
+  // #907's next claim is PBI 423's.
+  if (pbi907.active(world)) nextClaim(world);
+  else assert.ok(mine(world).ran, "the next claim's cell never ran");
   settled(run);
   const b = run.agentCalls.filter((a) => a.stage === "green" && a.mode !== "judge" && !a.prompt.startsWith("# Definition of Done"))[0];
   assert.ok(b, "Green never ran in the next claim");

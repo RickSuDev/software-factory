@@ -11743,6 +11743,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
     Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
+    With <code>-Remove &lt;name&gt;</code> the script takes one parameter out of that same file and keeps every other key, because CLI 17's own delete command changes only its <code>Development.json</code> (issue #1588).
+    A save and a removal each write a temporary file beside <code>secrets.json</code>, read it back and swap it in, so a write that stops partway or comes up short leaves the secrets as they were (issue #1588).
+    If Windows fails the swap and takes the original away, the script keeps the temporary file and names it.
 
     The one exception is the GitHub App key,
 

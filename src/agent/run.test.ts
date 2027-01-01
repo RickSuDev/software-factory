@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, isTestRun, ITEM_NOTE_TOOL, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
@@ -737,6 +737,33 @@ describe("the CI status tool (#701)", () => {
     assert.ok(server);
     const tools = Object.keys(server.instance._registeredTools ?? {});
     assert.deepEqual(tools.sort(), ["background_output", "ci_status"]);
+  });
+});
+
+describe("the item note tool (#983)", () => {
+  const base: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+  type Answer = { content: { text: string }[]; isError?: boolean };
+  const toolOf = (a: AgentArgs) =>
+    (agentOptions(a).mcpServers?.[CI_STATUS_SERVER] as any)?.instance._registeredTools.item_note as { handler: (input: { text: string }, extra: unknown) => Promise<Answer> } | undefined;
+
+  test("it hands the note's text to the cell, and answers a refusal as an error with the reason", async () => {
+    const sent: string[] = [];
+    const taken = await toolOf({ ...base, itemNote: async (text) => void sent.push(text) })!.handler({ text: "One.\n\n- two" }, {});
+    assert.deepEqual(sent, ["One.\n\n- two"]);
+    assert.ok(!taken.isError);
+    const refused = await toolOf({ ...base, itemNote: async () => { throw new Error("text is over 60000 characters"); } })!.handler({ text: "x" }, {});
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0]!.text, /wasn't taken: text is over 60000 characters/);
+  });
+
+  test("a named agent that limits its tools may use it only in a call given it, and a judge never gets it", () => {
+    const itemNote = async () => {};
+    for (const agent of ["factory-pr-addresser", "factory-self-reviewer", "factory-pr-reviewer"]) {
+      assert.ok(agentOptions({ ...base, agent, itemNote }).agents?.[agent]?.tools?.includes(ITEM_NOTE_TOOL), `${agent} isn't offered the tool`);
+      assert.ok(!agentOptions({ ...base, agent }).agents?.[agent]?.tools?.includes(ITEM_NOTE_TOOL), "the cached definition was changed");
+    }
+    assert.equal(toolOf(base), undefined);
+    assert.equal(agentOptions({ ...base, mode: "judge", itemNote }).mcpServers, undefined);
   });
 });
 

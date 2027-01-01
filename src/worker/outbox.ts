@@ -10,6 +10,7 @@ import type { FactoryWebhookEvent } from "../adapters/types.ts";
 import { mirror, type BoardDeps } from "../control/board.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import { announcement, applyComment, type DecisionKind } from "../control/decisions.ts";
+import { itemNoteComment } from "../core/item-note.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { commentIntakeOpen, CONSUMER, type Consumer } from "../store/outbox.ts";
 import { acceptedComment } from "../store/rewrites.ts";
@@ -171,6 +172,10 @@ export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"
     // the row is tried.
     const login = typeof p.login === "string" ? p.login : "the owner";
     await deps.backlogFor(item.source_id).comment(item.external_id, acceptedComment(login), `rewrite-accepted:${String(p.rewriteId)}`);
+  } else if (row.consumer === CONSUMER.itemNote) {
+    // #983: keyed by the event, of which the cell API writes one per note and attempt, so a retried row posts it once.
+    const note = { stageId: String(p.stageId), attempt: Number(p.attempt), text: String(p.text) };
+    await deps.backlogFor(item.source_id).comment(item.external_id, itemNoteComment(note), `item-note:${row.eventId}`, item.repo);
   } else if (row.consumer === CONSUMER.commentCommands) {
     const e = p.event as FactoryWebhookEvent;
     if (e?.kind !== "comment") return;

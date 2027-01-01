@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
-import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
+import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
@@ -106,6 +106,11 @@ export type CellContext = {
   trustedLogins?: string[];
   /** The highest attempt this run has recorded per stage, across every earlier claim. */
   stageAttempts: Record<string, number>;
+  /**
+   * #1638: the run opened its PR after its last address attempt, as when a person closed the PR address worked on and the
+   * item was re-queued. So no address attempt in `stageAttempts` worked on this PR. Absent otherwise.
+   */
+  prSinceAddress?: boolean;
   /**
    * PBI 315: each head CI failed on in an earlier claim of this run, with its failed checks, oldest first, as the
    * run's attempts reported them with `ciFailure`: Green's on the failure it fixes, and those of open-pr, address
@@ -248,7 +253,7 @@ export type CellDeps = {
    * hands the PR to people as it did before PBI 128. The cell's own GitHub host always has both.
    */
   repoHost: Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "replyToThread" | "commentOnPr" | "prState">
-    & Partial<Pick<RepoHost, "postReview" | "resolveThread" | "diffLines" | "openReviewComments" | "resolvedFindings" | "prReviews" | "editReview">>;
+    & Partial<Pick<RepoHost, "postReview" | "resolveThread" | "diffLines" | "openReviewComments" | "resolvedFindings" | "prReviews" | "editReview" | "requestReviewFrom">>;
   sop: Sop; config: RepoConfig; policies: Policies; now: () => Date;
   /** Waits between CI polls. Tests pass one that returns at once. */
   sleep?: (ms: number) => Promise<void>;
@@ -302,6 +307,11 @@ const CHECKS_POLL_MS = 60_000;
 export const CI_PENDING_REASON = "CI pending";
 /** #701: what open-pr's brief says about the CI status tool, so the session never waits on CI itself. */
 export const CI_STATUS_NOTE = "## CI\n\nDon't wait on CI, poll it or sleep for it. The `ci_status` tool, when you have it, reads CI once on the commit your checkout is at and answers at once. A local commit you haven't pushed has no CI, so it answers `none`. When it answers `pending`, don't ask again: finish your reply, and the factory ends this claim and comes back once CI has finished.";
+/**
+ * #983: what every stage agent's brief says about recording something on the item. Its token can't write to issues, so
+ * the note goes through the cell to the control plane.
+ */
+export const ITEM_NOTE_NOTE = "## Notes on the item\n\nWhen this brief or one of the item's acceptance criteria asks you to record something on the item, such as the result of a check, send it with the `item_note` tool, its `text` being the note as it should read. The factory posts it as a comment on the item's issue, naming your stage and attempt, so don't ask a person to post it. Your GitHub token can't write to issues. Send only what you were asked to record: the tool doesn't replace your last message, which still ends as this brief asks.";
 /** The limit `sh` gives a command when its caller names none: the default `command_timeout_minutes` (PBI 399). */
 const COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MINUTES * 60_000;
 /** The longest delay a Node timer holds. A longer one fires at once, so a limit is capped here, about 24 days. */
@@ -2255,8 +2265,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // aborted, and the ask ends with TimedOut.
   // #701: `tools` holds the CI status tool, which only open-pr's summary call hands on: its pending answer ends the
   // claim there, so a call whose answer nobody reads, as the Definition of Done judge's, must not get it.
-  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus"> = {}): Promise<AgentResult> => {
-    let next = prompt;
+  // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
+  // to send a note. A resumed session has read that already.
+  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote"> = {}): Promise<AgentResult> => {
+    const briefed = tools.itemNote && !resume ? brief(prompt, ITEM_NOTE_NOTE) : prompt;
+    let next = briefed;
     let session = resume;
     let rebriefed = false;
     // PBI 545: the tool calls denied in each call of the loop. A background test run the cell took isn't one: the cell
@@ -2343,9 +2356,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       session = r.sessionId ?? session;
       // A call with no session to resume, as one aborted before its first message, starts again from its brief, once,
       // so an agent that starts its test run again on each brief can't hold the stage in this loop.
-      next = session || rebriefed ? results : `${prompt}\n\n${results}`;
+      next = session || rebriefed ? results : `${briefed}\n\n${results}`;
       rebriefed ||= !session;
     }
+  };
+  // #983: the item note tool for a call of the open attempt, whose notes name that attempt.
+  const noteTool = (): Pick<AgentArgs, "itemNote"> => {
+    const send = api.itemNote;
+    if (!current || !send) return {};
+    const { stageId, attempt } = current;
+    return { itemNote: (text) => send({ stageId, attempt, text }) };
   };
   // PBI 437: the directory a background run starts in, the agent's own when it lies within the checkout, else the root.
   const withinCheckout = (cwd?: string) => {
@@ -2364,7 +2384,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const minutes = stage ? timeoutMinutes(stage) : null;
     let r: AgentResult;
     try {
-      r = await ask(stageId, prompt, agent, resume, minutes === null ? undefined : { at: d.now().getTime() + minutes * 60_000, minutes }, tools);
+      r = await ask(stageId, prompt, agent, resume, minutes === null ? undefined : { at: d.now().getTime() + minutes * 60_000, minutes }, { ...noteTool(), ...tools });
     } catch (e) {
       if (e instanceof TimedOut && current) {
         current.failure = { timeoutMinutes: e.minutes };
@@ -3826,7 +3846,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await commitNote(),
         undoneNote(),
         retryNote(verdicts.filter((v) => v.status === "failed").map((v) => `rubric criterion ${v.index} failed: ${v.criterion}: ${v.reason}`)),
-      ));
+      ), undefined, undefined, undefined, noteTool());
       // PBI 741: a fix pass that reworded, squashed or dropped a pushed commit is never pushed, and its attempt fails.
       // One that folded its fix into a pushed commit, keeping the message, has its work put back on top (PBI 614).
       if (pushedTip && (await git.historyFrom(pushedTip)) === "rewrites") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
@@ -4458,7 +4478,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     if (!reviews) {
       await riskOf(opened!);
-      await askReviewers();
+      await askPeople(opened!.number);
     }
     await end("passed");
     if (!reviews) await handOver();
@@ -4482,7 +4502,23 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // People are asked to look only once the factory's own review is done (spec §6 row 8), so this runs at the end of
   // pr-review, or of open-pr when the repo host has no review methods. It runs inside that stage's attempt, so a
   // failure ends the attempt failed with its message.
-  const askReviewers = async () => { await d.repoHost.requestReviewers(ctx.repo, opened!.number, config.reviewers); };
+  // #1638: a PR address worked on, in this claim or an earlier one, has been with people already, so CODEOWNERS and the
+  // repo's own list aren't asked again. GitHub takes a reviewer off the PR's list once they submit a review, so each
+  // trusted person whose latest review asks for changes is asked to look again. So is one whose latest review was
+  // dismissed, as a push does to an approval where the repo's rules say so: the PR needs their review afresh. The
+  // reviews are read now, since a person may have approved meanwhile. A PR opened after a person closed the one address
+  // worked on is new to people, whether this claim opened it or an earlier one did, so it's handed over as a first PR is.
+  const addressed = (prNumber: number) => prNumber === ctx.prNumber
+    && (ctx.nextStage === "address" || ((ctx.stageAttempts.address ?? 0) > 0 && !ctx.prSinceAddress));
+  const askPeople = async (prNumber: number) => {
+    if (!addressed(prNumber)) { await d.repoHost.requestReviewers(ctx.repo, prNumber, config.reviewers); return; }
+    if (!d.repoHost.prReviews || !d.repoHost.requestReviewFrom) return;
+    const trusted = new Set((ctx.trustedLogins ?? []).map(loginKey));
+    for (const { author, state } of latestReviews(await d.repoHost.prReviews(ctx.repo, prNumber))) {
+      if (state === "approved" || !trusted.has(loginKey(author))) continue;
+      await d.repoHost.requestReviewFrom(ctx.repo, prNumber, [author]);
+    }
+  };
 
   // The PR goes to people: the item moves to InReview with the shadow tier open-pr recorded.
   const handOver = async () => {
@@ -4556,7 +4592,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const pr = opened!;
     const risk = await riskOf(pr);
     if (pr.summary !== null) prSummary = pr.summary = (await writeDescription(pr.summary, risk)).summary;
-    await askReviewers();
+    await askPeople(pr.number);
     await end("passed");
     await handOver();
   };
@@ -4762,7 +4798,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // PBI 614, #1074: the rewrites undone across the round's calls, so a hand-back's clean call keeps the note.
         const undone: string[] = [];
         const fix = async (...more: string[]) => {
-          const said = await ask("pr-review", await addresserBrief(...more), "factory-pr-addresser");
+          const said = await ask("pr-review", await addresserBrief(...more), "factory-pr-addresser", undefined, undefined, noteTool());
           // PBI 614: a rewrite the addresser made goes back on top of the pushed tip, and the next round's reviewer is told.
           const rewrote = await keepPushed();
           if (rewrote) undone.push(`- ${rewrote}`);
@@ -5245,14 +5281,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await (ciBack ? answerThreads(replies, new Set(), fixedCounts, fixed) : answerThreads(replies, fixed, fixedCounts));
     // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.
     if (ciBack) return failOn(ciBack);
+    if (!reviews) await askPeople(ctx.prNumber!);
     await end("passed");
     // PBI 130: the factory's own PR review looks at what address pushed, once CI passed on it, before people do again.
-    // The PR already holds its body and its reviewers, so a clean review only hands it back to them.
+    // The PR already holds its body, so a clean review only hands it back to them, asking those who asked for changes (#1638).
     const back = () => transition({ event: "pr_opened", prNumber: ctx.prNumber! });
     if (!reviews) { await back(); return null; }
     // PBI 301: pr-review is a further stage. The run stays at address, so a restarted cell runs address again.
     await atBoundary();
-    return prReview({ number: ctx.prNumber!, url: `https://github.com/${ctx.repo}/pull/${ctx.prNumber}` }, async () => { await end("passed"); await back(); });
+    return prReview({ number: ctx.prNumber!, url: `https://github.com/${ctx.repo}/pull/${ctx.prNumber}` }, async () => { await askPeople(ctx.prNumber!); await end("passed"); await back(); });
   };
 
   // Posts address's replies and resolves each person's thread it answered, by a reply or by a fix in `fixed`.
@@ -5544,8 +5581,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await atBoundary();
     }
     // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
-    // The PR is open already. One the run has addressed before was handed to people then, so a clean review only hands
-    // it back to them, as after address. Otherwise it's handed over as after open-pr, which asks people to look.
+    // The PR is open already. One that address worked on before was handed to people then, so a clean review only hands
+    // it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
     // #1075: an earlier claim's PR review went back to Open PR on a stale PR body, and that claim ended before Open PR
     // wrote a body that passed: Open PR's retry was spent and the item went to Needs input, or a usage limit or a restart
     // cut the rewrite short. The run's next stage is still pr-review, since only a passed attempt moves it. A clean review
@@ -5562,8 +5599,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     } else if (start === "pr-review" && !mergeHeld) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
-      const handBack = async () => { await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
-      const back = await prReview(opened, (ctx.stageAttempts.address ?? 0) > 0 ? handBack : handOverOpened);
+      const handBack = async () => { await askPeople(ctx.prNumber!); await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
+      const back = await prReview(opened, addressed(ctx.prNumber) ? handBack : handOverOpened);
       if (!back) return "done";
       carried = back;
       await atBoundary();

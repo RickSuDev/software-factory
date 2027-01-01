@@ -271,7 +271,7 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
     });
     const served = await serveCellApi({
       pool: db.pool, sources: [{ id: source, adapter: board.adapter, installation: "826" }], repoHost, secret,
-      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, rateLimits: { limits, installation: "826" },
+      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, readBlob: async () => null, rateLimits: { limits, installation: "826" },
     }, 0);
     try {
       const reset = String(now.getTime() / 1000 + 45);

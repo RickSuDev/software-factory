@@ -2898,6 +2898,8 @@ Azure comes in Task 19.
     The tag comes before `withDataVolume()`,
     which picks the data path from it,
     and the volume is new because 17 can't open an 18 data directory ([aspire.dev](https://aspire.dev/integrations/databases/postgres/postgres-host/)).
+    A test run's volume name ends in `-test-data` instead,
+    so it never opens the database a real start seeded with the real board (#1597).
     The volume is what keeps items,
     runs and events across restarts,
     because a container with the default session lifetime is disposed of when the AppHost stops ([aspire.dev](https://aspire.dev/app-host/resource-lifetimes/)).
@@ -3053,6 +3055,12 @@ Azure comes in Task 19.
     89 and 156 start the AppHost,
     runs no git at all,
     so it never moves the checkout or waits on a credential prompt (PBI 208).
+    It also seeds no board and no repo from `config/sources.yml` (Task 4),
+    and its worker sets up an egress proxy and a cell network of its own,
+    leaves `factory-egress` and `factory-cells` alone,
+    and removes its own when the run stops,
+    unless Docker fails or doesn't answer in time (#1597,
+    Task 13).
     `nodeStartDeps` hands the start the AppHost's `FACTORY_FLOAT_PORTS`.
     Then,
     when `docker version` fails,
@@ -3107,6 +3115,9 @@ Azure comes in Task 19.
   so neither it nor control and the worker,
   which wait for migrate,
   wait on Keycloak.
+  The worker gets `FACTORY_FLOAT_PORTS` as `1` or `0` as well,
+  which tells it whether to set up an egress proxy and a cell network of its own (#1597,
+  Task 13).
 
   `control` also gets:
   - `FACTORY_BLOB` from the blob resource's `ConnectionString`.
@@ -3451,6 +3462,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   then upserts one `repo` row and one `backlog_source` row for each entry in the YAML file at `FACTORY_SOURCES`,
   default `config/sources.yml`,
   and skips that step when the file is absent.
+  A test run,
+  with `FACTORY_FLOAT_PORTS=1`,
+  skips it too,
+  and its Postgres has a data volume of its own,
+  so its worker never takes the real board's items (#1597).
   Each entry names `repo`,
   `installationId`,
   `owner`,
@@ -4346,7 +4362,7 @@ export interface RepoHost {
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>; // every comment in the PR's unresolved review threads, then the standing review summaries (Run contract 10)
   prReviews(repo: string, prNumber: number): Promise<Review[]>; // the PR's submitted reviews, oldest first, so the PR review finds the last round the factory posted (PBI 318)
   mergeView(repo: string, prNumber: number): Promise<MergeView>; // GitHub's mergeable_state, the head, the body and the approvers (PBI 181)
-  prCommitMessages(repo: string, prNumber: number): Promise<string[]>; // each of the PR's commits' messages, oldest first, which GitHub's squash body carries; apart from mergeView, so only a merge about to happen reads them (#1132)
+  prCommits(repo: string, prNumber: number): Promise<PrCommit[]>; // each of the PR's commits but its merge commits, oldest first: the message GitHub's squash body carries, and the author's name, email and login, whom it credits (#1610); apart from mergeView, so only a merge about to happen reads them (#1132)
   checkRuns(repo: string, sha: string): Promise<CheckRun[]>; // each check run on the sha: { name, status: "pending" | "success" | "failure" | "cancelled", url }, a cancelled run reported as its own status (PBI 255)
   checkLog(repo: string, sha: string, check: string): Promise<string | null>; // the named check's log, or null when the host keeps none (PBI 255)
   firstParent(repo: string, sha: string): Promise<string | null>; // the main commit a merge commit was merged onto (PBI 255)
@@ -4357,7 +4373,7 @@ export interface RepoHost {
   checkAttempts?(repo: string, sha: string, check: string): Promise<number>; // every run of the check on the sha, its re-runs included, through filter=all (#1073)
   mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null; commitTitle?: string; commitMessage?: string }): Promise<MergeResult>; // a refusal returns { merged: false, reason }, never throws (PBI 181); commitTitle and commitMessage replace GitHub's squash subject and body (#1132)
 }
-export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[]; title?: string }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves; title, the PR's title that GitHub's squash subject carries, is #1132's
+export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[]; title?: string; author?: string | null }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves; title, the PR's title that GitHub's squash subject carries, is #1132's; author, the login that opened the PR, is #1610's
 export type MergeResult = { merged: true; sha: string } | { merged: false; reason: string };
 export type ReviewComment = { threadId: string; path: string | null; line: number | null; author: string; body: string }; // a summary has no path
 ```
@@ -5281,17 +5297,22 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `mergePr` squash-merges at the head `mergeView` read,
     with the item row locked and its state and hold read again under the lock,
     so a claim or a Hold that lands first stops the merge.
-    Just before the merge the poller reads the PR's commits' messages through `prCommitMessages`,
-    and sends `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker in the PR's title or a commit's message.
+    Just before the merge the poller reads the PR's commits through `prCommits`,
+    and sends `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker, or a mention outside backticks (`holdsBareMention` in `src/core/mentions.ts`, #1610), in the PR's title or a commit's message.
     They are then the message GitHub would write:
     the title with the PR's number,
     and each commit's message as a `* ` item,
     or, for a PR with one commit, that commit's subject with the PR's number and the rest of its message,
-    each with `dropSkipMarkers` applied,
+    each with `dropSkipMarkers` and `plainMentions` applied until neither changes it, since taking a marker out can make a mention and the other way round,
     and the poller logs that it sent them.
-    `prCommitMessages` leaves out merge commits, as GitHub's squash message does.
-    With no marker it sends neither,
+    They end with the credits GitHub adds only to a message of its own:
+    a `Co-authored-by` line for each commit author but the PR's own, then for each co-author the commits name, one for each address,
+    after a line of dashes when the PR has more than one commit.
+    A PR with one commit has the co-author lines of its message moved there, so each co-author is named once.
+    `prCommits` leaves out merge commits, as GitHub's squash message does.
+    With no marker and no such mention it sends neither,
     so GitHub writes its own squash message.
+    The worker prints the line in `src/worker/start-lines/1610.ts` as it starts.
     A merge moves the item to Accepted through `merged`,
     records `merge_sha` and logs a system event of kind `factory_merged` with `repo`,
     `prNumber`,
@@ -8134,6 +8155,47 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
         the running proxy stays,
         because rebuilding it would cut every live cell's open connections,
         the agent's model stream included.
+      - **Test runs (#1597).**
+        A test run,
+        with `FACTORY_FLOAT_PORTS=1`,
+        often runs beside the real factory,
+        and its ports differ,
+        so sharing `factory-egress` would replace the real proxy.
+        `cellDocker` in `src/scheduler/cell-docker.ts` gives the worker its Docker side.
+        A real start gets `factory-egress` and `factory-cells`.
+        A test run gets a proxy and an internal network named after a hash of its checkout's path,
+        such as `factory-egress-test-1a2b3c4d5e` and `factory-cells-test-1a2b3c4d5e`,
+        and its cells and cache fills run on that network and go out through that proxy.
+        The names are the same after a restart of its worker,
+        so it finds the ones it set up.
+        They are the same for the next test run from that checkout too,
+        so it replaces the proxy a killed test run left,
+        and removes that run's network and cells as it stops.
+        When the test run stops,
+        the worker removes its proxy,
+        every container still on its network and then the network,
+        since Docker refuses to remove a network a container is on.
+        `src/worker/restart.ts` removes them once more after the worker has stopped,
+        for a worker that crashed or was waiting to be started again.
+        Each of these two removals has limits,
+        so a Docker that doesn't answer can't keep the stop waiting.
+        A docker command still running after 10 seconds (`STOP_COMMAND_MS`) is killed,
+        and that removal gives up.
+        While Docker says the network still has active endpoints,
+        the removal is tried up to 5 times (`STOP_TRIES`),
+        500 ms apart (`STOP_PAUSE_MS`).
+        Any other docker error ends it at once,
+        except one that says the thing is already gone or being removed.
+        When the supervisor's removal gives up,
+        it logs "The worker resource couldn't remove the test run's egress proxy and cell network",
+        with the reason,
+        and still exits with code 0.
+        The proxy,
+        the network or a cell may then still be there,
+        until the next test run from that checkout replaces the proxy and removes them as it stops.
+        A real start's stop removes nothing.
+        `src/scheduler/cell-docker.test.ts` and `features/pbi-1597-test-run-leaves-real-board-and-egress-proxy-alone.feature` cover it,
+        and `src/worker/docker-wiring.test.ts` runs the worker's and the supervisor's own processes against a stand-in `docker`.
       - **Cell variables.**
         Cells run with `--network factory-cells`.
         Both cases of each proxy variable,
@@ -8879,6 +8941,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Item overrides end when the item reaches Done,
     Failed,
     Abandoned or Split (PBI 225).
+    A tick ends only the overrides `activeOverrides` gave it,
+    so one set on a finished item after that read stays active until the next tick,
+    which applies it and then ends it (#1642).
+    The worker prints the line in `src/worker/start-lines/1642.ts` once as it starts, as its live evidence.
   - **Timeouts.**
     SignOff and NeedsInput items whose open question is older than 5 days move to Abandoned through `timed_out`.
   - **Reminders.**

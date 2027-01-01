@@ -296,7 +296,8 @@ async function itemRow(c: pg.Pool | pg.PoolClient, itemId: string) {
  * fails the item through overrideTo and holds it. requeue ends every override set before it, the hold included, and
  * sends a Failed or Abandoned item back. Every one but hold is used up once applied, and an item's other overrides end
  * when it reaches Done, Failed, Abandoned or Split. A requeue stays until it runs, so one that throws retries next tick,
- * and so does what was set after it, for the item it sends back (#1602).
+ * and so does what was set after it, for the item it sends back (#1602). Of a finished item's overrides, a tick ends only
+ * those in `overrides`, which it has read, so one set since stays for the next tick to apply and end (#1642).
  */
 async function applyItemOverrides(d: TickDeps, overrides: Awaited<ReturnType<typeof activeOverrides>>, result: TickResult) {
   for (const o of overrides) {
@@ -316,13 +317,13 @@ async function applyItemOverrides(d: TickDeps, overrides: Awaited<ReturnType<typ
   }
   await d.pool.query(
     `update override o set cleared_at = $1 from item i
-     where o.cleared_at is null and o.scope = 'item' and o.kind <> 'requeue' and o.target_id = i.id
+     where o.id = any($2) and o.cleared_at is null and o.scope = 'item' and o.kind <> 'requeue' and o.target_id = i.id
        and i.state in ('Done', 'Failed', 'Abandoned', 'Split')
        and not exists (
          select from override q
          where q.cleared_at is null and (q.expires_at is null or q.expires_at > $1) and q.scope = 'item' and q.kind = 'requeue'
            and q.target_id = o.target_id and (q.created_at, q.id) < (o.created_at, o.id))`,
-    [d.now],
+    [d.now, overrides.map((o) => o.id)],
   );
 }
 

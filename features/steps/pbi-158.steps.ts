@@ -27,6 +27,7 @@ import { ctx as w156, rehome, type Running } from "./pbi-156.steps.ts";
 import { ctx as w157, sinceStop, type Worker as Worker157 } from "./pbi-157.steps.ts";
 import type { Clock } from "../../src/clock.ts";
 import { LEAST_LIMIT_MS, tryWaitFor } from "../../src/testing/wait.ts";
+import { queueItem } from "../support/queued-item.ts";
 import { pass, passUntil, passWithin } from "../support/worker-clocks.ts";
 
 /** The single worker's name, beside PBI 157's "first" and "second". */
@@ -429,27 +430,20 @@ Then("a minute later the worker heartbeat is still less than {int} seconds old",
   assert.ok(age < s, `the worker heartbeat is ${age} seconds old`);
 });
 
-// Queued on the first board the factory polls, in the first repo it knows, so the worker's tick claims it.
+// `aspire run` is a test run here, which seeds no board (#1597), so the item is queued on a fake board of its own.
 When("a factory item is queued", local, async function () {
   const l = lc(this);
   if (!l.ticked || !l.dbUri) return;
   await withDb(this, async (client) => {
-    const source = (await client.query<{ id: string }>("select id from backlog_source order by id limit 1")).rows[0];
-    const repo = (await client.query<{ url: string }>("select url from repo order by id limit 1")).rows[0];
-    if (!source) return;
-    const ext = `pbi-158-${crypto.randomUUID().slice(0, 8)}`;
-    const r = await client.query<{ id: string; at: Date }>(
-      `insert into item (source_id, external_id, title, state, backlog_rank, repo)
-       values ($1, $2, 'PBI 158: a queued item under aspire run', 'Queued', 0, $3) returning id, now() as at`,
-      [source.id, ext, repo ? repo.url.replace(/^https:\/\/github\.com\//, "") : null]);
-    l.itemId = r.rows[0].id;
-    l.queuedAt = r.rows[0].at.getTime();
+    const { id, at } = await queueItem(client);
+    l.itemId = id;
+    l.queuedAt = at.getTime();
   });
 });
 
 Then("within one scheduler tick a cell starts for the item", local, async function () {
   const l = lc(this);
-  assert.ok(l.itemId, "no factory item was queued: the factory has no backlog source");
+  assert.ok(l.itemId, "no factory item was queued");
   // The worker ticks every 15 seconds (src/scheduler/scheduler.ts). The wait allows the shared helper's 60 seconds, so a busy machine can't fail it (#1211).
   const ok = await tryWaitFor("a cell starts for the item", () => withDb(this, async (client) =>
     ((await client.query("select 1 from run where item_id = $1 and execution_name is not null", [l.itemId])).rowCount ?? 0) > 0));

@@ -727,7 +727,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       ["policy/pr-review.md", "pr-review.md, read at the review stage"], ["policy/pr-review.md", "pr-review.md, read at the plan and review stages"],
       ["policy/pr-review.md", "pr-review.md and the review stage's rubric"], ["policy/pr-review.md", `pr-review.md and ${SPEC_PATH} section 7`], ["policy/pr-review.md", "pr-review.md in the Policy folder"],
       [".factory/dor.md", "dor.md's line about the state machine"], [".factory/dor.md", "the rules line of dor.md, on what a stage does"],
-      ...["pr-review.md (review stage)", "pr-review.md review stage", "pr-review.md (the review and address stages)"].map((r) => ["policy/pr-review.md", r]),
+      ...["pr-review.md (review stage)", "pr-review.md review stage", "pr-review.md (the review and address stages)",
+        "pr-review.md: every finding names a file and a line", "pr-review.md severity scale", "pr-review.md's checklist", "pr-review.md (the severity scale)"].map((r) => ["policy/pr-review.md", r]),
       [".factory/dor.md", "dor.md rules line (what a stage does)"],
       ["policy/pr-review.md", "policy/pr-review.md and the review stage that reads it"]]) {
       const { line, waits } = await check(path, rule);
@@ -750,7 +751,7 @@ describe("gate on an item's rule changes (PBI 395)", () => {
         ...["the length of a lease", "the way the engine counts approvals", "the rules for the scenario lock", "how leases expire", "a new row in the stage table"]
           .flatMap((words) => [`pr-review.md and ${words}`, `${words} and pr-review.md`]),
         ...["item states", "the list of states", "how approvals are counted", "the format of a policy file", "the lock on scenarios", "the floors for paths", "the review stage"].map((words) => `pr-review.md and ${words}`),
-        "pr-review.md, the review stage",
+        "pr-review.md, the review stage", "pr-review.md (item states)", "pr-review.md: how approvals are counted", "pr-review.md's checklist and claims",
         "pr-review.md findings and how leases expire", "pr-review.md, the length of a lease",
         "pr-review.md, its rubric and the state machine", `${SPEC_PATH} section 5 and pr-review.md`].map((r) => ["policy/pr-review.md", r, r]),
       [".factory/dor.md", "policy\\dor.md", "policy/dor.md"],

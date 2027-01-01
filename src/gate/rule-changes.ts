@@ -175,6 +175,44 @@ const WHICH_RUBRIC = new RegExp(String.raw`${LINE_WORDS}\b(?:rubric|prompt|brief
 const STATE_MACHINE = /\bstate[\s-]+machine\b/gi;
 const STATE_MACHINE_OR_RULE = new RegExp(String.raw`${STATE_MACHINE.source}|${RULE_BESIDE_FILE.source}`, "i");
 
+/**
+ * Other wordings of the rules RULE_BESIDE_FILE names, as in "item states" or "how approvals are counted". Words attached
+ * to the file count as its own rule, so a rule from elsewhere in such a wording asks for cover only when it's here.
+ */
+const REWORDED_RULE = new RegExp([
+  String.raw`\bitem(?:['’]?s)?\s+states\b(?!\s+(?:it|its|that|the|an?|what|why|how|which|whether)\b)|\b(?:list|table|set)\s+of\s+(?:\w+\s+)?states\b|\b(?:Eligible|Queued)\b`,
+  String.raw`\bapprovals?\s+(?:\w+\s+){0,2}count(?:s|ed|ing)?\b|\bfloors?\b|\bproof\s+(?:of|for)\s+(?:the\s+)?red\b`,
+  String.raw`\block\w*\s+(?:\w+\s+){0,2}scenarios?\b|\bscenarios?\s+(?:\w+\s+){0,2}lock\w*|\bformat\s+(?:of|for)\s+(?:\w+\s+){0,2}policy\b`,
+].join("|"), "i");
+/** What parts one run of words from the next: a joiner, a file, a stop, a colon, a dash or a bracket. */
+const RUN_END = new RegExp(String.raw`(${JOINER}|<file>|[.:()–—]|\s-\s)`, "i");
+/** A colon or a dash, which ties the words on one side of it to those on the other. */
+const TIE = /^(?:[:–—]|\s-\s)$/;
+/** Text that ends with a file and any words attached to it, so a bracket after it is attached too. */
+const ENDS_ATTACHED = new RegExp(String.raw`<file>(?:(?!${JOINER}|<file>|[.:()–—]|\s-\s)[^])*$`, "i");
+
+/**
+ * Each run of words in `text`, with `own` true when it is attached to a file, so it says which of that file's rules is
+ * meant: right after it or before it, or tied to it by a colon or a dash. A rule given after a colon or a dash may hold
+ * an "and", "or" or comma of its own, as in "<file>: every finding names a file, a line and its cost", so those don't
+ * end it. Anywhere else a joiner does.
+ */
+function wordRuns(text: string): { words: string; own: boolean }[] {
+  const parts = text.split(RUN_END);
+  const out: { words: string; own: boolean }[] = [];
+  let attached = false;
+  let tied = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const end = parts[i + 1] ?? "";
+    const beforeFile = end === "<file>" || (TIE.test(end) && !parts[i + 2]?.trim() && parts[i + 3] === "<file>");
+    out.push({ words: parts[i], own: attached || beforeFile });
+    if (end === "<file>") [attached, tied] = [true, false];
+    else if (TIE.test(end)) tied = attached;
+    else if (!tied || !/^(?:and|or|,)$/i.test(end)) attached = tied = false;
+  }
+  return out;
+}
+
 /** True when `words` only name or describe a policy file, so they can't name a rule. */
 function onlyDescribes(words: string): boolean {
   return (words.replace(PATH_REST, " ").replace(/['’]s?(?![\w])/g, " ").match(/[\p{L}\p{N}]+/gu) ?? []).every((w) => DESCRIBING.has(w.toLowerCase()));
@@ -183,8 +221,9 @@ function onlyDescribes(words: string): boolean {
 /**
  * What `paths`, an entry's text, names beside a policy file: the known rules in words, or "" when it names none, and in
  * `other` each run of words, up to a joiner, a stop or a file, that holds no known rule and isn't known to only describe
- * the file. So a wording this doesn't know asks for cover, and never passes unseen. Words beside a section's number say
- * which of that section's rules is meant, so they aren't in `other`.
+ * the file. So a wording this doesn't know asks for cover when a joiner parts it from the file. Words attached to the
+ * file, as in "<file>: every finding names a file", "<file> (severity scale)" or "<file>'s checklist", say which of its
+ * own rules is meant, so they aren't in `other` unless REWORDED_RULE knows them. Nor are words beside a section's number.
  */
 function rulesBesideFile(paths: string): { known: string; other: string[] } {
   const files = paths.replace(POLICY_IN_TEXT, "<file>").replace(BARE_MD_IN_TEXT, "<file>").replace(/[`"*]/g, "").replace(/\\+[nrt]?(?!\w)/g, " ")
@@ -193,7 +232,8 @@ function rulesBesideFile(paths: string): { known: string; other: string[] } {
       if (b.includes("<file>") || BRACKET_OPENS_WITH_JOINER.test(b)) return ` ${b.slice(1, -1)} `;
       const before = all.slice(0, at);
       if ((STAGES_BRACKET.test(b) && FILE_BEFORE.test(before)) || (TOPIC_BRACKET.test(b) && LINE_BEFORE.test(before))) return " ";
-      return !RULE_BESIDE_FILE.test(b) && onlyDescribes(b) ? " " : ` , ${b.slice(1, -1)} , `;
+      const own = ENDS_ATTACHED.test(before) && !REWORDED_RULE.test(b);
+      return !RULE_BESIDE_FILE.test(b) && (own || onlyDescribes(b)) ? " " : ` , ${b.slice(1, -1)} , `;
     })
     .replace(/,(?:\s*,)+/g, ",")
     .replace(/<file>\s+(?:in|under|from)\s+(?:the\s+)?(?:policy|\.factory)(?:\/|\b)(?:\s+(?:folder|directory)\b)?/gi, "<file>");
@@ -202,10 +242,10 @@ function rulesBesideFile(paths: string): { known: string; other: string[] } {
   // The state machine is read first, or "the state" in it would read as a state.
   const known = [...text.matchAll(STATE_MACHINE), ...text.replace(STATE_MACHINE, " ; ").matchAll(new RegExp(RULE_BESIDE_FILE.source, "gi"))].map((m) => m[0]).join(" ; ");
   // A section list is marked before the split, since a joiner in it, as in "sections 5 and 6", parts no words.
-  const other = text.replace(SPEC_IN_TEXT, " ").replace(SECTIONS, " § ").replace(new RegExp(WORDED_SECTION, "gi"), " § ")
-    .replace(PATH_REST, " ").replace(OUTSIDE_WORDS, " ").replace(WHICH_RUBRIC, " ")
-    .split(new RegExp(String.raw`${JOINER}|<file>|[.:()–—]|\s-\s`, "i"))
-    .filter((words) => !words.includes("§") && !STATE_MACHINE_OR_RULE.test(words) && !onlyDescribes(words));
+  const other = wordRuns(text.replace(SPEC_IN_TEXT, " ").replace(SECTIONS, " § ").replace(new RegExp(WORDED_SECTION, "gi"), " § ")
+    .replace(PATH_REST, " ").replace(OUTSIDE_WORDS, " ").replace(WHICH_RUBRIC, " "))
+    .filter(({ words, own }) => !words.includes("§") && !STATE_MACHINE_OR_RULE.test(words) && !onlyDescribes(words) && (!own || REWORDED_RULE.test(words)))
+    .map(({ words }) => words);
   return { known, other };
 }
 
@@ -268,6 +308,7 @@ type EntryPlace = { key: string; match?: string; homes?: string[][] };
  * "pr-review.md and the state machine" or "pr-review.md and item states", gives the entry's text too, or the file's cover would hide it. An entry for the spec section
  * that holds the rule covers it (`homes`). The spec's own path beside such a file, with no section by "§N" or in words,
  * gives the spec's path, which no entry covers, since the judge didn't say which section. A file named by its full path gives nothing more, as before #1581. Nor do
+ * words attached to the file that say which of its rules is meant, as in "pr-review.md: every finding names a file", or
  * words that only describe the file or a line of it, as in "pr-review.md (the review stage's rubric)" or "dor.md's line
  * about the state machine", or a rule that a "§N" in the entry
  * holds, as in "§6 leases and dor.md", since the words say which of that section's rules it is.

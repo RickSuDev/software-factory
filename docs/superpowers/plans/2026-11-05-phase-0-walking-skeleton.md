@@ -5787,7 +5787,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Words that only describe the file, such as `pr-review.md (the review stage's rubric)`, don't, and nor do words beside a file's full path.
     Nor do words that name a line of the file by its topic, such as `dor.md's line about the state machine`, up to the next "and", comma or the like.
     Nor does a stage's name right after the file, such as `pr-review.md (review stage)`, though `pr-review.md, the review stage` does.
-    The engine knows those describing phrases, in brackets or not, and any other words beside the file ask for cover, such as `pr-review.md and item states`.
+    Words attached to the file, with no "and", comma or the like between, say which of its own rules is meant, so they need no cover either,
+    such as `pr-review.md: every finding names a file and a line`, `pr-review.md (severity scale)` or `pr-review.md's checklist`.
+    After a colon or a dash, an "and", "or" or comma is read as part of the file's own rule.
+    A rule from elsewhere that the engine knows still asks for cover there, such as `pr-review.md: how leases expire` or `pr-review.md (item states)`.
+    Any other words a joiner parts from the file ask for cover, such as `pr-review.md and item states`.
     An entry for §5 or §6 covers words the engine doesn't know, and only §6 does when a word such as "approvals" or "lock" places them there.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/1581.ts`, as #1581's live evidence.
     This is an engine rule too,

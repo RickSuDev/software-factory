@@ -3912,6 +3912,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // Reworded first, as the push does, so the question names the SHA GitHub gets, and not a merge the push makes.
       last = await rewordNew().then(() => lastFix(from)).catch((e: unknown) => { throw new PushFailed(e); });
       if (!last) return "";
+      // No keepLock ran since the turn that answered DEADLOCK, and the push restores a locked feature file only when it
+      // took a commit in, so one a commit of that turn edited is put back here. The last fix is read before, so the
+      // question never names the restore.
+      await restoreOutsideEdit().catch((e: unknown) => { throw new PushFailed(e); });
       await push();
     } catch (e) {
       if (!(e instanceof PushFailed)) throw e;

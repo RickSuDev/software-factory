@@ -4,7 +4,7 @@ import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
 import type { FlakyRerun } from "../control/flaky-filing.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, mock, test } from "node:test";
@@ -5245,6 +5245,60 @@ describe("runCell", () => {
     assert.equal(made.length, 1);
     assert.equal(git(h.origin, "rev-parse", BRANCH), before);
     assert.equal(asked(), "Self-review didn't approve in 5 rounds");
+  });
+
+  /**
+   * A run at self-review whose fix pass commits a fix in round 1, or with `fix` false rebuts, and whose reviewer commits
+   * what `edit` does to the checkout in round 2 and answers DEADLOCK (#1699).
+   */
+  const deadlockCommit = (edit: (dir: string) => void, fix = true) => {
+    let round = 0;
+    const made: string[] = [];
+    const commit = (dir: string, message: string) => {
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", message);
+      made.push(git(dir, "rev-parse", "HEAD"));
+    };
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer") {
+        if (++round < 2) return { text: "app.txt:1: unclear\nOPEN: 1" };
+        edit(a.cwd);
+        commit(a.cwd, "Try a scenario");
+        // Left uncommitted, so a restore that sweeps it in changes more than the locked file.
+        writeFileSync(join(a.cwd, "scratch.txt"), "scratch\n");
+        return { text: "app.txt:1: unclear\nDEADLOCK" };
+      }
+      if (!a.prompt.startsWith("# Fix review findings")) return;
+      if (!fix) return { text: "a rebuttal" };
+      writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+      commit(a.cwd, "Correct the greeting");
+      return { text: "done" };
+    } });
+    return { h, made, asked: (): string => h.transitions().at(-1).question.body };
+  };
+  const lockedEdits: [string, (dir: string) => void][] = [
+    ["changes", (dir) => writeFileSync(join(dir, FEATURE), "@pbi-482\nFeature: Edited in the deadlock round\n")],
+    ["deletes", (dir) => rmSync(join(dir, FEATURE))],
+    ["renames", (dir) => renameSync(join(dir, FEATURE), join(dir, "features/moved.feature"))],
+  ];
+  for (const [does, edit] of lockedEdits) {
+    test(`a commit of the DEADLOCK round that ${does} a locked feature file reaches the branch only with the file put back (#1699)`, async () => {
+      const { h, made, asked } = deadlockCommit(edit);
+      assert.equal(await h.run(), "waiting");
+      assert.equal(git(h.origin, "show", `${BRANCH}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
+      assert.equal(git(h.origin, "show", `${BRANCH}:app.txt`), "fixed");
+      // A rename also adds a file that isn't locked, so its commit is the last one that counts.
+      const last = does === "renames" ? made[1]! : made[0]!;
+      assert.ok(asked().startsWith(`Self-review deadlocked. The fixes it made are on the item's branch, and the last one is commit ${last.slice(0, 7)}.`), asked());
+    });
+  }
+
+  test("a DEADLOCK round's edit to a locked feature file with no fix pushes nothing and says nothing of fixes (#1699)", async () => {
+    const { h, asked } = deadlockCommit(lockedEdits[0]![1], false);
+    const before = git(h.origin, "rev-parse", BRANCH);
+    assert.equal(await h.run(), "waiting");
+    assert.equal(git(h.origin, "rev-parse", BRANCH), before);
+    assert.match(asked(), /^Self-review deadlocked:\n/);
   });
 
   /** Lands someone else's commit on the branch as the reviewer starts its first round, and returns how to read its SHA. */

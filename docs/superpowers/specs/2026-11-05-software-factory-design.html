@@ -11563,6 +11563,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     which names the attempt and carries its message,
     so its history says the push failed rather than that a lease ran out,
     and its WIP slot is free at the next tick.
+    The push of self-review's fixes before its question is the exception (#1699):
+    when it fails, the cell still asks the question,
+    which says whether the fixes are on the branch,
+    and the item goes to Needs input.
+    That failure doesn't count towards the three in a row below.
     A push GitHub declines every time,
     as a rule requiring signed commits does,
     would otherwise loop through claim, stage and failed push.

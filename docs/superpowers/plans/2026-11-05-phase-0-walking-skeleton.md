@@ -2025,6 +2025,11 @@ A task that touches one of them follows this section and does not restate it.
       best effort,
       then rethrows the push's error,
       so the cell still exits 1.
+      The push of self-review's fixes before its question is the exception (#1699):
+      `leaveFixes` catches its `PushFailed`,
+      so the cell still posts `blocked` with a question that says whether the fixes are on the branch,
+      the item goes to NeedsInput,
+      and the failure doesn't count towards `PUSH_FAILURES_TO_FAIL`.
       The cell API's `/stage` route takes a `failed` report with `endsClaim: true` as the claim's end:
       unless an operator's `stop_run` is set on the item,
       it closes any other started attempt and sends the item from InProgress to Queued through `attempt_failed`,
@@ -2062,7 +2067,8 @@ A task that touches one of them follows this section and does not restate it.
       and holds the `remote:` lines GitHub sent, the rule it names first and its help links last.
       Its `cause` is git's own error.
       The engine wraps it in `PushFailed` as any failed push (#634),
-      and the claim ends with the attempt's failed report.
+      and the claim ends with the attempt's failed report,
+      except for the push of self-review's fixes before its question, after which the cell still asks the question (#1699).
       A failure GitHub didn't answer, such as a `NetworkError` or a fence that fired, is rethrown as it is.
       Before the second push it runs the fence's `beforeRetry`, the engine's lease check.
       `knownTip` is the engine's pushed tip:
@@ -9732,6 +9738,8 @@ from spec §6 rows 1 to 7:
   and never the merge the push makes with a commit that landed on the branch meanwhile.
   A commit that changes only locked feature files is never named,
   since it's an edit the factory undid or the factory's own commit that restores the files.
+  Before the push, `leaveFixes` puts back with `restoreOutsideEdit` any locked feature file that a commit of the `DEADLOCK` round edited,
+  since no `keepLock` ran after that round.
   When the push fails before the fixes reach the branch,
   the question says the fixes aren't on the branch and gives the push's error.
   When the fixes reached the branch and only the follow-up push that restores a locked feature file failed,

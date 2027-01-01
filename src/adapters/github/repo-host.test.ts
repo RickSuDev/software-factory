@@ -247,6 +247,15 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.openReviewComments("o/r", 3), [{ threadId: "t2", path: "a.ts", line: 4, author: "dev", body: "fix this" }]);
   });
 
+  test("resolvedFindings returns the comment that opened each resolved thread, and nothing from an open one (#1419)", async () => {
+    const comment = (typename: string, login: string, body: string) => ({ author: { __typename: typename, login }, body });
+    const thread = (id: string, isResolved: boolean, ...nodes: unknown[]) => ({ id, isResolved, path: "a.ts", line: null, comments: { nodes } });
+    const { host } = stubGitHub({}, () => ({ repository: { pullRequest: { reviewThreads: { nodes: [
+      thread("t1", true, comment("Bot", "factory", "Misses the VAT."), comment("User", "dev", "Agreed")),
+      thread("t2", false, comment("User", "dev", "fix this")), thread("t3", true)] }, reviews: { nodes: [] } } } }));
+    assert.deepEqual(await host.resolvedFindings!("o/r", 3), [{ threadId: "t1", path: "a.ts", line: null, author: "factory[bot]", body: "Misses the VAT." }]);
+  });
+
   test("openReviewComments adds a standing changes-requested summary after the thread comments, and skips a pending review", async () => {
     const review = (id: string, state: string, body: string, login = "dev") => ({ id, state, body, author: { login } });
     const { host } = stubGitHub({}, () => ({ repository: { pullRequest: {

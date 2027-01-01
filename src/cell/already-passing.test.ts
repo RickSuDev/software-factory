@@ -61,6 +61,30 @@ describe("wordsIn", () => {
     assert.deepEqual([...wordsIn(said, ["A", 'Says "hi"', "C"])], [["A", { passes: false, why: 'no VAT: "today"' }], ['Says "hi"', { passes: true, why: "it does" }]]);
   });
 
+  test("reads a line whatever list marker, emphasis or quotes stand around its parts", () => {
+    for (const line of [
+      '1. FAILS BEFORE: "T": why', '2) FAILS BEFORE: "T": why', '• FAILS BEFORE: "T": why', '– FAILS BEFORE: "T": why', '- [x] FAILS BEFORE: "T": why', '### FAILS BEFORE: "T": why',
+      '**FAILS BEFORE:** "T": why', '**FAILS BEFORE**: "T": why', '**FAILS BEFORE** "T": why', 'FAILS BEFORE: **"T"**: why', 'FAILS BEFORE: "**T**": why', 'FAILS BEFORE: `T`: why',
+      '**FAILS BEFORE: "T"**: why', '**FAILS BEFORE: "T":** why', '**FAILS BEFORE: "T": why**', '- `FAILS BEFORE: "T"`: why', '`FAILS BEFORE: "T": why`', '__FAILS BEFORE__: "T": why',
+      'FAILS BEFORE: “T”: why', "FAILS BEFORE: 'T': why", 'FAILS BEFORE: «T»: why', 'FAILS BEFORE: T: why', 'FAILS BEFORE: "T" — why', 'FAILS BEFORE： "T"： why',
+    ]) assert.deepEqual([...wordsIn(line, ["T"])], [["T", { passes: false, why: "why" }]], line);
+  });
+
+  test("keeps the marks that belong to the title or the reason", () => {
+    const read = (line: string, ...titles: string[]) => [...wordsIn(line, titles)].map(([t, w]) => [t, w.why]);
+    assert.deepEqual(read('FAILS BEFORE: "T": `total` has no `vat`', "T"), [["T", "`total` has no `vat`"]]);
+    assert.deepEqual(read('FAILS BEFORE: "T": **no** VAT', "T"), [["T", "**no** VAT"]]);
+    assert.deepEqual(read('FAILS BEFORE: ""Hi" is `said`": why', '"Hi" is `said`'), [['"Hi" is `said`', "why"]]);
+    assert.deepEqual(read('FAILS BEFORE: “Says “hi””: why', 'Says "hi"'), [['Says "hi"', "why"]]);
+  });
+
+  test("a line goes to the longest title it names, and to none when the file lacks its title or it gives no reason", () => {
+    const at = (line: string) => [...wordsIn(line, ["A", "A: b"])].map(([t, w]) => [t, w.why]);
+    for (const line of ['FAILS BEFORE: "A: b": why', "FAILS BEFORE: A: b: why"]) assert.deepEqual(at(line), [["A: b", "why"]]);
+    assert.deepEqual(at('FAILS BEFORE: "A": b: why'), [["A", "b: why"]]);
+    for (const line of ['FAILS BEFORE: "A: c": why', 'FAILS BEFORE: "A b": why', '**FAILS BEFORE: "A":**', 'FAILS BEFORE: "A": -', 'It FAILS BEFORE: "A": why']) assert.deepEqual(at(line), [], line);
+  });
+
   test("the last line on a scenario wins", () => {
     assert.deepEqual(wordsIn('FAILS BEFORE: "A": x\nPASSES BEFORE: "A": y', ["A"]).get("A"), { passes: true, why: "y" });
   });
@@ -82,39 +106,42 @@ describe("judgeUnchanged", () => {
     assert.ok(j.notes.some((n) => n.includes('"B"') && n.includes("tag was removed")));
   });
 
-  test("a scenario bdd.run leaves out needs the agent's word, which decides its tag and its note", () => {
+  test("a scenario bdd.run leaves out needs no word and keeps its tag, and a word given anyway sets its tag and note", () => {
     const ran = results(["A", "red"]);
     const silent = judge([one("A", 1), one("L", 2)], ran);
-    assert.equal(silent.findings.length, 1);
-    assert.match(silent.findings[0]!, /"L" can't be run.*bdd\.run's tag filter leaves it out.*reason why it fails before the change/);
+    assert.deepEqual(silent.findings, []);
+    assert.deepEqual([...silent.want.get("f")!], [[1, false]]);
+    assert.deepEqual(silent.notes, [`"L" isn't run here or at Red, since bdd.run's tag filter leaves it out.`]);
 
     const passes = judge([one("A", 1), one("L", 2)], ran, [["L", { passes: true, why: "it holds today" }]]);
     assert.deepEqual(passes.findings, []);
     assert.deepEqual([...passes.want.get("f")!], [[1, false], [2, true]]);
-    assert.ok(passes.notes.some((n) => /"L" can't be run, since bdd\.run's tag filter.*"L" was tagged @regression because it is expected to pass.*it holds today/.test(n)));
+    assert.match(passes.notes[0]!, /^"L" isn't run here.*was tagged @regression because it is expected to pass before the change: it holds today$/);
 
-    const fails = judge([one("A", 1), one("L", 2)], ran, [["L", { passes: false, why: "no VAT" }]]);
+    const fails = judge([one("A", 1), { ...one("L", 2), tagged: true }], ran, [["L", { passes: false, why: "no VAT" }]]);
     assert.deepEqual(fails.findings, []);
     assert.deepEqual([...fails.want.get("f")!], [[1, false], [2, false]]);
-    assert.ok(fails.notes.some((n) => /"L" can't be run, since bdd\.run's tag filter.*fails before the change: no VAT/.test(n)));
-    assert.ok(!fails.notes.some((n) => n.includes("tag was removed")));
-    const untagged = judge([one("A", 1), { ...one("L", 2), tagged: true }], ran, [["L", { passes: false, why: "no VAT" }]]);
-    assert.ok(untagged.notes.some((n) => /"L" is said to fail before the change, so its @regression tag was removed/.test(n)));
+    assert.match(fails.notes[0]!, /^"L" isn't run here.*fails before the change: no VAT$/);
+    assert.match(fails.notes[1]!, /"L" is said to fail before the change, so its @regression tag was removed/);
   });
 
   test("a scenario bdd.run leaves out doesn't save an item whose every other scenario passes, since Red doesn't run it", () => {
-    for (const passes of [true, false]) {
-      const j = judge([one("A", 1), one("L", 2)], results(["A", "green"]), [["L", { passes, why: "x" }]]);
+    for (const words of [[], [["L", { passes: true, why: "x" }]], [["L", { passes: false, why: "x" }]]] as [string, Word][][]) {
+      const j = judge([one("A", 1), one("L", 2)], results(["A", "green"]), words);
       assert.equal(j.findings.length, 1);
       assert.match(j.findings[0]!, /every scenario of the item already passes/);
     }
   });
 
-  test("rows of an outline that bdd.run leaves out need a word, rows that share one name included", () => {
-    assert.match(judge([outline], results(["In Norway", "red"])).findings[0]!, /"In <c>".*tag filter leaves it out/);
+  test("an outline goes by the rows bdd.run selects, rows that share one name included", () => {
     const same: ItemScenario = { ...outline, title: "Same", names: ["Same", "Same"] };
-    assert.match(judge([same], results(["Same", "red"])).findings[0]!, /"Same".*tag filter leaves it out/);
-    assert.deepEqual(judge([same], results(["Same", "red"], ["Same", "red"])).findings, []);
+    for (const [s, ran] of [[outline, "In Norway"], [same, "Same"]] as const) {
+      const red = judge([s], results([ran, "red"]));
+      assert.deepEqual([red.findings, red.want.get("f")!.get(9)], [[], false]);
+      const green = judge([s, one("B", 2)], results([ran, "green"], ["B", "red"]));
+      assert.deepEqual([green.findings, green.want.get("f")!.get(9)], [[], true]);
+      assert.match(judge([s], results([ran, "crash"])).findings[0]!, /needs a reason/, "a row bdd.run selects still needs a word");
+    }
   });
 
   test("one that can't be run needs the agent's word, which decides its tag", () => {
@@ -165,15 +192,17 @@ describe("judgeUnchanged", () => {
 
   test("only the rows that didn't run are noted as such, each with its own cause", () => {
     const word = (passes: boolean): [string, Word][] => [["In <c>", { passes, why: "x" }]];
-    const leftOut = judge([outline, one("B", 2)], results(["In Norway", "green"], ["B", "red"]), word(true));
-    assert.equal(leftOut.notes[0], '"In Norway" was observed passing before any change.');
-    assert.ok(leftOut.notes[1]!.startsWith(`In "In <c>", "In France" can't be run, since bdd.run's tag filter leaves it out. `));
+    const leftOut = judge([outline, one("B", 2)], results(["In Norway", "green"], ["B", "red"]));
+    assert.equal(leftOut.notes[0], `In "In <c>", "In France" isn't run here or at Red, since bdd.run's tag filter leaves it out.`);
 
     const red = judge([outline], results(["In Norway", "red"], ["In France", "crash"]), word(false));
     assert.deepEqual(red.notes, [`In "In <c>", "In France" can't be run yet, and fails before the change: x`]);
 
     const mixed = judge([outline], results(["In Norway", "crash"]), word(false));
-    assert.deepEqual(mixed.notes, [`In "In <c>", "In Norway" can't be run yet; "In France" can't be run, since bdd.run's tag filter leaves it out, and fails before the change: x`]);
+    assert.deepEqual(mixed.notes, [
+      `In "In <c>", "In France" isn't run here or at Red, since bdd.run's tag filter leaves it out.`,
+      `"In <c>" can't be run yet, and fails before the change: x`,
+    ]);
 
     const same: ItemScenario = { ...outline, title: "Same", names: ["Same", "Same"] };
     const shared = judge([same, one("B", 2)], results(["Same", "green"], ["Same", "crash"], ["B", "red"]), [["Same", { passes: true, why: "x" }]]);

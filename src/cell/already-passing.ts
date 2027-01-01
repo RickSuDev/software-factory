@@ -90,31 +90,65 @@ export function retag(text: string, want: ReadonlyMap<number, boolean>): string 
   return lines.filter((l) => l !== null).join("\n");
 }
 
+/** The line's typographic quotes, colon and spaces as plain ones, each for one character, so an index fits both texts. */
+const plain = (text: string) => text.replace(/[“”„«»]/g, '"').replace(/[‘’]/g, "'").replace(/：/g, ":").replace(/\s/g, " ");
+
+/** A word line's start: any list marker, checkbox, quote mark or emphasis, the keyword, and what may stand before the title. */
+const WORD_LINE = /^(?:\d+[.)]|\[[xX]\]|[^\p{L}\p{N}])*(FAILS|PASSES) BEFORE[ *_`]*:?/u;
+
+/**
+ * Where the reason starts in `rest`, what follows the keyword, when it names `title`. A quoted title ends at its closing
+ * quote, so a longer title that isn't in the file is never read as a shorter one that is. Else -1.
+ */
+function reasonAt(rest: string, title: string): number {
+  const open = /^[ *_`"']*/.exec(rest)![0].length;
+  for (let i = 0; i <= open; i++) {
+    if (!rest.startsWith(title, i)) continue;
+    const end = /["']/.test(rest.slice(0, i)) ? /^[ *_`]*["'][ *_`]*[:–—-]/ : /^[ *_`]*:/;
+    const m = end.exec(rest.slice(i + title.length));
+    if (m) return i + title.length + m[0].length;
+  }
+  return -1;
+}
+
+/** The reason without the emphasis or code marks that opened before it: a mark that only closes there. */
+function bareReason(text: string): string {
+  const why = text.replace(/^[*_`]+(?=\s|$)/, "").trim();
+  const close = /(?:\*+|`+)$/.exec(why)?.[0];
+  return close && why.split(close).length % 2 === 0 ? why.slice(0, -close.length).trim() : why;
+}
+
 /**
  * The agent's word on each scenario of `titles` in its message, one line each, the last one on a scenario counting:
- * `FAILS BEFORE: "<title>": <why>` or `PASSES BEFORE: "<title>": <why>`. A line with no reason says nothing.
+ * `FAILS BEFORE: "<title>": <why>` or `PASSES BEFORE: "<title>": <why>`. The line is read by its parts, the keyword, a
+ * title the file has and a reason, whatever Markdown or quotes stand around each. A line with no reason says nothing.
  */
 export function wordsIn(message: string, titles: Iterable<string>): Map<string, Word> {
   const words = new Map<string, Word>();
-  const known = [...titles];
+  // Longest first, so a line on "A: b" isn't read as one on "A".
+  const known = [...new Set(titles)].sort((a, b) => b.length - a.length);
   for (const line of message.split(/\r?\n/)) {
-    const m = /^[\s>*_`-]*(FAILS|PASSES) BEFORE:[\s*_`]*(.*)$/.exec(line);
+    const m = WORD_LINE.exec(plain(line));
     if (!m) continue;
+    const said = line.slice(m[0].length);
     for (const title of known) {
-      if (!m[2]!.startsWith(`"${title}":`)) continue;
-      const why = m[2]!.slice(title.length + 3).replace(/`\s*$/, "").trim();
-      if (why) words.set(title, { passes: m[1] === "PASSES", why });
+      const at = reasonAt(plain(said), plain(title));
+      if (at < 0) continue;
+      const why = bareReason(said.slice(at).trimStart());
+      if (/[\p{L}\p{N}]/u.test(why)) words.set(title, { passes: m[1] === "PASSES", why });
+      break;
     }
   }
   return words;
 }
 
-const LEFT_OUT = "bdd.run's tag filter leaves it out";
+const NOT_RUN = "isn't run here or at Red, since bdd.run's tag filter leaves it out";
 
 /**
- * Judges the item's scenarios by `ran`, the run's results on the unchanged code. One that `selected`, bdd.run's dry run,
- * doesn't hold can't be run, so it goes by the agent's word too. Red doesn't run it either, so it doesn't count towards
- * an item whose every scenario passes. `why` says why the run gave no result for a scenario it selected.
+ * Judges the item's scenarios by `ran`, the run's results on the unchanged code. Red never runs one that `selected`,
+ * bdd.run's dry run, doesn't hold, so it needs no word of the agent, though one it gives sets the tag, and it doesn't count
+ * towards an item whose every scenario passes. An outline goes by its rows that `selected` holds. `why` says why the run
+ * gave no result for a scenario it selected.
  * Returns the findings that fail the attempt, the tag each scenario must have by its file and line, and the output's
  * lines. A name two scenarios share gives each of them both results, since a report tells them apart no other way.
  */
@@ -136,32 +170,40 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
     const rows = names.flatMap((name): ScenarioResult[] => {
       const got = ran.get(name) ?? [];
       const missing = (selected.get(name) ?? []).slice(got.length);
-      const leftOut = written.get(name)!.slice(got.length + missing.length);
-      return [...got, ...missing.map((r) => ({ ...r, verdict: "crash" as const, reason: o.why ?? "the run gave no result for it" })),
-        ...leftOut.map(() => ({ name, tags: s.tagged ? [REGRESSION_TAG] : [], verdict: "crash" as const, reason: LEFT_OUT }))];
+      return [...got, ...missing.map((r) => ({ ...r, verdict: "crash" as const, reason: o.why ?? "the run gave no result for it" }))];
     });
-    const counts = names.some((name) => ran.has(name) || selected.has(name));
-    if (counts) judged++;
+    const leftOut = names.flatMap((name) => written.get(name)!.slice(rows.filter((r) => r.name === name).length));
     const named = `"${s.title}"`;
     const set = (on: boolean) => {
       if (!want.has(s.path)) want.set(s.path, new Map());
       want.get(s.path)!.set(s.line, on);
     };
+    if (!rows.length) {
+      const word = o.words.get(s.title);
+      if (word) set(word.passes);
+      const said = !word ? "." : word.passes
+        ? `. It was tagged ${REGRESSION_TAG} because it is expected to pass before the change: ${word.why}`
+        : `. It fails before the change: ${word.why}`;
+      if (leftOut.length) notes.push(`${named} ${NOT_RUN}${said}`);
+      if (word && !word.passes && s.tagged) notes.push(`${named} is said to fail before the change, so its ${REGRESSION_TAG} tag was removed.`);
+      continue;
+    }
+    judged++;
     const any = (v: ScenarioResult["verdict"]) => rows.some((r) => r.verdict === v);
     const stuck = rows.find((r) => r.verdict === "crash");
     const word = stuck && o.words.get(s.title);
-    const label = (r: ScenarioResult) => {
-      const same = rows.filter((x) => x.name === r.name).length;
-      return same > 1 ? `one of the ${same} named "${r.name}"` : `"${r.name}"`;
+    const label = (name: string) => {
+      const same = [...rows.map((r) => r.name), ...leftOut].filter((n) => n === name).length;
+      return same > 1 ? `one of the ${same} named "${name}"` : `"${name}"`;
     };
-    const cant = (r: ScenarioResult) => r.reason === LEFT_OUT ? `can't be run, since ${LEFT_OUT}` : "can't be run yet";
-    // The whole scenario when no row ran and all for one cause, else only the rows that didn't run, each with its own.
+    for (const name of leftOut) notes.push(`In ${named}, ${label(name)} ${NOT_RUN}.`);
+    // The whole scenario when none of its rows ran, else only the rows that can't be run.
     const ranSome = rows.some((r) => r.verdict !== "crash");
-    const cantRun = () => !ranSome && rows.every((r) => cant(r) === cant(stuck!))
-      ? `${named} ${cant(stuck!)}`
-      : `In ${named}, ${rows.filter((r) => r.verdict === "crash").map((r) => `${label(r)} ${cant(r)}`).join("; ")}`;
+    const cantRun = () => ranSome
+      ? `In ${named}, ${rows.filter((r) => r.verdict === "crash").map((r) => `${label(r.name)} can't be run yet`).join("; ")}`
+      : `${named} can't be run yet`;
     const notePassed = (why: string) => {
-      for (const r of rows) if (r.verdict === "green") notes.push(`${label(r)} was observed passing before any change${why}.`);
+      for (const r of rows) if (r.verdict === "green") notes.push(`${label(r.name)} was observed passing before any change${why}.`);
     };
     const split = (what: string) => findings.push(s.outline
       ? `${named}: some of its rows ${what} before any change and others don't, so one ${REGRESSION_TAG} tag can't fit them all: split it into one outline for the rows that pass and one for the rows that fail`
@@ -170,7 +212,7 @@ export function judgeUnchanged(o: { scenarios: ItemScenario[]; selected: Results
     if (stuck && !word) {
       findings.push(`${named} can't be run against the unchanged code (${stuck.reason}), so it needs a reason why it fails before the change: give it in your last message as the line FAILS BEFORE: ${named}: <why it fails before the change>, or, when it's expected to pass, PASSES BEFORE: ${named}: <why it is expected to pass>`);
     } else if (stuck && word!.passes && !any("red")) {
-      if (counts) passing++;
+      passing++;
       set(true);
       notePassed("");
       const because = ranSome ? "what ran of it passed, and the rest is" : "it is";

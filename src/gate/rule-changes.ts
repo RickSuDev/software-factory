@@ -155,17 +155,20 @@ function rulesInWords(text: string): EntryPlace[] {
   const marked = withoutPaths(text.replace(POLICY_IN_TEXT, "\0").replace(/(?<=\s)\/(?=\s)/g, "\n")).replace(SECTIONS_IN_WORDS, (list) => `section ${sectionNumbers(list).map((n) => `\x01${n}`).join("")}`);
   const pieces = marked.split(LIST_JOINER);
   // Set while the parts still say what a line of the file is about, as in "the line about leases and red proof": through
-  // "and" and "or", and inside brackets. A bracket that closes ends it, so a rule after one is a rule of its own.
+  // "and" and "or", and inside brackets. A bracket that closes ends it, and so does the policy file's path or a "§N", as
+  // in "the line on red proof in policy/pr-review.md and the state machine", so a rule after one is a rule of its own.
   let about = false;
   let brackets = false;
   for (let i = 0; i < pieces.length; i += 2) {
     let part = pieces[i];
     if (about && (brackets || /^(?:and|or|&)$/i.test(pieces[i - 1]))) {
-      const end = part.indexOf(")");
+      const end = part.search(/[)\0§]/);
       if (end < 0) continue;
-      part = part.slice(end + 1);
+      // The path or "§" stays, since what follows is still read as words beside it.
+      part = part.slice(part[end] === ")" ? end + 1 : end);
     }
-    about = FILE_PART_ABOUT.test(part.slice(part.lastIndexOf(")") + 1));
+    // A section in words, as in "the line on red proof in section 6", ends it too.
+    about = FILE_PART_ABOUT.test(part.split(/[)\0\x01§]/).at(-1)!);
     brackets = part.lastIndexOf("(") > part.lastIndexOf(")");
     if (part.includes("§")) continue;
     const listed = !part.includes("\0") && !TELLS_OF_FILE.test(part);

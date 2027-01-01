@@ -5776,7 +5776,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     such as `the state machine` in `policy/pr-review.md and the state machine` or `policy/pr-review.md, the state machine`.
     Only the rules `dor.md` names in words count, so words that tell of the file, such as `the review rubric`, name none.
     Words that say which line, rubric, criterion, heading, bullet or wording of the file changes name none either, such as `policy/dor.md, the line about leases and red proof`.
-    There a rule joined to the line's own rule by "and" or "or", or in the same brackets, is part of what the line is about, and one after a comma or a closed bracket is a rule of its own.
+    There a rule joined to the line's own rule by "and" or "or", or in the same brackets, is part of what the line is about, and one after a comma, a closed bracket, the policy file's path or a spec section is a rule of its own,
+    such as `the state machine` in `the line on red proof in policy/pr-review.md and the state machine`.
     A stage, or spec section 5 or 6 written without its `§`, counts only when it's listed beside the path, as after a comma, "and" or a slash with spaces round it,
     since `policy/pr-review.md (PR review stage)` tells of the file.
     Words after a comma that say where the file is used, such as `used at the PR review stage` or `which the PR review stage reads`, tell of the file too.

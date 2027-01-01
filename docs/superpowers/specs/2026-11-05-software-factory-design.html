@@ -4046,6 +4046,8 @@ stateDiagram-v2
 
       and the thread marked fixed is resolved with no commit.
 
+      That holds for address's later attempts too: a retry that marks the thread fixed again gets the reply that links the description, unless its line names a commit (#1637).
+
       A summary that fails leaves the description as it was, and goes back to the PR addresser with the failed check in the same attempt, at most twice, before the attempt fails on it.
 
       At PR review a summary that still fails is dropped with a note, and the PR reviewer still holds its thread; one that passes goes on the PR before the next round.

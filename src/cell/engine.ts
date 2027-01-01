@@ -5015,6 +5015,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #1637: why each thread left for a person needs one. It's kept across the stage's attempts, so a retry for another
     // comment's fix doesn't lose one. Each gets its reply, and the item its question, once the other comments are dealt with.
     const people = new Map<string, string>();
+    // #1637: the threads whose new summary went on the PR, kept across the stage's attempts as `people` is: a retry finds
+    // the change in the description already, so its addresser marks the thread fixed with no summary and no commit.
+    const described = new Set<string>();
     const commentsOf = (id: string) => comments.filter((c) => c.threadId === id);
     const named = (id: string) => commentsOf(id)[0]!;
     // #1637: a thread whose last comment is already the factory's "Needs a human" reply, with no answer from the owner
@@ -5241,7 +5244,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // whose line names no commit of the branch's when address made more than one, or another thread's line names the
         // only one: a guess would link another thread's fix. Its reply then says the commit isn't known. The summary is
         // checked again after each call. A thread a summary line names never gets a commit by inference: its fix was to
-        // be the description, so the commit is another thread's.
+        // be the description, so the commit is another thread's. Nor does one in `described`, whose fix is on the PR.
         //
         // The commit each fixed line names, when it's one of the branch's own.
         const ownCommits = async (answers: Map<string, ThreadAnswer>) => {
@@ -5263,7 +5266,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           const own = await ownCommits(answers);
           if ([...own.values()].includes(made[0]!)) return;
           const forSummary = new Set(everSummaryThreadsIn(lines));
-          for (const [id, a] of answers) if (a.kind === "fixed" && !own.has(id) && !inferred.has(id) && !forSummary.has(id)) inferred.set(id, made[0]!);
+          for (const [id, a] of answers) if (a.kind === "fixed" && !own.has(id) && !inferred.has(id) && !forSummary.has(id) && !described.has(id)) inferred.set(id, made[0]!);
         };
         const checkAnswers = async (): Promise<string[]> => {
           for (let n = 0; ; n++) {
@@ -5283,7 +5286,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             const missing: Missing[] = [];
             for (const [id, a] of answers) {
               if (a.kind !== "fixed") continue;
-              const commit = own.has(id) ? null : !committed ? (newSummaryIn(lines) === null ? "none" : null)
+              const commit = own.has(id) || described.has(id) ? null : !committed ? (newSummaryIn(lines) === null ? "none" : null)
                 : inSummary.has(id) || (!everInSummary.has(id) && (only || inferred.has(id))) ? null : "unknown";
               if (a.text === null || commit) missing.push({ thread: named(id), account: a.text === null, commit });
             }
@@ -5340,7 +5343,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         }
         // #1202: the new summary goes on the PR before any thread is resolved. A write GitHub still refuses after the
         // cell's tries fails the attempt, naming the write, and resolves nothing.
-        const described = new Set<string>();
         if (newSummary !== null) {
           const failed = await describe(newSummary);
           if (failed.length) return failed;
@@ -5349,7 +5351,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // A thread the addresser fixed, as it says with `"fixed": true`, is resolved like one it replied to (PBI 258).
         // With no commit since address started there's no fix for CI to have passed on, so a `fixed` line alone
         // resolves nothing: the thread needs a reply, or it stays open. #1202: unless the attempt wrote the addresser's
-        // new summary into the PR's description, which is the fix, and only for the threads the summary's line names.
+        // new summary into the PR's description, which is the fix, and only for the threads the summary's line names. That
+        // holds for a summary an earlier attempt of this stage wrote too (#1637).
         // #1637: or unless its line names a commit already on the branch, as one an earlier claim made. Its reply links the
         // commit its line names, as GitHub has it. A line that names none gets the only commit address made, unless another
         // thread's line names that one, or else says the commit isn't known. One a summary line names, with no summary

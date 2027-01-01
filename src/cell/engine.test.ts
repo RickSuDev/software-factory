@@ -3054,6 +3054,64 @@ describe("runCell", () => {
       assert.deepEqual(resolvedIds(h), ["t1", "t2"]);
     });
 
+    /**
+     * A claim whose first attempt writes t1's new summary to the PR and then fails: on CI, after it also commits t2's fix,
+     * or on a judged Definition of Done line, with t2 declined and no commit. The retry commits when `recommit` says so,
+     * and marks t1 fixed with no summary, since the description holds its change by then. `retryCommit` is the commit its line names.
+     */
+    const describedThenRetried = (fails: "dod" | "ci", { recommit = true, retryCommit }: { recommit?: boolean; retryCommit?: (shas: string[]) => string } = {}) => {
+      const summary = "## Problem\n\nItem 482 asked for it.";
+      const shas: string[] = [];
+      const t1 = { threadId: "t1", fixed: true, body: "The description now gives the batch size." };
+      const t2 = () => fails === "ci" ? { ...second, commit: shas[0] } : { threadId: "t2", body: "kept" };
+      const h = claim(two, (call) => call === 1 ? [{ prSummary: `${summary} Each batch holds 50.`, threadIds: ["t1"] }, t1, t2()]
+        : [{ ...t1, ...(retryCommit ? { commit: retryCommit(shas) } : {}) }, t2()],
+      { commit: false, ctx: { prWrittenFrom: { summary, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] } } });
+      const pr = { body: `${summary}\n\nRefs #482\n\nReviewed against x.` };
+      h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: pr.body });
+      const write = h.deps.repoHost.openOrUpdatePr;
+      h.deps.repoHost.openOrUpdatePr = async (p) => { pr.body = p.body; return write(p); };
+      const script = h.deps.agent;
+      let calls = 0;
+      h.deps.agent = async (a) => {
+        if (a.agent === "factory-pr-addresser" && (++calls === 1 ? fails === "ci" : calls === 2 && recommit)) {
+          commitWork(a.cwd, "app.txt", `call ${calls}\n`);
+          shas.push(git(a.cwd, "rev-parse", "HEAD"));
+        }
+        const r = await script(a);
+        return fails === "dod" && a.prompt.startsWith("# Definition of Done") && calls === 1
+          ? { ...r, text: JSON.stringify({ index: 1, status: "failed", reason: "unclear" }) } : r;
+      };
+      if (fails === "dod") h.deps.policies.dod = policy("dod", "- [ ] The code is tidy.\n");
+      else h.deps.api.checks = async (sha) => ({ status: sha === shas[0] ? "failure" : "success", failedChecks: [] });
+      return { h, pr, shas };
+    };
+    const inDescription = "✅ Fixed in [the PR's description](https://github.com/acme/app/pull/7).\n\nThe description now gives the batch size.";
+
+    for (const [name, fails, recommit, commits] of [
+      ["makes address's only commit", "dod", true, 1],
+      ["adds a second commit", "ci", true, 2],
+      ["commits nothing", "dod", false, 0],
+    ] as const) {
+      test(`a thread whose new description an earlier attempt wrote is answered with the description when the retry ${name}`, async () => {
+        const { h, pr, shas } = describedThenRetried(fails, { recommit });
+        assert.equal(await h.run(), "done");
+        assert.ok(pr.body.includes("Each batch holds 50."), pr.body);
+        assert.equal(h.started().filter((s) => s === "address").length, 2);
+        assert.equal(shas.length, commits);
+        assert.equal(ran(h).length, 2, "one call for each attempt, so t1 isn't handed back");
+        assert.equal(new Map(bodies(h)).get("t1"), inDescription);
+        assert.deepEqual(resolvedIds(h).sort(), ["t1", "t2"]);
+      });
+    }
+
+    test("a thread whose new description an earlier attempt wrote is answered with the commit when the retry's line names one", async () => {
+      const { h, shas } = describedThenRetried("ci", { retryCommit: (made) => made[1]! });
+      assert.equal(await h.run(), "done");
+      assert.ok(new Map(bodies(h)).get("t1")!.includes(`/commit/${shas[1]})`), new Map(bodies(h)).get("t1")!);
+      assert.deepEqual(resolvedIds(h).sort(), ["t1", "t2"]);
+    });
+
     test("a thread marked fixed that no commit fixes is handed back, then stays open with no reply", async () => {
       const h = claim(two, () => [fixed, { threadId: "t2", body: "kept" }], { commit: false });
       assert.equal(await h.run(), "done");

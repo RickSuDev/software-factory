@@ -70,6 +70,9 @@ function cell(world: object): CellCtx {
   return pbi18;
 }
 
+/** The issue's text a scenario gave, and the parts of it that must stay in its block, for #1543's steps. */
+export const givenIssue = (world: object): { issue: string | null; issueParts: string[] } => state(world);
+
 function state(world: object): Mine {
   const w = world as { pbi1533?: Mine };
   w.pbi1533 ??= {
@@ -706,7 +709,8 @@ function fences(lines: string[]): Fence[] {
 /** The paragraph right before a block. */
 const introOf = (lines: string[], f: Fence) => lines.slice(0, f.from).join("\n").trimEnd().split(/\n\s*\n/).at(-1) ?? "";
 
-function issueBlock(world: object, brief: string, who: string) {
+/** The issue's block in a brief: the paragraph before it, and the brief without it. #1543 reads its briefs with it too. */
+export function issueBlock(world: object, brief: string, who: string) {
   const { issue } = state(world);
   assert.ok(issue, "the scenario gives the issue no text");
   const lines = brief.split("\n");

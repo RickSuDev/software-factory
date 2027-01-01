@@ -17,6 +17,8 @@ import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
+import { removeCredentials } from "../core/credentials.ts";
+import { ITEM_NOTES_PER_ATTEMPT, noteRefusal } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
@@ -24,6 +26,7 @@ import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
 import { approvedRulesHash } from "../store/rule-changes.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
+import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
 import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, LEFT_IN_PROGRESS, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
 import { saveHold } from "../store/rate-holds.ts";
@@ -39,6 +42,10 @@ import { GatewayUnavailable, handleModelRequest, type ApiKeyFirst, type Grant, t
 import { storedFailureReason } from "../core/failure-reason.ts";
 import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
+
+// #1638: when the run's present PR was first recorded. A later report of the same PR keeps the time. It's the database's
+// clock, as `stage_run.started_at` is, since /context compares the two.
+const PR_RECORDED_AT = "pr_recorded_at = case when pr_number is distinct from $2 then now() else pr_recorded_at end";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
 export function runToken(secret: string, runId: string, generation: number): string {
@@ -421,8 +428,10 @@ function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
     ...carriedResultsOf(v, field), ...(p.byPerson === true ? { byPerson: true } : {}) };
 }
 
+/** Text Postgres takes, whole: each NUL and unpaired surrogate becomes U+FFFD. */
+const wholeStorable = (s: string) => s.toWellFormed().replaceAll("\0", "\uFFFD");
 /** #1322: text Postgres takes, at most 60,000 characters of it. */
-const storable = (s: string) => Array.from(s.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 60_000).join("");
+const storable = (s: string) => Array.from(wholeStorable(s)).slice(0, 60_000).join("");
 
 /** #1322: reads a failed Open PR report's `evidenceBack`, why the item goes back to Green for its live evidence. */
 function evidenceBackOf(v: unknown): EvidenceBack {
@@ -565,6 +574,9 @@ const isoTime = (v: unknown, name: string): Date => {
   if (!d || Number.isNaN(d.getTime())) throw new BadRequest(`${name} must be an ISO time`);
   return d;
 };
+
+/** #983: the kind of the event a cell's item note is kept as. */
+const ITEM_NOTE = "item_note";
 
 /** #950: the most of a hand-back's message the cell API keeps. */
 export const HAND_BACK_MESSAGE_CHARS = 1_000;
@@ -1002,6 +1014,12 @@ const routes: Record<string, Route> = {
       "select stage_id, max(attempt) as attempt from stage_run where run_id = $1 group by stage_id",
       [run.run_id],
     );
+    // #1638: a person closed the PR address worked on, and the run has opened another since, which nobody has reviewed.
+    const prSinceAddress = run.pr_number !== null && (await c.query(
+      `select 1 from run r where r.id = $1
+         and r.pr_recorded_at > (select max(s.started_at) from stage_run s where s.run_id = r.id and s.stage_id = 'address')`,
+      [run.run_id],
+    )).rowCount === 1;
     // PBI 315: each head CI failed on in the run's earlier claims, oldest first, so the next claim neither reads CI on
     // it again nor charges an attempt for it. Any stage's row counts: open-pr, address and pr-review report the failure
     // they found on their failed attempt, which a claim ending before Green starts would otherwise lose.
@@ -1043,6 +1061,12 @@ const routes: Record<string, Route> = {
       [run.run_id],
     );
     const passedReview = lastSelfReview.rows[0]?.passed_review ?? null;
+    // #1535: the newest passed Understand attempt's notes, for the self-reviewer's brief. One that stored none leaves
+    // none, rather than an earlier attempt's.
+    const understandNotes = (await c.query<{ understand_notes: string | null }>(
+      "select understand_notes from stage_run where run_id = $1 and stage_id = 'understand' and status = 'passed' order by attempt desc limit 1",
+      [run.run_id],
+    )).rows[0]?.understand_notes ?? null;
     // #1075: the PR body's findings Open PR's or PR review's last attempt held, when it went back to Green on a line about
     // the branch or PR review went back to Open PR on lines about the body. Open PR's next brief holds them, even when a
     // new claim starts before Open PR runs again. An Open PR attempt that ended since, failed or passed, stored the ones
@@ -1316,12 +1340,14 @@ const routes: Record<string, Route> = {
       dodVerdicts: dod.rows.map((v) => ({ index: v.criterion_index, criterion: v.criterion, status: v.status, reason: v.reason ?? "" })),
       dodCheckedSha: dod.rows[0]?.checked_sha ?? null,
       scenarioNotes: run.scenario_notes ?? [],
+      ...(understandNotes !== null ? { understandNotes } : {}),
       ...(passedReview ? { passedReview } : {}),
       trustedComments,
       threadCommentCounts,
       trustedBot: run.trusted_bot,
       trustedLogins,
       stageAttempts: Object.fromEntries(attempts.rows.map((r) => [r.stage_id, r.attempt])),
+      ...(prSinceAddress ? { prSinceAddress } : {}),
       failedCiHeads,
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
@@ -1342,7 +1368,7 @@ const routes: Record<string, Route> = {
       ...(answered ? { answered } : {}),
       // #638: the item's body as the board holds it now. Its "## Changes the factory's rules" section gives the After
       // texts Green's and the PR addresser's briefs carry as owner-approved, and self-review checks the branch for
-      // (src/cell/approved-text.ts). The poller ends a run whose section was edited only on its next poll, so a body
+      // (src/cell/approved-text.ts). Every stage's brief holds the whole of it as data (#1533, #1543). The poller ends a run whose section was edited only on its next poll, so a body
       // whose section isn't the one the owner last approved isn't handed over, as rulesEdited compares them. Absent
       // then, and for an empty body.
       ...(item?.body && await rulesApproved(c, run.item_id, item.body) ? { itemBody: item.body } : {}),
@@ -1385,9 +1411,10 @@ const routes: Record<string, Route> = {
     // #701: open-pr reads CI before its PR is open, and CI that runs only on `pull_request` starts once it is. So the
     // time a commit with no checks reads as pending counts again from when the run's PR is first recorded.
     if (run.pr_number === null) await c.query("update check_watch set first_asked_at = $2 where run_id = $1", [run.run_id, now]);
-    await c.query("update run set pr_number = $2, pr_url = $3, reviews_seen_at = coalesce(reviews_seen_at, $4) where id = $1", [
-      run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), now,
-    ]);
+    await c.query(
+      `update run set pr_number = $2, pr_url = $3, reviews_seen_at = coalesce(reviews_seen_at, $4), ${PR_RECORDED_AT} where id = $1`,
+      [run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), now],
+    );
     return { ok: true };
   },
 
@@ -1581,6 +1608,9 @@ const routes: Record<string, Route> = {
     const evidenceLine = typeof body.evidenceLine === "string" && stageId === "green" && (status === "passed" || status === "stopped") ? storable(body.evidenceLine) : null;
     // #1202: what an attempt that wrote the PR's description wrote it from, read before anything is written.
     const prWrittenFrom = body.prWrittenFrom === undefined || status === "started" ? null : JSON.stringify(carriedPrOf(body.prWrittenFrom, "prWrittenFrom"));
+    // #1535: a passed Understand attempt's notes, whole, read before anything is written.
+    if (body.understandNotes !== undefined && typeof body.understandNotes !== "string") throw new BadRequest("understandNotes must be text");
+    const understandNotes = typeof body.understandNotes === "string" && stageId === "understand" && status === "passed" ? wholeStorable(body.understandNotes) : null;
     // PBI 840: a merge's feature change request, read before anything is written.
     const mergeRequest = body.mergeRequest === undefined ? null : JSON.stringify(await mergeRequestOf(deps, run, stageId, body.mergeRequest));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
@@ -1635,6 +1665,9 @@ const routes: Record<string, Route> = {
     if (status === "failed" && stageId === "self-review" && body.passedReview !== undefined) {
       const review = passedReviewOf(body.passedReview);
       if (review) await c.query("update stage_run set passed_review = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, JSON.stringify(review)]);
+    }
+    if (understandNotes !== null) {
+      await c.query("update stage_run set understand_notes = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, understandNotes]);
     }
     // PBI 152: a passed self-review's scenario notes stay with the run, so an open-pr in a later claim still has them.
     if (status === "passed" && stageId === "self-review") {
@@ -1766,6 +1799,31 @@ const routes: Record<string, Route> = {
     return { ok: true };
   },
 
+  // #983: a stage's agent records something on its item. The note is an event with an outbox row, so once it's taken the
+  // worker posts it on the item's issue even when the claim ends right after. The item's row lock orders two sends, so
+  // the same text from the same attempt writes one event, and a repeat is answered as the first was.
+  "POST item-note": async (_deps, { c, run, body }) => {
+    const stageId = str(body.stageId, "stageId");
+    const attempt = int(body.attempt, "attempt");
+    // Postgres stores neither a NUL nor half a surrogate pair in jsonb. The issue may be public, so neither the event nor
+    // the comment holds a credential the note quotes.
+    const text = removeCredentials(withoutNul(str(body.text, "text").toWellFormed()));
+    const refusal = noteRefusal(text);
+    if (refusal) throw new BadRequest(refusal);
+    // The comment names the attempt, so it has to be one the run made.
+    const made = await c.query("select from stage_run where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt]);
+    if (made.rowCount === 0) throw new BadRequest(`the run has no attempt ${attempt} of the stage ${stageId}`);
+    const payload = { runId: run.run_id, stageId, attempt, text };
+    const sent = await c.query("select from event where item_id = $1 and kind = $2 and payload = $3::jsonb limit 1", [run.item_id, ITEM_NOTE, JSON.stringify(payload)]);
+    if (sent.rowCount === 0) {
+      const taken = await c.query("select from event where item_id = $1 and kind = $2 and payload @> $3::jsonb", [run.item_id, ITEM_NOTE, JSON.stringify({ runId: run.run_id, stageId, attempt })]);
+      if (taken.rowCount! >= ITEM_NOTES_PER_ATTEMPT) throw new BadRequest(`this attempt has sent ${ITEM_NOTES_PER_ATTEMPT} notes, the most it may, so send no more`);
+      const eventId = await appendEvent(c, { actor: "agent", actorId: run.run_id, itemId: run.item_id, kind: ITEM_NOTE, payload });
+      await writeOutboxRows(c, CONSUMER.itemNote, eventId, [run.item_id]);
+    }
+    return { ok: true };
+  },
+
   "POST transition": async (deps, { c, run, body, now }) => {
     const event = body.event as ItemEvent;
     if (!cellEvents.has(event)) throw new BadRequest(`a cell may not send ${String(body.event)}`);
@@ -1805,7 +1863,7 @@ const routes: Record<string, Route> = {
       // open-pr, where an InReview item's pointer stands, instead of reading as a run still headed to address.
       await c.query(
         `update run set pr_number = $2, pr_url = $3, risk_tier = coalesce($4, risk_tier),
-           tier_reasons = coalesce($5, tier_reasons), reviews_seen_at = coalesce(reviews_seen_at, $6),
+           tier_reasons = coalesce($5, tier_reasons), reviews_seen_at = coalesce(reviews_seen_at, $6), ${PR_RECORDED_AT},
            next_stage = case when next_stage = 'address' then 'open-pr' else next_stage end where id = $1`,
         [run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), tier, optional(body.tierReasons, (v) => strings(v, "tierReasons")), now],
       );

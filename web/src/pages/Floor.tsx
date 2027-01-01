@@ -12,7 +12,7 @@ import type { CiFailure, ClaimKey, FloorData, FloorProps, MainBreak, PartOf, Pro
 import { failedLine } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { FLOOR_KINDS } from "../forms.ts";
-import { PATHS, runPath } from "../routes.ts";
+import { runPath } from "../routes.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
 import { A, Banner, CostCell, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, Standing, WaitsOnOwner } from "./parts.tsx";
 
@@ -197,7 +197,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <Banners f={f} now={now} />
       <WorkerLine f={f} now={now} />
       <p>
-        {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs. <A href={PATHS.activity}>Activity</A> <A href={PATHS.phase0}>Phase 0 report</A> <A href={PATHS.configuration}>Configuration</A>
+        {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs.
       </p>
       <H2>Waiting on you</H2>
       <List empty="Nothing waits on you." rows={f.waitingOnYou.map((w) => (

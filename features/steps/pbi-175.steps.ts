@@ -7,8 +7,8 @@
 // only the page and its change requests go through src.
 //
 // The page's contract these steps read:
-// - The Configuration page is the SPA's /configuration, drawn from GET /v1/configuration, and Floor links to it with an
-//   <a> whose text is "Configuration". Its <h1> is "Configuration".
+// - The Configuration page is the SPA's /configuration, drawn from GET /v1/configuration, and the header's menu links
+//   to it with an <a> whose text is "Configuration". Its <h1> is "Configuration".
 // - Runtime settings sit under <h2>Runtime settings</h2>, env-backed ones under <h2>Env-backed settings</h2>; each
 //   section runs to the next <h2>. A setting is one <tr>: its first <td> or <th> holds its name ("review capacity",
 //   case aside, or the env name such as "GITHUB_APP_ID"). Its value is the text of another cell, or the value of an

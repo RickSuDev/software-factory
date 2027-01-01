@@ -3,6 +3,7 @@
 import type { EvidenceBack } from "./live-evidence-back.ts";
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
+import type { ItemNote } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
 import type { Verdict } from "../policy/policy.ts";
@@ -276,6 +277,12 @@ export type CellApi = {
    */
   fileFlaky?(sha: string, reruns: FlakyRerun[]): Promise<FlakyOutcome[]>;
   /**
+   * #983: hands the factory a note for the run's own item, which it posts as a comment on the item's issue once,
+   * naming the stage and attempt. The same text sent again for the same attempt posts nothing more. A cell whose claim
+   * was lost gets LeaseLost, as from every other call.
+   */
+  itemNote?(b: ItemNote): Promise<void>;
+  /**
    * Ends the claim of a cell a restart stopped with no attempt open (PBI 140), or of one that ended at a stage boundary
    * while a restart was being prepared (PBI 301). Outside a restart it changes nothing.
    */
@@ -295,6 +302,7 @@ export type PrText = { title: string; body: string };
 
 export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
+  itemNote(b: ItemNote): Promise<void>;
   /**
    * #950: hands the claim back to the factory, by POST /hand-back, when the cell's first call failed on every try. The
    * item goes back to Queued at the stage it was claimed at, and no cell death is counted.
@@ -411,6 +419,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     transition: async (b) => void (await call("POST", "/transition", b)),
     policyResults: async (b) => void (await call("POST", "/policy-results", b)),
     pr: async (b) => void (await call("POST", "/pr", b)),
+    itemNote: async (b) => void (await call("POST", "/item-note", b)),
     release: async () => void (await call("POST", "/release", {})),
     handBack: async (b) => void (await call("POST", "/hand-back", b)),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),

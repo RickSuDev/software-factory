@@ -10,7 +10,7 @@ import type { ItemState } from "../core/states.ts";
 import { FEATURE_CHANGE } from "../control/decisions.ts";
 import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
-import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
+import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type OnHoldRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
@@ -104,14 +104,17 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const capacity = (await pool.query<{ review_capacity: number }>("select review_capacity from wip_policy limit 1")).rows[0]?.review_capacity ?? 3;
   // An engine rule or a judge flag is stored at index 0 with its explanation in reason, as the gate's comment reads it.
   // A Not ready item waits from its last move to NotReady, or else from the gate's verdict.
-  const notReady = (await pool.query<{ id: string; external_id: string; title: string; state: string; failed: string[]; since: Date | null }>(
-    `select i.id, i.external_id, i.title, i.state, coalesce(array_agg(case when p.criterion_index > 0 then p.criterion else p.reason end order by p.criterion_index)
+  // #1623: one on hold is nothing the owner means to act on, so it's listed apart, oldest first.
+  const allNotReady = (await pool.query<{ id: string; external_id: string; title: string; state: string; held: boolean; failed: string[]; since: Date | null }>(
+    `select i.id, i.external_id, i.title, i.state, i.held, coalesce(array_agg(case when p.criterion_index > 0 then p.criterion else p.reason end order by p.criterion_index)
        filter (where p.id is not null), '{}') as failed,
        coalesce((select max(e.at) from event e where e.item_id = i.id and e.kind in ('transition', 'override') and e.payload->>'to' = 'NotReady'), max(p.at)) as since
      from item i left join policy_result p on p.item_id = i.id and p.file = 'dor' and p.status = 'failed'
        and p.at = (select max(at) from policy_result where item_id = i.id and file = 'dor')
-     where i.state = 'NotReady' group by i.id`,
+     where i.state = 'NotReady' group by i.id order by since nulls last, i.id`,
   )).rows;
+  const notReady = allNotReady.filter((r) => !r.held).map(({ held: _, ...r }) => r);
+  const notReadyOnHold: Omit<OnHoldRow, "repo">[] = allNotReady.filter((r) => r.held).map(({ id, external_id, title }) => ({ id, external_id, title }));
   // PBI 960: an Accepted item whose live evidence hasn't shown live_evidence_hours after the running factory began running
   // its merge waits on a person from then, with the check, what the factory found and the commit it runs.
   const liveEvidence = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date | null; live_evidence: LiveEvidenceOverdue }>(
@@ -192,8 +195,8 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
      join item c on c.source_id = p.source_id and c.external_id = sc.external_id`,
   )).rows.map((r) => [r.child, { id: r.id, external_id: r.external_id }]));
   const listed = [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...failed, ...allFailed, ...liveEvidence].map((r) => r.id);
-  const repos = await issueRepos(pool, [...listed, ...baseFails.map((r) => r.id)]);
-  // #717: each row in a list names the item's PR, by the newest run that has one. The banners don't.
+  const repos = await issueRepos(pool, [...listed, ...[...notReadyOnHold, ...baseFails].map((r) => r.id)]);
+  // #717: each row in a list names the item's PR, by the newest run that has one. The banners and the on-hold line (#1623) don't.
   const prOf = await itemPrs(pool, listed);
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
   const named = <T extends { id: string }>(rows: T[]) => withRepo(rows).map((r) => ({ ...r, pr_number: null, pr_url: null, ...prOf.get(r.id) }));
@@ -220,7 +223,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   });
   const failedList: FailedRow[] = named(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
   return {
-    ...lists, failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
+    ...lists, notReadyOnHold: withRepo(notReadyOnHold), failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,
     restart, running, runWaitsUntil, cellImage: await readCellImage(pool),
   };

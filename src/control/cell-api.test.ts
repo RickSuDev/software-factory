@@ -9,6 +9,7 @@ import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
+import { ITEM_NOTES_PER_ATTEMPT } from "../core/item-note.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, OPERATOR_STOPPED, transitionItem } from "../store/items.ts";
@@ -1579,6 +1580,51 @@ describe("cell API", dbTest, () => {
     assert.equal((await runRow(cell.runId)).sop_version, "default@1");
     assert.equal((await send(cell.runId, runToken(secret, cell.runId, cell.generation + 1), "POST", "/sop-move", { from: "default@1", to: "default@2" })).status, 409);
     assert.equal((await db.pool.query("select 1 from event where kind = 'sop_moved'")).rowCount, 0);
+  });
+
+  test("#983: an item note is kept once per attempt and text, with one outbox row each", async () => {
+    const cell = await claimed("green");
+    const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/item-note", body);
+    for (const attempt of [1, 2]) assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt, status: attempt === 1 ? "failed" : "started" })).status, 200);
+    const note = { stageId: "green", attempt: 1, text: "It wrote 42 rows." };
+    for (const body of [note, note, { ...note, attempt: 2 }, { ...note, text: "a\0b" }]) assert.equal((await post(body)).status, 200);
+    const kept = (await db.pool.query("select actor, actor_id, payload from event where item_id = $1 and kind = 'item_note' order by at", [cell.itemId])).rows;
+    assert.deepEqual(kept, [note, { ...note, attempt: 2 }, { ...note, text: "a\uFFFDb" }].map((n) => ({ actor: "agent", actor_id: cell.runId, payload: { runId: cell.runId, ...n } })));
+    assert.equal((await db.pool.query("select from outbox where item_id = $1 and consumer = 'item_note'", [cell.itemId])).rowCount, 3);
+  });
+
+  test("#983: a credential in an item note is removed before the note is kept, and a repeat still matches", async () => {
+    const cell = await claimed("green");
+    await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "started" });
+    const token = "ghs_" + "a1B2".repeat(9);
+    const note = { stageId: "green", attempt: 1, text: `The push failed with\n\n    remote: ${token}` };
+    for (let i = 0; i < 2; i++) assert.equal((await send(cell.runId, cell.token, "POST", "/item-note", note)).status, 200);
+    const kept = (await db.pool.query("select payload from event where item_id = $1 and kind = 'item_note'", [cell.itemId])).rows;
+    assert.deepEqual(kept.map((e) => e.payload.text), ["The push failed with\n\n    remote: [removed]"]);
+  });
+
+  test("#983: an attempt past its limit of item notes is refused a new one, while a repeat and the next attempt's are taken", async () => {
+    const cell = await claimed("green");
+    for (const attempt of [1, 2]) await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt, status: attempt === 1 ? "failed" : "started" });
+    const post = (attempt: number, text: string) => send(cell.runId, cell.token, "POST", "/item-note", { stageId: "green", attempt, text });
+    for (let i = 1; i <= ITEM_NOTES_PER_ATTEMPT; i++) assert.equal((await post(1, `note ${i}`)).status, 200);
+    const refused = await post(1, "one more");
+    assert.equal(refused.status, 400);
+    assert.match(JSON.stringify(refused), /send no more/);
+    assert.equal((await post(1, "note 1")).status, 200);
+    assert.equal((await post(2, "one more")).status, 200);
+    assert.equal((await db.pool.query("select from event where item_id = $1 and kind = 'item_note'", [cell.itemId])).rowCount, ITEM_NOTES_PER_ATTEMPT + 1);
+  });
+
+  test("#983: an item note that is blank, holds the factory's marker or names an attempt the run never made is refused", async () => {
+    const cell = await claimed("green");
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "started" })).status, 200);
+    const note = { stageId: "green", attempt: 1, text: "It wrote 42 rows." };
+    for (const bad of [{ text: " " }, { text: 7 }, { text: "<!-- factory:pr:x -->" }, { attempt: 2 }, { stageId: "red" }]) {
+      assert.equal((await send(cell.runId, cell.token, "POST", "/item-note", { ...note, ...bad })).status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await send(cell.runId, runToken(secret, cell.runId, cell.generation + 1), "POST", "/item-note", note)).status, 409);
+    assert.equal((await db.pool.query("select from event where kind = 'item_note' and item_id = $1", [cell.itemId])).rowCount, 0);
   });
 
   test("an answer to a base-fails question marks only the first claim after it to merge the base (PBI 754)", async () => {

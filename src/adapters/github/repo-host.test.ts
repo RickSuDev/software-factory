@@ -34,14 +34,13 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await at(null).host.prText("o/r", 57), { title: "Add VAT", body: "" });
   });
 
-  test("cellToken asks for write on contents, pull requests and issues for one repo, and nothing on statuses or checks", async () => {
+  test("cellToken asks for write on contents and pull requests for one repo, and nothing on issues, statuses or checks (#983)", async () => {
     const { calls, host } = stubGitHub({ "POST /app/installations/{installation_id}/access_tokens": () => ({ token: "ghs_x", expires_at: "2026-11-06T10:00:00Z" }) });
     assert.deepEqual(await host.cellToken("ricksu978/software-factory"), { token: "ghs_x", expiresAt: "2026-11-06T10:00:00Z" });
     const p = calls[0].params;
     assert.equal(p.installation_id, 7);
     assert.deepEqual(p.repositories, ["software-factory"]);
-    assert.deepEqual(p.permissions, { contents: "write", pull_requests: "write", issues: "write" });
-    assert.ok(!("statuses" in p.permissions) && !("checks" in p.permissions));
+    assert.deepEqual(p.permissions, { contents: "write", pull_requests: "write" });
   });
 
   test("readToken asks for read on contents of one repo and nothing else (PBI 1076)", async () => {

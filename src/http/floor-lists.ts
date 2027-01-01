@@ -12,9 +12,10 @@ export type PartOf = { id: string; external_id: string } | null;
 
 /**
  * What a row of "Waiting on you" waits on. A question or sign-off waits from the oldest open question's asked_at. An
- * item in review waits from its move to InReview, a Not ready item from its move to NotReady, one that failed on main
- * from its move to Failed, and a feature change request (PBI 366) from its move to FeatureChangeRequest. An Accepted item
- * whose live evidence is overdue (PBI 960) waits from when the running factory began running a commit with its merge.
+ * item in review waits from its move to InReview, a Not ready item that isn't on hold (#1623) from its move to
+ * NotReady, one that failed on main from its move to Failed, and a feature change request (PBI 366) from its move to
+ * FeatureChangeRequest. An Accepted item whose live evidence is overdue (PBI 960) waits from when the running factory
+ * began running a commit with its merge.
  */
 export type WaitingWhy = "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
 
@@ -67,6 +68,9 @@ export type ProductionLineRow = Issue & ItemPr & {
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
 };
+
+/** #1623: a Not ready item on hold, which Floor's on-hold line counts and links to in place of a "Waiting on you" row. */
+export type OnHoldRow = Issue & { id: string; title: string };
 
 /** PBI 337: a row of "Failed", every Failed item, with its last move to Failed and that move's event. */
 export type FailedRow = Issue & ItemPr & {

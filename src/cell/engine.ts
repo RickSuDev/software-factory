@@ -307,6 +307,11 @@ const CHECKS_POLL_MS = 60_000;
 export const CI_PENDING_REASON = "CI pending";
 /** #701: what open-pr's brief says about the CI status tool, so the session never waits on CI itself. */
 export const CI_STATUS_NOTE = "## CI\n\nDon't wait on CI, poll it or sleep for it. The `ci_status` tool, when you have it, reads CI once on the commit your checkout is at and answers at once. A local commit you haven't pushed has no CI, so it answers `none`. When it answers `pending`, don't ask again: finish your reply, and the factory ends this claim and comes back once CI has finished.";
+/**
+ * #983: what every stage agent's brief says about recording something on the item. Its token can't write to issues, so
+ * the note goes through the cell to the control plane.
+ */
+export const ITEM_NOTE_NOTE = "## Notes on the item\n\nWhen this brief or one of the item's acceptance criteria asks you to record something on the item, such as the result of a check, send it with the `item_note` tool, its `text` being the note as it should read. The factory posts it as a comment on the item's issue, naming your stage and attempt, so don't ask a person to post it. Your GitHub token can't write to issues. Send only what you were asked to record: the tool doesn't replace your last message, which still ends as this brief asks.";
 /** The limit `sh` gives a command when its caller names none: the default `command_timeout_minutes` (PBI 399). */
 const COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MINUTES * 60_000;
 /** The longest delay a Node timer holds. A longer one fires at once, so a limit is capped here, about 24 days. */
@@ -2260,8 +2265,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // aborted, and the ask ends with TimedOut.
   // #701: `tools` holds the CI status tool, which only open-pr's summary call hands on: its pending answer ends the
   // claim there, so a call whose answer nobody reads, as the Definition of Done judge's, must not get it.
-  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus"> = {}): Promise<AgentResult> => {
-    let next = prompt;
+  // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
+  // to send a note. A resumed session has read that already.
+  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote"> = {}): Promise<AgentResult> => {
+    const briefed = tools.itemNote && !resume ? brief(prompt, ITEM_NOTE_NOTE) : prompt;
+    let next = briefed;
     let session = resume;
     let rebriefed = false;
     // PBI 545: the tool calls denied in each call of the loop. A background test run the cell took isn't one: the cell
@@ -2348,9 +2356,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       session = r.sessionId ?? session;
       // A call with no session to resume, as one aborted before its first message, starts again from its brief, once,
       // so an agent that starts its test run again on each brief can't hold the stage in this loop.
-      next = session || rebriefed ? results : `${prompt}\n\n${results}`;
+      next = session || rebriefed ? results : `${briefed}\n\n${results}`;
       rebriefed ||= !session;
     }
+  };
+  // #983: the item note tool for a call of the open attempt, whose notes name that attempt.
+  const noteTool = (): Pick<AgentArgs, "itemNote"> => {
+    const send = api.itemNote;
+    if (!current || !send) return {};
+    const { stageId, attempt } = current;
+    return { itemNote: (text) => send({ stageId, attempt, text }) };
   };
   // PBI 437: the directory a background run starts in, the agent's own when it lies within the checkout, else the root.
   const withinCheckout = (cwd?: string) => {
@@ -2369,7 +2384,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const minutes = stage ? timeoutMinutes(stage) : null;
     let r: AgentResult;
     try {
-      r = await ask(stageId, prompt, agent, resume, minutes === null ? undefined : { at: d.now().getTime() + minutes * 60_000, minutes }, tools);
+      r = await ask(stageId, prompt, agent, resume, minutes === null ? undefined : { at: d.now().getTime() + minutes * 60_000, minutes }, { ...noteTool(), ...tools });
     } catch (e) {
       if (e instanceof TimedOut && current) {
         current.failure = { timeoutMinutes: e.minutes };
@@ -3827,7 +3842,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await commitNote(),
         undoneNote(),
         retryNote(verdicts.filter((v) => v.status === "failed").map((v) => `rubric criterion ${v.index} failed: ${v.criterion}: ${v.reason}`)),
-      ));
+      ), undefined, undefined, undefined, noteTool());
       // PBI 741: a fix pass that reworded, squashed or dropped a pushed commit is never pushed, and its attempt fails.
       // One that folded its fix into a pushed commit, keeping the message, has its work put back on top (PBI 614).
       if (pushedTip && (await git.historyFrom(pushedTip)) === "rewrites") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
@@ -4779,7 +4794,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // PBI 614, #1074: the rewrites undone across the round's calls, so a hand-back's clean call keeps the note.
         const undone: string[] = [];
         const fix = async (...more: string[]) => {
-          const said = await ask("pr-review", await addresserBrief(...more), "factory-pr-addresser");
+          const said = await ask("pr-review", await addresserBrief(...more), "factory-pr-addresser", undefined, undefined, noteTool());
           // PBI 614: a rewrite the addresser made goes back on top of the pushed tip, and the next round's reviewer is told.
           const rewrote = await keepPushed();
           if (rewrote) undone.push(`- ${rewrote}`);

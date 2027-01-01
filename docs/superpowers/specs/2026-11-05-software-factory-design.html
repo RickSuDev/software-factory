@@ -7688,6 +7688,8 @@ Feature: Export invoices to CSV
     so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
+    A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
+    so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 
@@ -11054,6 +11056,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and Floor says a restart is needed and names <code>main</code>'s newest commit,
 
     which a restart picks up.
+
+    The watch-floor skill's restart is done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+
+    When <code>main</code> has moved on by then and Floor asks for a restart onto a newer commit,
+
+    the skill names that commit too (#1598).
 
     The build reads only the fetched commit,
 

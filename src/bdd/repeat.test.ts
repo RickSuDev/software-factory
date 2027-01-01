@@ -334,3 +334,49 @@ Given("it notes its environment", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// The scenario passes, so only the load process it kills can fail the run. It ends once the script has seen that process
+// end: until then the process's id still answers a signal 0. /proc tells a load process from the script's other children.
+test("main fails a run whose scenario passed when a load process ended before the run did", { skip: process.platform !== "linux" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "repeat-load-ended-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "repeat-load-ended", private: true, type: "module" }));
+    symlinkSync(join(process.cwd(), "node_modules"), join(dir, "node_modules"), "dir");
+    mkdirSync(join(dir, "features", "steps"), { recursive: true });
+    writeFileSync(join(dir, "features", "a.feature"), "Feature: A\n\n  Scenario: A\n    Given a load process ends\n");
+    writeFileSync(join(dir, "features", "steps", "a.steps.ts"), `import { Given } from "@cucumber/cucumber";
+import { readFileSync } from "node:fs";
+import { processTree } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "memory.ts")).href)};
+const isLoad = (pid: number) => {
+  try {
+    return readFileSync("/proc/" + pid + "/cmdline", "utf8").includes("load-process.ts");
+  } catch {
+    return false;
+  }
+};
+const exists = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+Given("a load process ends", { timeout: 600_000 }, async () => {
+  const pid = processTree(process.ppid).find(isLoad);
+  if (pid === undefined) throw new Error("no load process runs");
+  process.kill(pid, "SIGKILL");
+  while (exists(pid)) await new Promise((resolve) => setTimeout(resolve, 20));
+});
+`);
+    const said: string[] = [];
+    t.mock.method(console, "log", (line: string) => void said.push(line));
+    const code = await main(["--times", "1", "--load", "2", "--name", "A"], process.cwd(), { ...process.env, BDD_REPEAT_CWD: dir });
+    const out = said.join("\n");
+    assert.match(out, /1 scenario \(1 passed\)/);
+    assert.match(out, /1 of the 2 load processes had ended before the run did/);
+    assert.equal(said.at(-1), "0 of 1 runs passed under a load of 2. Run 1 failed.");
+    assert.equal(code, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

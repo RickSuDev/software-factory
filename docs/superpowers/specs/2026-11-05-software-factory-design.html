@@ -3516,7 +3516,7 @@ stateDiagram-v2
 
       A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none, or that its log couldn't be read, as when GitHub refused it or the check isn't a GitHub Actions job (#1065).
 
-      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code>.
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code> at a load of 4.
 
       The factory creates the label just before its first filing in a repo that lacks it.
 
@@ -5054,9 +5054,11 @@ Feature: Export invoices to CSV
 
     A fix for a flaky scenario shows 20 passing runs in a row,
 
-    and a scenario that waits for something keeps the same deadline,
+    and a scenario that waits for something keeps a deadline,
 
     so it still fails when the behaviour doesn't happen (PBI 376).
+
+    The deadline may grow, up to the step's own limit, when a busy machine needs longer.
 
     <code>npm run bdd:repeat -- --times &lt;n&gt; --load &lt;k&gt; --name "&lt;scenario name&gt;"</code> also starts k busy processes that load the CPU while the runs go on,
 
@@ -5071,8 +5073,6 @@ Feature: Export invoices to CSV
     A fix for a flaky scenario shows its 20 passing runs in a row at a load of 4,
 
     so a fix that holds only on an idle machine is caught before CI.
-
-    The deadline may grow, up to the step's own limit, when a busy machine needs longer.
 
     With <code>--load &lt;k&gt;</code>, k load processes are running during every run, a failed one included (#1026).
 

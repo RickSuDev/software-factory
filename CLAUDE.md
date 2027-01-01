@@ -12,3 +12,10 @@
   - A problem in a PR's own change stays in that PR's review. A subagent reports its findings to the session that started it, and that session records them. An agent in a factory cell records nothing and ends its last message exactly as its brief asks, since the item's Retro reads the whole run.
 - Item priority: judge an item by what waits on it, even when nothing is formally blocked. Set board Priority 1 when merged items can't reach Done without it, or when it leaves rows under Waiting on you that the owner can't act on. Use Start now, the Floor's override for an item that is queued or whose question is answered, when it blocks other items or the factory loses time each hour it waits. Finished code still counts, since its PR and first review each need a free slot. After a red main's bug item, the factory claims Start now items, then items with the `bug` label, then those back from review, then by priority (`orderBy` in `src/store/items.ts`). So a Priority 1 item without `bug` waits behind every bug. Comment the reason on the issue with each priority change or Start now.
 - Startup lines: a line the worker prints as it starts, as live evidence, gets its own file in `src/worker/start-lines/`, named after its issue. The comment at the top of `src/worker/start-lines.ts` says how to add one.
+
+## Docs move with behaviour
+
+- A commit that changes observable behaviour must update, in that same commit, every passage that describes that behaviour in the spec and in the Phase 0 plan doc. Observable behaviour includes engine logic, clamps, defaults, thresholds and state handling.
+- Before committing, search the spec and the Phase 0 plan doc for the changed function, field or concept, and fix any passage that no longer matches.
+- A follow-up docs-only commit is not an acceptable substitute.
+- The future-`since` clamp in commit 8567cd8 is the example of what goes wrong otherwise. That commit changed behaviour without updating the spec or the Phase 0 plan doc, so an Open PR attempt failed on the mismatch and the factory spent an extra Green attempt on the docs alone.

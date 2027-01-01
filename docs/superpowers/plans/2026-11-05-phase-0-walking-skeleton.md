@@ -308,6 +308,10 @@ as revised on this plan's branch with the 14 flow-review fixes.
   The lint keeps neither, so later edits may drop them.
   With only one sentence and one table cell per line the replay gives 21 conflicts,
   and with the spec's blank lines added it gives 19.
+- A commit that changes observable behaviour updates this plan and the spec in that same commit (#652).
+  The repo's `CLAUDE.md` says so under `## Docs move with behaviour`,
+  and `.github/pull_request_template.md` has a checkbox for it.
+  `src/docs-guidance.test.ts`, which `npm test` runs, fails when either file lacks its part, and names the file.
 
 ## Review Focus
 

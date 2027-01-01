@@ -1424,7 +1424,8 @@ Then("under {string} Floor shows {string} with {string} and {string}", function 
 
 Then("under {string} Floor shows {string} with a link {string} to that PR and {string}", function (where: string, what: string, link: string, detail: string) {
   const c = ctx(this);
-  const row = rowOf(section(floorRoot(this), where), what);
+  // #717: the PR stands between the issue number and the title, as "#42 / PR #77 Fix login".
+  const row = rowOf(section(floorRoot(this), where), what.replace(" ", ` / ${link} `));
   const pr = c.floor.waitingOnYou.find((w) => what.includes(w.title))?.pr_url;
   assert.ok(links(row).some((l) => l.text === link && l.href === pr), `"${what}" has no link "${link}" to ${pr}: ${JSON.stringify(links(row))}`);
   includes(row, detail, `"${what}" under "${where}"`);

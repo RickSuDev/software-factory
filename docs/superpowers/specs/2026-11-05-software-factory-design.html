@@ -2530,7 +2530,17 @@ stateDiagram-v2
 
       For a criterion that can only be read that way, the stage asks for the criterion to change (PBI 1091).
 
-      A short plan names the unit tests expected under each scenario.</td>
+      A short plan names the unit tests expected under each scenario.
+
+      Before it hands off, Specify runs each new scenario against the current code with no change applied.
+
+      It runs a <code>bdd:repeat</code> scenario for every repetition Red would run.
+
+      A scenario that passes is tagged <code>@regression</code>, and Specify's output records that it passed before any change.
+
+      A scenario Specify can't run yet, such as one whose steps aren't defined, gets a stated reason why it fails before the change, or the <code>@regression</code> tag when Specify judges that it would pass.
+
+      A scenario that fails stays untagged.</td>
       
       <td>Retry once,
 
@@ -2936,6 +2946,14 @@ stateDiagram-v2
       and the retry asks for the body alone (PBI 216).
 
       The body lists each scenario with its red and green result and states the review rounds.
+
+      The results come from the reports the run stored at Red and Green, and the self-review rounds from what the run recorded, whichever claim ran them (#1674).
+
+      A scenario the stored red report doesn't hold points at that report instead.
+
+      When CI ran Green's gate, the run stored no green report, so CI's pass gives each scenario it ran its green result.
+
+      A scenario with neither a stored green result nor a pass on CI is still listed, and its Green column points at the run's green report.
 
       Open PR pushes the head it checks the Definition of Done at before it checks it,
 
@@ -3562,7 +3580,7 @@ stateDiagram-v2
 
       A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none, or that its log couldn't be read, as when GitHub refused it or the check isn't a GitHub Actions job (#1065).
 
-      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code>.
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code> at a load of 4.
 
       The factory creates the label just before its first filing in a repo that lacks it.
 
@@ -5050,6 +5068,56 @@ Feature: Export invoices to CSV
 
     Green treats <code>@regression</code> like any other scenario.</li>
 
+    <li><b>Specify's check against the unchanged code.</b>
+
+    Once Specify's agent ends, the cell runs the item's scenarios with the command Red runs (#541).
+
+    It runs them in a temporary worktree at the newest commit of the default branch that the item's branch holds,
+
+    with the item's feature files added and none of its own change,
+
+    so after an unlock a scenario that passes only because of the item's change isn't counted as passing.
+
+    A scenario that <code>bdd.run</code> leaves out, such as one tagged <code>@local</code>, isn't run here or at Red,
+
+    so it needs no word from the agent and never fails the attempt, and a word the agent gives anyway sets its tag.
+
+    An outline goes by its rows that <code>bdd.run</code> selects.
+
+    The cell then sets the tags itself, in a commit of its own:
+
+    a scenario that passes gets <code>@regression</code>, and one that fails on a Then loses it if the agent had added it.
+
+    A scenario that crashes, stops before a Then or has no result counts as one that can't be run.
+
+    Specify's agent gives its word on it in its last message,
+
+    on a line <code>FAILS BEFORE: "&lt;scenario&gt;": &lt;why&gt;</code> or <code>PASSES BEFORE: "&lt;scenario&gt;": &lt;why&gt;</code>.
+
+    What a run showed comes before the agent's word.
+
+    The attempt fails when a scenario that can't be run has no such line,
+
+    when some rows of an outline pass, or are expected to, and others don't, since one tag can't fit both,
+
+    or when every scenario of the item that <code>bdd.run</code> selects already passes, or is expected to, since Red would prove nothing.
+
+    An outline with mixed rows is fine when every row ran and <code>@regression</code> is already on exactly the rows that pass,
+
+    through tags on its <code>Examples</code> blocks.
+
+    The cell then leaves its tags as they are.
+
+    Scenarios that share a name are judged together, by the same rule as an outline's rows.
+
+    The retry's brief holds these findings.
+
+    A passed attempt's message names each scenario that passed before any change, and gives the reason for each one that couldn't be run.
+
+    The cell API keeps that message whole, up to 60,000 characters, so Run detail shows all of it, and Floor shows its first 500.
+
+    The worker prints a line about the check as it starts, as its live evidence.</li>
+
     <li><b>Scenarios hold after the merge.</b>
 
     A locked scenario stays in the suite for good,
@@ -5158,6 +5226,28 @@ Feature: Export invoices to CSV
 
     The deadline may grow, up to the step's own limit, when a busy machine needs longer.
 
+    <code>npm run bdd:repeat -- --times &lt;n&gt; --load &lt;k&gt; --name "&lt;scenario name&gt;"</code> also starts k busy processes that load the CPU while the runs go on,
+
+    and stops every one of them once the runs end,
+
+    however the script ends.
+
+    Its report states the load.
+
+    A load that isn't a whole number above zero is refused before anything runs.
+
+    A fix for a flaky scenario shows its 20 passing runs in a row at a load of 4,
+
+    so a fix that holds only on an idle machine is caught before CI.
+
+    With <code>--load &lt;k&gt;</code>, k load processes are running during every run, a failed one included (#1026).
+
+    None of the load processes is still running once the script has exited, and one whose script was killed outright ends by itself.
+
+    A run fails when a load process ended before it did, as it then ran under a smaller load than the report states.
+
+    A refused load runs nothing: the script says the load must be a whole number above zero, and exits with a code other than 0.
+
     A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
 
     A passed run's output isn't printed, so its notes follow its line (PBI 571).
@@ -5254,6 +5344,19 @@ Feature: Export invoices to CSV
 
     so CI runs this test on a branch that changes the script alone.
 
+    <span class="tag call">My call</span></li>
+
+    <li><b><code>npm test</code> checks that the repo's guidance says the docs move with the behaviour.</b>
+    A commit in this repo that changes observable behaviour updates the spec and the Phase 0 plan doc in that same commit (#652).
+    The repo's <code>CLAUDE.md</code> says so under <code>## Docs move with behaviour</code>,
+    and <code>.github/pull_request_template.md</code> has a checkbox for it.
+    A unit test, <code>src/docs-guidance.test.ts</code>, fails when either file lacks its part, and names the file.
+    A heading or a checkbox line inside a code block, an HTML comment or an HTML block counts as missing.
+    It checks that the guidance is there, not that a commit followed it.
+    CI doesn't run it on a branch that changes only <code>CLAUDE.md</code>, which is on the list of files CI may skip its tests for.
+    The merge check runs it before the merge when the PR is behind main.
+    Otherwise a section dropped that way first fails the test in CI's run on main.
+    Taking <code>CLAUDE.md</code> off the list in <code>.github/workflows/ci.yml</code> closes that gap, and is left to the owner, since no factory cell may change that file.
     <span class="tag call">My call</span></li>
 
     <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
@@ -6767,6 +6870,14 @@ Feature: Export invoices to CSV
     Its brief then names Green's gate run at the reviewer's head from an earlier claim, or the <code>dod.md</code> <code>ci:</code> check that passed on that head.
 
     When neither passed there, it says the suite has no pass on record at that head, and still tells the reviewer to run no full suite.
+
+    The fix pass, the agent that fixes the reviewer's findings, is told to run no full suite either (#1686),
+
+    since CI runs it on the commit Self-review pushes.
+
+    Its brief allows single scenarios, with the repo's <code>bdd.run</code> and a <code>--tags</code> filter for the item's tag, and single test files,
+
+    in the same words wherever Green's gate passed.
 
     A fix commit from self-review gets the full suite once, in open-pr's Definition of Done check,
 
@@ -9749,25 +9860,41 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   <p><b>PR links.</b>
 
-  Wherever the dashboard shows an InReview item,
+  Each row in Floor's three lists names the item's PR between its issue number and its title,
 
-  it shows <code>PR #N</code> linked to that PR,
+  as <code>#N / PR #M title</code>,
 
-  so the owner reaches it in one click.
+  with the PR number linked to that PR,
 
-  That covers Floor's "Waiting on you",
+  so the owner reaches it in one click whatever the item's state (#717).
 
-  and the line with the item's state in Run detail.
+  The PR is the one the item's newest run with a PR holds,
 
-  The link goes to the <code>pr_url</code> the item's open run holds,
+  whether that run is open or has ended,
 
-  and its text is that run's <code>pr_number</code>.
+  and whether the PR is open, merged or closed.
+
+  A later run that has opened no PR yet doesn't hide it.
+
+  An item whose runs never opened a PR reads <code>#N title</code>.
+
+  So does one whose newest PR has a number but no address,
+
+  and an older run's PR never fills in for it,
+
+  because a guessed link may point at the wrong PR.
+
+  Floor's banners name an item without its PR.</p>
+
+  <p>On Run detail,
+
+  the line with an InReview item's state shows <code>PR #N</code>,
+
+  linked to the <code>pr_url</code> its open run holds.
 
   An open run with no <code>pr_url</code> shows no link,
 
-  and an ended run's PR never fills in for it,
-
-  because a guessed link may point at the wrong PR.</p>
+  and an ended run's PR never fills in for it there.</p>
 
   <h3>Overrides</h3>
 

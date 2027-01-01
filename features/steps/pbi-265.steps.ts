@@ -42,6 +42,8 @@ import { text } from "./pbi-175.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO = "octo/repo";
+/** The repo the scenario's items are in: octo/repo, unless a feature that reuses these steps (#717) names its own as `itemRepo`. */
+export const repoFor = (world: object) => (world as { itemRepo?: string }).itemRepo ?? REPO;
 const KINDS: Record<string, string> = { Hold: "hold", "Start now": "start_now", "Move up": "move_up", "Move down": "move_down" };
 /** The adapter calls that read the board, or only comment on or label an issue (#1548). Anything else could change the board. */
 const READS = new Set(["addLabel", "removeLabel", "labelChanges", "listEligible", "getItem", "openDependencies", "parseWebhook", "comment", "capabilities"]);
@@ -127,8 +129,8 @@ Given(re(`an operator "([^"]+)" is signed in`), async function (login: string) {
   c.login = login;
   await signIn(c.dash!, login);
   // Claims pin the repo, so it's configured and has a default branch head.
-  await pool().query("insert into repo (host_adapter, url) values ('fake', $1) on conflict (url) do nothing", [`https://github.com/${REPO}`]);
-  c.host.heads.set(REPO, "0123456789abcdef0123456789abcdef01234567");
+  await pool().query("insert into repo (host_adapter, url) values ('fake', $1) on conflict (url) do nothing", [`https://github.com/${repoFor(this)}`]);
+  c.host.heads.set(repoFor(this), "0123456789abcdef0123456789abcdef01234567");
   // Every board call from here on is recorded, so a step can tell whether the factory asked the board to change.
   const adapter = c.fake.adapter as unknown as Record<string, unknown>;
   for (const [key, value] of Object.entries(adapter)) {
@@ -143,7 +145,7 @@ Given(re(`an operator "([^"]+)" is signed in`), async function (login: string) {
 // ---- items ----
 
 export async function seedBoard(world: object, name: string, ext: string, rank: number, extra: Partial<FactoryItem> = {}): Promise<void> {
-  await p89(world).fake!.seed({ externalId: ext, title: `Item ${name}`, repo: REPO, rank, acceptanceCriteria: ["it works"], ...extra });
+  await p89(world).fake!.seed({ externalId: ext, title: `Item ${name}`, repo: repoFor(world), rank, acceptanceCriteria: ["it works"], ...extra });
 }
 
 /** Puts an item on the board and in the factory's database in `state`, below every item already there. */
@@ -157,7 +159,7 @@ export async function newItem(world: object, name: string, state: ItemState): Pr
   await seedBoard(world, name, ext, rank);
   const id = (await pool().query<{ id: string }>(
     `insert into item (source_id, external_id, title, state, backlog_rank, repo) values ($1, $2, $3, $4, $5, $6) returning id`,
-    [c.sourceId, ext, `Item ${name}`, state, rank, REPO],
+    [c.sourceId, ext, `Item ${name}`, state, rank, repoFor(world)],
   )).rows[0].id;
   m.items.set(name, { id, ext, rank });
   p17(world).items[name] = id;

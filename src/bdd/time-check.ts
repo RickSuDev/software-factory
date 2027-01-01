@@ -1,9 +1,9 @@
 // The time check (#1099): reads the scenario report a suite run leaves behind and warns when the suite, or one of its
-// scenarios, ran past its time limit. `node scripts/time-check.ts <report>` runs it. The report may be several
+// scenarios, ran past its time limit. `node scripts/suite-time.ts <report>` runs it. The report may be several
 // machines' reports joined into one file. It never fails a run: the same scenario takes longer on a busy machine, so a
 // slow run isn't the item's fault. On main it also opens an issue when the suite's total is over its limit, since a
 // warning on a green run is easy to miss. It needs GH_TOKEN for that, with the right to write issues.
-// It imports only Node's own modules, so a CI job can run it from a checkout alone, with no npm ci.
+// It loads the GitHub client only to open the issue, so without npm ci it still prints its warnings and exits 0.
 import { readFileSync } from "node:fs";
 
 /** The most the suite's scenarios may take together: the sum of their own times, however many ran at once. */
@@ -111,31 +111,33 @@ function warning(text: string, at?: { uri: string; line?: number }): string {
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** Why a call to GitHub failed, with the status GitHub answered when it did answer. */
+function refusedBy(e: unknown): string {
+  const status = (e as { response?: { status?: number } } | null)?.response?.status;
+  return status ? `GitHub answered ${status}: ${reason(e)}` : reason(e);
+}
+
 type Deps = { print(line: string): void; fetch: typeof fetch };
 
 /** Opens the issue about the suite's total unless one is open, and gives back what it did. */
 async function openIssue(scenarios: ScenarioTime[], totalMs: number, env: NodeJS.ProcessEnv, token: string, http: typeof fetch): Promise<string> {
   const repo = env.GITHUB_REPOSITORY;
   if (!repo) throw new Error("GITHUB_REPOSITORY isn't set");
-  const issues = `${env.GITHUB_API_URL || "https://api.github.com"}/repos/${repo}/issues`;
-  const ask = async (url: string, init: RequestInit = {}): Promise<unknown> => {
-    const res = await http(url, {
-      ...init,
-      headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "software-factory-time-check" },
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!res.ok) throw new Error(`GitHub answered ${res.status} to ${init.method ?? "GET"} ${url}`);
-    return res.json();
-  };
+  // #1168: every GitHub client comes from the rate-limit tracker's module, so this one stops at a refusal too.
+  const { GitHubRateLimits, githubOctokit } = await import("../adapters/github/rate-limit.ts");
+  const Octokit = githubOctokit({ limits: new GitHubRateLimits(), installation: "time-check", fetch: http });
+  const github = new Octokit({ auth: token, ...(env.GITHUB_API_URL ? { baseUrl: env.GITHUB_API_URL } : {}) });
+  const [owner = "", name = ""] = repo.split("/");
   for (let page = 1; ; page++) {
-    const open = await ask(`${issues}?state=open&labels=factory&per_page=${PAGE}&page=${page}`) as { number: number; body: string | null }[];
+    const { data: open } = await github.request("GET /repos/{owner}/{repo}/issues", { owner, repo: name, state: "open", labels: "factory", per_page: PAGE, page });
     const known = open.find((i) => i.body?.includes(ISSUE_MARK));
     if (known) return `issue #${known.number} about the suite's time is still open, so it opened no other`;
     if (open.length < PAGE) break;
   }
   const runUrl = `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
-  const body = JSON.stringify({ title: ISSUE_TITLE, body: issueBody(scenarios, totalMs, runUrl), labels: ["factory"] });
-  const made = await ask(issues, { method: "POST", body }) as { number: number };
+  const { data: made } = await github.request("POST /repos/{owner}/{repo}/issues", {
+    owner, repo: name, title: ISSUE_TITLE, body: issueBody(scenarios, totalMs, runUrl), labels: ["factory"],
+  });
   return `it opened issue #${made.number} about the suite's time`;
 }
 
@@ -164,7 +166,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: Deps = 
     print(warning(`The scenario "${s.name}" in ${s.uri} took ${duration(s.ms)}, over the limit of ${duration(SCENARIO_LIMIT_MS)} for one scenario.`, s));
   }
 
-  if (!over || env.GITHUB_REF !== "refs/heads/main") return 0;
+  // A tag can be named main too.
+  if (!over || env.GITHUB_REF_NAME !== "main" || env.GITHUB_REF_TYPE === "tag") return 0;
   if (!env.GH_TOKEN) {
     print("time check: GH_TOKEN isn't set, so it opened no issue.");
     return 0;
@@ -172,7 +175,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: Deps = 
   try {
     print(`time check: ${await openIssue(scenarios, totalMs, env, env.GH_TOKEN, deps.fetch)}.`);
   } catch (e) {
-    print(warning(`time check: it couldn't open an issue about the suite's time: ${reason(e)}`));
+    print(warning(`time check: it couldn't open an issue about the suite's time: ${refusedBy(e)}`));
   }
   return 0;
 }

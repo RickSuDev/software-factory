@@ -61,7 +61,7 @@ test("the issue keeps a scenario's name in code, so a tag or an issue number in 
 });
 
 describe("the check", () => {
-  const ENV = { GITHUB_REF: "refs/heads/main", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "7", GITHUB_API_URL: "https://api.test", GH_TOKEN: "stand-in" };
+  const ENV = { GITHUB_REF_NAME: "main", GITHUB_REF_TYPE: "branch", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "7", GITHUB_API_URL: "https://api.test", GH_TOKEN: "stand-in" };
   const over = report([{ name: "slow: 50%", attempts: [SUITE_LIMIT_MS + MINUTE] }]);
 
   /** Runs the check on `text` with GitHub's answers given by `answer`. */
@@ -105,7 +105,7 @@ describe("the check", () => {
   });
 
   test("a tag named main is no run on main", async (t) => {
-    const { calls } = await check(t, over, { ...ENV, GITHUB_REF: "refs/tags/main" }, () => Response.json([]));
+    const { calls } = await check(t, over, { ...ENV, GITHUB_REF_TYPE: "tag" }, () => Response.json([]));
     assert.deepEqual(calls, []);
   });
 

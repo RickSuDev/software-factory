@@ -1,13 +1,13 @@
 // Step definitions for features/pbi-1099-scenario-time-check.feature.
 //
-// Each scenario runs `node scripts/time-check.ts <report>` (src/bdd/time-check.ts holds its work) as CI would. The
+// Each scenario runs `node scripts/suite-time.ts <report>` (src/bdd/time-check.ts holds its work) as CI would. The
 // scenarios expect:
 // - SUITE_LIMIT_MS in src/bdd/time-check.ts is the suite's limit, in whole minutes;
 // - a scenario's own time runs from its testCaseStarted to its testCaseFinished. Its steps' durations add up to the same;
 // - a GitHub warning is a `::warning::` line, with or without properties, on stdout or stderr. GitHub's %0A escapes are
 //   read back. It names a time as a number with its unit, such as "121 minutes", "2 h 1 min" or "31 seconds";
 // - a report it can't use gets a line that says "scenario report" and "missing", or "scenario report" and "can't be read";
-// - the run is read from the variables GitHub Actions sets: GITHUB_REF, GITHUB_REPOSITORY, GITHUB_SERVER_URL and
+// - the run is read from the variables GitHub Actions sets: GITHUB_REF_NAME, GITHUB_REPOSITORY, GITHUB_SERVER_URL and
 //   GITHUB_RUN_ID. The token is in GH_TOKEN, and GitHub's REST API is at GITHUB_API_URL.
 //
 // The stand-in GitHub is an HTTP server on a port of the scenario's own. It lists a repository's issues by state and
@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SUITE_LIMIT_MS } from "../../src/bdd/time-check.ts";
 
-const SCRIPT = join(process.cwd(), "scripts", "time-check.ts");
+const SCRIPT = join(process.cwd(), "scripts", "suite-time.ts");
 const REPO = "practice-owner/practice-repo";
 const TOKEN = "stand-in-token";
 const RUN_ID = "7001";

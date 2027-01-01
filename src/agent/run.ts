@@ -18,7 +18,10 @@ import { pipefailed, quotedBody, SHELL_CALL } from "../core/pipefail.ts";
 
 export type AgentResult = {
   ok: boolean; text: string; costUsd: number; tokensIn: number; tokensOut: number;
-  model: string; limit: { resetsAt: number } | null; usage: { utilization: number; resetsAt: number | null } | null;
+  model: string;
+  /** What refused the call and when to try again. `noCredit` (#1620): an API key that can't pay, not the subscription's limit. */
+  limit: { resetsAt: number; noCredit?: true } | null;
+  usage: { utilization: number; resetsAt: number | null } | null;
   transcript: string;
   /** The session the call ran in, which a later call can resume (PBI 190). */
   sessionId?: string;
@@ -518,7 +521,7 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   if (!gotResult && streamed.length) r.deniedTools = streamed;
   // A clean success means the run got past any rejection, such as on overage, so it isn't parked until the reset.
   if (r.ok) r.limit = null;
-  else if (gotResult && NO_CREDIT.test(r.text)) r.limit = { resetsAt: Math.floor(Date.now() / 1000) + NO_CREDIT_WAIT_S };
+  else if (gotResult && NO_CREDIT.test(r.text)) r.limit = { resetsAt: Math.floor(Date.now() / 1000) + NO_CREDIT_WAIT_S, noCredit: true };
   else if (r.limit && RATE_LIMITED.test(r.text)) r.limit = { resetsAt: Math.floor(Date.now() / 1000) + RATE_LIMITED_WAIT_S };
   r.transcript = lines.map((l) => l + "\n").join("");
   return r;

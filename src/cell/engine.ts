@@ -422,9 +422,12 @@ class FeatureChange extends Error {
 }
 class Limited extends Error {
   readonly resetsAt: number;
-  constructor(resetsAt: number) {
+  /** #1620: an API key with no credit left refused the call, not the subscription's usage limit. */
+  readonly noCredit: boolean;
+  constructor(limit: NonNullable<AgentResult["limit"]>) {
     super("usage limit");
-    this.resetsAt = resetsAt;
+    this.resetsAt = limit.resetsAt;
+    this.noCredit = limit.noCredit === true;
   }
 }
 class RenewalFailed extends Error {}
@@ -2382,7 +2385,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const settle = (r: AgentResult): AgentResult => {
     // An aborted runAgent returns ok:false and never throws, so the signal is what says the run stopped.
     if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
-    if (r.limit) throw new Limited(r.limit.resetsAt);
+    if (r.limit) throw new Limited(r.limit);
     return r;
   };
 
@@ -5795,7 +5798,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await git.commitAll("work in progress, usage limit").catch(() => {});
       handOnBriefed();
       await end("failed");
-      await transition({ event: "usage_limited", resumeAt: new Date(e.resetsAt * 1000).toISOString() });
+      await transition({ event: "usage_limited", resumeAt: new Date(e.resetsAt * 1000).toISOString(), ...(e.noCredit ? { noCredit: true } : {}) });
       return "limited";
     }
     if (e instanceof Blocked) {

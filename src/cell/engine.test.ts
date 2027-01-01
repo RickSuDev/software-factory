@@ -5930,6 +5930,12 @@ describe("runCell", () => {
     assert.deepEqual(h.transitions().at(-1), { event: "usage_limited", resumeAt: new Date(1762400000 * 1000).toISOString() });
   });
 
+  test("a call an API key with no credit left couldn't pay for posts usage_limited with noCredit (#1620)", async () => {
+    const h = harness({ script: (_a, stage) => (stage === "green" ? { ok: false, limit: { resetsAt: 1762400000, noCredit: true } } : undefined) });
+    assert.equal(await h.run(), "limited");
+    assert.deepEqual(h.transitions().at(-1), { event: "usage_limited", resumeAt: new Date(1762400000 * 1000).toISOString(), noCredit: true });
+  });
+
   test("a stop reply during a stage aborts the agent, commits the work and returns stopped, though runAgent returns ok:false", async () => {
     mock.timers.enable({ apis: ["setInterval"] });
     let stop = false;

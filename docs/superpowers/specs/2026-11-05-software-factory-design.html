@@ -5176,13 +5176,9 @@ Feature: Export invoices to CSV
 
     A unit test runs it with <code>--selftest</code> (#1324), and fails when the self-test does, or when it hasn't ended after 120 seconds, showing all the script printed.
 
-    CI skips the tests on a branch that changes only files such as those under <code>.claude/</code>,
+    CI skips its tests only for a branch that changes nothing but files on a short list, and no path under <code>.claude/</code> is on it,
 
-    so it doesn't run this test on a branch that changes the script alone.
-
-    The merge check runs it before the merge when the PR is behind main.
-
-    Otherwise the test first runs on such a change in CI's run on main.
+    so CI runs this test on a branch that changes the script alone.
 
     <span class="tag call">My call</span></li>
 
@@ -5491,6 +5487,24 @@ Feature: Export invoices to CSV
     and starts no other while it runs.
 
     The suite queues the <code>@serial</code> scenarios last.
+
+    CI's machines can share the scenarios out by the time each was measured to take (#1379):
+
+    the longest go out first, each to the machine with the least time so far,
+
+    so no machine's total is above the even share by more than the longest scenario.
+
+    The measured times go in <code>features/scenario-times.json</code>, which <code>scripts/scenario-times.ts</code> writes from the reports of a CI run.
+
+    The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
+
+    The times it holds now come from CI's run 53055341531, on <code>main</code> at 839f5d8 on 2026-12-31.
+
+    A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.
+
+    On a machine with more than 6 GiB of memory, up to 4 of the runs that scenarios start themselves go at once, and on any other machine 1.
+
+    The suite finds each step's definitions a faster way than cucumber-js's own, with the same outcome.
 
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
@@ -7674,6 +7688,8 @@ Feature: Export invoices to CSV
     so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
+    A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
+    so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 
@@ -8670,6 +8686,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     its cell checkpoints and stops,
 
     and the scheduler starts nothing new until the reset time the limit message gives.
+
+    An API key with no credit left gives no reset time,
+
+    so when no subscription takes over, it holds the scheduler for an hour.
+
+    A worker that starts with a subscription token and no API key ends that wait,
+
+    and its next tick can claim (#1620).
+
+    A wait for the subscription's own limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts.
+
+    Model billing in §11 has the detail.
 
     Flow shows limit stalls next to the WIP line.
 
@@ -9872,6 +9904,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       so an item held again while the scheduler applies the release stays on Hold (#1562).
 
+      A re-queue likewise ends only the overrides set before it,
+
+      so an item held again while the scheduler applies the re-queue,
+
+      or while the re-queue waits on GitHub's answer about the item's PR,
+
+      goes back on Hold and isn't claimed (#1602).
+
       The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
 
       An operator can set Hold or Start now by its label on GitHub:
@@ -11027,6 +11067,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     which a restart picks up.
 
+    The watch-floor skill's restart is done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+
+    When <code>main</code> has moved on by then and Floor asks for a restart onto a newer commit,
+
+    the skill names that commit too (#1598).
+
     The build reads only the fetched commit,
 
     written from the checkout's object store into a temporary directory through an index of its own,
@@ -11721,6 +11767,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
     Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
+    With <code>-Remove &lt;name&gt;</code> the script takes one parameter out of that same file and keeps every other key, because CLI 17's own delete command changes only its <code>Development.json</code> (issue #1588).
+    A save and a removal each write a temporary file beside <code>secrets.json</code>, read it back and swap it in, so a write that stops partway or comes up short leaves the secrets as they were (issue #1588).
+    If Windows fails the swap and takes the original away, the script keeps the temporary file and names it.
 
     The one exception is the GitHub App key,
 
@@ -12598,6 +12647,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and no subscription takes over,
 
     the factory claims nothing for an hour and the item goes on from the same stage without spending a retry.
+
+    The run records that the key set that wait (#1620),
+
+    so a worker that starts with the token and no key ends it and claims on its next tick.
+
+    A start with the key still set leaves it,
+
+    and a wait for the usage limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts,
+
+    which is when the last such wait ends.
 
     A per-minute rate limit holds it for five minutes.</li>
 

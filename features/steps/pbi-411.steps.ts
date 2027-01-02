@@ -6,8 +6,9 @@
 //   when the scenario gives none. The API is built in-process with PBI 365's repo host. An applied decision is answered
 //   200, one from anyone but the Product Owner 403, and one the item isn't waiting for 409 with an error that says so.
 // - "The page sends" reads what the SPA's form posted when its button was pressed: one POST, to
-//   /bff/v1/items/<id>/decisions, which the BFF forwards to that route, with the same { kind, text } body. An approve
-//   with an empty note box may leave `text` out or send it empty. The API must have accepted it.
+//   /bff/v1/items/<id>/decisions, which the BFF forwards to that route, with the same { kind, text } body, beside
+//   which question the page showed (`about` and `askedAt`). An approve with an empty note box
+//   may leave `text` out or send it empty. The API must have accepted it.
 import { After, Before, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { callApi } from "../support/split-services.ts";

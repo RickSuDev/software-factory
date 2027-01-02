@@ -16,6 +16,13 @@ export async function requestFeatureChange(c: pg.PoolClient, runId: string, file
   await transitionItem(c, r.rows[0].item_id, "feature_change_requested", { actor: "agent", actorId: runId }, { featureChange: files });
 }
 
+/** When the item's latest feature change request was asked, or null when none was. */
+export async function featureChangeAskedAt(c: pg.Pool | pg.ClientBase, itemId: string): Promise<Date | null> {
+  const r = await c.query<{ at: Date }>(
+    `select at from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'feature_change_requested' order by at desc limit 1`, [itemId]);
+  return r.rows[0]?.at ?? null;
+}
+
 /** The item's open feature change request, or null when it has none: the latest run's, while the item waits on it. */
 export async function featureChangeRequest(pool: pg.Pool | pg.ClientBase, itemId: string): Promise<FeatureChangeFile[] | null> {
   const r = await pool.query<{ feature_change: FeatureChangeFile[] | null }>(

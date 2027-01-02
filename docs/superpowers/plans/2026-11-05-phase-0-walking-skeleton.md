@@ -10757,6 +10757,10 @@ from spec §6 rows 1 to 7:
   `POST /v1/items/{id}/decisions` takes `{kind, text}` and runs `decide`,
   or `decideFeatureChange` for an approve or changes on an item in FeatureChangeRequest (#411),
   answering 403 when it's forbidden and 409 when it's ignored.
+  Run detail also sends `askedAt`, when the question or request it showed was asked,
+  and with an approve or changes `about`, `sign_off` or `feature_change`,
+  so a page left open gets a 409 rather than deciding the other one or a newer one.
+  A body without them decides what the item waits on now, and a value the API can't read gets 400.
   `POST /v1/overrides` is for operators and `POST /v1/users` for owners,
   who name a user by an http or https issuer and a subject.
   Every route that names an item,
@@ -11127,7 +11131,7 @@ from spec §6 rows 1 to 7:
   so PBI 222's start without `PORT` runs the API.
   The API and the SPA now serve PBI 365's feature-change decision and PBI 395's rule-change approval:
   `GET /v1/items/{id}` carries `ruleChanges`,
-  `canDecideFeatureChange` and `featureChangeDecision`,
+  `canDecideFeatureChange`, `featureChangeDecision` and `featureChangeAskedAt` (#411),
   `POST /v1/items/{id}/rule-approval` and `POST /v1/items/{id}/decisions` take the decisions Run detail sends (#411),
   `POST /v1/items/{id}/feature-change` still takes a feature-change decision as `{decision, note}`,
   and Run detail in `web/src/pages/RunDetail.tsx` shows the Rule changes section and both forms,
@@ -11709,7 +11713,7 @@ from spec §6 rows 1 to 7:
       Run detail gives a product owner Approve the change and Ask for changes,
       with a note box,
       after the request's files,
-      posting `{kind, text}` to `POST /v1/items/{id}/decisions` through the BFF (#411),
+      posting `{kind, text, about, askedAt}` to `POST /v1/items/{id}/decisions` through the BFF (#411),
       which answers 403 to anyone else.
       Once no request is open,
       the page says who approved or turned down the last one and when.

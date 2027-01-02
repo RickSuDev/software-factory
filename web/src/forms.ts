@@ -72,19 +72,22 @@ export async function submitItemControls(call: Call, item: ItemData, button: str
   return send(call, "/bff/v1/overrides", body, () => readItem(call, item.item.id));
 }
 
+/** When the question or request the page shows was asked, so the API refuses a decision on a newer one (#411). */
+const shownAt = (askedAt: string | null | undefined): Pick<DecisionSent, "askedAt"> => (askedAt ? { askedAt } : {});
+
 const decide = (call: Call, item: ItemData, body: DecisionSent) =>
   send(call, `/bff/v1/items/${encodeURIComponent(item.item.id)}/decisions`, body, () => readItem(call, item.item.id));
 
 /** Sends the owner's sign-off decision with their note, which may be empty, and reads the item again once it's accepted. */
 export async function submitSignOff(call: Call, item: ItemData, button: string, note: string): Promise<Submitted<ItemData>> {
-  return decide(call, item, { kind: kindOf(DECISIONS, button), text: note.trim() });
+  return decide(call, item, { kind: kindOf(DECISIONS, button), text: note.trim(), about: "sign_off", ...shownAt(item.question?.asked_at) });
 }
 
 /** Sends the answer to the item's question, and reads the item again once it's accepted. */
 export async function submitAnswer(call: Call, item: ItemData, button: string, answer: string): Promise<Submitted<ItemData>> {
   if (button !== "Send the answer") throw new Error(`the form has no "${button}" button`);
   if (!answer.trim()) return { outcome: "refused", field: "Your answer" };
-  return decide(call, item, { kind: "answer", text: answer.trim() });
+  return decide(call, item, { kind: "answer", text: answer.trim(), ...shownAt(item.question?.asked_at) });
 }
 
 const itemPath = (item: ItemData, what: string) => `/bff/v1/items/${encodeURIComponent(item.item.id)}/${what}`;
@@ -98,7 +101,7 @@ export async function submitPriority(call: Call, item: ItemData, priority: strin
 
 /** Sends the Product Owner's decision on the item's feature change request with their note, which may be empty (PBI 365, #411). */
 export async function submitFeatureChange(call: Call, item: ItemData, button: string, note: string): Promise<Submitted<ItemData>> {
-  return decide(call, item, { kind: kindOf(FEATURE_CHANGE, button), text: note.trim() });
+  return decide(call, item, { kind: kindOf(FEATURE_CHANGE, button), text: note.trim(), about: "feature_change", ...shownAt(item.featureChangeAskedAt) });
 }
 
 /** Sends the owner's approval of the rule changes the page shows, by their hash, so a change since isn't approved (PBI 395). */

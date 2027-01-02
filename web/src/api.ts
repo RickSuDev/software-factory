@@ -224,8 +224,8 @@ export type ItemData = {
   judged?: JudgedCheck[];
   /** #528: how many older readiness checks `judged` leaves out. */
   judgedOlder?: number;
-  /** The open question: kind "sign_off" shows the Sign off form, and "needs_input" the Answer form. */
-  question: { kind: string; body: string } | null;
+  /** The open question: kind "sign_off" shows the Sign off form, and "needs_input" the Answer form. `asked_at` is when it was asked. */
+  question: { kind: string; body: string; asked_at?: string } | null;
   criteria: { criterion: string; scenarios: { name: string; regression: boolean }[] }[] | null;
   scope: string | null;
   pending: { path: string; text: string }[];
@@ -265,6 +265,8 @@ export type ItemData = {
   featuresMissing?: { branch: string; files: string[] } | null;
   /** PBI 366: the feature change request the item waits on in FeatureChangeRequest, or null. */
   featureChange?: { path: string; reason: string; before: string; after: string }[] | null;
+  /** #411: when the item's latest feature change request was asked, or null when none was. */
+  featureChangeAskedAt?: string | null;
   /** PBI 365: whether the viewer is a product owner, who decides on a feature change request. */
   canDecideFeatureChange?: boolean;
   /** PBI 365: the latest decision on a feature change request of the item, with who made it and when, or null. */
@@ -352,8 +354,10 @@ export type SettingSent = { setting: string; value: string; reason: string };
 
 /** What POST /bff/v1/overrides takes: a factory-wide override has no itemId. */
 export type OverrideSent = { kind: string; reason: string; itemId?: string };
-/** What POST /bff/v1/items/{id}/decisions takes: its text is the sign-off note, the answer, or the note on a feature change request (#411). */
-export type DecisionSent = { kind: "approve" | "changes" | "answer"; text: string };
+/** What POST /bff/v1/items/{id}/decisions takes: its text is the sign-off note, the answer, or the note on a feature change request (#411).
+ * `about` says which of the two an approve or changes decides, and `askedAt` when the question or request the page showed was asked, so a page left
+ * open never decides one it didn't show. */
+export type DecisionSent = { kind: "approve" | "changes" | "answer"; text: string; about?: "sign_off" | "feature_change"; askedAt?: string };
 /** What POST /bff/v1/items/{id}/rule-approval takes: the hash of the rule changes the page showed. */
 export type RuleApprovalSent = { ruleChangesHash: string };
 /** What POST /bff/v1/items/{id}/rewrite-acceptance takes: the id of the proposed rewrite the page showed (PBI 439). */

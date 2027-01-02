@@ -6,6 +6,7 @@ import type { ItemState } from "../core/states.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
+import { featureChangeAskedAt } from "../store/feature-change.ts";
 import { transitionItem } from "../store/items.ts";
 import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
 import { repoName, runBranch } from "../store/runs.ts";
@@ -13,7 +14,8 @@ import { repoName, runBranch } from "../store/runs.ts";
 export type DecisionKind = "approve" | "changes" | "answer";
 /**
  * `askedBy`, when given, is the latest time the question may have been asked: a comment command run late from a
- * retried outbox row passes its webhook event's time, so it never answers a question asked after it was posted.
+ * retried outbox row passes its webhook event's time, so it never answers a question asked after it was posted. Run
+ * detail passes when the question it shows was asked, so a page left open never answers a newer one (#411).
  */
 export type Decision = {
   itemId: string; userId: string; kind: DecisionKind; text: string; via: "dashboard" | "comment"; askedBy?: Date;
@@ -274,11 +276,9 @@ export async function decideFeatureChange(
        where r.item_id = $1 order by r.run_number desc, r.started_at desc limit 1`, [d.itemId])).rows[0];
     if (!run?.feature_change?.length) return "ignored";
     if (d.askedBy) {
-      const asked = (await c.query<{ at: Date }>(
-        `select at from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'feature_change_requested' order by at desc limit 1`,
-        [d.itemId])).rows[0];
-      // The request was asked after the command was posted, so its author never saw it.
-      if (asked && asked.at.getTime() > d.askedBy.getTime()) return "ignored";
+      const asked = await featureChangeAskedAt(c, d.itemId);
+      // The request was asked after the command was posted, or after the page was read, so its author never saw it.
+      if (asked && asked.getTime() > d.askedBy.getTime()) return "ignored";
     }
     // PBI 840: a merge's request is told by its files, not by the run's last attempt: Green sends one held at address or
     // PR review, after the `merge` attempt has ended. Its note goes on the run's newest `merge` attempt all the same.

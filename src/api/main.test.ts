@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { exportJWK, exportPKCS8, generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
+import { readItem, type ItemData } from "../../web/src/api.ts";
+import { submitAnswer, submitFeatureChange, submitSignOff } from "../../web/src/forms.ts";
 import { sop } from "../sources.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, SIGNAL_LINE, startApi, viewerApi, type Api } from "./main.ts";
@@ -526,6 +528,129 @@ describe("the API", dbTest, () => {
     const po = await (await as("pia", `/v1/items/${itemId}`)).json();
     assert.deepEqual([owner.canDecideFeatureChange, po.canDecideFeatureChange], [false, true]);
     assert.equal(po.featureChangeDecision, null);
+  });
+
+  test("the decisions endpoint answers a feature change request, for a product owner alone (#411)", async () => {
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login, product_owner) values ($1, 'paz', 'viewer', 'paz', true)`, [issuer]);
+    const waiting = "00000000-0000-4000-8000-000000000411";
+    await db.pool.query(
+      "insert into item (id, source_id, external_id, title, state) select $1, source_id, '411', 'asks', 'FeatureChangeRequest' from item where id = $2", [waiting, itemId]);
+    const files = [{ path: "features/a.feature", reason: "Held", before: "a\n", after: "b\n" }];
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, run_number, next_stage, scenarios_sha, features_lock_sha, feature_change) values ($1, 1, 'green', 'lock1', 'lock1', $2) returning id",
+      [waiting, JSON.stringify(files)])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, ended_at) values ($1, 'green', 1, 'failed', now())", [run]);
+    const standing = async () => (await db.pool.query(
+      `select i.state, r.next_stage, r.features_lock_sha, s.retry_carry->'findings'->>0 as finding
+       from item i join run r on r.item_id = i.id join stage_run s on s.run_id = r.id where i.id = $1`, [waiting])).rows[0];
+    const post = (sub: string, b: unknown) => as(sub, `/v1/items/${waiting}/decisions`, { method: "POST", body: JSON.stringify(b) });
+    try {
+      for (const sub of ["olga", "otto", "vera"]) {
+        for (const kind of ["approve", "changes"]) {
+          const r = await post(sub, { kind, text: "no" });
+          assert.equal(r.status, 403);
+          assert.match((await r.json()).error, /only a product owner can approve or turn down a feature change request/);
+        }
+      }
+      assert.equal((await post("paz", { kind: "answer", text: "x" })).status, 409, "an answer doesn't decide the request");
+      assert.deepEqual(await standing(), { state: "FeatureChangeRequest", next_stage: "green", features_lock_sha: "lock1", finding: null });
+      const r = await post("paz", { kind: "changes", text: "keep the four checks" });
+      assert.equal(r.status, 200);
+      assert.deepEqual(await r.json(), { outcome: "applied" });
+      const { finding, ...rest } = await standing();
+      assert.deepEqual(rest, { state: "Queued", next_stage: "green", features_lock_sha: "lock1" });
+      assert.match(finding, /keep the four checks$/);
+      assert.equal((await post("paz", { kind: "changes", text: "again" })).status, 409, "the request is answered by now");
+
+      // The older route takes the same decision as { decision, note }.
+      await db.pool.query("update item set state = 'FeatureChangeRequest' where id = $1", [waiting]);
+      const older = await as("paz", `/v1/items/${waiting}/feature-change`, { method: "POST", body: JSON.stringify({ decision: "changes", note: "hold the refunds" }) });
+      assert.equal(older.status, 200);
+      assert.deepEqual(await older.json(), { outcome: "applied" });
+      const after = await standing();
+      assert.deepEqual([after.state, after.features_lock_sha], ["Queued", "lock1"]);
+      assert.match(after.finding, /hold the refunds$/);
+    } finally {
+      await db.pool.query("delete from outbox where item_id = $1", [waiting]);
+      await db.pool.query("delete from event where item_id = $1", [waiting]);
+      await db.pool.query("delete from stage_run where run_id = $1", [run]);
+      await db.pool.query("delete from run where id = $1", [run]);
+      await db.pool.query("delete from item where id = $1", [waiting]);
+    }
+  });
+
+  test("a page left open decides only the question it showed, never another one or a newer one (#411)", async () => {
+    const person = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, role, product_owner) values ($1, 'pat', 'viewer', true) returning id`, [issuer])).rows[0].id;
+    const id = "00000000-0000-4000-8000-000000000412";
+    const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('fake', 'https://github.com/o/stale') returning id")).rows[0].id;
+    await db.pool.query("insert into item (id, source_id, external_id, title, state) select $1, source_id, '412', 'stale', 'Queued' from item where id = $2", [id, itemId]);
+    const files = [{ path: "features/a.feature", reason: "Held", before: "a\n", after: "b\n" }];
+    await db.pool.query(
+      "insert into run (item_id, run_number, next_stage, scenarios_sha, repo_id, branch, feature_change) values ($1, 1, 'green', 'sha1', $2, 'b', $3)", [id, repo, JSON.stringify(files)]);
+    const commits: string[] = [];
+    const { app, close } = apiApp({
+      pool: db.pool, issuer, audience: "a", webhookSecret: "s", readBlob: async () => null, env: {}, verify: async () => ({ issuer, subject: "pat" }),
+      repoHost: { commitFiles: async (c: { message: string }) => { commits.push(c.message); return "newlock"; } },
+    } as unknown as Parameters<typeof apiApp>[0]);
+    const call = async (path: string, init?: RequestInit) => app.request(path.slice("/bff".length), init);
+    const STATES = { sign_off: "SignOff", needs_input: "NeedsInput", feature_change: "FeatureChangeRequest" };
+    type Waits = keyof typeof STATES;
+    // The item waits on a new question or request, and no earlier one is open.
+    const ask = async (what: Waits) => {
+      await db.pool.query("update question set closed_at = now() where item_id = $1 and closed_at is null", [id]);
+      await db.pool.query("update item set state = $2 where id = $1", [id, STATES[what]]);
+      await db.pool.query("update run set features_lock_sha = 'lock1' where item_id = $1", [id]);
+      if (what === "feature_change") {
+        await db.pool.query(`insert into event (actor, actor_id, item_id, kind, payload) values ('agent', 'run', $1, 'transition', '{"event":"feature_change_requested","to":"FeatureChangeRequest"}')`, [id]);
+      } else await db.pool.query("insert into question (item_id, kind, body) values ($1, $2, 'ok?')", [id, what]);
+    };
+    const standing = async () => (await db.pool.query(
+      `select i.state, r.next_stage, r.features_lock_sha, (select count(*)::int from question where item_id = i.id and answer is null and closed_at is null) as open,
+         (select count(*)::int from event where item_id = i.id and kind = 'decision') as decisions
+       from item i join run r on r.item_id = i.id where i.id = $1`, [id])).rows[0];
+    const presses: [Waits, string, (page: ItemData) => ReturnType<typeof submitSignOff>][] = [
+      ["sign_off", "Approve the scenarios", (p) => submitSignOff(call, p, "Approve the scenarios", "")],
+      ["sign_off", "Ask for changes", (p) => submitSignOff(call, p, "Ask for changes", "no")],
+      ["needs_input", "Send the answer", (p) => submitAnswer(call, p, "Send the answer", "Blue")],
+      ["feature_change", "Approve the change", (p) => submitFeatureChange(call, p, "Approve the change", "")],
+      ["feature_change", "Ask for changes", (p) => submitFeatureChange(call, p, "Ask for changes", "no")],
+    ];
+    try {
+      for (const [shown, button, press] of presses) {
+        for (const now of Object.keys(STATES) as Waits[]) {
+          const what = `"${button}" on a page that showed ${shown}, while the item waits on a newer ${now}`;
+          await ask(shown);
+          const page = await readItem(call, id);
+          await new Promise((r) => setTimeout(r, 5));
+          await ask(now);
+          const before = await standing();
+          commits.length = 0;
+          const r = await press(page);
+          assert.equal(r.outcome, "failed", what);
+          assert.match((r as { message: string }).message, /isn't waiting .*reload the page and review it again\.$/, what);
+          // A page that only knows which question it showed is still refused when the item waits on another kind.
+          if (now !== shown) {
+            const bare = { ...page, featureChangeAskedAt: null, question: page.question && { ...page.question, asked_at: undefined } } as ItemData;
+            assert.equal((await press(bare)).outcome, "failed", `${what}, with no time`);
+          }
+          assert.deepEqual(await standing(), before, what);
+          assert.deepEqual(commits, [], what);
+        }
+        await ask(shown);
+        assert.equal((await press(await readItem(call, id))).outcome, "accepted", `"${button}" on a page that shows what the item waits on`);
+      }
+      const post = async (b: unknown) => (await app.request(`/v1/items/${id}/decisions`, { method: "POST", body: JSON.stringify(b) })).status;
+      assert.equal(await post({ kind: "approve", about: "lunch" }), 400);
+      assert.equal(await post({ kind: "answer", text: "x", about: "sign_off" }), 400);
+      for (const askedAt of ["soon", null, 5]) assert.equal(await post({ kind: "approve", askedAt }), 400);
+    } finally {
+      await close();
+      for (const t of ["outbox", "event", "question", "run"]) await db.pool.query(`delete from ${t} where item_id = $1`, [id]);
+      await db.pool.query("delete from item where id = $1", [id]);
+      await db.pool.query("delete from repo where id = $1", [repo]);
+      await db.pool.query(`delete from "user" where id = $1`, [person]);
+    }
   });
 
   test("an owner can't add a user without an http issuer, or with a login someone has", async () => {

@@ -3,12 +3,16 @@
 // features/pbi-1648-watch-floor-priority-costs-few-points.feature. The wait for the cells before a restart runs here on a
 // fake clock, and its scenarios are in features/pbi-1621-watch-floor-withdraws-its-restart-after-an-hour.feature.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { floorSession, waitForCells } from "../.claude/skills/watch-floor/watch-floor.mjs";
+import { apiApp } from "./api/main.ts";
+import { dbTest, startTestDb } from "./store/test-db.ts";
 import type { Board, Call } from "../features/fixtures/pbi-1566-stand-in-gh.ts";
 
 const STAND_IN = join(import.meta.dirname, "../features/fixtures/pbi-1566-stand-in-gh.ts");
@@ -289,4 +293,69 @@ describe("watch-floor --restart, the wait for the cells", () => {
   test("stops when somebody else clears Prepare restart", async () => {
     assert.match((await wait((m) => shown(1, m > 10 ? [] : undefined))).end.stop!, /cleared during the drain/);
   });
+});
+
+// The script itself, against the real API behind a stand-in for the BFF's and Keycloak's sign-in.
+test("watch-floor --approve approves a sign-off, and nothing else an item waits on (#411)", dbTest, async () => {
+  const db = await startTestDb();
+  const commits: string[] = [];
+  const { app, close } = apiApp({
+    pool: db.pool, issuer: "i", audience: "a", webhookSecret: "s", readBlob: async () => null, env: {},
+    verify: async () => ({ issuer: "i", subject: "pia" }),
+    repoHost: { commitFiles: async (c: { message: string }) => { commits.push(c.message); return "newlock"; } },
+  } as unknown as Parameters<typeof apiApp>[0]);
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    if (req.url === "/auth/login") return void res.end('<form id="kc-form-login" action="/signed-in"></form>');
+    if (req.url === "/signed-in") return void res.writeHead(200, { "set-cookie": "factory_session=x" }).end();
+    const r = await app.request(req.url!.slice("/bff".length), { method: req.method, ...(req.method === "POST" && { body: Buffer.concat(chunks).toString() }) });
+    res.writeHead(r.status).end(await r.text());
+  });
+  try {
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const env = { ...process.env, FLOOR_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, FLOOR_USER: "pia", FLOOR_PASSWORD: "p" };
+    const approve = (item: string) => new Promise<{ failed: boolean; stdout: string; stderr: string }>((done) =>
+      execFile(process.execPath, [SCRIPT, "--approve", item], { env, timeout: 60_000 }, (e, stdout, stderr) => done({ failed: e !== null, stdout, stderr })));
+    const insert = async (sql: string, p: unknown[] = []) => (await db.pool.query<{ id: string }>(`${sql} returning id`, p)).rows[0].id;
+    await insert(`insert into "user" (issuer, subject, role, product_owner) values ('i', 'pia', 'owner', true)`);
+    const source = await insert("insert into backlog_source (adapter, url) values ('fake', 'u')");
+    const repo = await insert("insert into repo (host_adapter, url) values ('fake', 'https://github.com/o/r')");
+    const files = JSON.stringify([{ path: "features/a.feature", reason: "Held", before: "a\n", after: "b\n" }]);
+    const waiting = async (n: string, state: string, stage: string, lock: string | null, change: string | null) => {
+      const item = await insert("insert into item (source_id, external_id, title, state) values ($1, $2, 't', $3)", [source, n, state]);
+      await insert("insert into run (item_id, run_number, next_stage, scenarios_sha, features_lock_sha, repo_id, branch, feature_change) values ($1, 1, $2, 'sha1', $3, $4, 'b', $5)",
+        [item, stage, lock, repo, change]);
+      return item;
+    };
+    const standing = async (item: string) => (await db.pool.query(
+      `select i.state, r.features_lock_sha as lock, (select count(*)::int from event where item_id = i.id and kind = 'decision') as decisions,
+         (select count(*)::int from question where item_id = i.id and answer is null and closed_at is null) as open
+       from item i join run r on r.item_id = i.id where i.id = $1`, [item])).rows[0];
+
+    const change = await waiting("1", "FeatureChangeRequest", "green", "sha1", files);
+    const question = await waiting("2", "NeedsInput", "red", null, null);
+    await insert("insert into question (item_id, kind, body) values ($1, 'needs_input', 'which?')", [question]);
+    for (const item of [change, question]) {
+      const was = await standing(item);
+      const r = await approve(item);
+      assert.equal(r.failed, true, r.stdout);
+      assert.match(r.stderr, /HTTP 409 .*isn't waiting for this decision/);
+      assert.doesNotMatch(r.stdout, /approved/);
+      assert.deepEqual(await standing(item), was);
+    }
+    assert.deepEqual(commits, []);
+
+    // The worker queues the item again later, from the run the sign-off moved on.
+    const signOff = await waiting("3", "SignOff", "sign-off", null, null);
+    await insert("insert into question (item_id, kind, body) values ($1, 'sign_off', 'ok?')", [signOff]);
+    const r = await approve(signOff);
+    assert.equal(r.failed, false, r.stderr);
+    assert.match(r.stdout, /^approved: applied; .*resumes at red/);
+    assert.deepEqual(await standing(signOff), { state: "SignOff", lock: "sha1", decisions: 1, open: 0 });
+  } finally {
+    await new Promise((r) => server.close(r));
+    await close();
+    await db.stop();
+  }
 });

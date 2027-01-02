@@ -10,7 +10,6 @@
 //   POST /bff/v1/configuration         SettingSent, answered 200 { ok, changed, notice }, or 4xx { error }
 //   POST /bff/v1/overrides             OverrideSent, answered 201 { ok: true }, or 4xx { error }
 //   POST /bff/v1/items/{id}/decisions  DecisionSent, answered 200 { outcome }, or 4xx { error }
-//   POST /bff/v1/items/{id}/feature-change  FeatureChangeSent, answered 200 { outcome }, or 4xx { error }
 //   POST /bff/v1/items/{id}/rule-approval   RuleApprovalSent, answered 200 { outcome }, or 4xx { error }
 //   POST /bff/v1/items/{id}/rewrite-acceptance  RewriteAcceptanceSent, answered 200 { outcome }, or 4xx or 503 { error }
 // The shapes follow src/api/shapes.ts, with each time as an ISO string and each Map as an object.
@@ -230,8 +229,8 @@ export type ItemData = {
   judged?: JudgedCheck[];
   /** #528: how many older readiness checks `judged` leaves out. */
   judgedOlder?: number;
-  /** The open question: kind "sign_off" shows the Sign off form, and "needs_input" the Answer form. */
-  question: { kind: string; body: string } | null;
+  /** The open question: kind "sign_off" shows the Sign off form, and "needs_input" the Answer form. `asked_at` is when it was asked. */
+  question: { kind: string; body: string; asked_at?: string } | null;
   criteria: { criterion: string; scenarios: { name: string; regression: boolean }[] }[] | null;
   scope: string | null;
   pending: { path: string; text: string }[];
@@ -271,6 +270,8 @@ export type ItemData = {
   featuresMissing?: { branch: string; files: string[] } | null;
   /** PBI 366: the feature change request the item waits on in FeatureChangeRequest, or null. */
   featureChange?: { path: string; reason: string; before: string; after: string }[] | null;
+  /** #411: when the item's latest feature change request was asked, or null when none was. */
+  featureChangeAskedAt?: string | null;
   /** PBI 365: whether the viewer is a product owner, who decides on a feature change request. */
   canDecideFeatureChange?: boolean;
   /** PBI 365: the latest decision on a feature change request of the item, with who made it and when, or null. */
@@ -358,10 +359,10 @@ export type SettingSent = { setting: string; value: string; reason: string };
 
 /** What POST /bff/v1/overrides takes: a factory-wide override has no itemId. */
 export type OverrideSent = { kind: string; reason: string; itemId?: string };
-/** What POST /bff/v1/items/{id}/decisions takes: the sign-off note or the answer is its text. */
-export type DecisionSent = { kind: "approve" | "changes" | "answer"; text: string };
-/** What POST /bff/v1/items/{id}/feature-change takes: the Product Owner's decision and their note, which may be empty. */
-export type FeatureChangeSent = { decision: "approve" | "changes"; note: string };
+/** What POST /bff/v1/items/{id}/decisions takes: its text is the sign-off note, the answer, or the note on a feature change request (#411).
+ * `about` says which of the two an approve or changes decides, and `askedAt` when the question or request the page showed was asked, so a page left
+ * open never decides one it didn't show. */
+export type DecisionSent = { kind: "approve" | "changes" | "answer"; text: string; about?: "sign_off" | "feature_change"; askedAt?: string };
 /** What POST /bff/v1/items/{id}/rule-approval takes: the hash of the rule changes the page showed. */
 export type RuleApprovalSent = { ruleChangesHash: string };
 /** What POST /bff/v1/items/{id}/rewrite-acceptance takes: the id of the proposed rewrite the page showed (PBI 439). */

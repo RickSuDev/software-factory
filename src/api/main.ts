@@ -19,7 +19,7 @@ import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { changePriority } from "../control/priority.ts";
-import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
+import { decide, decideFeatureChange, FEATURE_CHANGE, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
 import { changeSetting, codingModelShown, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
@@ -330,17 +330,39 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     });
   });
 
+  // #411: what a refused decision from a page adds, since the item may wait on a newer question than the page showed.
+  const SINCE_SHOWN = ", or it was asked again since the page was shown, so reload the page and review it again";
+  // PBI 365: the Product Owner's decision on a feature change request, with the same effect as the comment. Approve
+  // commits the proposed files through the repo host.
+  const answerFeatureChange = async (itemId: string, user: User, kind: "approve" | "changes", note: string, askedBy?: Date) => {
+    const outcome = await decideFeatureChange({ pool: d.pool, repoHost: d.repoHost }, { itemId, userId: user.id, kind, text: note, via: "dashboard", askedBy });
+    if (outcome === "forbidden") throw new Refused(403, "only a product owner can approve or turn down a feature change request");
+    if (outcome === "ignored") throw new Refused(409, `that item isn't waiting on a feature change request${askedBy ? SINCE_SHOWN : ""}`);
+    return { outcome };
+  };
+
   // Today's rules in src/control/decisions.ts decide who may sign off or answer (design §05). The worker posts the
-  // board comment from the decision's outbox row.
+  // board comment from the decision's outbox row. #411: while the item waits in FeatureChangeRequest, approve and
+  // changes answer its request, as the /approve and /changes comments do. Run detail may be hours old when a button is
+  // pressed, so its body says what it showed: `about`, the sign-off or the feature change request, and `askedAt`, when
+  // that was asked. A decision about the other one, or asked before the one that's open now, is a 409. The rules check
+  // both under the item's row lock. A body without them answers what the item waits on now.
   app.post("/v1/items/:id/decisions", async (c) => {
     const id = c.req.param("id");
     const b = await body(c);
     const kind = b.kind as DecisionKind;
     if (!["approve", "changes", "answer"].includes(kind)) throw new Refused(400, "a decision's kind is approve, changes or answer");
-    if (!UUID.test(id) || !(await d.pool.query("select 1 from item where id = $1", [id])).rowCount) throw new Refused(404, "no such item");
-    const outcome = await withTx(d.pool, (tx) => decide(tx, { itemId: id, userId: c.get("user").id, kind, text: text(b.text), via: "dashboard" }));
+    const { about } = b;
+    if (about !== undefined && (kind === "answer" || (about !== "sign_off" && about !== FEATURE_CHANGE))) throw new Refused(400, "an approve or changes is about sign_off or feature_change");
+    const askedBy = b.askedAt === undefined ? undefined : new Date(text(b.askedAt));
+    if (askedBy && Number.isNaN(askedBy.getTime())) throw new Refused(400, "askedAt is the time the page's question was asked");
+    const item = UUID.test(id) ? (await d.pool.query<{ state: string }>("select state from item where id = $1", [id])).rows[0] : undefined;
+    if (!item) throw new Refused(404, "no such item");
+    const onRequest = about === undefined ? item.state === "FeatureChangeRequest" : about === FEATURE_CHANGE;
+    if (onRequest && kind !== "answer") return c.json(await answerFeatureChange(id, c.get("user"), kind, text(b.text), askedBy));
+    const outcome = await withTx(d.pool, (tx) => decide(tx, { itemId: id, userId: c.get("user").id, kind, text: text(b.text), via: "dashboard", askedBy }));
     if (outcome === "forbidden") throw new Refused(403, "you can't make that decision");
-    if (outcome === "ignored") throw new Refused(409, "that item isn't waiting for this decision");
+    if (outcome === "ignored") throw new Refused(409, `that item isn't waiting for this decision${askedBy ? SINCE_SHOWN : ""}`);
     return c.json({ outcome });
   });
 
@@ -395,8 +417,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     return c.json({ ok: true });
   });
 
-  // PBI 365: a product owner approves or turns down a feature change request, with the same effect as the comment.
-  // Approve commits the proposed files through the repo host.
+  // PBI 365: the same decision as `{ decision, note }`. Run detail sends it to /v1/items/{id}/decisions since #411.
   app.post("/v1/items/:id/feature-change", async (c) => {
     const id = c.req.param("id");
     const b = await body(c);
@@ -405,11 +426,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const user = c.get("user");
     if (!user.product_owner) throw new Refused(403, "only a product owner can approve or turn down a feature change request");
     if (!UUID.test(id) || !(await d.pool.query("select 1 from item where id = $1", [id])).rowCount) throw new Refused(404, "no such item");
-    const outcome = await decideFeatureChange({ pool: d.pool, repoHost: d.repoHost },
-      { itemId: id, userId: user.id, kind, text: typeof b.note === "string" ? b.note : "", via: "dashboard" });
-    if (outcome === "forbidden") throw new Refused(403, "only a product owner can approve or turn down a feature change request");
-    if (outcome === "ignored") throw new Refused(409, "that item isn't waiting on a feature change request");
-    return c.json({ outcome });
+    return c.json(await answerFeatureChange(id, user, kind, typeof b.note === "string" ? b.note : ""));
   });
 
   app.post("/v1/overrides", async (c) => {

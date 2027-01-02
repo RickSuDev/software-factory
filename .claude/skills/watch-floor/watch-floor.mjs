@@ -145,11 +145,15 @@ async function watch() {
   }
 }
 
+/**
+ * Approves the sign-off an item waits on. `about` says it's the sign-off, so the API answers 409 for an item that waits
+ * on a feature change request, which is the owner's to decide (#411).
+ */
 async function approve(item) {
   if (!/^[0-9a-f-]{36}$/.test(item ?? "")) throw new Error("--approve takes the item's id, as the digest's item=<id>");
   const jar = await signIn();
   const out = await call(jar, `/bff/v1/items/${item}/decisions`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "approve", text: "" }),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "approve", text: "", about: "sign_off" }),
   });
   const run = await call(jar, `/bff/v1/items/${item}`);
   console.log(`approved: ${out.outcome}; item ${run.item?.state ?? "?"}${run.run?.next_stage ? `, resumes at ${run.run.next_stage}` : ""}`);

@@ -5016,7 +5016,9 @@ Feature: Export invoices to CSV
 
     The Product Owner answers the request with the <code>/approve</code> or <code>/changes &lt;note&gt;</code> used at sign-off,
 
-    or with Approve the change or Ask for changes on the item page (PBI 365).
+    or with Approve the change or Ask for changes on the item page (PBI 365), which sends the decision to <code>POST /v1/items/{id}/decisions</code> (#411).
+
+    The page also sends which request it showed, so a page left open can't decide a newer one, or a sign-off, in its place.
 
     Only the Product Owner decides, as at sign-off (§8).
 

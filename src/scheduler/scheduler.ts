@@ -22,6 +22,7 @@ import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/l
 import { writeLabels } from "../store/control-labels.ts";
 import { activeOverrides, applyRelease, applyRequeue, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
+import { recordWaits, type ReadyItem, type WaitReason } from "../store/waits.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
 import { criteriaHash } from "../watcher/poller.ts";
 import type { CellExit, Launcher } from "./launcher.ts";
@@ -92,9 +93,80 @@ export type TickDeps = {
 };
 export type TickResult = { started: string[]; stopped: string[]; expired: string[] };
 /** A tick's result with what it found and did as it claimed, which the reasons of an overdue item come from (#893). */
-type Tally = TickResult & Claiming;
+type Tally = TickResult & Claiming & {
+  /** #603: the items it passed over for CI (`waiting`), each with the reason its record gives. */
+  ciReasons?: Map<string, WaitReason>;
+};
 
 const system: Actor = { actor: "system", actorId: "scheduler" };
+
+/**
+ * #603: what a tick found that keeps ready items from being claimed, noted as it finds it. It decides no claim. `each` is
+ * what holds one item alone, `rest` what holds every other, and `halted` why the tick's claims stopped early, if they
+ * did: a claim that stopped only some items' claims is noted for those alone, by `haltedOnly`. `bugs` is the standing breaks' bug items, which a red main doesn't hold, and `overLimit` the Start now items, which
+ * the WIP limit doesn't hold: none while a break's bug item stands, as nothing goes over the limit then. `startNow` is
+ * every Start now item, a standing break or not. `capped` is set at review_capacity, when that keeps work outside
+ * `prWork` from a slot: all of it, or only the items that resume at open-pr. `open` is the slots the claims not yet done
+ * may fill, as `shareSlots` shares them, unset until the tick has shared its slots. `threw` is set when the tick threw.
+ */
+type Left = {
+  each: Map<string, WaitReason>; rest: WaitReason; halted?: WaitReason; threw?: boolean; capped?: "all" | "open-pr"; open?: OpenSlots;
+  prWork: Set<string>; bugs: Set<string>; overLimit: Set<string>; startNow: Set<string>;
+};
+type OpenSlots = { kept: string[]; others: number; lent: string[] };
+
+/** A tick's deps, with what it noted so far. */
+type Tick = TickDeps & { left: Left };
+
+/**
+ * #603: the last claim may have halted in a loop that only ever claims `ids`, and the tick's claims for every other item
+ * went on, or were already done. So what halted it holds `ids` alone, each without a reason of its own, and no other item.
+ */
+function haltedOnly(left: Left, ids: Iterable<string>) {
+  if (!left.halted) return;
+  for (const id of ids) if (!left.each.has(id)) left.each.set(id, left.halted);
+  left.halted = undefined;
+}
+
+/**
+ * #603: whether a claim the tick hadn't finished could have taken `i`: one over the WIP limit, or one into a slot still
+ * `open` to it, by the same rules as the claims in `claimFree`. Only then did what halted the claims stop its own.
+ */
+function couldTake(left: Left, i: ReadyItem): boolean {
+  if (!left.open || left.overLimit.has(i.id)) return true;
+  if (left.prWork.has(i.id)) return left.open.kept.includes(i.id);
+  if (left.open.others > 0) return true;
+  return left.open.lent.length > 0 && !left.startNow.has(i.id) && !(left.capped && i.before === "open-pr");
+}
+
+/** #603: the reasons a tick finds only once it has a slot to fill, so a tick that finds every slot taken misses them. */
+const NEEDS_A_SLOT: ReadonlySet<WaitReason> = new Set(["claim_order", "review_capacity", "ci", "rate_limit", "pr_gone"]);
+
+/**
+ * #603: why the tick left `i` unclaimed. An item that waited on the WIP limit still does when the tick's claims filled
+ * every slot again: the next tick would find the limit full, so any reason seen only while the slot was free would add
+ * two waits to every item left, each time another is claimed. Whatever stops every claim is recorded all the same, and
+ * so is a failure. An item the limit doesn't hold never goes on waiting on it.
+ */
+function whyLeft(left: Left, i: ReadyItem): WaitReason {
+  const found = whyNow(left, i);
+  const limitApplies = (left.rest === "claim_order" || left.rest === "wip_limit") && !left.overLimit.has(i.id);
+  return i.stillFull && limitApplies && NEEDS_A_SLOT.has(found) ? "wip_limit" : found;
+}
+
+/** #603: what this tick alone found to hold `i`. Its own hold or blocker comes first, since it's held back with or without a free slot. */
+function whyNow(left: Left, i: ReadyItem): WaitReason {
+  if (i.held) return "hold";
+  if (i.blocked) return "blocker";
+  const own = left.each.get(i.id);
+  if (own) return own;
+  const exempt = (left.rest === "red_main" && left.bugs.has(i.id)) || (left.rest === "wip_limit" && left.overLimit.has(i.id));
+  if (left.rest !== "claim_order" && !exempt) return left.rest;
+  const halted = left.halted ?? (left.threw ? "failed_tick" : undefined);
+  if (halted && couldTake(left, i)) return halted;
+  if (!left.prWork.has(i.id) && (left.capped === "all" || (left.capped === "open-pr" && i.before === "open-pr"))) return "review_capacity";
+  return left.threw ? "failed_tick" : "claim_order";
+}
 
 /**
  * Runs one item's or one cell's step and logs a failure instead of throwing, so one broken call can't stop the kill
@@ -120,16 +192,16 @@ function held(d: TickDeps): boolean {
 /**
  * PBI 515's items waiting on CI, which the tick passes over, and #1167's items waiting on GitHub's rate-limit reset.
  * #826: while the tracker holds the installation's background reads back, CI isn't read, and every item waiting on it
- * is passed over, as it is while CI still runs.
+ * is passed over, as it is while CI still runs. #603: each comes with the reason its record gives.
  */
-async function ciSkip(d: TickDeps): Promise<Set<string>> {
+async function ciSkip(d: TickDeps): Promise<Map<string, WaitReason>> {
   // #1167: an item whose stage GitHub's rate limit stopped waits for the reset GitHub named, whatever else holds.
   const limited = await waitingOnRateLimit(d.pool, d.now);
-  if (held(d)) return new Set([...limited, ...(await ciWaits(d.pool)).map((w) => w.itemId)]);
-  const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
+  const skip = new Map<string, WaitReason>();
+  if (!held(d)) for (const id of await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost)) skip.set(id, "ci");
   // GitHub may have refused one of those reads: from then on, every item waiting on CI is passed over too.
-  if (held(d)) for (const w of await ciWaits(d.pool)) skip.add(w.itemId);
-  for (const id of limited) skip.add(id);
+  if (held(d)) for (const w of await ciWaits(d.pool)) if (!skip.has(w.itemId)) skip.set(w.itemId, "rate_limit");
+  for (const id of limited) skip.set(id, "rate_limit");
   return skip;
 }
 
@@ -138,20 +210,37 @@ async function ciSkip(d: TickDeps): Promise<Set<string>> {
  * stage (#1340), or closed while they waited at address or pr-review (#596). #826: while the installation is held, no PR
  * is read, so none is passed over for its PR, as when a PR's read fails. The tally keeps both, read once per tick.
  */
-async function claimSkip(d: TickDeps, tally: Tally): Promise<{ waiting: Set<string>; gone: GoneItems; all: Set<string> }> {
-  const waiting = (tally.waiting ??= await ciSkip(d));
+async function claimSkip(d: TickDeps, tally: Tally): Promise<{ waiting: Set<string>; gone: GoneItems; all: Set<string>; why: Map<string, WaitReason> }> {
+  const ci = (tally.ciReasons ??= await ciSkip(d));
+  const waiting = (tally.waiting ??= new Set(ci.keys()));
   const gone = (tally.gone ??= held(d) ? new Map() : await prGone(d.pool, d.repoHost));
-  return { waiting, gone, all: new Set([...waiting, ...gone.keys()]) };
+  const why = new Map<string, WaitReason>([...ci, ...[...gone.keys()].map((id) => [id, "pr_gone"] as const)]);
+  return { waiting, gone, all: new Set(why.keys()), why };
 }
 
-/** One tick. One that runs for 5 minutes warns, and again every 5 minutes, naming the step it is in (PBI 134). */
+/**
+ * One tick. One that runs for 5 minutes warns, and again every 5 minutes, naming the step it is in (PBI 134). #603: it
+ * ends by recording why each item that is ready for its next stage is still unclaimed, and so does a tick that throws,
+ * before its error goes on to the caller. A record that can't be written is logged and stops nothing.
+ */
 export async function tick(d: TickDeps): Promise<TickResult> {
   const w = watch(SLOW_TICK_MS, SLOW_TICK_MS, (ms, step) => `slow: the scheduler tick has run for ${minutes(ms)}, in step "${step}"`, d.slow);
-  return watched(w, () => tickSteps(d, w));
+  const left: Left = { each: new Map(), rest: "claim_order", prWork: new Set(), bugs: new Set(), overLimit: new Set(), startNow: new Set() };
+  return watched(w, async () => {
+    try {
+      return await tickSteps({ ...d, left }, w);
+    } catch (e) {
+      left.threw = true;
+      throw e;
+    } finally {
+      w.step("recording why items wait");
+      await isolated("recording why items wait", () => recordWaits(d.pool, d.now, (i) => whyLeft(left, i)));
+    }
+  });
 }
 
 /** The tick's steps, then the report on each item whose CI wait has ended and that they didn't claim (#893), even when one threw. */
-async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
+async function tickSteps(d: Tick, w: Watch): Promise<TickResult> {
   const tally: Tally = { started: [], stopped: [], expired: [], claimed: [], halted: false };
   try {
     // Only the report needs this read, so one that fails costs the tick its report, never the kill switch or lease expiry.
@@ -171,7 +260,7 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   return { started: tally.started, stopped: tally.stopped, expired: tally.expired };
 }
 
-async function claimingSteps(d: TickDeps, w: Watch, result: Tally): Promise<void> {
+async function claimingSteps(d: Tick, w: Watch, result: Tally): Promise<void> {
   // #826: the holds GitHub announced to the factory's other processes count for this tick's reads too.
   await d.rateLimits?.limits.refresh();
   w.step("applying overrides");
@@ -180,6 +269,7 @@ async function claimingSteps(d: TickDeps, w: Watch, result: Tally): Promise<void
 
   // The kill switch stops every cell with a live lease and starts nothing. Their leases then run out as usual.
   if (d.killFlag || factory("kill")) {
+    d.left.rest = "kill";
     w.step("stopping every cell");
     for (const { execution_name, run_id, generation } of await liveCells(d)) {
       await isolated(`stopping ${execution_name}`, async () => {
@@ -237,11 +327,18 @@ async function claimingSteps(d: TickDeps, w: Watch, result: Tally): Promise<void
   // Prepare restart (PBI 140): cells are told to stop at their next renewal and wrap up in their own time. The scheduler
   // never stops one itself, however long it runs (PBI 300). Nothing starts until the control plane or the worker
   // restarts, or an operator resumes.
-  if (factory("pause") || factory("drain") || factory("restart")) return;
+  const stop = (["restart", "drain", "pause"] as const).find(factory);
+  if (stop) {
+    d.left.rest = stop;
+    return;
+  }
   // #1165: while the installation's budget, or the owner's board token's, is held back, a new cell would spend the very
   // budget that is running out, so nothing is claimed, a Start now item and a red main's bug item included. The
   // tracker logs the hold once, naming its reset; the first tick after that time claims in the usual order.
-  if (d.rateLimits && scopeHold(d.rateLimits)) return;
+  if (d.rateLimits && scopeHold(d.rateLimits)) {
+    d.left.rest = "rate_limit";
+    return;
+  }
   w.step("starting the next item");
   await startNext(d, result);
 }
@@ -259,8 +356,8 @@ async function liveCells(d: TickDeps) {
 /**
  * PBI 719: how the cell of each InProgress item whose lease has run out ended, by item ID, for the cells the launcher
  * says have exited. A cell still running, or one the launcher can't tell about, is left out, and so is one whose read
- * failed, so its attempt gets only the lease message. Read before the transaction that expires the leases, so no row
- * lock waits on Docker.
+ * failed, so its attempt's message gives no exit code or output. Read before the transaction that expires the leases,
+ * so no row lock waits on Docker.
  */
 async function deadCells(d: TickDeps): Promise<Map<string, CellExit>> {
   const exits = new Map<string, CellExit>();
@@ -989,21 +1086,27 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * once the review sends it back. #921: and the slot kept for one waiting on CI at address or green, or on a person in
  * NeedsInput or FeatureChangeRequest, recalled once it can be claimed again. #1258: and at open-pr once its PR is open. A borrower that handed back a recalled loan returns its slot to the lender.
  */
-async function startNext(d: TickDeps, result: Tally) {
+async function startNext(d: Tick, result: Tally) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
     "select current_wip, review_capacity, usage_paused_until from wip_policy limit 1",
   )).rows[0];
-  if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
-  const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: boolean; broken: boolean }>(
+  if (policy.usage_paused_until && policy.usage_paused_until > d.now) {
+    d.left.rest = "usage_pause";
+    return;
+  }
+  const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: string[]; broken: boolean }>(
     `${CLAIM_KEYS} select
        exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
        (select count(*)::int from item i join claim_key k on k.id = i.id where i.state = 'InProgress' and k.sn) as running_start_now,
-       exists (select from item i join claim_key k on k.id = i.id where k.sn and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
+       array(select i.id from item i join claim_key k on k.id = i.id where k.sn and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
        exists (select from run where ended_at is null and resume_at > $1) as resuming`,
     [d.now],
   )).rows[0];
-  if (counts.resuming) return;
+  if (counts.resuming) {
+    d.left.rest = "usage_pause";
+    return;
+  }
   // #893: only the report on overdue CI waits needs the order, so it's read while a wait stands, and a failed read costs no claim.
   if (result.before?.size) {
     await isolated("reading the claim order", async () => {
@@ -1019,7 +1122,10 @@ async function startNext(d: TickDeps, result: Tally) {
   // PBI 515 holds here too: a bug item whose stage waits on CI is passed over like any other, and so is one whose PR
   // merged while it waited (#1340), or closed while it waited at address or pr-review (#596).
   if (await mainIsRed(d.pool)) {
-    const skip = (await claimSkip(d, result)).all;
+    d.left.rest = "red_main";
+    d.left.bugs = new Set(await standingBugs(d.pool));
+    const { all: skip, why } = await claimSkip(d, result);
+    d.left.each = why;
     while ((await startOne(d, { bugOnly: true, skip }, result)) === "started");
     return;
   }
@@ -1028,22 +1134,31 @@ async function startNext(d: TickDeps, result: Tally) {
   await recallLoans(d, policy.current_wip, result);
 }
 
+/** The bug item of each break on main that still stands. */
+async function standingBugs(pool: pg.Pool): Promise<string[]> {
+  return (await pool.query<{ id: string }>(
+    "select bug_item_id as id from main_break where cleared_at is null and bug_item_id is not null")).rows.map((r) => r.id);
+}
+
 /**
  * The claims into the free slots under the WIP limit, and Start now's over it. `result` keeps the items the tick found
  * it can't claim: those waiting on CI, and those whose PR merged or closed (#596).
  */
 async function claimFree(
-  d: TickDeps, result: Tally, policy: { current_wip: number; review_capacity: number },
-  counts: { running: number; running_start_now: number; start_now: boolean; broken: boolean },
+  d: Tick, result: Tally, policy: { current_wip: number; review_capacity: number },
+  counts: { running: number; running_start_now: number; start_now: string[]; broken: boolean },
 ) {
   let free = policy.current_wip - counts.running;
+  d.left.rest = free > 0 ? "claim_order" : "wip_limit";
+  d.left.startNow = new Set(counts.start_now);
+  d.left.overLimit = new Set(counts.broken ? [] : counts.start_now);
   // PBI 897: a slot a borrower handed back on a recalled review loan is its lender's, even when a Start now cell fills
   // the count. One handed back on a CI loan goes to its lender only when a slot is free, as under PBI 735.
   const returned = await returnedLoans(d.pool);
   // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot, no slot handed
   // back and no Start now item to claim stops here. Its claims ask the repo host nothing,
   // though the report at the tick's end still reads CI for a wait it hasn't logged yet (#893).
-  if (free <= 0 && returned.length === 0 && (!counts.start_now || counts.broken)) return;
+  if (free <= 0 && returned.length === 0 && (counts.start_now.length === 0 || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
   // finishes or the repo's `ci_pending_minutes` is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
   // #1340: an item whose PR merged has nothing left to do at any stage, and #596: one whose PR closed without a merge
@@ -1051,13 +1166,14 @@ async function claimFree(
   // slot and lends none, so a free slot goes to the next item in claim order. The poller moves it on: to Accepted when
   // the PR merged. A PR whose state can't be read passes over nothing, and the item is claimed as before.
   // #826: while the installation is held, no PR is read, as when a PR's read fails.
-  const { waiting: skip, gone, all: passedOver } = await claimSkip(d, result);
+  const { waiting: skip, gone, all: passedOver, why } = await claimSkip(d, result);
+  d.left.each = why;
   // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work and ahead of
   // Start now too. With no such bug item, no claim is tried for one. A bug item this tick tried is never tried again in
   // it, even one a failed start sent back to Queued.
-  const bugs = (await d.pool.query<{ id: string }>(
-    "select bug_item_id as id from main_break where cleared_at is null and bug_item_id is not null")).rows.map((r) => r.id);
+  const bugs = await standingBugs(d.pool);
   if (bugs.length > 0) while (free > 0 && (await startOne(d, { bugOnly: true, skip: passedOver }, result)) === "started") free--;
+  haltedOnly(d.left, bugs);
   const tried = new Set([...passedOver, ...bugs]);
   // PBI 897: each lender whose borrower handed back its recalled loan is claimed into the slot handed back, ahead of the
   // kept slots and the rest. For a loan lent while the lender waited on a reviewer, a Start now cell over the limit may
@@ -1069,18 +1185,30 @@ async function claimFree(
   // Each returned loan is settled on this tick, claimed or not, so its slot goes back once only. A lender that can't be
   // claimed now takes a free slot later.
   if (returned.length > 0) await settleReturned(d.pool, returned.map((r) => r.borrower));
+  let halted = false;
   for (const { lender, duringReview } of returned) {
     if (tried.has(lender)) continue;
     if (free <= 0 && (!duringReview || counts.broken || free + counts.running_start_now <= 0)) continue;
     const outcome = await startOne(d, { only: [lender], skip: tried }, result);
     tried.add(lender);
-    if (outcome === "halt") return;
+    if (outcome === "halt") {
+      // #603: this claim was for the lender alone. What it stopped for the rest depends on the slots left, shared below.
+      if (d.left.halted && !d.left.each.has(lender)) d.left.each.set(lender, d.left.halted);
+      halted = true;
+      break;
+    }
     if (outcome !== "started") continue;
     free--;
     (result.returned ??= []).push(lender);
   }
   const work = free > 0 ? (await lendingWork(d.pool, skip)).filter((w) => !gone.has(w.id)) : [];
   const share = shareSlots(free, work, policy.review_capacity);
+  const capped = work.filter((w) => w.pr).length >= policy.review_capacity;
+  d.left.prWork = new Set(work.map((w) => w.id));
+  if (capped) d.left.capped = free > share.kept.length + share.lent.length ? "all" : share.lent.length > 0 ? "open-pr" : undefined;
+  // #603: the slots the claims below may still fill. The same share, so a slot a claim takes from it is no longer open.
+  d.left.open = share;
+  if (halted) return;
   // #893: the same list, so a kept slot a Start now item takes below leaves it too.
   result.kept = share.kept;
   // PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead
@@ -1088,7 +1216,7 @@ async function claimFree(
   // its own; any other takes first a slot the rest would take, then the last kept one. A slot lent while its PR item
   // waits is never one (PBI 735). An item with only its own Start now takes none of them: as under PBI 712 it's claimed
   // over the limit below, so a PR item still takes its kept slot. One that finds no free slot is claimed there too.
-  if (counts.start_now && !counts.broken) {
+  if (counts.start_now.length > 0 && !counts.broken) {
     while (share.others + share.kept.length > 0) {
       const claimed: { id?: string } = {};
       const outcome = await startOne(d, { startNowOnly: true, startNowFromOnly: true, skip: tried }, result, claimed);
@@ -1101,33 +1229,41 @@ async function claimFree(
     }
   }
   // A kept slot whose item can't be claimed now, one held by a running dependency say, stays empty. Each item is tried once.
-  for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
+  // One whose cell fails to start ends no other claim.
+  for (const id of share.kept) {
+    await startOne(d, { only: [id], skip: tried }, result);
+    haltedOnly(d.left, [id]);
+  }
+  d.left.open = { ...share, kept: [] };
   const others = new Set([...tried, ...work.map((w) => w.id)]);
   for (let free = share.others; free > 0; free--) {
     const outcome = await startOne(d, { skip: others }, result);
     if (outcome === "halt") return;
     if (outcome === "none") break;
   }
+  d.left.open = { kept: [], others: 0, lent: share.lent };
   // PBI 735: the slot kept for a PR item waiting on CI, or on a reviewer (PBI 897), takes the next item in claim order, on loan, after the free
   // slots, so a claim a free slot could take holds no loan. At or over review capacity, no item whose run resumes at
   // open-pr takes one, so no PR opens from a lent slot. No Start now item takes one either: its cell is never told to
   // hand back (PBI 712), so the Start now claims below take it over the limit, with no loan to recall.
-  const capped = work.filter((w) => w.pr).length >= policy.review_capacity;
   const review = new Set(work.filter((w) => w.review).map((w) => w.id));
   for (const lender of share.lent) {
     const outcome = await startOne(d, { skip: others, lentBy: lender, lentDuringReview: review.has(lender), noOpenPr: capped, noStartNow: true }, result);
     if (outcome === "halt") return;
     if (outcome === "none") break;
   }
+  d.left.open = { kept: [], others: 0, lent: [] };
   // PBI 712: every Start now item still claimable is claimed now, in a cell over the WIP limit when every slot is
   // taken, past review_capacity too. No running cell stops for it. Its cell counts as running, so once the factory is
   // over the cap, an item without Start now is claimed only when fewer items are in flight than current WIP. A draining
   // break on main returned above. A standing break with a bug item filed, even one that drains nothing, keeps main red,
   // so Start now gets no slot over the limit until it's cleared; a break with no bug item holds back no claim.
   // A kept slot's item was tried already, so it isn't tried twice in the tick.
-  if (!counts.start_now || counts.broken) return;
+  if (counts.start_now.length === 0 || counts.broken) return;
   const once = new Set([...tried, ...share.kept]);
   while ((await startOne(d, { startNowOnly: true, skip: once }, result)) === "started");
+  // Every other claim was done by now, so a start that failed here holds only the Start now items it left.
+  haltedOnly(d.left, counts.start_now.filter((id) => !once.has(id)));
 }
 
 /**
@@ -1188,25 +1324,37 @@ type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?:
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
- * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started.
+ * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started. #603: what halted it
+ * is noted for the items left unclaimed that a claim still to come could have taken (`couldTake`). A caller whose halt
+ * doesn't end the tick's claims narrows that with `haltedOnly`.
  */
-async function startOne(d: TickDeps, opts: ClaimOpts, result: Tally, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
+async function startOne(d: Tick, opts: ClaimOpts, result: Tally, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
   const outcome = await tryOne(d, opts, result, claimed);
   if (claimed.id !== undefined) result.claimed.push(claimed.id);
   if (outcome === "halt") result.halted = true;
   return outcome;
 }
 
-async function tryOne(d: TickDeps, opts: ClaimOpts, result: Tally, claimed: { id?: string }): Promise<"started" | "none" | "halt"> {
+async function tryOne(d: Tick, opts: ClaimOpts, result: Tally, claimed: { id?: string }): Promise<"started" | "none" | "halt"> {
   // #1165: a read in this tick, of CI, a PR or the item, may have started a hold after the tick's own check, so every
   // claim asks again.
-  if (d.rateLimits && scopeHold(d.rateLimits)) return "halt";
+  if (d.rateLimits && scopeHold(d.rateLimits)) {
+    d.left.halted = "rate_limit";
+    return "halt";
+  }
   let started: string | null | false;
   try {
     started = await claimAndStart(d, opts, claimed);
   } catch (e) {
-    if (!(e instanceof PinError)) throw e;
-    // The claim rolled back. Held, the item can't come first in line again, so it never blocks the items behind it.
+    if (!(e instanceof PinError)) {
+      // #603: the item whose claim threw waits on that, even one that would have gone over the WIP limit.
+      if (claimed.id) d.left.each.set(claimed.id, "failed_tick");
+      throw e;
+    }
+    d.left.halted = "failed_start";
+    // The claim rolled back, so the tick claimed no item, and a slot kept for this one still counts as kept (#893).
+    claimed.id = undefined;
+    // Held, the item can't come first in line again, so it never blocks the items behind it.
     await d.pool.query("update item set held = true where id = $1", [e.itemId]);
     // A held item reaches this once per hold, and the time keeps a second hold after a re-queue from reusing the key.
     const body = `The factory can't start this item: ${e.message}. Fix it, then re-queue the item.`;
@@ -1214,7 +1362,11 @@ async function tryOne(d: TickDeps, opts: ClaimOpts, result: Tally, claimed: { id
     return "halt";
   }
   if (started === null) return "none";
-  if (started === false) return "halt";
+  if (started === false) {
+    d.left.halted = "failed_start";
+    if (claimed.id) d.left.each.set(claimed.id, "failed_start");
+    return "halt";
+  }
   result.started.push(started);
   return "started";
 }
@@ -1236,13 +1388,13 @@ class PinError extends Error {
  * Claims and pins in one transaction, and starts the cell only after that commits. Starting inside the transaction
  * would let a rollback reuse the generation, and so the RUN_TOKEN, of a cell that had already started. A start that
  * fails moves the item out of InProgress, which raises the generation past anything the launcher might have begun.
- * Null when nothing is claimable, and false when the start failed.
+ * Null when nothing is claimable, and false when the start failed. `out.id` gets the item as soon as it's claimed, so
+ * also when the pin then throws and the claim rolls back.
  */
 async function claimAndStart(d: TickDeps, opts: ClaimOpts, out: { id?: string } = {}): Promise<string | null | false> {
-  const claimed = await claimAndPin(d, opts);
+  const claimed = await claimAndPin(d, opts, out);
   if (!claimed) return null;
   const { claim, env, repo } = claimed;
-  out.id = claim.itemId;
   // #1076: a cache that can't be looked up only costs the cell its head start, so the cell starts without one.
   const cacheVolume = d.cacheVolumeFor && repo
     ? await d.cacheVolumeFor(repo).catch((e) => {
@@ -1265,7 +1417,7 @@ async function claimAndStart(d: TickDeps, opts: ClaimOpts, out: { id?: string } 
   return name;
 }
 
-async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
+async function claimAndPin(d: TickDeps, opts: ClaimOpts, out: { id?: string }) {
   const tx = d.claimTx ?? (<T>(fn: (c: pg.PoolClient) => Promise<T>) => withTx(d.pool, fn));
   return tx(async (c) => {
     // #725: a claim at address whose wait on CI on its PR's head ran past the repo's cap records that wait, so the cell
@@ -1275,6 +1427,7 @@ async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
       return w ? { headWait: { sha: w.sha, since: w.since.toISOString() } } : {};
     } });
     if (!claim) return null;
+    out.id = claim.itemId;
     const run = (await c.query<{ next_stage: string; config_sha: string | null; source_id: string; external_id: string }>(
       "select r.next_stage, r.config_sha, i.source_id, i.external_id from run r join item i on i.id = r.item_id where r.id = $1",
       [claim.runId],

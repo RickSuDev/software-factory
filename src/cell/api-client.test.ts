@@ -83,6 +83,7 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
   { method: "upload", route: "POST /upload-url", send: (api) => api.upload({ kind: "report", stageId: "red", attempt: 1, body: "{}" }) },
   { method: "reportRateLimit", route: "POST /rate-limit", send: (api) => api.reportRateLimit({ status: 429, headers: { "retry-after": "300" } }) },
   { method: "itemNote", route: "POST /item-note", send: (api) => api.itemNote({ stageId: "green", attempt: 1, text: "The export drops the last row." }) },
+  { method: "usage", route: "POST /usage", send: (api) => api.usage({ stageId: "green", attempt: 1, tokensIn: 100, tokensOut: 5, costUsd: 0.01 }) },
 ];
 
 // The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.
@@ -116,6 +117,13 @@ for (const r of REPORTS) {
     assert.deepEqual(logged, []);
   });
 }
+
+test("a usage report that fails is tried once, since the next one gives everything used so far (#1525)", async () => {
+  let tries = 0;
+  const fetch = (async () => { tries++; return json(503, { error: "busy" }); }) as unknown as typeof globalThis.fetch;
+  await assert.rejects(httpCellApi(cfg, { fetch, sleep: async () => {} }).usage({ stageId: "green", attempt: 1, tokensIn: 1, tokensOut: 1, costUsd: 0 }));
+  assert.equal(tries, 1);
+});
 
 test("fileFlaky posts the commit and its re-runs to /flaky and answers what became of each test (#1065)", async () => {
   const sent: { url: string; body: unknown }[] = [];

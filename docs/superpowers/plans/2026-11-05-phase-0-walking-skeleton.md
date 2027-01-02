@@ -9820,6 +9820,7 @@ from spec §6 rows 1 to 7:
   The shadow risk classifier reuses the list of changed paths read for it while `HEAD` and `origin/<base>` stay at the same two commits,
   so a run with no new commit starts no second git process for it (PBI 1136).
   The brief also lists each spec section (`§6`) and plan task (`Task 18`) that the item's title, acceptance criteria or issue text names by number,
+  each number of a list joined by commas, `and`, `or`, `&` or `/`, and a range as a range (`Tasks 18 to 20`),
   taking only the numbers from that text, since it's untrusted.
   The brief says so when the diff edits no doc file, when the item names no section or task by number, or when git can't list the diff,
   and the review goes on.

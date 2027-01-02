@@ -7,20 +7,40 @@ import { codeSpan } from "../core/fence.ts";
 export const isDocFile = (path: string): boolean => /\.(?:md|markdown)$/i.test(path) || /^docs\/.*\.html?$/i.test(path);
 
 const NUMBER = String.raw`\d+(?:\.\d+)*`;
-const LIST = String.raw`${NUMBER}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)${NUMBER})*`;
-// A list of numbers follows only a plural, so "§6 and 3 tests" names one section.
-const SECTIONS = new RegExp(String.raw`(?:§§|\bspec\s+sections)\s*(${LIST})|(?:§|\bspec\s+section\s)\s*(${NUMBER})`, "gi");
-const TASKS = new RegExp(String.raw`\btasks\s+(${LIST})|\btask\s+(${NUMBER})`, "gi");
+// A dash makes a range only within a line, so the bullets of a Markdown list, "Task 3\n- Task 4", are two tasks.
+const TO = String.raw`(?:\s+(?:to|through)\s+|[ \t]*[-–—][ \t]*)`;
+const JOIN = String.raw`(?:\s*,\s*(?:(?:and\/or|and|or)\s+)?|\s+(?:and\/or|and|or)\s+|\s*[&\/]\s*)`;
 
-/** Every number `pattern` finds in `text`, once each, in order, with no leading zero. */
-function numbers(text: string, pattern: RegExp): string[] {
-  const found = [...text.matchAll(pattern)].flatMap((m) => (m[1] ?? m[2] ?? "").match(new RegExp(NUMBER, "g")) ?? []);
-  return [...new Set(found.map((n) => n.replace(/^0+(?=\d)/, "")))];
+/**
+ * What names a doc's numbers: `many` before a list, such as "§§" or "tasks", or `one` before a single number. In a list
+ * or a range a number may have its own `mark` in front, as in "§5 to §7". After `one`, only a range whose end is marked,
+ * or numbers joined tightly by a dash or a "/", go on from the first, so "§6 and 3 tests" names one section.
+ */
+function naming(many: string, one: string, mark: string): RegExp {
+  const marked = String.raw`(?:${mark})?${NUMBER}`;
+  const item = String.raw`${marked}(?:${TO}${marked})?`;
+  return new RegExp(String.raw`(?:${many})(${item}(?:${JOIN}${item})*)|(?:${one})(${NUMBER}(?:${TO}(?:${mark})${NUMBER}|[-–—]${NUMBER}|(?:\/${NUMBER})+)?)`, "gi");
+}
+const SECTIONS = naming(String.raw`§§\s*|\bspec\s+sections\s+`, String.raw`§\s*|\bspec\s+section\s+`, String.raw`§\s*|(?:spec\s+)?section\s+`);
+const TASKS = naming(String.raw`\btasks\s+`, String.raw`\btask\s+`, String.raw`(?:plan\s+)?task\s+`);
+
+/**
+ * Every number `pattern` finds in `text`, as `one` or `many` shows it, once each, in order, with no leading zero. A range
+ * is shown as a range, so one of any length is one line and the sections or tasks inside it aren't guessed at.
+ */
+function numbers(text: string, pattern: RegExp, one: string, many: string): string[] {
+  const parts = new RegExp(String.raw`(${NUMBER})(?:${TO}[^\d,&/]*(${NUMBER}))?`, "gi");
+  const found = [...text.matchAll(pattern)].flatMap((m) => [...(m[1] ?? m[2] ?? "").matchAll(parts)].flatMap(([, a, b]) => {
+    const [from, to] = [a, b].map((n) => n?.replace(/^0+(?=\d)/, ""));
+    if (!to) return [`${one}${from}`];
+    return from!.localeCompare(to, "en", { numeric: true }) < 0 ? [`${many}${from} to ${to}`] : [`${one}${from}`, `${one}${to}`];
+  }));
+  return [...new Set(found)];
 }
 
-/** The spec sections, such as `§6`, and the plan tasks, such as `Task 18`, that an item's text names. */
+/** The spec sections, such as `§6` or `§§5 to 7`, and the plan tasks, such as `Task 18` or `Tasks 18 to 20`, that an item's text names. */
 export function namedDocs(text: string): { sections: string[]; tasks: string[] } {
-  return { sections: numbers(text, SECTIONS).map((n) => `§${n}`), tasks: numbers(text, TASKS).map((n) => `Task ${n}`) };
+  return { sections: numbers(text, SECTIONS, "§", "§§"), tasks: numbers(text, TASKS, "Task ", "Tasks ") };
 }
 
 /** A path as a bullet shows it: in a code span, as a JSON string when it holds a character that could break the line. */

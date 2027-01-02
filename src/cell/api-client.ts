@@ -248,6 +248,9 @@ export type PolicyResults = { file: "pr-review" | "dod"; source: "repo" | "defau
  */
 export type LeaseAnswer = { stop: boolean; restarting?: boolean; mainRed?: boolean };
 
+/** #1525: an attempt's usage so far: the tokens and cost across all its agent calls, one still in progress included. `costPartial` says the cost leaves out tokens of a model with no known rates. */
+export type UsageReport = { stageId: string; attempt: number; tokensIn: number; tokensOut: number; costUsd: number; costPartial?: true };
+
 export type CellApi = {
   /**
    * Renews the lease. `once` tries it a single time, for the renewal loop, which keeps its own tolerance of 3 minutes
@@ -294,6 +297,8 @@ export type CellApi = {
   release(): Promise<void>;
   /** Gets a write-only URL from /upload-url and puts `body` there. */
   upload(b: { kind: "transcript" | "report"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /** #1525: reports the usage so far of the attempt that runs, in one try. A cell whose claim was lost gets LeaseLost, as from every other call. */
+  usage?(b: UsageReport): Promise<void>;
   /**
    * PBI 838: the title and body of the run's own PR, `prNumber`, as the repo host has them now, read by the control
    * plane on its own token through `GET /pr-text?pr=<n>`, so the cell needs no gh to put them in the PR reviewer's brief.
@@ -312,6 +317,7 @@ export type PrText = { title: string; body: string };
 export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
   itemNote(b: ItemNote): Promise<void>;
+  usage(b: UsageReport): Promise<void>;
   /**
    * #950: hands the claim back to the factory, by POST /hand-back, when the cell's first call failed on every try. The
    * item goes back to Queued at the stage it was claimed at, and no cell death is counted.
@@ -449,6 +455,8 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     policyResults: async (b) => void (await call("POST", "/policy-results", b)),
     pr: async (b) => void (await call("POST", "/pr", b)),
     itemNote: async (b) => void (await call("POST", "/item-note", b)),
+    // #1525: tried once, since the meter's next report gives everything used so far.
+    usage: async (b) => void (await call("POST", "/usage", b, { once: true })),
     release: async () => void (await call("POST", "/release", {})),
     handBack: async (b) => void (await call("POST", "/hand-back", b)),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),

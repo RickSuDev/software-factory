@@ -193,7 +193,8 @@ async function running(world: object, name: string, cell: string, stage: string,
     `insert into run (item_id, next_stage, execution_name, branch, repo_id, config_sha, sop_version)
      values ($1, $2, $3, $4, (select id from repo where url = $5), 'c0ffee0', '0.1.0') returning id`,
     [id, stage, cell, `factory/pbi-${name}-r1`, `https://github.com/${REPO}`])).rows[0].id;
-  await pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, $2, $3, 'started', $4)",
+  // The cell has reported usage so far, so the factory's message on closing the attempt doesn't say none was (#1525).
+  await pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at, tokens_in_so_far, tokens_out_so_far, cost_usd_so_far) values ($1, $2, $3, 'started', $4, 1000, 100, 0.01)",
     [run, stage, n, minutesFrom(c.clock, -10)]);
   // PBI 16's "item {string} is in state {string}" reads its own context's items and wants a cell API up.
   const w = world as { pbi16?: { items: Map<string, string>; server?: Server } };

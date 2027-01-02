@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { withTx } from "../store/db.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { withNoUsage } from "../store/items.ts";
 import { UNLOCK_STOPPED, UNLOCKED_NOTE, unlockable, unlockScenarios } from "./unlock.ts";
 
 describe("unlockScenarios", dbTest, () => {
@@ -84,7 +85,7 @@ describe("unlockScenarios", dbTest, () => {
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, 'green', 1, 'started', now())", [run]);
     await unlock(id);
     const s = (await db.pool.query("select status, ended_at, message from stage_run where run_id = $1", [run])).rows;
-    assert.deepEqual(s, [{ status: "stopped", ended_at: at, message: UNLOCK_STOPPED }]);
+    assert.deepEqual(s, [{ status: "stopped", ended_at: at, message: withNoUsage(UNLOCK_STOPPED) }]);
     const i = (await db.pool.query("select state, lease_generation, lease_owner from item where id = $1", [id])).rows[0];
     assert.deepEqual(i, { state: "Queued", lease_generation: 4, lease_owner: null });
   });

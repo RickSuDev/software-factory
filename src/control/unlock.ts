@@ -6,7 +6,7 @@
 // were unlocked. The unlock is an item override of kind unlock_scenarios, and the move to Queued an override event
 // that names it.
 import type pg from "pg";
-import { overrideItem } from "../store/items.ts";
+import { closeStartedAttempts, overrideItem } from "../store/items.ts";
 import { setOverride } from "../store/overrides.ts";
 
 export const UNLOCK_KIND = "unlock_scenarios";
@@ -55,7 +55,7 @@ export async function unlockScenarios(
     `update run set features_lock_sha = null, locked_files = null, signed_off_by = null, signed_off_at = null, next_stage = 'specify' where id = $1`,
     [runId],
   );
-  await c.query("update stage_run set status = 'stopped', ended_at = $2, message = $3 where run_id = $1 and status = 'started'", [runId, u.at, UNLOCK_STOPPED]);
+  await closeStartedAttempts(c, u.itemId, u.at, null, UNLOCK_STOPPED);
   await c.query(
     "update question set closed_at = $2, closed_note = $3 where item_id = $1 and answer is null and closed_at is null",
     [u.itemId, u.at, UNLOCKED_NOTE],

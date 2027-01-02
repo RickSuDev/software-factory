@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { apiRates, type ApiRates } from "../agent/rates.ts";
-import { sum, usageTally, type SessionSpent, type Spent } from "../agent/usage-tally.ts";
+import { addedTo, NOTHING, sum, usageTally, type SessionSpent, type Spent } from "../agent/usage-tally.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
@@ -1075,9 +1075,6 @@ export async function loadInputs(read: (path: string) => Promise<string | null>,
   }
 }
 
-/** #1217: a cost, and the tokens it paid for. */
-type Spend = { costUsd: number; tokensIn: number; tokensOut: number };
-
 /** What a stage attempt's agent calls cost, handed back when the stage closes. */
 export type MeteredStage = {
   stageId: string; attempt: number; costUsd: number; tokensIn: number; tokensOut: number; transcript: string;
@@ -1163,8 +1160,9 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  *
  * #1217: a result's cost and tokens are its session's running totals, so a call that resumes a session can give again
  * what the session's earlier calls were charged for, whether those gave a result or were cut off. The meter keeps each
- * session's total and charges a resumed call's result only for what it adds. A result below that total carried nothing
- * over, so it is charged whole. So is a call that ended before its result, whose figures are its own responses' alone.
+ * session's totals and charges a resumed call's result only for what it adds to them, as `addedTo` works out. A result
+ * too small to hold them carried nothing over, so it is charged whole. So is what a call used after its last result, or
+ * without one, which is its own responses' alone.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
   now: () => number = () => Date.now(), rates: (model: string) => ApiRates | null = apiRates): {
@@ -1199,24 +1197,25 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   // the attempt reports at most once a minute while a call waits.
   let sentAtCell: number | null = null;
   let openedAtCell = 0;
-  // #1217: what each session's running total stood at when its last call ended, by session id.
-  const totals = new Map<string, Spend>();
+  // #1217: the totals behind what each session's calls were charged, by session id. They are kept apart from `sessions`,
+  // whose counts leave out most of the output of a reply no result covers.
+  const totals = new Map<string, SessionSpent>();
   /** What a call adds to its attempt: all it reported, less what its session's earlier calls were already charged for. */
-  const charge = (resumed: string | undefined, r: AgentResult): Spend => {
-    const own: Spend = { costUsd: r.costUsd, tokensIn: r.tokensIn, tokensOut: r.tokensOut };
-    const before = (resumed === undefined ? undefined : totals.get(resumed)) ?? { costUsd: 0, tokensIn: 0, tokensOut: 0 };
-    // The costs are sums of fractions, so a total carried over unchanged may differ in its last digits.
-    const carried = !!r.sessionTotals && r.costUsd >= before.costUsd - 1e-9 && r.tokensIn >= before.tokensIn && r.tokensOut >= before.tokensOut;
+  const charge = (resumed: string | undefined, r: AgentResult): Spent => {
+    const own: Spent = { costUsd: r.costUsd, tokensIn: r.tokensIn, tokensOut: r.tokensOut };
+    const earlier = resumed === undefined ? undefined : totals.get(resumed);
     const session = r.sessionId ?? resumed;
-    // A result that failed to start may hold zeros, and says nothing of the session's total.
-    const silent = r.tokensIn + r.tokensOut === 0 && r.costUsd === 0;
-    if (session !== undefined && !silent) {
-      totals.set(session, r.sessionTotals ? own
-        : { costUsd: before.costUsd + own.costUsd, tokensIn: before.tokensIn + own.tokensIn, tokensOut: before.tokensOut + own.tokensOut });
+    const last = r.sessionTotals;
+    if (session !== undefined) {
+      totals.set(session, last ? { reported: last.total, used: own }
+        : { reported: earlier?.reported ?? NOTHING, used: sum([earlier?.used ?? NOTHING, own]) });
     }
-    return carried
-      ? { costUsd: Math.max(0, own.costUsd - before.costUsd), tokensIn: own.tokensIn - before.tokensIn, tokensOut: own.tokensOut - before.tokensOut }
-      : own;
+    if (!last) return own;
+    const added = addedTo(earlier, last.total, last.heardIn);
+    return {
+      costUsd: added.costUsd + own.costUsd - last.total.costUsd, tokensIn: added.tokensIn + own.tokensIn - last.total.tokensIn,
+      tokensOut: added.tokensOut + own.tokensOut - last.total.tokensOut,
+    };
   };
   const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
   const send = (stage: MeteredStage) => {

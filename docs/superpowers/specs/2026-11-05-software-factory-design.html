@@ -12339,11 +12339,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   so a change to a model the factory holds a price for needs no code change or restart.
 
-  A new model, in the SOP or on the page, also needs an entry in the factory's price table, <code>src/agent/prices.ts</code>.
+  A new model, in the SOP or on the page, also needs an entry in the factory's price table, <code>src/agent/rates.ts</code>.
 
-  Without one it still runs, but a call of its that ends before its result is recorded at no cost (§12, #1217).
-  It needs one in <code>src/agent/rates.ts</code> too,
-  or the cost of a running attempt's usage so far leaves its tokens out (§12, #1525).</p>
+  Without one it still runs, but what its calls use that no result covers is recorded at no cost (§12, #1217),
+  and the cost of a running attempt's usage so far leaves its tokens out (§12, #1525).</p>
 
   <h3>Local run</h3>
 
@@ -14273,23 +14272,37 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   whether they gave a result or were cut off.
 
-  A result below that earlier total carried nothing over, so it is charged whole (#1217).
+  When the session had saved only the total of an earlier result, without what a later cut-off turn used,
+
+  only that total is taken off.
+
+  A result too small to hold either total and the tokens the call's own responses took in carried nothing over,
+
+  so it is charged whole (#1217).
 
   A call that ends before one, because its time limit passed, its process died, the cell cut it off or the factory stopped it,
 
   is charged for the tokens its responses reported, at the prices of the model that wrote each response,
 
+  or of the call's own model when the factory has no price for that one,
+
   with tokens read from or written to the prompt cache at their own prices (#1217).
+
+  A call that ends that way in a turn after a result, as one a background task's end started,
+
+  is charged that result and the tokens its responses reported since.
+
+  A result with zeroed usage, as a crash may give, says nothing of what was used, so the responses' tokens stand (#1217).
 
   So an attempt's cost counts whether it passes, fails or is stopped.
 
-  For a call with no final result that cost is a lower bound,
+  For what no result covers that cost is a lower bound,
 
   since Claude Code doesn't report the output of a response cut off midway, the output of a subagent's responses,
 
   or a subagent's response that calls no tool.
 
-  The factory holds those prices itself, so a model it has no price for adds tokens and no cost.
+  The factory holds those prices itself, so when it has none for either model the response adds tokens and no cost.
 
   When a finished attempt is reported with tokens used and a cost of zero,
 

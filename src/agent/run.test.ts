@@ -200,7 +200,7 @@ test("a call that ends before its result costs what its responses' tokens cost a
   // A result's cost replaces it.
   const done = await fold(msg("m1", "claude-opus-5-5", 50_000, 1000), result("success", false, { "claude-opus-5-5": usage(0.42, 50_000, 1000) }));
   assert.equal(done.costUsd, 0.42);
-  assert.equal(done.sessionTotals, true);
+  assert.deepEqual(done.sessionTotals, { total: { costUsd: 0.42, tokensIn: 50_000, tokensOut: 1000 }, heardIn: 50_000 });
 });
 
 /** #1217: a response as the pinned CLI streams it: the assistant messages carry the placeholder count of message_start. */
@@ -244,6 +244,40 @@ test("a result's tokens and cost replace those the stream events gave, and no st
   assert.deepEqual([r.tokensIn, r.tokensOut, r.costUsd], [7, 9, 0.42]);
   assert.deepEqual(heard.map((l) => JSON.parse(l).type), ["assistant", "result"]);
   assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
+});
+
+/** #1217: what was charged, with the cost's last digits rounded off. */
+const charged = (r: { tokensIn: number; tokensOut: number; costUsd: number }) => [r.tokensIn, r.tokensOut, Number(r.costUsd.toFixed(6))];
+
+test("a turn cut off after a result is charged on top of it, and a later result replaces both (#1217)", async () => {
+  const first = [...streamed("m1", 10_000), result("success", false, { "claude-opus-5-5": usage(0.25, 60_000, 10_000) })];
+  async function* cutOff() { yield* first; yield* streamed("m2", 10_000, null, 2); yield* streamed("m3", null); throw new Error("Claude Code process aborted by user"); }
+  const r = await foldMessages(cutOff() as never);
+  assert.equal(r.ok, false);
+  assert.deepEqual(charged(r), [160_000, 20_001, 0.47002]);
+  assert.deepEqual(r.sessionTotals, { total: { costUsd: 0.25, tokensIn: 60_000, tokensOut: 10_000 }, heardIn: 50_000 });
+  const done = await fold(...first, ...streamed("m2", 10_000), result("success", false, { "claude-opus-5-5": usage(0.5, 110_000, 20_000) }));
+  assert.deepEqual(charged(done), [110_000, 20_000, 0.5]);
+});
+
+test("a zeroed result leaves what was counted before it, a result's total included (#1217)", async () => {
+  for (const zeroed of [{}, { "claude-opus-5-5": usage(0) }]) {
+    const crash = result("error_during_execution", true, zeroed, { errors: ["crashed"] });
+    const r = await fold(...streamed("m1", 10_000), ...streamed("m2", 10_000), crash);
+    assert.deepEqual(charged(r), [100_000, 20_000, 0.42]);
+    assert.equal(r.sessionTotals, undefined);
+    const later = await fold(...streamed("m1", 10_000), result("success", false, { "claude-opus-5-5": usage(0.25, 60_000, 10_000) }), ...streamed("m2", 10_000), crash);
+    assert.deepEqual(charged(later), [110_000, 20_000, 0.46]);
+  }
+});
+
+test("a cut-off call costs each response at any model rates.ts prices, and at the call's own model when it doesn't (#1217)", async () => {
+  const cost = async (model: string, callModel?: string) => (await foldMessages(stream({ type: "assistant", parent_tool_use_id: null, ...ids,
+    message: { id: "m1", model, usage: { input_tokens: 50_000, output_tokens: 10_000 } } }) as never, undefined, callModel)).costUsd.toFixed(6);
+  assert.equal(await cost("claude-opus-4-5"), "0.500000");
+  assert.equal(await cost("claude-mythos-5-2"), "0.800000");
+  assert.equal(await cost("claude-unknown", "claude-opus-5-5"), "0.400000");
+  assert.equal(await cost("claude-unknown", "claude-unknown"), "0.000000");
 });
 
 test("every call asks for the stream events that carry its output counts (#1217)", () => {

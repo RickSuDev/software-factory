@@ -117,8 +117,8 @@ as revised on this plan's branch with the 14 flow-review fixes.
   Cells never run with `--bare`.
 - The triage model is chosen in the SOP file only: `triage: claude-haiku-5-5`.
   The SOP's `coding: claude-opus-5-5` is used while no coding model is set on the Configuration page (#1404).
-  The models' prices are in `src/agent/prices.ts`, which needs an entry for any new model, in the SOP or on that page (#1217).
-  So does `src/agent/rates.ts`, which costs a running attempt's usage so far (#1525).
+  The models' prices are in `src/agent/rates.ts`, which needs an entry for any new model, in the SOP or on that page.
+  It costs what a call used that no result covers (#1217) and a running attempt's usage so far (#1525).
 - Phase 0 dogfoods:
   the target repo is this repo,
   `RickSuDev/software-factory`,
@@ -2402,7 +2402,8 @@ policy/dor.md, scenarios.md, pr-review.md, risk.md   the factory's defaults
 src/bdd/messages.ts, lock.ts
 src/risk/shadow.ts
 src/agent/run.ts                   the only file that imports the Agent SDK
-src/agent/prices.ts                what a model response's tokens cost (#1217)
+src/agent/rates.ts                 each model's API rates (#1525, #1217)
+src/agent/usage-tally.ts           what a call has used so far, and what a response's tokens cost (#1525, #1217)
 src/cell/engine.ts, api-client.ts, retry.ts, main.ts
 src/control/cell-api.ts            /internal/cells/* routes
 src/control/model-gateway.ts       the model gateway that keeps the Claude token out of cells (issue #33)
@@ -6925,10 +6926,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A call still going at 5 minutes is aborted on a signal of its own,
     so the run's abort stays for stops and lost leases.
     `foldMessages` counts a result-less call's tokens from its responses' usage, once per message id,
-    and since #1217 its cost too: `responseCost` in `src/agent/prices.ts` prices each response's tokens
-    at its own model's input, output, cache read and cache write prices,
-    and gives 0 for a model the table has no price for.
-    A result's cost and tokens, when one comes, replace both.
+    and since #1217 its cost too: `spentOn` in `src/agent/usage-tally.ts` prices each response's tokens
+    at its own model's input, output, cache read and cache write rates from `src/agent/rates.ts`,
+    or at the call's model's when its own has none there, and gives 0 when neither has.
+    A result's cost and tokens, when one comes, replace those of every response before it.
+    Responses after it, as in a turn a background task's end started, add to it until the next result,
+    so a later turn that is cut off still counts.
+    A result whose usage is zeroed, as after a crash, replaces nothing.
     The assistant messages hold the usage a response began with, whose output count is only a placeholder,
     so `agentOptions` sets `includePartialMessages` and `foldMessages` takes each response's output
     from the `message_delta` of its `stream_event` messages,
@@ -6975,7 +6979,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and adds it to a "Claude Code process ..." failure whenever the process dies.
     The call returns its result message's cost, tokens and session, and lists the commands it stopped in `stoppedTasks`.
     A turn that hasn't ended 20 s after the interrupt is cut off: the call returns `ok: false`,
-    saying the cell ended its agent, with the tokens its responses reported and their cost by `responseCost` (#1217).
+    saying the cell ended its agent, with the tokens its responses reported and their cost by `spentOn` (#1217).
     The next call, which resumes that session, gets `stoppedTasksNote` after `interruptedNote`, naming each command the cell stopped.
     A call the cell didn't interrupt still returns only once its tasks have ended.
     Since #1247 `runAgent` reads such a call's messages through `waitOnBackground`,
@@ -9591,11 +9595,13 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and no call goes out.
   Every agent call goes through `stageMeter(agent)`,
   which charges it to the stage attempt that `begin` opened and hands the sums and transcript back when `end` closes it.
-  A result's cost and tokens are its session's running totals, which `foldMessages` marks with `sessionTotals`,
+  A result's cost and tokens are its session's running totals, which `foldMessages` gives as `sessionTotals`,
   and a resumed session's go on from the totals its earlier calls left.
-  So the meter keeps each session's total and charges a call that resumes one only for what its result adds,
-  when the result's cost and tokens are all at least that total.
-  A result below it, or a call that ended before any result, is charged whole (#1217).
+  So the meter keeps two totals for each session: its last result's, and that with what was used since.
+  `addedTo` in `src/agent/usage-tally.ts`, which `usageTally` uses too, takes off the larger one the result can hold
+  on top of the tokens in of the call's own responses before it.
+  A result that can hold neither is charged whole,
+  and so is what a call used after its last result, or without one (#1217).
   A call made while no stage is open throws "An AI call was made while no stage was open" and never reaches the model,
   so no call goes unrecorded (PBI 132).
   `runCell` builds the meter as `stageMeter(agent, api)`.

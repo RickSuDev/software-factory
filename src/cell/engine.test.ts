@@ -532,7 +532,7 @@ describe("stageMeter", () => {
   });
 
   describe("a call that resumes a session is charged only for what it adds (#1217)", () => {
-    type Call = { resume?: string; sessionId?: string; costUsd: number; tokensIn: number; tokensOut: number; sessionTotals?: true };
+    type Call = { resume?: string; sessionId?: string; costUsd: number; tokensIn: number; tokensOut: number; sessionTotals?: AgentResult["sessionTotals"] };
     const charged = async (...calls: Call[]) => {
       const left = [...calls];
       const meter = stageMeter(async () => ({ ...result(0), sessionId: "s-1", ...left.shift()! }));
@@ -542,7 +542,7 @@ describe("stageMeter", () => {
       return { costUsd: Number(costUsd.toFixed(6)), tokensIn, tokensOut };
     };
     const cutOff: Call = { costUsd: 0.22002, tokensIn: 100_000, tokensOut: 10_001 };
-    const total = (costUsd: number, tokensIn: number, tokensOut: number, resume?: string): Call => ({ costUsd, tokensIn, tokensOut, sessionTotals: true, ...(resume ? { resume } : {}) });
+    const total = (costUsd: number, tokensIn: number, tokensOut: number, resume?: string): Call => ({ costUsd, tokensIn, tokensOut, sessionTotals: { total: { costUsd, tokensIn, tokensOut }, heardIn: 0 }, ...(resume ? { resume } : {}) });
 
     test("after a cut-off call, a result that includes that call's spend counts it once", async () => {
       assert.deepEqual(await charged(cutOff, total(0.43004, 150_000, 20_002, "s-1")), { costUsd: 0.43004, tokensIn: 150_000, tokensOut: 20_002 });
@@ -559,8 +559,22 @@ describe("stageMeter", () => {
       assert.deepEqual(await charged(cutOff, total(0.1, 12_000, 300, "s-1")), { costUsd: 0.32002, tokensIn: 112_000, tokensOut: 10_301 });
       assert.deepEqual(await charged(cutOff, total(0.1, 12_000, 300, "s-1"), total(0.15, 20_000, 500, "s-1")), { costUsd: 0.37002, tokensIn: 120_000, tokensOut: 10_501 });
     });
-    test("a result of zeros leaves the session's total as it was", async () => {
-      assert.deepEqual(await charged(cutOff, total(0, 0, 0, "s-1"), total(0.43004, 150_000, 20_002, "s-1")), { costUsd: 0.43004, tokensIn: 150_000, tokensOut: 20_002 });
+    test("a call that used nothing leaves the session's total as it was", async () => {
+      assert.deepEqual(await charged(cutOff, { costUsd: 0, tokensIn: 0, tokensOut: 0, resume: "s-1" }, total(0.43004, 150_000, 20_002, "s-1")), { costUsd: 0.43004, tokensIn: 150_000, tokensOut: 20_002 });
+    });
+    /** A call whose last result gave `total(0.4, 50_000, 10_000)`, and whose next turn was cut off after $0.80 more. */
+    const cutLater: Call = { costUsd: 1.2, tokensIn: 150_000, tokensOut: 30_000, sessionTotals: total(0.4, 50_000, 10_000).sessionTotals };
+    test("a turn cut off after a result is charged once, whether or not the session saved that turn's spend", async () => {
+      assert.deepEqual(await charged(cutLater), { costUsd: 1.2, tokensIn: 150_000, tokensOut: 30_000 });
+      assert.deepEqual(await charged(cutLater, total(1.6, 200_000, 40_000, "s-1")), { costUsd: 1.6, tokensIn: 200_000, tokensOut: 40_000 });
+      assert.deepEqual(await charged(cutLater, total(0.5, 60_000, 11_000, "s-1")), { costUsd: 1.3, tokensIn: 160_000, tokensOut: 31_000 });
+    });
+    test("a resumed call cut off after its own result adds that result's new spend and the turn's", async () => {
+      assert.deepEqual(await charged(total(0.3, 30_000, 5_000), { ...cutLater, resume: "s-1" }), { costUsd: 1.2, tokensIn: 150_000, tokensOut: 30_000 });
+    });
+    test("a result that can't hold the earlier total and its call's own tokens is charged whole", async () => {
+      const fresh = total(0.5, 120_000, 12_000, "s-1");
+      assert.deepEqual(await charged(cutOff, { ...fresh, sessionTotals: { ...fresh.sessionTotals!, heardIn: 120_000 } }), { costUsd: 0.72002, tokensIn: 220_000, tokensOut: 22_001 });
     });
     test("a call in a session of its own is charged whole", async () => {
       assert.deepEqual(await charged(cutOff, { ...total(0.43004, 150_000, 20_002), sessionId: "s-2" }), { costUsd: 0.65006, tokensIn: 250_000, tokensOut: 30_003 });

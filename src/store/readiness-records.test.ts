@@ -60,6 +60,30 @@ describe("readiness records (#528)", dbTest, () => {
     assert.equal((await readinessRecords(db.pool, id)).length, 1);
   });
 
+  test("with skipRepeat, only a record that says the same as the item's newest one is left out", async () => {
+    const id = await item();
+    const failed = (h: number, over: Partial<ReadinessRecord> = {}) => record(h, { verdict: "failed", otherFailures: ["No dod.md\0"], ...over });
+    const save = (r: ReadinessRecord, to = id) => saveReadinessRecord(db.pool, to, r, { skipRepeat: true });
+    const hours = async (of = id) => (await readinessRecords(db.pool, of)).map((r) => r.checkedAt.getUTCHours());
+    await save(failed(1));
+    await save(failed(2));
+    assert.deepEqual(await hours(), [1]);
+    const other = await item();
+    await save(failed(2), other);
+    assert.deepEqual(await hours(other), [2], "another item's record is no repeat");
+    // Each of these differs from the record before it in one field.
+    await save(failed(3, { otherFailures: ["No config.yml"] }));
+    await save(failed(4, { otherFailures: ["No config.yml"], criteria: [] }));
+    await save(failed(5, { otherFailures: ["No config.yml"], criteria: [], acceptanceCriteria: [] }));
+    await save(failed(6, { otherFailures: ["No config.yml"], criteria: [], acceptanceCriteria: [], openQuestions: ["How many?"] }));
+    await save(failed(7));
+    await save(failed(8, { verdict: "passed" }));
+    await save(failed(9));
+    assert.deepEqual(await hours(), [1, 3, 4, 5, 6, 7, 8, 9], "one that was true before, but not last, is saved again");
+    await saveReadinessRecord(db.pool, id, failed(10));
+    assert.deepEqual(await hours(), [1, 3, 4, 5, 6, 7, 8, 9, 10], "without skipRepeat a repeat is saved");
+  });
+
   test("text Postgres refuses in jsonb is stored with U+FFFD in its place", async () => {
     const id = await item();
     await saveReadinessRecord(db.pool, id, record(1, { openQuestions: ["a\0b\uD83D"] }));

@@ -13783,6 +13783,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       with what it judged and why (#528).
 
+      A check that asked no judge and says the same as the item's newest row adds none.
+
       <code>verdict</code> is <code>passed</code> or <code>failed</code>,
 
       and the table turns down a passed row with no <code>criteria</code>.
@@ -14225,6 +14227,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   or which engine rule failed before the judge could be asked.
 
+  Such a check adds no row when it says the same as the item's newest one,
+
+  so an item checked again on every poll, as when its comment can't be posted, doesn't fill the table.
+
   An answer the judge left out,
 
   or a reply that can't be read,
@@ -14234,6 +14240,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   or as no for an acceptance criterion,
 
   with that as its reason.
+
+  When the judge's answer doesn't say whether it had doubts, or can't be read,
+
+  the open questions say so instead of being empty.
 
   A <code>dor.md</code> with no line to judge fails the item,
 

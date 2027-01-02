@@ -6,6 +6,7 @@ import type { CriteriaEntry, JudgedAcceptanceCriterion, ReadinessRecord } from "
 export const NO_REASON = "The judge gave no reason.";
 export const NOT_JUDGED = "It wasn't judged: the judge's answer left it out.";
 export const UNREADABLE = "The judge's answer couldn't be read.";
+export const NO_DOUBTS_ANSWER = "The judge's answer didn't say whether it had doubts.";
 
 /**
  * How the check got its verdicts: from the judge's `reply`, or with no judge asked. `passedBecause` is why every line
@@ -25,10 +26,16 @@ function fromReply(criteria: string[], reply: string): JudgedAcceptanceCriterion
   });
 }
 
-/** Each doubt on the reply's flags lines, once. */
-function doubts(reply: string): string[] {
-  const all = jsonLines(reply).filter((o) => Array.isArray(o.flags) && Array.isArray(o.doubts)).flatMap((o) => o.doubts as unknown[]);
-  return [...new Set(all.filter((d): d is string => typeof d === "string" && d.trim() !== ""))];
+/**
+ * Each doubt on any line of the reply, once. One that isn't a string is kept as its JSON, and a lone string or object
+ * counts as a list of one. A reply that gives no doubts at all, not even an empty list, never said it had none, so the
+ * one entry is then `unanswered`.
+ */
+function doubts(reply: string, unanswered: string): string[] {
+  const given = jsonLines(reply).map((o) => o.doubts).filter((d) => typeof d === "string" || (typeof d === "object" && d !== null));
+  if (given.length === 0) return [unanswered];
+  const entries = given.flat().filter((d) => d !== null).map((d) => (typeof d === "string" ? d : JSON.stringify(d)));
+  return [...new Set(entries.filter((d) => d.trim() !== ""))];
 }
 
 /** The record of a check of `item` against `dor`, null when it couldn't be loaded, whose verdicts are `results`. */
@@ -51,7 +58,7 @@ export function readinessRecord(item: FactoryItem, dor: Policy | null, results: 
     acceptanceCriteria: basis === null ? each(false, unasked)
       : "passedBecause" in basis ? each(true, basis.passedBecause)
       : basis.readable ? fromReply(item.acceptanceCriteria, basis.reply) : each(false, UNREADABLE),
-    openQuestions: basis !== null && "reply" in basis && basis.readable ? doubts(basis.reply) : [],
+    openQuestions: basis !== null && "reply" in basis ? doubts(basis.reply, basis.readable ? NO_DOUBTS_ANSWER : UNREADABLE) : [],
     ...(other.length ? { otherFailures: other } : {}),
   };
 }

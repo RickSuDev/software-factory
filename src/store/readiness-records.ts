@@ -16,7 +16,7 @@ export type ReadinessRecord = {
   criteria: CriteriaEntry[];
   /** Every acceptance criterion of the item, in the item's order. */
   acceptanceCriteria: JudgedAcceptanceCriterion[];
-  /** Each doubt left when the check ended, an empty list when there were none. */
+  /** Each doubt left when the check ended, an empty list when there were none, or one entry saying the judge didn't answer. */
   openQuestions: string[];
   /** Why the check failed besides its dor.md lines: each engine rule and flag. Left out when there is none. */
   otherFailures?: string[];
@@ -26,15 +26,21 @@ export type ReadinessRecord = {
 const json = (value: unknown) =>
   JSON.stringify(value, (_k, v: unknown) => (typeof v === "string" ? v.toWellFormed().replaceAll("\0", "\uFFFD") : v));
 
-/** Saves one readiness check's record for the item. A passed one with no criteria entries is invalid, and is rejected. */
-export async function saveReadinessRecord(c: pg.Pool | pg.PoolClient, itemId: string, r: ReadinessRecord): Promise<void> {
+/**
+ * Saves one readiness check's record for the item. A passed one with no criteria entries is invalid, and is rejected.
+ * With `skipRepeat`, a record that says the same as the item's newest one, whenever each was checked, isn't saved again.
+ */
+export async function saveReadinessRecord(c: pg.Pool | pg.PoolClient, itemId: string, r: ReadinessRecord, { skipRepeat = false } = {}): Promise<void> {
   if (r.verdict === "passed" && r.criteria.length === 0) {
     throw new Error("The readiness record isn't saved: a passed record needs its criteria entries, one for each dor.md line, and this one has none");
   }
   await c.query(
     `insert into readiness_record (item_id, checked_at, verdict, criteria, acceptance_criteria, open_questions, other_failures)
-     values ($1, $2, $3, $4, $5, $6, $7)`,
-    [itemId, r.checkedAt, r.verdict, json(r.criteria), json(r.acceptanceCriteria), json(r.openQuestions), json(r.otherFailures ?? [])],
+     select $1::uuid, $2::timestamptz, $3::text, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb
+     where not ($8::boolean and exists (
+       select 1 from (select * from readiness_record where item_id = $1 order by checked_at desc, id desc limit 1) newest
+       where (verdict, criteria, acceptance_criteria, open_questions, other_failures) = ($3::text, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb)))`,
+    [itemId, r.checkedAt, r.verdict, json(r.criteria), json(r.acceptanceCriteria), json(r.openQuestions), json(r.otherFailures ?? []), skipRepeat],
   );
 }
 

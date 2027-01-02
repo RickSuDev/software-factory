@@ -6445,7 +6445,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and `readinessChecks` leaves a null one off the check it returns,
     so a check recorded before the migration has no verdict.
   - **Readiness records (#528).**
-    Each check of an item also writes a record of what it judged and why, a `ReadinessRecord` from `src/store/readiness-records.ts`:
+    Each check of an item also writes a record of what it judged and why, save for the repeat below, a `ReadinessRecord` from `src/store/readiness-records.ts`:
     `{ checkedAt, verdict, criteria, acceptanceCriteria, openQuestions, otherFailures? }`.
     `readinessRecord` in `src/gate/record.ts` builds it from the gate's verdicts, after `ruleVerdicts`, and the judge's reply.
     `criteria` has one `{ line, result, reason }` per `dor.md` line in the file's order,
@@ -6456,7 +6456,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and a no wins over a yes for the same acceptance criterion.
     A red main's bug item gives every entry `FILED_FOR_RED_MAIN` as its reason.
     When an engine rule failed first, every entry says it wasn't judged and quotes the rule.
-    `openQuestions` holds each of the judge's `doubts` once, or `[]`.
+    `openQuestions` holds each of the judge's `doubts` once, from any line of the reply, or `[]` when the judge gave an empty list.
+    A doubt that isn't a string is kept as its JSON, and a lone string or object counts as a list of one.
+    A reply that gives no `doubts` gets one entry instead, "The judge's answer didn't say whether it had doubts.",
+    or that the answer couldn't be read when it's unreadable.
+    A check that asked no judge has `[]`, and its other entries say why nothing was judged.
     `otherFailures` holds each engine rule and flag that failed, so a failed record whose lines all passed says why.
     The verdict is `passed` when every verdict passed, so an oversized item that's split can have a passed record and still not be queued.
     `gateOnce` hands the record to `ctx.saveRecord` before any split or rewrite, so a later failure doesn't lose it,
@@ -6466,6 +6470,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     which rejects a passed record with no criteria entries, as does a check constraint on `readiness_record`,
     the table migration `046_readiness_record.sql` adds.
     A save that throws fails the gate, so the item stays Eligible.
+    `saveRecord` also hears whether the judge answered.
+    When no judge was asked, the poller passes `skipRepeat`,
+    and a record that holds the same as the item's newest one, all but `checkedAt`, isn't saved again.
+    So an item whose readiness comment can't be posted, which stays Eligible and is checked on every poll, gains one record and not one a poll.
+    A check the judge answered always saves its record, since each is a separate answer with its own cost.
     `checkedAt` is the judge call's `ranAt`, which `readinessEntries` uses to list a call and its record as one check.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/528.ts`, as #528's live evidence.
   - **Split check outcomes (#597).**

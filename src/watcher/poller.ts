@@ -717,7 +717,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
       recordCheck: (_fi, check) => recordReadinessCheck(pool, row.id, check),
       // What each check judged and why (#528). One that can't be saved throws, so the item stays Eligible and never queues on it.
-      saveRecord: (_fi, record) => saveReadinessRecord(pool, row.id, record),
+      // A check that asked no judge and says the same as the item's newest record adds none: it costs nothing and can repeat every poll.
+      saveRecord: (_fi, record, judged) => saveReadinessRecord(pool, row.id, record, { skipRepeat: !judged }),
       // The split being filed, kept in the database so a restart finishes the filing it started (PBI 144).
       splits: { get: (i) => keptSplit(pool, row.id, itemTextHash(i)), keep: (i, children) => keepSplit(pool, row.id, itemTextHash(i), children) },
       // The rewrite proposed for the item's text, one per version of it, asked for when the check first judges it (PBI 439).

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
 import { parseCriteria, type Policy, type Verdict } from "../policy/policy.ts";
-import { NO_REASON, NOT_JUDGED, readinessRecord, UNREADABLE } from "./record.ts";
+import { NO_DOUBTS_ANSWER, NO_REASON, NOT_JUDGED, readinessRecord, UNREADABLE } from "./record.ts";
 
 const at = new Date("2026-12-20T09:00:00Z");
 const text = "- [ ] Has a title\n- [ ] Fits one Sprint\n";
@@ -16,7 +16,7 @@ describe("readinessRecord (#528)", () => {
   test("holds each line, each acceptance criterion and each doubt once, and a missing reason says so", () => {
     const r = readinessRecord(item, dor, passed, {
       readable: true,
-      reply: reply({ criterion: 1, scenario: true, reason: "A test can read it." }, { flags: [], doubts: ["How many?", "How many?", "", 3] }),
+      reply: reply({ criterion: 1, scenario: true, reason: "A test can read it." }, { flags: [], doubts: ["How many?", "How many?", "", null] }),
     }, at);
     assert.deepEqual(r, {
       checkedAt: at, verdict: "passed",
@@ -37,10 +37,29 @@ describe("readinessRecord (#528)", () => {
     assert.deepEqual(r.acceptanceCriteria.map((a) => [a.canBeScenario, a.reason]), [[false, "vague"], [false, NOT_JUDGED]]);
   });
 
-  test("an unreadable reply gives every entry that reason and keeps no doubt from it", () => {
+  test("an unreadable reply gives every entry that reason, and its open questions say so too", () => {
     const r = readinessRecord(item, dor, [line(1, "failed", "x"), line(2, "failed", "x")], { readable: false, reply: "I refuse" }, at);
     assert.deepEqual([...r.criteria, ...r.acceptanceCriteria].map((e) => e.reason), Array(4).fill(UNREADABLE));
-    assert.deepEqual([r.verdict, r.openQuestions], ["failed", []]);
+    assert.deepEqual([r.verdict, r.openQuestions], ["failed", [UNREADABLE]]);
+  });
+
+  const questions = (readable: boolean, ...lines: object[]) => readinessRecord(item, dor, passed, { readable, reply: reply(...lines) }, at).openQuestions;
+  const last = { flags: [], oversized: false };
+
+  test("a doubt is kept whichever line of the reply it's on, and whatever its shape", () => {
+    assert.deepEqual(questions(true, last, { doubts: ["Which page?"] }), ["Which page?"]);
+    assert.deepEqual(questions(true, { doubts: ["Which page?"] }, { ...last, doubts: [] }), ["Which page?"]);
+    assert.deepEqual(questions(true, { criterion: 1, scenario: true, reason: "x", doubts: ["Which page?"] }, { ...last, doubts: ["How many?"] }), ["Which page?", "How many?"]);
+    assert.deepEqual(questions(true, { ...last, doubts: "Which page?" }), ["Which page?"]);
+    assert.deepEqual(questions(true, { ...last, doubts: [{ question: "Which page?" }] }), ['{"question":"Which page?"}']);
+    assert.deepEqual(questions(false, { doubts: ["Which page?"] }), ["Which page?"]);
+  });
+
+  test("only a list the judge gave is an explicit empty one: a reply that gives none says the judge didn't answer", () => {
+    assert.deepEqual(questions(true, { ...last, doubts: [] }), []);
+    assert.deepEqual(questions(true, last, { doubts: [] }), []);
+    assert.deepEqual(questions(true, last), [NO_DOUBTS_ANSWER]);
+    for (const doubts of [null, false, 0]) assert.deepEqual(questions(true, { ...last, doubts }), [NO_DOUBTS_ANSWER]);
   });
 
   test("an engine rule that failed before the judge was asked is the reason of every entry, and stands on its own too", () => {

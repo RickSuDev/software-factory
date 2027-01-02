@@ -42,7 +42,7 @@ A `FeatureChangeRequest` item shows on no part of the Floor yet. When an `InProg
 node .claude/skills/watch-floor/watch-floor.mjs --approve <id>
 ```
 
-It signs in through Keycloak as above and posts the approval to the BFF's `/bff/v1/items/<id>/decisions`. Done when it prints `approved: applied` and the item `resumes at red`.
+It signs in through Keycloak as above and posts the approval to the BFF's `/bff/v1/items/<id>/decisions`. It approves only a sign-off: for an item that waits on anything else, such as a feature change request, it ends with an `HTTP 409` error and nothing changes. Done when it prints `approved: applied` and the item `resumes at red`.
 
 **Restarting the factory.** The Floor asks for a restart when `main` changes code the control plane or the worker runs (`needsNoRestart` in `src/worker/cell-image.ts`). Run, in the background:
 

@@ -8399,6 +8399,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When the Floor showed Prepare restart still on after the withdrawal, a later clearing is somebody else's,
   and ends on the STOP line for a Prepare restart cleared during the drain.
   `waitForCells` in the script holds these rules, and `src/watch-floor.test.ts` covers it on a fake clock.
+  The skill's `watch-floor.mjs --approve <item>` approves a sign-off and nothing else.
+  It posts `about: "sign_off"` to `POST /v1/items/{id}/decisions`,
+  so an item that waits on a feature change request gets a 409 and nothing changes (#411).
   The skill's `watch-floor.mjs --priority <issue> <1 or 2>` sets an issue's Priority on the board.
   It reads the board with a GraphQL query, 100 entries to a page, and stops at the page that holds the issue (#1648).
   It never runs `gh project item-list`, which costs about 1,200 of the 5,000 GraphQL points an hour that the factory shares.

@@ -12131,7 +12131,7 @@ from spec §6 rows 1 to 7:
   `githubRetroTracker` reads `closedAs` from a closed issue's `state_reason`, and leaves it out when GitHub records none, so such an issue, like one closed as completed, gets a new retro PBI that links each closed covering issue.
   Such a comment is rare, so the worker's `main` prints `RETRO_NOT_PLANNED_LINE` from `src/control/retro-filing.ts` once as it starts, as #1028's live evidence and its only one.
   The line `fileImprovement` prints for each such comment holds the Retro's title and the issue's number, so a PR names it as no check.
-  Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria"}`.
+  Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria", "missingFact"}`.
   For the factory's repo, `writerPrompt` also carries `readFactoryRules` (PBI 752): the spec at `SPEC_PATH` as `specForWriter` gives it, each section's heading and its text as `specSections` in `src/gate/rule-changes.ts` reads it for the readiness check, then each of `FACTORY_POLICY_FILES` that `main` holds, each file in a `<factory-rules path="...">` block.
   The prompt tells the writer how to say a rule change under "## Changes the factory's rules", with a Before quoted from those blocks.
   A spec that `readFile` can't read throws an error naming `SPEC_PATH`, and a written PBI that `holdsPlaceholder` finds "To be filled in" in throws, so neither is filed and the improvement is tried again.
@@ -12143,6 +12143,26 @@ from spec §6 rows 1 to 7:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`, `features/pbi-752-retro-writer-gets-current-rules.feature` and `features/pbi-1028-retro-comments-on-closed-not-planned-issue.feature`.
+
+**A fix that depends on a fact no record holds waits for a data collection PBI (#1735).**
+The writer's reply gives `missingFact`, `{"fact", "where", "decision"}`, or null when the fix depends on none.
+`parseWrittenPbi` reads a fact that lacks any of the three as no PBI, so that improvement is tried again.
+- `coverFact` in `src/control/retro-filing.ts` runs after the writer and before the retro PBI is filed.
+  It weighs every issue `RetroTracker.issuesWithLabel` gives for `data-collection`, open and closed, and the ones this filing of the Retro made, through `RetroFilingDeps.coveringFact`.
+  `agentCoveringFact` asks about all of them in one call on the coding model, with 800 characters of each body, and makes no call when there are none.
+  The newest open one named is the blocker, and when only closed ones are named, the retro PBI links them and has no blocker.
+  When none is named, it files `dataCollectionPbi` with the `data-collection`, `retro` and opt-in labels, and puts it on the repo's board.
+  `DATA_COLLECTION_LABEL_DEF` is created first when the repo lacks the label.
+- The retro PBI is filed next, with the issue it waits for under "The data it depends on".
+  `RetroTracker.addBlockedBy` then adds the blocker, and the retro PBI goes on the board last.
+- A data collection PBI holds `dataMarker`, and a blocked retro PBI holds `blockerMarker` beside its `filingMarker`.
+  A try that finds its own `dataMarker` uses that PBI whatever the writer says, and never counts it as covering the problem.
+  It adds that PBI to the board again only when no `item` row shows the factory took it in, since adding it sets its status back.
+  A try that finds its own retro PBI reads the blocker from `blockerMarker` with `blockerIn`, and adds it when `RetroTracker.blockedBy` doesn't list it.
+- `coveringPrompt` marks each `data-collection` issue and says one that only collects data about a problem doesn't cover it.
+- `CLAUDE.md` tells every session to do the same for an item it files or a decision it makes.
+- The worker prints the line in `src/worker/start-lines/1735.ts` once as it starts, as #1735's live evidence.
+- Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-1735-retro-files-data-collection-pbi.feature`.
 
 **A Retro's claims are checked before they're filed (#1346).**
 A claim, one entry under "What can be improved", that no issue covers is checked by an agent before a retro PBI is written for it.

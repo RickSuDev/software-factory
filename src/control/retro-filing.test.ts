@@ -10,7 +10,7 @@ import type { CheckVerdict } from "./retro-check.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  agentCovering, coveringPrompt, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, matchLine, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, agentCoveringFact, blockerIn, blockerMarker, coveringPrompt, DATA_COLLECTION_LABEL, dataCollectionPbi, dataMarker, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, matchLine, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -93,6 +93,30 @@ describe("where a retro PBI goes and what it says", () => {
       assert.equal(parseWrittenPbi(JSON.stringify({ ...ok, ...broken })), null, JSON.stringify(broken));
     }
     assert.equal(parseWrittenPbi("no"), null);
+  });
+
+  test("a missing fact is read from the reply, and one that lacks a part makes it unreadable (#1735)", () => {
+    const ok = { title: "t", body: "b", acceptanceCriteria: ["c"] };
+    const fact = { fact: "how many\nbreaks", where: "the record", decision: "which rules" };
+    assert.deepEqual(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: fact }))?.missingFact, { ...fact, fact: "how many breaks" });
+    assert.deepEqual(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: null })), ok);
+    for (const broken of ["a fact", {}, { ...fact, where: " " }, { fact: "x", where: "y" }]) {
+      assert.equal(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: broken })), null, JSON.stringify(broken));
+    }
+  });
+
+  test("a data collection PBI's marker is never a retro PBI's, its title is held to GitHub's limit, and a blocker is read back (#1735)", () => {
+    const fact = { fact: "x".repeat(400), where: "the record", decision: "which rules" };
+    const pbi = dataCollectionPbi({ fact, source, marker: dataMarker("r", 0) });
+    assert.ok(pbi.title.length <= 256);
+    assert.ok(pbi.body.includes(fact.fact) && !pbi.body.includes(filingMarker("r", 0)));
+    assert.equal(blockerIn(`a ${blockerMarker(7)}\n${blockerMarker(400)}`), 400, "the factory's own marker is the last one");
+    assert.equal(blockerIn(pbi.body), null);
+  });
+
+  test("a data collection issue is marked as one in the coverage check (#1735)", () => {
+    const p = coveringPrompt(imp, [{ ...issue(300), labels: [RETRO_LABEL, DATA_COLLECTION_LABEL] }, issue(301)]);
+    assert.ok(p.includes("#300 (open, data collection)") && p.includes("#301 (open)"), p);
   });
 
   test("a retro PBI's body holds its criteria, the problem, the link back, the closed ones and its marker", () => {
@@ -265,10 +289,12 @@ describe("filing a Retro", dbTest, () => {
 
   type Fake = RetroTracker & {
     issues: (RetroIssue & { comments: string[] })[]; labels: Map<string, RepoLabel>; refuse: number; files: Map<string, string>;
+    /** #1735: each blocker added, as [issue, blocker]. */
+    blocked: [number, number][];
   };
   function fake(): Fake {
     const t: Fake = {
-      issues: [], labels: new Map(), refuse: 0, files: new Map([[`acme/factory:${SPEC_PATH}`, specHtml("A lease lasts ten minutes.")]]),
+      issues: [], labels: new Map(), refuse: 0, blocked: [], files: new Map([[`acme/factory:${SPEC_PATH}`, specHtml("A lease lasts ten minutes.")]]),
       async issuesWithLabel(repo, label) {
         return t.issues.filter((i) => i.repo === repo && i.labels.includes(label));
       },
@@ -290,11 +316,11 @@ describe("filing a Retro", dbTest, () => {
       async createLabel(repo, l) {
         t.labels.set(`${repo}:${l.name}`, l);
       },
-      async blockedBy() {
-        return [];
+      async blockedBy(repo, number) {
+        return t.blocked.filter(([n]) => n === number).map(([, b]) => ({ repo, number: b }));
       },
-      async addBlockedBy() {
-        assert.fail("a blocker was added");
+      async addBlockedBy(_repo, number, blocker) {
+        t.blocked.push([number, blocker]);
       },
       async readFile(repo, path) {
         return t.files.get(`${repo}:${path}`) ?? null;
@@ -324,6 +350,60 @@ describe("filing a Retro", dbTest, () => {
 
   const reply = (o: object, ok = true): AgentResult =>
     ({ ok, text: ok ? JSON.stringify(o) : "API Error", model: "m", tokensIn: 1, tokensOut: 1, costUsd: 0, usage: null, transcript: "", limit: null });
+
+  const fact = { fact: "how many breaks", where: "the record", decision: "which rules" };
+  /** #1735: a writer that gives `missing` as each reply's missing fact, in turn, and the last one from then on. */
+  const writing = (...missing: (typeof fact | null)[]): RetroFilingDeps["writer"] => async () =>
+    reply({ title: "Stop it", body: "Why", acceptanceCriteria: ["It stops"], missingFact: missing.length > 1 ? missing.shift() : missing[0] });
+
+  test("the original PBI is blocked by its own data collection PBI on a retry, whatever the writer and the coverage check say then (#1735)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    const added: number[] = [];
+    const board: RetroBoard = { optInLabel: "go", add: async (_r, n) => void added.push(n) };
+    const file = t.fileIssue.bind(t);
+    let refused = false;
+    t.fileIssue = async (repo, p) => {
+      if (!refused && !p.labels.includes(DATA_COLLECTION_LABEL)) {
+        refused = true;
+        throw new Error("502");
+      }
+      return file(repo, p);
+    };
+    const writer = writing(fact, null);
+    await fileDueRetros({ ...deps(t, [], at, { "acme/shop": board }), writer });
+    assert.deepEqual(added, [1000]);
+    // The factory took the data collection PBI in meanwhile, so the next try leaves its place on the board alone.
+    await db.pool.query("insert into item (source_id, external_id, title, state, repo) values ($1, '1000', 'Data', 'Queued', 'acme/shop')", [sourceId]);
+    // A coverage check that takes the data collection PBI for one that covers the problem doesn't keep the original from being filed.
+    await fileDueRetros({ ...deps(t, [1000], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": board }), writer });
+    assert.deepEqual(t.issues.map((i) => i.labels), [[DATA_COLLECTION_LABEL, RETRO_LABEL, "go"], ["go", RETRO_LABEL]]);
+    assert.deepEqual(t.issues[0].comments, []);
+    assert.deepEqual(t.blocked, [[1001, 1000]]);
+    assert.deepEqual(added, [1000, 1001]);
+  });
+
+  test("a data collection PBI the repo's list doesn't show yet still covers a later improvement (#1735)", async () => {
+    await recorded([imp, { ...imp, text: "Other" }]);
+    const t = fake();
+    const list = t.issuesWithLabel.bind(t);
+    t.issuesWithLabel = async (repo, label) => (label === DATA_COLLECTION_LABEL ? [] : list(repo, label));
+    await fileDueRetros({ ...deps(t), writer: writing(fact), coveringFact: async (_f, c) => c.map((i) => i.number) });
+    assert.equal(t.issues.filter((i) => i.labels.includes(DATA_COLLECTION_LABEL)).length, 1);
+    assert.deepEqual(t.blocked, [[1001, 1000], [1002, 1000]]);
+  });
+
+  test("the missing fact check asks the agent once, and a reply it can't read throws (#1735)", async () => {
+    const asked: AgentArgs[] = [];
+    const answers = [reply({ covering: [300, 7] }), reply({ no: 1 }), reply({}, false)];
+    const check = agentCoveringFact(async (a) => (asked.push(a), answers.shift()!), "m", db.pool);
+    assert.deepEqual(await check(fact, []), []);
+    assert.equal(asked.length, 0);
+    assert.deepEqual(await check(fact, [issue(300), issue(250, false)]), [300]);
+    for (const s of [fact.fact, fact.where, fact.decision, "#300 (open)", "#250 (closed)"]) assert.ok(asked[0].prompt.includes(s), s);
+    await assert.rejects(check(fact, [issue(300)]), /isn't a list of issues/);
+    await assert.rejects(check(fact, [issue(300)]), /failed: API Error/);
+  });
 
   test("a claim is filed with its check's evidence when it holds, and dropped for good when it doesn't (#1346)", async () => {
     const verdicts: Record<string, CheckVerdict> = { A: "holds", B: "wrong", C: "already done", D: "can't tell" };

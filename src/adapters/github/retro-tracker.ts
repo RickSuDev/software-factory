@@ -77,11 +77,18 @@ export function githubRetroTracker(raw: () => Promise<Pick<GitHubClient, "reques
         throw e;
       }
     },
-    async blockedBy() {
-      throw new Error("not implemented: reading an issue's blockers (#1735)");
+    async blockedBy(repo, number) {
+      const { data } = await (await client()).request("GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", { ...parts(repo), issue_number: number, per_page: 100 });
+      // A blocker can be in another repo, which its `repository_url` names, as "https://api.github.com/repos/<owner>/<name>".
+      return (data as { number: number; repository_url?: string }[]).map((i) => ({
+        repo: /\/repos\/([^/]+\/[^/]+)$/.exec(i.repository_url ?? "")?.[1] ?? repo, number: i.number,
+      }));
     },
-    async addBlockedBy() {
-      throw new Error("not implemented: adding an issue's blocker (#1735)");
+    async addBlockedBy(repo, number, blocker) {
+      const gh = await client();
+      // GitHub takes the blocker by its id, not its number.
+      const { data } = await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}", { ...parts(repo), issue_number: blocker });
+      await gh.request("POST /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", { ...parts(repo), issue_number: number, issue_id: data.id });
     },
     async readFile(repo, path) {
       try {

@@ -8715,6 +8715,10 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     since cucumber-js's default format doesn't name the ones that passed.
 
+    A command that runs the suite more than once has totals for each time, but the report only of the last,
+
+    so the handoff says which totals it has no names of passed scenarios for.
+
     Credentials are removed from the handoff and its artifacts before anything is cut.
 
     A run is finished when it ended by itself, whatever its exit status, and cut off when the cell stopped it.

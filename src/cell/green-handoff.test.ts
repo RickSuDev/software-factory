@@ -14,7 +14,7 @@ describe("scenarioSummary (#522)", () => {
       "Failed scenarios:", "  1) Refunds # show negative # a.feature:4", "       Given bad # s.cjs:1", "           ✖ Error: x", "           1) not a scenario", "",
       "4 scenarios (2 passed, 1 undefined, 1 failed)", "5 steps (3 passed, 1 undefined, 1 failed)",
     ].join("\n");
-    assert.deepEqual(scenarioSummary(out), { passed: [], failed: ["Undefined one", "Refunds # show negative"], totals: "4 scenarios (2 passed, 1 undefined, 1 failed)" });
+    assert.deepEqual(scenarioSummary(out), { passed: [], failed: ["Undefined one", "Refunds # show negative"], totals: ["4 scenarios (2 passed, 1 undefined, 1 failed)"], unnamed: ["4 scenarios (2 passed, 1 undefined, 1 failed)"] });
   });
 
   test("the pretty format's headings pass unless a list says otherwise, colours or not", () => {
@@ -28,7 +28,14 @@ describe("scenarioSummary (#522)", () => {
 
   test("a scenario tried again is as its last try left it, and output with no totals names none", () => {
     assert.deepEqual(scenarioSummary("Totals add up ✖\nTotals add up ✔\n1 scenario (1 passed)\n").passed, ["Totals add up"]);
-    assert.deepEqual(scenarioSummary("Totals add up ✔\n✔ a unit test (2ms)\n"), { passed: [], failed: [], totals: null });
+    assert.deepEqual(scenarioSummary("Totals add up ✔\n✔ a unit test (2ms)\n"), { passed: [], failed: [], totals: [], unnamed: [] });
+  });
+
+  test("a scenario in several suite runs is as the last that ran it left it, and a cut-off run's headings name none", () => {
+    const first = "Failed scenarios:\n  1) Refunds # a.feature:4\n  2) Rounding # a.feature:9\n\n2 scenarios (2 failed)\n";
+    const second = "  Scenario: Refunds # a.feature:4\n\nSkipped scenarios:\n  1) Rounding # a.feature:9\n\n2 scenarios (1 skipped, 1 passed)\n";
+    const { passed, failed, totals } = scenarioSummary(`${first}${second}  Scenario: Still going # a.feature:12\n`);
+    assert.deepEqual([passed, failed, totals], [["Refunds"], ["Rounding"], ["2 scenarios (2 failed)", "2 scenarios (1 skipped, 1 passed)"]]);
   });
 });
 
@@ -71,6 +78,38 @@ describe("buildHandoff (#522)", () => {
       assert.deepEqual([passed, failed, unread.length], [[], ["Refunds"], 1]);
       assert.match(unread[0]!, /names of the scenarios that passed/);
     }
+  });
+
+  test("a command that runs the suite twice says which totals it has no names for, as the report is of one run (#522)", async () => {
+    const report = { total: 2, passes: 2, passed: ["Notes", "Nothing written"], failed: [] };
+    const of = async (output: string, unread: string[] = []) => (await buildHandoff({ attempt: 1, runs: [run(output, false, { report, unread })], progressNotes: null }, noStore)).runs[0]!;
+    const unnamed = "..\n\n2 scenarios (2 passed)\n";
+    const r = await of(unnamed + unnamed, Array.from({ length: 30 }, (_, i) => `file ${i}`));
+    assert.deepEqual(r.passed, report.passed);
+    assert.match(r.unread[0]!, /names of the scenarios that passed for 1 of the 2 lines of totals.*: 2 scenarios \(2 passed\)$/);
+    // The report agrees with the first totals alone, so the second's names are the missing ones.
+    assert.match((await of(`${unnamed}3 scenarios (3 passed)\n`)).unread[0]!, /1 of the 2 .*: 3 scenarios \(3 passed\)$/);
+    // Nothing is missing when the other run names its own, or none of its scenarios passed.
+    const named = await of(`Totals ✔\n1 scenario (1 passed)\n${unnamed}`);
+    assert.deepEqual([named.passed, named.unread], [["Totals", ...report.passed], []]);
+    assert.deepEqual((await of(`Refunds ✖\n1 scenario (1 failed)\n${unnamed}`)).unread, []);
+  });
+
+  test("a cut output keeps each line of totals, up to a bound that keeps the last and says how many are left out", async () => {
+    const of = async (output: string) => (await buildHandoff({ attempt: 1, runs: [run(output)], progressNotes: null }, async () => "/link")).runs[0]!;
+    const two = await of(`1 scenario (1 failed)\n2 scenarios (2 passed)\n${"progress\n".repeat(5000)}`);
+    assert.match(two.output, /^1 scenario \(1 failed\)\n2 scenarios \(2 passed\)\n\[The cell left out [\d,]+ characters before this point\.\]\n/);
+    const many = await of(`${Array.from({ length: 1000 }, (_, i) => `${i + 1} scenarios (${i + 1} failed)\n`).join("")}${"progress\n".repeat(5000)}`);
+    assert.ok(held(many) <= HANDOFF_OUTPUT_LIMIT);
+    const top = many.output.slice(0, many.output.indexOf("[")).trim().split("\n");
+    assert.equal(top.at(-1), "1000 scenarios (1000 failed)");
+    assert.ok(many.output.includes(`and ${1000 - top.length} earlier lines of totals.]`), many.output.slice(top.join("\n").length, 6000));
+  });
+
+  test("names left out are counted even when all the output fits", async () => {
+    const report = { total: 2000, passes: 2000, passed: Array.from({ length: 2000 }, (_, i) => `Scenario number ${i} passes`), failed: [] };
+    const r = (await buildHandoff({ attempt: 1, runs: [run("2000 scenarios (2000 passed)\n", false, { report })], progressNotes: null }, async () => "/link")).runs[0]!;
+    assert.equal(r.output, `[The cell left out ${(2000 - r.passed.length).toLocaleString("en-US")} scenarios' names.]\n2000 scenarios (2000 passed)\n`);
   });
 
   test("what the cell couldn't read is said to be missing, and no run is said to have written nothing for it", async () => {

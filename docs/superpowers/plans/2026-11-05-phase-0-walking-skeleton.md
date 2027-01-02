@@ -7049,7 +7049,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Two runs that went on at once and both ran scenarios get no report, since either may have written it.
     `end` builds the handoff with `buildHandoff` before its closing report, which carries it as `handoff`.
     Output and scenario names over `HANDOFF_OUTPUT_LIMIT`, 20,000 characters for one run, are cut,
-    keeping the line of totals, the names, failed ones first within half the limit, and the end of the output,
+    keeping the lines of totals, the last ones first within a quarter of the limit,
+    the names, failed ones first within half the limit, and the end of the output.
+    A note in the output counts the characters, the lines of totals and the names left out,
     and the whole output goes to `api.storeArtifact`, which gives the blob store `CALL_TIMEOUT_MS`, 90 seconds, to take it.
     The artifacts of one handoff are stored at once.
     When that fails, other than by a lost lease, the handoff goes out with no link.
@@ -7059,8 +7061,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `scenarioSummary` names scenarios only when the output holds cucumber-js's line of totals.
     It reads `<name> ✔` and `<name> ✖` lines, the pretty format's headings, and the lists of failed, undefined, pending and ambiguous scenarios.
     cucumber-js's default format names no scenario that passed, so the names and verdicts also come from the run's report,
-    when it holds as many scenarios, and as many that passed, as the line of totals says.
-    Without such a report, `unread` says the names of the passed scenarios are missing.
+    when it holds as many scenarios, and as many that passed, as a line of totals says.
+    An output has a line of totals for each time its command ran the suite, and `scenarioSummary` reads each run's part by itself.
+    A scenario in several is as the last that ran it left it.
+    Each suite run writes over the report, so the report names the scenarios of one line of totals, the last it agrees with.
+    `unread` starts with the lines of totals that count passed scenarios when neither the output nor the report names any of them.
+    After the last totals, where a suite run may have been cut off, a heading alone doesn't count as passed.
     The progress notes are the last text message of Green's own agent, a subagent's and the CLI's own messages aside.
     Green's brief ends with `handoffText` of the handoff before it, from this claim or from the context's `greenHandoff`.
     An attempt whose agent never ran, as one that only reads CI, saves none and leaves the earlier one standing.

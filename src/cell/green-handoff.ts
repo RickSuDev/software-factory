@@ -67,21 +67,15 @@ const HEADING = /^\s*(?:Scenario(?: Outline)?|Example): (.+?) # \S+:\d+\s*$/;
 /** The outcomes that fail a run, and the one cucumber-js lists for a scenario that neither passed nor failed. */
 const FAILING = new Set(["Failed", "Ambiguous", "Undefined", "Pending", "Unknown"]);
 
-/**
- * The scenarios a run's output says passed and failed, by name in the order it first names them, and its line of
- * totals. An output with no line of totals holds no scenario summary, so it names none. cucumber-js's default format
- * names only the scenarios that didn't pass, and the totals then say how many passed: `withReport` adds their names.
- */
-export function scenarioSummary(output: string): { passed: string[]; failed: string[]; totals: string | null } {
-  const lines = plain(output).split("\n");
-  const totals = lines.findLast((l) => TOTALS.test(l))?.trim() ?? null;
-  if (totals === null) return { passed: [], failed: [], totals };
-  const verdicts = new Map<string, "passed" | "failed" | "neither">();
-  const headings: string[] = [];
-  const listed = new Map<string, "failed" | "neither">();
+type Verdict = "passed" | "failed" | "neither";
+
+/** What the output of one suite run says of its scenarios, by name. `headings` is false when a heading alone doesn't say its scenario passed. */
+function verdictsOf(lines: string[], headings: boolean): Map<string, Verdict> {
+  const verdicts = new Map<string, Verdict>();
+  const headed: string[] = [];
+  const listed = new Map<string, Verdict>();
   let list: string | null = null;
   for (const l of lines) {
-    if (TOTALS.test(l)) { list = null; continue; }
     const into = LIST.exec(l);
     if (into) { list = into[1]!; continue; }
     if (list !== null) {
@@ -90,30 +84,62 @@ export function scenarioSummary(output: string): { passed: string[]; failed: str
       continue;
     }
     const heading = HEADING.exec(l)?.[1];
-    if (heading !== undefined) { headings.push(heading); continue; }
+    if (heading !== undefined) { headed.push(heading); continue; }
     const marked = MARKED.exec(l);
     // A scenario tried again is as its last try left it.
     if (marked) verdicts.set(marked[1]!, /[✔✓]/.test(marked[2]!) ? "passed" : "failed");
   }
-  for (const name of headings) if (!verdicts.has(name)) verdicts.set(name, "passed");
+  if (headings) for (const name of headed) if (!verdicts.has(name)) verdicts.set(name, "passed");
   for (const [name, verdict] of listed) verdicts.set(name, verdict);
-  const of = (v: string) => [...verdicts].filter(([, x]) => x === v).map(([name]) => name);
-  return { passed: of("passed"), failed: of("failed"), totals };
+  return verdicts;
 }
 
+const passesOf = (totals: string) => Number(/(\d+) passed/.exec(totals)?.[1] ?? 0);
+
 /**
- * `summary` with the names from `report`, the Cucumber Messages report the run wrote, and whether the names of the
- * scenarios that passed are still missing. The report is the run's only when it holds as many scenarios, and as many
- * that passed, as the line of totals says.
+ * The scenarios a run's output says passed and failed, by name in the order it first names them, and its lines of
+ * totals: one for each time the command ran the suite. A scenario in several is as the last that ran it left it. An
+ * output with no line of totals holds no scenario summary, so it names none.
+ *
+ * cucumber-js's default format names only the scenarios that didn't pass, so the names of the others come from
+ * `report`, the Cucumber Messages report the run wrote. Each time the suite runs it writes over that report, so it
+ * names the scenarios of one line of totals: the last that gives as many scenarios, and as many that passed, as it
+ * holds. `unnamed` has each line of totals that counts scenarios that passed when none of their names was found.
  */
-function withReport(summary: ReturnType<typeof scenarioSummary>, report: ReportScenarios | null): ReturnType<typeof scenarioSummary> & { unnamed: boolean } {
-  if (summary.totals === null) return { ...summary, unnamed: false };
-  const total = Number(/^\d+/.exec(summary.totals)![0]);
-  const passes = Number(/(\d+) passed/.exec(summary.totals)?.[1] ?? 0);
-  if (report?.total !== total || report.passes !== passes) return { ...summary, unnamed: passes > 0 && !summary.passed.length };
-  const names = (list: string[]) => list.map(safe);
-  const failed = [...new Set([...names(report.failed), ...summary.failed.filter((n) => !report.passed.includes(n))])];
-  return { totals: summary.totals, failed, passed: [...new Set([...names(report.passed), ...summary.passed])].filter((n) => !failed.includes(n)), unnamed: false };
+export function scenarioSummary(output: string, report: ReportScenarios | null = null): { passed: string[]; failed: string[]; totals: string[]; unnamed: string[] } {
+  const suites: { lines: string[]; totals: string }[] = [];
+  let lines: string[] = [];
+  for (const l of plain(output).split("\n")) {
+    if (!TOTALS.test(l)) { lines.push(l); continue; }
+    suites.push({ lines, totals: l.trim() });
+    lines = [];
+  }
+  if (!suites.length) return { passed: [], failed: [], totals: [], unnamed: [] };
+  const reported = report && suites.findLast(({ totals }) => report.total === Number(/^\d+/.exec(totals)![0]) && report.passes === passesOf(totals));
+  const all = new Map<string, Verdict>();
+  const add = (verdicts: Map<string, Verdict>) => {
+    for (const [name, v] of verdicts) if (v !== "neither" || !all.has(name)) all.set(name, v);
+  };
+  const unnamed: string[] = [];
+  for (const suite of suites) {
+    const verdicts = verdictsOf(suite.lines, true);
+    if (suite === reported) {
+      for (const name of report!.passed) verdicts.set(safe(name), "passed");
+      for (const name of report!.failed) verdicts.set(safe(name), "failed");
+    } else if (passesOf(suite.totals) > 0 && ![...verdicts.values()].includes("passed")) unnamed.push(suite.totals);
+    add(verdicts);
+  }
+  // What follows the last totals may be a suite run that was cut off, whose headings don't say how their scenarios ended.
+  add(verdictsOf(lines, false));
+  const of = (v: Verdict) => [...all].filter(([, x]) => x === v).map(([name]) => name);
+  return { passed: of("passed"), failed: of("failed"), totals: suites.map((s) => s.totals), unnamed };
+}
+
+/** The `unread` line for the scenarios that passed whose names the cell didn't find, or none when it found them all. */
+function unnamedLine({ totals, unnamed }: { totals: string[]; unnamed: string[] }): string[] {
+  if (!unnamed.length) return [];
+  if (totals.length === 1) return ["the names of the scenarios that passed: its output gives only their number, and the cell found no test report of this run"];
+  return [`the names of the scenarios that passed for ${count(unnamed.length)} of the ${count(totals.length)} lines of totals in its output, which give only their number. Each time the suite runs it writes over the test report of the time before, so the cell has no names for: ${unnamed.join("; ")}`];
 }
 
 /** As many of `names`, from the first, as hold at most `room` characters between them. */
@@ -126,25 +152,35 @@ function within(names: string[], room: number): string[] {
 const count = (n: number) => n.toLocaleString("en-US");
 
 /** A run's output and scenario names, cut to `limit` characters between them, and whether anything was left out. */
-function fit(output: string, report: ReportScenarios | null, limit: number): Pick<HandoffRun, "output" | "passed" | "failed"> & { cut: boolean; unnamed: boolean } {
-  const { passed, failed, totals, unnamed } = withReport(scenarioSummary(output), report);
+function fit(output: string, report: ReportScenarios | null, limit: number): Pick<HandoffRun, "output" | "passed" | "failed"> & { cut: boolean; missing: string[] } {
+  const summary = scenarioSummary(output, report);
+  const { passed, failed, totals } = summary;
+  const missing = unnamedLine(summary);
   const length = (names: string[]) => names.reduce((n, x) => n + x.length, 0);
-  if (output.length + length(passed) + length(failed) <= limit) return { output, passed, failed, cut: false, unnamed };
+  if (output.length + length(passed) + length(failed) <= limit) return { output, passed, failed, cut: false, missing };
   // The names take half at most, the failed ones first, so the end of the output always has room.
   const half = Math.floor(limit / 2);
   const keptFailed = within(failed, half);
   const keptPassed = within(passed, half - length(keptFailed));
   const unlisted = passed.length + failed.length - keptPassed.length - keptFailed.length;
-  const note = (left: number) => `[The cell left out ${count(left)} characters before this point${unlisted ? `, and ${count(unlisted)} scenarios' names` : ""}.]\n`;
-  const top = totals === null ? "" : `${totals.slice(0, 200)}\n`;
-  const room = Math.max(0, limit - length(keptFailed) - length(keptPassed) - top.length - note(output.length).length);
+  // The totals take a quarter at most, the last ones first.
+  const top = within(totals.map((t) => `${t.slice(0, 200)}\n`).reverse(), Math.floor(limit / 4)).reverse();
+  const note = (left: number) => {
+    const out = [
+      left ? `${count(left)} characters before this point` : "",
+      left && top.length < totals.length ? `${count(totals.length - top.length)} earlier lines of totals` : "",
+      unlisted ? `${count(unlisted)} scenarios' names` : "",
+    ].filter(Boolean);
+    return out.length ? `[The cell left out ${out.join(", and ")}.]\n` : "";
+  };
+  const room = Math.max(0, limit - length(keptFailed) - length(keptPassed) - length(top) - note(output.length).length);
   let end = output.slice(Math.max(0, output.length - room));
   // The end starts at a whole line, unless its first line is most of it.
   const line = end.length < output.length ? end.indexOf("\n") + 1 : 0;
   if (line > 0 && line < end.length / 2) end = end.slice(line);
   end = end.toWellFormed();
   const left = output.length - end.length;
-  return { output: `${top}${left ? note(left) : ""}${end}`, passed: keptPassed, failed: keptFailed, cut: true, unnamed };
+  return { output: `${left ? top.join("") : ""}${note(left)}${end}`, passed: keptPassed, failed: keptFailed, cut: true, missing };
 }
 
 /**
@@ -158,9 +194,10 @@ export async function buildHandoff(a: { attempt: number; runs: KeptRun[]; progre
   const runs: Promise<HandoffRun>[] = [];
   for (const [i, r] of [...a.runs.entries()].reverse()) {
     const whole = safe(r.output);
-    const { cut, unnamed, ...kept } = fit(whole, r.report, Math.min(HANDOFF_OUTPUT_LIMIT, Math.max(MIN_OUTPUT, left)));
+    const { cut, missing, ...kept } = fit(whole, r.report, Math.min(HANDOFF_OUTPUT_LIMIT, Math.max(MIN_OUTPUT, left)));
     left -= kept.output.length + [...kept.passed, ...kept.failed].join("").length;
-    const unread = [...r.unread, ...(unnamed ? ["the names of the scenarios that passed: its output gives only their number, and the cell found no test report of this run"] : [])].map((u) => clip(safe(u), UNREAD_CHARS));
+    // The names first, so a long list of files never leaves them out.
+    const unread = [...missing, ...r.unread].map((u) => clip(safe(u), UNREAD_CHARS));
     const over = unread.length - UNREAD_LIMIT;
     runs.unshift((async () => ({ command: clip(safe(r.command), COMMAND_LIMIT), ...kept,
       unread: over > 0 ? [...unread.slice(0, UNREAD_LIMIT), `and ${count(over)} more`] : unread,

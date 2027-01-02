@@ -54,7 +54,7 @@ import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, no
 import { commitRulesNote } from "./commit-rules.ts";
 import { docsToCompareBrief } from "./docs-to-compare.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
-import { headFromFiles, refFromFiles, type Git } from "./git.ts";
+import { headFromFiles, mergeMessage, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
@@ -1392,8 +1392,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
 /**
  * #1575: the cell API requests that are steps, by the name their entries give them. The lease, the uploads and the
  * reports of the usage so far run in the background. `stage` is an attempt's own report: its start and its end stand
- * outside the record, and one sent between them only reports progress. The issue reads are an agent's, made while its
- * call runs.
+ * outside the record, and one sent between them only reports progress, but for the one that holds a merge's feature
+ * change request, which askMergedLock records as a step itself. The issue reads are an agent's, made while its call runs.
  */
 const REQUEST_STEPS: Record<Exclude<keyof CellApi, "lease" | "upload" | "usage" | "stage" | "readIssue" | "searchIssues">, string> = {
   transition: "POST /transition", policyResults: "POST /policy-results", pr: "POST /pr", checks: "GET /checks",
@@ -1963,7 +1963,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // records it in the attempt's transcript once the stage's agent has finished.
   const api = stepping(d.api, (method) => Object.hasOwn(REQUEST_STEPS, method)
     ? (run) => meter.step("request", REQUEST_STEPS[method as keyof typeof REQUEST_STEPS], run) : null);
-  const git = stepping(d.git, (method, [msg]) => method === "commitAll" ? (run) => meter.step("commit", String(msg), run) : null);
+  // A merge commits too, unless it leaves paths in conflict, which it answers with. One a push makes to take in a branch
+  // that moved stands inside that push's step.
+  const git = stepping(d.git, (method, args) => {
+    if (method === "commitAll") return (run) => meter.step("commit", String(args[0]), run);
+    if (method === "mergeAt") return (run) => meter.step("commit", mergeMessage(String(args[0]), String(args[1])), run, (left) => (left as string[]).length === 0);
+    return null;
+  });
   // #1404: the coding model the cell read with its context, as it started, stands in for the SOP's `models.coding` on
   // every call of every stage until the cell ends, whatever the setting says meanwhile. None set, it's the SOP's.
   const sop = withCodingModel(d.sop, ctx.codingModel);
@@ -5791,7 +5797,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (asked.length) {
       // The push rewords the commits it adds (#1132, #1560), so that goes first: the record names the pushed commit.
       const head = await rewordNew();
-      await sendStage({ ...startedReport!, mergeRequest: { head, files: asked } });
+      // #1575: this report stores the request and the push waits for it, so unlike a progress report it's a step.
+      await meter.step("request", "POST /stage", () => sendStage({ ...startedReport!, mergeRequest: { head, files: asked } }));
     }
     if (asked.length) {
       mergeAsk = { files: asked, note };

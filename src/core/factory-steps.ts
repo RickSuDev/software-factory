@@ -8,8 +8,8 @@ import { removeCredentials, REMOVED } from "./credentials.ts";
 export const STEP_TYPE = "factory_step";
 
 /**
- * What a step is: a command of the repo's, a commit, a push, or a request to the cell API. A push is `branch-push`, since
- * the push-path guard (src/cell/push-path.ts) reads the bare word in quotes as a push of its own.
+ * What a step is: a command of the repo's, a commit or a merge, a push, or a request to the cell API. A push is
+ * `branch-push`, since the push-path guard (src/cell/push-path.ts) reads the bare word in quotes as a push of its own.
  */
 export type StepKind = "command" | "commit" | "branch-push" | "request";
 

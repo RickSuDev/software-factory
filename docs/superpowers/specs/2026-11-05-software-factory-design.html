@@ -14146,7 +14146,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   A step is a command the cell runs, such as one of the gate, bdd, setup or the Definition of Done,
 
-  a commit,
+  a commit or a merge,
 
   a push,
 
@@ -14160,9 +14160,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and a request's is its method and route, such as <code>GET /ci-checks</code>.
 
+  A commit's or merge's name is its commit message,
+
+  and a merge that leaves conflicts reads as failed.
+
   A push to the branch is one step from its first try to its last,
 
   so its time includes any wait for GitHub's rate limit to reset.
+
+  When the branch moved on GitHub and the push merges its new commits in,
+
+  that merge's entries stand between the push's own.
 
   A command passes when it exits 0 within its time limit,
 
@@ -14173,6 +14181,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   Lease checks and renewals, progress reports, reports of the usage so far and the uploads of the transcript so far get no entries,
 
   nor does a command or request made while an agent's call is running, or before the attempt's first one.
+
+  The report that stores a merge's feature change request is recorded, as <code>POST /stage</code>,
+
+  since the push waits for it.
 
   The final uploads and the report that ends the attempt come too late to be recorded.
 

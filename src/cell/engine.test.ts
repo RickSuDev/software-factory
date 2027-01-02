@@ -1367,6 +1367,15 @@ describe("runCell", () => {
     assert.ok(h.calls.some((c) => c.route === "/upload-url" && c.body.stageId === "merge" && c.body.kind === "transcript"));
   });
 
+  test("a merge the cell makes again after the agent gave the merge up reads as a failed step, and the item still blocks (#1575)", async () => {
+    const h = harness({ conflict: true, script: (a, stage) => { if (stage === "merge") git(a.cwd, "merge", "--abort"); } });
+    const steps = keepSteps(h);
+    assert.equal(await h.run(), "waiting");
+    assert.match(h.transitions().at(-1).question.body, /Merging main left conflicts in: app\.txt/);
+    const again = steps("merge").filter((l) => String(l.name).startsWith("Merge origin/main at "));
+    assert.deepEqual(again.map((l) => [l.event, l.kind, l.result]), [["start", "commit", undefined], ["end", "commit", "failed"]]);
+  });
+
   test("a base conflict the agent resolves lets the run go on", async () => {
     const h = harness({ conflict: true, script: (a, stage) => {
       if (stage === "merge" && a.prompt.includes("merge conflict")) {
@@ -1391,7 +1400,13 @@ describe("runCell", () => {
       }
     } });
     const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    const steps = keepSteps(h);
     assert.equal(await h.run(), "waiting");
+    // #1575: the report that stores the request is a step of its own, between the restore commit and the push.
+    assert.deepEqual(steps("merge").slice(-6).map((l) => [l.event, l.kind, l.name, l.result]), [
+      ["start", "commit", "merge(@pbi-482): restore the locked feature files", undefined], ["end", "commit", "merge(@pbi-482): restore the locked feature files", "passed"],
+      ["start", "request", "POST /stage", undefined], ["end", "request", "POST /stage", "passed"],
+      ["start", "branch-push", `push to ${BRANCH}`, undefined], ["end", "branch-push", `push to ${BRANCH}`, "passed"]]);
     const t = h.transitions().at(-1)!;
     assert.equal(t.event, "feature_change_requested");
     assert.equal(t.featureChange.length, 1);
@@ -5875,6 +5890,9 @@ describe("runCell", () => {
       assert.deepEqual(steps("self-review").filter((l) => l.kind === "branch-push").map((l) => [l.event, l.name, l.result]), [
         ["start", `push to ${BRANCH}`, undefined], ["end", `push to ${BRANCH}`, "failed"],
         ["start", sideRef, undefined], ["end", sideRef, "passed"]]);
+      // The merge the push makes to take the moved branch in is a commit, recorded between the push's own two entries.
+      const taken = `Merge origin/${BRANCH} at ${git(other, "rev-parse", "HEAD~1").slice(0, 7)}`;
+      assert.deepEqual(steps("self-review").filter((l) => l.kind === "commit" && l.name === taken).map((l) => [l.event, l.result]), declined ? [] : [["start", undefined], ["end", "passed"]]);
       const tip = git(other, "rev-parse", "HEAD");
       assert.throws(() => git(h.dir, "cat-file", "-e", tip), "the checkout holds the branch's newest commit, so this test proves nothing");
       const failed = h.calls.findLast((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed")!.body;
@@ -9193,7 +9211,12 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
       git(a.cwd, "add", "-A");
       git(a.cwd, "-c", "core.editor=true", "rebase", "--continue");
     } });
+    const steps = keepSteps(h);
     assert.equal(await h.run(), "done");
+    // #1575: the merge the cell makes again after the agent is a step named by its commit's message.
+    const message = `Merge origin/main at ${git(h.root, "--git-dir", h.origin, "rev-parse", "main").slice(0, 7)}`;
+    assert.ok(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH).split("\n").includes(message), "the cell made no merge commit");
+    assert.deepEqual(steps("merge").filter((l) => l.name === message).map((l) => [l.event, l.kind, l.result]), [["start", "commit", undefined], ["end", "commit", "passed"]]);
     const merge = h.agentCalls.find((a) => a.stage === "merge")!;
     assert.match(merge.prompt, /## Commits already on GitHub/);
     git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", pushed, BRANCH);

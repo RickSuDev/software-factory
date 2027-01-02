@@ -9625,9 +9625,12 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `src/core/factory-steps.ts` gives the lines' shape: type `factory_step`, the step's `id`, `kind` and `name`, then `startedAt`, or `endedAt`, `durationMs` and `result`.
   It records a step only once one of the attempt's agent calls has ended and while none is running, on the cell's clock `d.now`, and hands back what the step answers or throws unchanged.
   A line written counts as new to the next upload, so a cell that dies in a step leaves the step's start in the stored transcript.
-  `runCell` puts through it its `shell`, which runs every gate, bdd, setup and Definition of Done command, each `git.commitAll` and the commit of Specify's `@regression` tags, each shared push and side-ref push, and each cell API request in `REQUEST_STEPS`.
+  `runCell` puts through it its `shell`, which runs every gate, bdd, setup and Definition of Done command, each `git.commitAll` and `git.mergeAt` and the commit of Specify's `@regression` tags, each shared push and side-ref push, and each cell API request in `REQUEST_STEPS`.
+  A `git.mergeAt` step is named by its commit's message, from `mergeMessage`, and passes when it leaves no path in conflict.
   A shared push's one pair of lines spans its retries and its wait for GitHub's rate limit to reset.
+  When the push takes in a branch that moved on GitHub, that merge's own lines stand between the push's two.
   That list leaves out `lease`, `upload`, `usage` and `stage`, which are the background renewals, uploads and usage reports, the progress reports and the attempt's own start and end.
+  The one `stage` report it does record is `askMergedLock`'s, which stores a merge's feature change request and which the push waits for, as `POST /stage`.
   A command passes when it exits 0 and the cell didn't stop it at its limit, and any other step when it doesn't throw.
   `stepName` takes credentials out of a name before it's written: what `removeCredentials` finds, and an authorization header's whole value whatever its scheme.
   It reads the name as shell words, so a header's quotes may open before its name, after its colon or part way through its value.

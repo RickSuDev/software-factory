@@ -8067,6 +8067,11 @@ Feature: Export invoices to CSV
     Green's brief and the PR addresser's brief carry each After the owner approved, exactly as the item gives it, its quote lines kept, under its heading's label (#638).
 
     Every such brief says owner-approved text is used word for word, not reworded, split or merged, with no sentence added inside it, and is reported when it can't be used as written.
+    The one exception is a sentence that has changed on main since.
+    Before the agent runs, the cell compares each approved Before and After with the same spec section or policy file on main, as the claim fetched it.
+    A sentence has changed when main held it earlier and no longer does, unless the Before quotes the wording main holds in its place now.
+    For each changed sentence, the brief quotes the approved wording beside main's current wording, or says main removed the sentence, and tells the agent to keep main's newer words there and add only what the After adds.
+    The attempt's message names the spec section or policy file of each changed sentence.
 
     The cell reads the item's body from its context, which the control plane fills from the board item as it stands, only while its rules section is the one the owner last approved, so a run's briefs only ever see the section the owner approved.
 

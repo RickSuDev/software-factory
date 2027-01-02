@@ -1,0 +1,196 @@
+// #1713: which sentences of an item's approved Before and After texts have changed on `main` since. Plain code, no AI call.
+//
+// A sentence has changed when `main` held it earlier, in the spec section or policy file its heading names, and no longer
+// does, unless the Before quotes the wording `main` holds in its place now: that one the item replaces on purpose. Each
+// text is read as prose, so markup and line breaks don't count. What stands in its place comes from lining up the
+// newest version of `main` that held the sentence with what `main` holds now.
+import { execFile } from "node:child_process";
+import { htmlSentences, isRulesFile, markdownSentences, placeSource, quotedAt, SPEC_PATH } from "../gate/rule-changes.ts";
+import { approvedEntries } from "./approved-text.ts";
+import type { ApprovedEntry, ChangedText } from "./approved-text.ts";
+
+/** A file's versions on `main`, newest first, the first being what `main` holds now. Null is a version where it was deleted. */
+export type Versions = (path: string) => AsyncIterable<string | null>;
+
+const holds = (text: string, quote: string) => quotedAt(text, quote) >= 0;
+const unique = <T>(xs: T[]) => [...new Set(xs)];
+
+/**
+ * An entry as it's compared: its sentences not yet settled, those of them `main` holds now only as part of a longer
+ * sentence, what `main` holds now, and what was found.
+ */
+type Compared = { entry: ApprovedEntry; before: string[]; pending: string[]; partly: Set<string>; now: string[]; seen: string | null; found: Map<string, string | null> };
+
+/** The approved sentences of `body` that have changed on `main`, one entry per heading that has any, in the section's order. */
+export async function changedApprovedText(body: string | undefined, versions: Versions): Promise<ChangedText[]> {
+  const all: Compared[] = [];
+  const byPath = new Map<string, Compared[]>();
+  for (const entry of approvedEntries(body)) {
+    const path = entry.change.place.kind === "spec" ? SPEC_PATH : entry.change.place.path;
+    if (!isRulesFile(path)) continue;
+    const before = markdownSentences(entry.before ?? "");
+    const c: Compared = { entry, before, pending: unique([...before, ...markdownSentences(entry.text)]), partly: new Set(), now: [], seen: null, found: new Map() };
+    all.push(c);
+    byPath.set(path, [...(byPath.get(path) ?? []), c]);
+  }
+  for (const [path, entries] of byPath) {
+    let newest = true;
+    for await (const source of versions(path)) {
+      for (const c of entries) settle(c, source, newest);
+      newest = false;
+      if (entries.every((c) => !c.pending.length)) break;
+    }
+  }
+  return all.map((c) => {
+    const sentences = unique([...c.before, ...markdownSentences(c.entry.text)]).filter((s) => c.found.has(s)).map((s) => ({ approved: s, current: c.found.get(s)! }));
+    return { label: c.entry.label, place: c.entry.change.place, sentences };
+  }).filter((c) => c.sentences.length);
+}
+
+/** Reads one version of the entry's file: `newest` is what `main` holds now, and any other settles each pending sentence it holds. */
+function settle(c: Compared, source: string | null, newest: boolean): void {
+  if (!c.pending.length) return;
+  const { place } = c.entry.change;
+  const part = source === null ? null : placeSource(source, place);
+  // Most commits to the spec leave a section as it was, so a part read already isn't read again.
+  if (part === null || part === c.seen) return;
+  c.seen = part;
+  const held = place.kind === "spec" ? htmlSentences(part) : markdownSentences(part);
+  const text = held.join(" ");
+  if (newest) {
+    c.now = held;
+    // A list item or criterion with no full stop may have grown on `main`, which then still holds its words. It's a
+    // changed sentence only if an earlier version held it whole, since the approved text may quote a part of a sentence.
+    c.partly = new Set(c.pending.filter((s) => !/[.!?]["')\]]*$/.test(s) && holds(text, s) && !held.includes(s)));
+  }
+  const here = c.pending.filter((s) => (c.partly.has(s) ? held.includes(s) : holds(text, s)));
+  c.pending = c.pending.filter((s) => !here.includes(s));
+  if (newest) return;
+  if (!here.length) return;
+  const line = lineUp(held, c.now);
+  for (const s of here) {
+    const places = placesNow(held, c.now, line, s);
+    const onPurpose = places.length > 0 && places.every((p) => holds(c.before.join(" "), p.main)
+      || c.before.some((b) => holds(p.main, b) && !holds(text, b)));
+    if (!onPurpose) c.found.set(s, unique(places.map((p) => p.wording)).join(" ") || null);
+  }
+}
+
+const wordsOf = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+const shared = (a: Set<string>, b: Set<string>) => { let n = 0; for (const w of a) if (b.has(w)) n++; return n; };
+/** How alike two sentences' words are, from 0 to 1. */
+const alike = (a: Set<string>, b: Set<string>) => (2 * shared(a, b)) / (a.size + b.size || 1);
+
+/** `same[i]` is the sentence of `now` that is sentence i of `then`, `next[i]` the one that stands in its place, or -1. */
+type Line = { same: number[]; next: number[] };
+
+/** The pairs of an order-keeping match of `n` by `m` things that has the highest total score; a score of 0 pairs nothing. */
+function bestPairs(n: number, m: number, score: (i: number, j: number) => number): [number, number][] {
+  const best = Array.from({ length: n + 1 }, () => new Float64Array(m + 1));
+  const kept = Array.from({ length: n }, () => new Float64Array(m));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      const s = kept[i]![j] = score(i, j);
+      best[i]![j] = Math.max(best[i + 1]![j]!, best[i]![j + 1]!, s ? s + best[i + 1]![j + 1]! : 0);
+    }
+  }
+  const pairs: [number, number][] = [];
+  for (let i = 0, j = 0; i < n && j < m;) {
+    const s = kept[i]![j]!;
+    if (s && best[i]![j] === s + best[i + 1]![j + 1]!) pairs.push([i++, j++]);
+    else if (best[i]![j] === best[i + 1]![j]) i++;
+    else j++;
+  }
+  return pairs;
+}
+
+/** Lines up the sentences `main` held with those it holds now: first the unchanged ones, then, between them, the most alike. */
+function lineUp(then: string[], now: string[]): Line {
+  const same = new Array<number>(then.length).fill(-1);
+  const next = new Array<number>(then.length).fill(-1);
+  let a = 0;
+  while (a < then.length && a < now.length && then[a] === now[a]) { same[a] = a; a++; }
+  let [t, n] = [then.length, now.length];
+  while (t > a && n > a && then[t - 1] === now[n - 1]) same[--t] = --n;
+  for (const [i, j] of bestPairs(t - a, n - a, (i, j) => (then[a + i] === now[a + j] ? 1 : 0))) same[a + i] = a + j;
+  const thenWords = then.map(wordsOf);
+  const nowWords = now.map(wordsOf);
+  for (let i = 0, from = 0; i < then.length;) {
+    if (same[i]! >= 0) { from = same[i++]! + 1; continue; }
+    let end = i;
+    while (end < then.length && same[end]! < 0) end++;
+    const to = end < then.length ? same[end]! : now.length;
+    // Two sentences with no word in common still pair, when nothing more alike stands there: one is in the other's place.
+    for (const [x, y] of bestPairs(end - i, to - from, (x, y) => alike(thenWords[i + x]!, nowWords[from + y]!) + 0.01)) next[i + x] = from + y;
+    i = end;
+  }
+  return { same, next };
+}
+
+/**
+ * What `main` holds now in place of `quote`, which `then` holds: for each sentence of `then` it covers, the sentence in
+ * its place (`main`), and that with a neighbour it was split into (`wording`). Empty when `main` removed it.
+ */
+function placesNow(then: string[], now: string[], { same, next }: Line, quote: string): { main: string; wording: string }[] {
+  const at = quotedAt(then.join(" "), quote);
+  const taken = new Set([...same, ...next]);
+  const out: { main: string; wording: string }[] = [];
+  for (let i = 0, start = 0; i < then.length; start += then[i]!.length + 1, i++) {
+    if (start + then[i]!.length <= at || start >= at + quote.length) continue;
+    const words = wordsOf(then[i]!);
+    const j = same[i]! >= 0 ? same[i]! : next[i]! >= 0 ? next[i]! : elsewhere(words, now, new Set(same), taken);
+    if (j < 0) continue;
+    let [lo, hi] = [j, j + 1];
+    if (same[i]! < 0) {
+      const of = (x: number, y: number) => alike(words, wordsOf(now.slice(x, y).join(" ")));
+      while (hi < now.length && !taken.has(hi) && of(lo, hi + 1) > of(lo, hi)) hi++;
+      while (lo > 0 && !taken.has(lo - 1) && of(lo - 1, hi) > of(lo, hi)) lo--;
+    }
+    out.push({ main: now[j]!, wording: now.slice(lo, hi).join(" ") });
+  }
+  return out;
+}
+
+/** The new sentence a sentence with nothing in its place was moved to or merged into, or -1. */
+function elsewhere(words: Set<string>, now: string[], kept: Set<number>, taken: Set<number>): number {
+  let best = -1;
+  let score = 0;
+  now.forEach((s, j) => {
+    if (kept.has(j)) return;
+    const w = wordsOf(s);
+    const merged = words.size >= 4 ? shared(words, w) / words.size : 0;
+    const found = Math.max(merged >= 0.8 ? merged : 0, taken.has(j) ? 0 : alike(words, w));
+    if (found >= 0.6 && found > score) [best, score] = [j, found];
+  });
+  return best;
+}
+
+/** How many versions one git process reads, so a long history isn't held in memory at once. */
+const VERSIONS_AT_ONCE = 20;
+
+/** Runs one git command in `dir`, with `input` on its stdin, and gives its stdout. */
+function git(dir: string, args: string[], input = ""): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = execFile("git", args, { cwd: dir, encoding: "buffer", maxBuffer: 512 * 1024 * 1024 }, (e, stdout) => (e ? reject(e) : resolve(stdout)));
+    // A git that ends early closes its stdin, and the callback gives the reason.
+    child.stdin!.on("error", () => {});
+    child.stdin!.end(input);
+  });
+}
+
+/** The versions of `path` in the history of `commit` on its own branch, newest first, read from the checkout in `dir`. */
+export async function* fileVersions(dir: string, commit: string, path: string): AsyncGenerator<string | null> {
+  // The first parent only, so a wording that stood just on a branch main merged isn't one main held.
+  const shas = (await git(dir, ["log", "--first-parent", "--format=%H", commit, "--", path])).toString("utf8").split("\n").filter(Boolean);
+  for (let i = 0; i < shas.length; i += VERSIONS_AT_ONCE) {
+    const out = await git(dir, ["cat-file", "--batch"], shas.slice(i, i + VERSIONS_AT_ONCE).map((s) => `${s}:${path}\n`).join(""));
+    for (let at = 0; at < out.length;) {
+      const end = out.indexOf(10, at);
+      const size = /^[0-9a-f]+ blob (\d+)$/.exec(out.toString("utf8", at, end))?.[1];
+      at = end + 1;
+      if (size === undefined) { yield null; continue; }
+      yield out.toString("utf8", at, at + Number(size));
+      at += Number(size) + 1;
+    }
+  }
+}

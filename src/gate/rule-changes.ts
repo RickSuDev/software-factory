@@ -318,21 +318,29 @@ export function parseRuleChanges(body: string): RuleChange[] {
 /** One "###" entry of the rules section as written: its heading's text, its place, and its Before and After quote lines. */
 type RawEntry = { heading: string; place: RulePlace; before: string[] | null; after: string[] | null };
 
+/** A part's quote lines joined with line breaks, blank lines at either end dropped, or null when it holds no text. */
+function writtenText(part: string[] | null): string | null {
+  const lines = part ?? [];
+  let start = 0;
+  let end = lines.length;
+  while (start < end && !lines[start]!.trim()) start++;
+  while (end > start && !lines[end - 1]!.trim()) end--;
+  const text = lines.slice(start, end).map((l) => l.trimEnd()).join("\n");
+  return text.trim() ? text : null;
+}
+
 /**
- * #638: each entry's After as the item writes it, in the section's order, one per "###" heading as parseRuleChanges
- * reads them: its quote lines with only the "> " marker taken off, joined with line breaks and with blank lines at
- * either end dropped, and its heading's text without code marks. The After is null where parseRuleChanges' is.
+ * #638, #1713: each entry's Before and After as the item writes them, in the section's order, one per "###" heading as
+ * parseRuleChanges reads them: the quote lines with only the "> " marker taken off, and the heading's text without code
+ * marks. A part is null where parseRuleChanges' is.
  */
+export function ruleChangeTexts(body: string): { heading: string; before: string | null; after: string | null }[] {
+  return ruleEntries(body).map((e) => ({ heading: e.heading, before: writtenText(e.before), after: writtenText(e.after) }));
+}
+
+/** #638: each entry's heading and After, as ruleChangeTexts gives them. */
 export function ruleChangeAfters(body: string): { heading: string; after: string | null }[] {
-  return ruleEntries(body).map((e) => {
-    const lines = e.after ?? [];
-    let start = 0;
-    let end = lines.length;
-    while (start < end && !lines[start]!.trim()) start++;
-    while (end > start && !lines[end - 1]!.trim()) end--;
-    const text = lines.slice(start, end).map((l) => l.trimEnd()).join("\n");
-    return { heading: e.heading, after: text.trim() ? text : null };
-  });
+  return ruleChangeTexts(body).map(({ heading, after }) => ({ heading, after }));
 }
 
 function ruleEntries(body: string): RawEntry[] {
@@ -381,13 +389,17 @@ const decode = (s: string) => s.replace(/&(#x?[0-9a-f]+|\w+);/gi, (e, name: stri
 });
 const BLOCK = /^(p|div|li|ul|ol|br|hr|h[1-6]|tr|td|th|table|thead|tbody|section|blockquote|pre|dl|dt|dd|figure|figcaption|details|summary|aside|header|footer|nav|article)$/i;
 
-/** HTML read as prose: a block tag parts words, an inline one doesn't, entities are decoded and whitespace runs are one space. */
-function htmlText(html: string): string {
-  const t = html
+/** HTML without its tags, comments, scripts and styles, its entities not yet decoded: each block tag gives `mark`, an inline one nothing. */
+function untagged(html: string, mark: string): string {
+  return html
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, (_t, name: string) => (BLOCK.test(name) ? " " : ""));
-  return squash(decode(t));
+    .replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, (_t, name: string) => (BLOCK.test(name) ? mark : ""));
+}
+
+/** HTML read as prose: a block tag parts words, an inline one doesn't, entities are decoded and whitespace runs are one space. */
+function htmlText(html: string): string {
+  return squash(decode(untagged(html, " ")));
 }
 
 /** Text as it's compared: straight quotes, no Markdown emphasis or code marks, one space between words. */
@@ -407,29 +419,67 @@ export function ruleText(source: string, place: RulePlace): string | null {
 /** A section of the spec as the readiness check reads it: "§N", its heading, and its body's text as a Before is compared with it. */
 export type SpecSection = { section: string; title: string; text: string };
 
-/** PBI 752: each numbered section of the spec's HTML, in order, its text read as ruleText reads it. */
-export function specSections(html: string): SpecSection[] {
-  const out: SpecSection[] = [];
+/** Each numbered section of the spec's HTML, in order: its "§N", and its heading and body as HTML. */
+function* sectionParts(html: string): Generator<{ section: string; title: string; body: string }> {
   for (const part of html.split(/<section\b/i).slice(1)) {
     const h = /<h2\b[^>]*>\s*<span class="n">\s*(\d+)\s*<\/span>([\s\S]*?)<\/h2>/i.exec(part);
     if (!h) continue;
-    const body = part.slice(h.index + h[0].length).split(/<\/section>/i)[0];
-    out.push({ section: `§${Number(h[1])}`, title: comparable(htmlText(h[2])), text: comparable(htmlText(body)) });
+    yield { section: `§${Number(h[1])}`, title: h[2], body: part.slice(h.index + h[0].length).split(/<\/section>/i)[0] };
   }
-  return out;
+}
+
+/** PBI 752: each numbered section of the spec's HTML, in order, its text read as ruleText reads it. */
+export function specSections(html: string): SpecSection[] {
+  return [...sectionParts(html)].map((s) => ({ section: s.section, title: comparable(htmlText(s.title)), text: comparable(htmlText(s.body)) }));
+}
+
+/** #1713: the part of `source` that `place` names, as written: a spec section's body, or a policy file whole. Null when the spec has no such section. */
+export function placeSource(source: string, place: RulePlace): string | null {
+  if (place.kind === "policy") return source;
+  for (const s of sectionParts(source)) if (s.section === place.section) return s.body;
+  return null;
+}
+
+/** Where one sentence ends and the next starts. "e.g." and the like end none. */
+const SENTENCE_GAP = /(?<=[.!?]["')\]]*)(?<!\b(?:e\.g|i\.e|vs|cf)\.)\s+/i;
+
+/** The sentences of each block, as they're compared: as `comparable` reads them, without single-`*` emphasis, and none without a letter or digit. */
+function blockSentences(blocks: string[]): string[] {
+  return blocks.flatMap((b) => comparable(b).split(SENTENCE_GAP)).map((s) => squash(plainEmphasis(s))).filter((s) => /[\p{L}\p{N}]/u.test(s));
+}
+
+/** #1713: the sentences of a part of the spec's HTML, read as prose. A block, such as a paragraph or list item, ends its last one. */
+export function htmlSentences(html: string): string[] {
+  return blockSentences(untagged(html, "\0").split("\0").map(decode));
+}
+
+/** #1713: the sentences of Markdown text, such as a policy file or an approved After. A blank line, a list item or a heading ends the one before it, and its marker isn't read. */
+export function markdownSentences(text: string): string[] {
+  const blocks: string[] = [];
+  let open = false;
+  for (const line of text.split(/\r?\n/)) {
+    const starts = BLOCK_START.test(line);
+    if (starts || !open) blocks.push("");
+    blocks[blocks.length - 1] += ` ${starts ? line.replace(BLOCK_START, "").replace(/^\s*\[[ xX]\]\s/, "") : line}`;
+    open = line.trim() !== "" && !/^\s*#{1,6}\s/.test(line);
+  }
+  return blockSentences(blocks);
 }
 
 const wordChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
 
-/** True when `quote` is in `text` as whole words: no letter or digit runs on past either end. */
-function quotes(text: string, quote: string): boolean {
-  if (!quote) return false;
+/** Where `quote` is in `text` as whole words, so no letter or digit runs on past either end, or -1. */
+export function quotedAt(text: string, quote: string): number {
+  if (!quote) return -1;
   for (let i = text.indexOf(quote); i >= 0; i = text.indexOf(quote, i + 1)) {
     const cut = (wordChar(quote[0]) && wordChar(text[i - 1])) || (wordChar(quote.at(-1)) && wordChar(text[i + quote.length]));
-    if (!cut) return true;
+    if (!cut) return i;
   }
-  return false;
+  return -1;
 }
+
+/** True when `quote` is in `text` as whole words. */
+const quotes = (text: string, quote: string): boolean => quotedAt(text, quote) >= 0;
 
 /**
  * #638: true when the rule's place in `source` (as ruleText reads it) holds `quote` word for word, as an After is held to

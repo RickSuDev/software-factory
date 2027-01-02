@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { SPEC_PATH } from "../gate/rule-changes.ts";
+import { changedTextBlock, changedTextNote, CHANGED_TEXT_HEADING } from "./approved-text.ts";
+import { changedApprovedText, fileVersions } from "./changed-text.ts";
+
+const quote = (t: string) => t.replace(/^/gm, "> ");
+const body = (...entries: [string, string, string][]) => ["## Changes the factory's rules", "",
+  ...entries.flatMap(([h, before, after]) => [`### ${h}`, "**Before**", quote(before), "", "**After**", quote(after), ""])].join("\n");
+const section = (html: string, n = 6) => `<section><h2><span class="n">${String(n).padStart(2, "0")}</span> S</h2>\n${html}\n</section>`;
+
+/** The changed sentences of one §6 entry, `history` being the section's HTML on main, oldest first. */
+async function changedIn(history: string[], before: string, after: string): Promise<[string, string | null][]> {
+  const got = await changedApprovedText(body(["Spec §6", before, after]), async function* (p) {
+    assert.equal(p, SPEC_PATH);
+    for (const h of [...history].reverse()) yield section(h);
+  });
+  return got.flatMap((c) => c.sentences.map((s): [string, string | null] => [s.approved, s.current]));
+}
+
+test("a reworded sentence comes with main's wording now, from the newest version that held the approved one", async () => {
+  assert.deepEqual(await changedIn(["<p>A one. B two. C three.</p>", "<p>A one. B <b>two</b> mid. C three.</p>", "<p>A one. B\n new &amp; last. C three.</p>"],
+    "A one.", "A changed. B two."), [["B two.", "B new & last."]]);
+});
+
+test("a removed sentence has no wording now, and so has one whose section is gone", async () => {
+  assert.deepEqual(await changedIn(["<p>A one. B two. C three.</p>", "<p>A one. C three.</p>"], "A one.", "A new. B two."), [["B two.", null]]);
+  const got = await changedApprovedText(body(["Spec §6", "A one.", "A new."]), async function* () { yield section("<p>X.</p>", 7); yield section("<p>A one.</p>"); });
+  assert.deepEqual(got[0]!.sentences, [{ approved: "A one.", current: null }]);
+});
+
+test("when main removed one sentence and reworded its neighbour, each gets its own answer", async () => {
+  assert.deepEqual(await changedIn(["<p>Start. The owner is told of each retry. A lease lasts ten minutes. End.</p>", "<p>Start. A lease lasts five minutes. End.</p>"],
+    "Start.", "Begin. The owner is told of each retry. A lease lasts ten minutes."),
+  [["The owner is told of each retry.", null], ["A lease lasts ten minutes.", "A lease lasts five minutes."]]);
+});
+
+test("a sentence main split, merged into another or moved isn't called removed", async () => {
+  const s = "A lease lasts ten minutes and the cell renews it.";
+  assert.deepEqual(await changedIn([`<p>Start. ${s} End.</p>`, "<p>Start. A lease lasts ten minutes. The cell renews it. End.</p>"], "Start.", `Go. ${s}`),
+    [[s, "A lease lasts ten minutes. The cell renews it."]]);
+  assert.deepEqual(await changedIn(["<p>Start. The cell renews its lease. A lapsed item waits for the owner. End.</p>", "<p>Start. The cell renews its lease, and a lapsed item waits for the owner. End.</p>"],
+    "Start.", "Go. The cell renews its lease. A lapsed item waits for the owner."),
+  [["The cell renews its lease.", "The cell renews its lease, and a lapsed item waits for the owner."], ["A lapsed item waits for the owner.", "The cell renews its lease, and a lapsed item waits for the owner."]]);
+  assert.deepEqual(await changedIn([`<p>Start. ${s} Mid. End.</p>`, "<p>Start. Mid. A lease lasts nine minutes and the cell renews it. End.</p>"], "Start.", `Go. ${s}`),
+    [[s, "A lease lasts nine minutes and the cell renews it."]]);
+});
+
+test("wording the Before quotes from main, whole or in part, is replaced on purpose", async () => {
+  const history = ["<p>A. A lease lasts ten minutes. C.</p>", "<p>A. A lease lasts five minutes. C.</p>"];
+  assert.deepEqual(await changedIn(history, "A lease lasts five minutes.", "A lease lasts ten minutes."), []);
+  assert.deepEqual(await changedIn(history, "lasts five minutes", "lasts ten minutes"), []);
+  // A part both wordings hold doesn't show that the Before knows the new one.
+  assert.deepEqual(await changedIn(history, "A lease lasts", "A lease lasts ten minutes."), [["A lease lasts ten minutes.", "A lease lasts five minutes."]]);
+});
+
+test("new text, text main still holds and text main put back haven't changed", async () => {
+  assert.deepEqual(await changedIn(["<p>A one. B two.</p>", "<p>A one. B three.</p>"], "A one.", "A *one*. New `one`."), []);
+  assert.deepEqual(await changedIn(["<p>A one.</p>", "<p>A two.</p>", "<p>A <i>one</i>.</p>"], "A one.", "A one. More."), []);
+});
+
+test("a policy file's list items are compared one by one, and a heading naming no rules file is never read", async () => {
+  const read: string[] = [];
+  const got = await changedApprovedText(body(["src/secret.ts", "a", "b"], [".factory/dor.md", "- [ ] The item has a goal", "- [ ] The item has a goal and a Size\n- [ ] The item fits one Sprint"]), async function* (p) {
+    read.push(p);
+    yield "# DoR\n\n- [ ] The item has a goal\n- [ ] The item fits one Sprint\n  of a week\n";
+    yield "# DoR\n\n- [ ] The item has a goal\n- [ ] The item fits one Sprint\n";
+  });
+  assert.deepEqual(read, [".factory/dor.md"]);
+  // Main still holds the criterion's words, but as part of a longer one.
+  assert.deepEqual(got.map((c) => [c.label, c.sentences]), [[".factory/dor.md", [{ approved: "The item fits one Sprint", current: "The item fits one Sprint of a week" }]]]);
+  const reworded = await changedApprovedText(body(["policy/dor.md", "- One is set", "- One is set now\n- Two is set"]), async function* () {
+    yield "- One is set\n- Two was set\n";
+    yield "- One is set\n- Two is set\n";
+  });
+  assert.deepEqual(reworded, [{ label: "policy/dor.md", place: { kind: "policy", path: "policy/dor.md" }, sentences: [{ approved: "Two is set", current: "Two was set" }] }]);
+});
+
+test("a body with no rules section reads nothing", async () => {
+  assert.deepEqual(await changedApprovedText("Lead.", () => assert.fail("read main")), []);
+});
+
+test("the block and the note name each place, and are empty of both with nothing changed", () => {
+  assert.equal(changedTextBlock([]), "");
+  const changed = [{ label: "Spec §6", place: { kind: "spec" as const, section: "§6" }, sentences: [{ approved: "Old.", current: "New." }, { approved: "Gone.", current: null }] }];
+  const b = changedTextBlock(changed);
+  assert.ok(b.startsWith(`${CHANGED_TEXT_HEADING}\n`));
+  assert.match(b, /### Spec §6\n\n- The approved text says:\n\n {2}> Old\.\n\n {2}`main` now says:\n\n {2}> New\.\n\n- `main` removed this.*\n\n {2}> Gone\.$/);
+  assert.match(b, /Keep `main`'s newer words there, and add only what the After adds\./);
+  assert.match(changedTextNote([...changed, ...changed]), /changed on `main` since, in spec section §6, so/);
+});
+
+test("fileVersions gives a file's versions at a commit, newest first, with a deletion as null", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "versions-"));
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" }).trim();
+  const all = async (at: string, path: string) => { const out: (string | null)[] = []; for await (const v of fileVersions(dir, at, path)) out.push(v); return out; };
+  try {
+    git("init", "-q", "-b", "main");
+    const write = (text: string) => { writeFileSync(join(dir, "a.md"), text); git("add", "-A"); git("commit", "-q", "-m", "w"); };
+    const texts = Array.from({ length: 45 }, (_, i) => `§ ${i}\n`);
+    for (const t of texts) write(t);
+    const at = git("rev-parse", "HEAD");
+    git("rm", "-q", "a.md");
+    git("commit", "-q", "-m", "rm");
+    assert.deepEqual(await all(at, "a.md"), [...texts].reverse());
+    assert.deepEqual(await all("HEAD", "a.md"), [null, ...[...texts].reverse()]);
+    assert.deepEqual(await all("HEAD", "b.md"), []);
+    await assert.rejects(all("nope", "a.md"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

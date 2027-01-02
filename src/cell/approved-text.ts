@@ -14,7 +14,12 @@
 //   for the addresser, a fix), and says the branch keeps `main`'s newer words where `main` changed the same sentence
 //   after the approval, and adds what the After adds. With nothing missing there is no block. The block only informs: self-review still passes or
 //   fails on the reviewer's own answer.
-import { isRulesFile, parseRuleChanges, placeHolds, ruleChangeAfters, SPEC_PATH } from "../gate/rule-changes.ts";
+// - #1713: Green's brief and the PR addresser's brief hold a changed-text block, a line that is CHANGED_TEXT_HEADING, for
+//   each approved sentence that has changed on `main` since (src/cell/changed-text.ts), right after the approved-text
+//   block. It has one `### <label>` entry per heading with such a sentence, and a list item for each, which quotes the
+//   approved wording beside `main`'s current wording, or says `main` removed it. With none changed there is no block.
+import { isRulesFile, parseRuleChanges, placeHolds, placeName, ruleChangeTexts, SPEC_PATH } from "../gate/rule-changes.ts";
+import type { RulePlace } from "../store/rule-changes.ts";
 
 /** The line that opens the approved-text block in Green's and the PR addresser's briefs. */
 export const APPROVED_TEXT_HEADING = "## Owner-approved text";
@@ -22,7 +27,7 @@ export const APPROVED_TEXT_HEADING = "## Owner-approved text";
 /** The line that opens the block naming each After text the branch lacks. */
 export const MISSING_TEXT_HEADING = "## Owner-approved text the branch lacks";
 
-/** #1713: the line that opens the block naming each approved sentence that has changed on `main` since. No brief holds it yet. */
+/** #1713: the line that opens the block naming each approved sentence that has changed on `main` since. */
 export const CHANGED_TEXT_HEADING = "## Owner-approved text `main` has changed since";
 
 /** The heading the word-for-word instruction sits under. */
@@ -39,18 +44,19 @@ export const wordForWordNote = (): string => `${WORD_FOR_WORD_HEADING}\n\n${WORD
 /** One heading's approved After text: its label, as the item's `###` heading gives it, and the text. */
 export type ApprovedText = { label: string; text: string };
 
-type Entry = ApprovedText & { change: ReturnType<typeof parseRuleChanges>[number] };
+/** An entry of the rules section that gives an After: its label, its After and Before as written, and the change parseRuleChanges reads. */
+export type ApprovedEntry = ApprovedText & { before: string | null; change: ReturnType<typeof parseRuleChanges>[number] };
 
 /** Each entry of the body's rules section that gives an After, with its heading's label, in the section's order. */
-function approvedEntries(body: string | undefined): Entry[] {
+export function approvedEntries(body: string | undefined): ApprovedEntry[] {
   if (!body) return [];
   // Both read one entry per `###` heading, in order, so they line up by index. The briefs carry the After as written,
   // its quote lines kept; the comparison, and the approval's hash, use parseRuleChanges' joined form.
-  const written = ruleChangeAfters(body);
-  const out: Entry[] = [];
+  const written = ruleChangeTexts(body);
+  const out: ApprovedEntry[] = [];
   parseRuleChanges(body).forEach((change, i) => {
     const w = written[i];
-    if (change.after !== null && w?.heading && w.after !== null) out.push({ label: w.heading, text: w.after, change });
+    if (change.after !== null && w?.heading && w.after !== null) out.push({ label: w.heading, text: w.after, before: w.before, change });
   });
   return out;
 }
@@ -66,6 +72,35 @@ export function approvedTextBlock(body: string | undefined): string {
     "The owner approved the After text under each heading below, the wording that spec section or policy file holds once this item ships. Put each one in its place exactly as given.",
     entryLines(entries),
   ].join("\n\n");
+}
+
+/** #1713: an approved sentence `main` held earlier and no longer does, and what stands in its place there, or null when `main` removed it. */
+export type ChangedSentence = { approved: string; current: string | null };
+
+/** One heading's changed sentences. */
+export type ChangedText = { label: string; place: RulePlace; sentences: ChangedSentence[] };
+
+/** #1713: the block for the approved sentences that have changed on `main`, or "" when none has. */
+export function changedTextBlock(changed: ChangedText[]): string {
+  if (!changed.length) return "";
+  const item = (s: ChangedSentence) => s.current === null
+    ? `- \`main\` removed this approved sentence, with nothing in its place:\n\n  > ${s.approved}`
+    : `- The approved text says:\n\n  > ${s.approved}\n\n  \`main\` now says:\n\n  > ${s.current}`;
+  return [
+    CHANGED_TEXT_HEADING,
+    "`main` held each approved sentence below earlier and has reworded or removed it since. "
+    + "These sentences are the one exception to using owner-approved text word for word. "
+    + "Keep `main`'s newer words there, and add only what the After adds. "
+    + "Don't put back a sentence `main` removed. Use the rest of the approved text word for word. "
+    + "The quotes are read as prose, without markup, so take the markup from the file itself.",
+    ...changed.map((c) => `### ${c.label}\n\n${c.sentences.map(item).join("\n\n")}`),
+  ].join("\n\n");
+}
+
+/** #1713: the line an attempt's message gets when its brief reported changed sentences: the places that hold them. */
+export function changedTextNote(changed: ChangedText[]): string {
+  const places = [...new Set(changed.map((c) => placeName(c.place)))];
+  return `Approved rule text has changed on \`main\` since, in ${places.join(" and ")}, so the brief told the agent to keep \`main\`'s newer words there.`;
 }
 
 /**

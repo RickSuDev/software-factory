@@ -873,7 +873,7 @@ A task that touches one of them follows this section and does not restate it.
    The attempt that reads CI in a claim that skipped the merge gets a note naming the commit CI was read on
    and the base commit it didn't merge,
    unless the branch already held that commit.
-   Open-pr's `ciPending` also carries `pr: { summary, tier, reasons, selfReviewRounds, scenarios }`,
+   Open-pr's and pr-review's `ciPending` also carries `pr: { summary, tier, reasons, selfReviewRounds, scenarios }`,
    what the claim that opened the PR wrote its body from,
    `scenarios` holding each scenario's name, its red result or null, and its green result.
    The claim that hands the PR over writes the body again from it,
@@ -3942,7 +3942,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on an attempt whose brief carried no answer.
   - `question.pending_ci jsonb`,
     added by `db/migrations/033_question_pending_ci.sql` (#941),
-    `{ stageId, sha, fixed?, seen?, rerun?, sessionAgain?, results? }` on the pending-CI question,
+    `{ stageId, sha, fixed?, seen?, unread?, pr?, rerun?, sessionAgain?, results? }` on the pending-CI question,
     the wait the first claim after its answer takes up as its `ciWait`,
     and null on every other.
   - `main_break` and `run.waits_on_branch text`,
@@ -7592,7 +7592,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     but `ciWait: { stageId, sha, since }`,
     with address's `fixed` too when its report named one,
     and its `seen`, each thread the attempt read and left open with the thread's trusted comment count then, its reply counted (#808),
-    and open-pr's `pr` when its report carried one.
+    and open-pr's or pr-review's `pr` when its report carried one.
     `ciPendingOf` takes a `since` later than the control plane's `now` as `now`,
     so a cell with a skewed clock can't hold the item past the pending-CI cap,
     and keeps an earlier `since` as given,

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { shareOf, timesFrom, unitTestsFrom, UNIT_TESTS, type SharedScenario } from "./shares.ts";
+import { CI_RUN, ciRunOf, failedIn, isCiRun, shareOf, timesFrom, unitTestsFrom, UNIT_TESTS, type SharedScenario } from "./shares.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "shares-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -89,4 +89,43 @@ test("the unit tests count as the scenarios that would have kept the machine bus
   // 30 seconds of scenarios in runs that lasted 6 and 4 seconds: 3 for each second.
   const reports = [`${report("x", desk("a", "b"), [[0, 100, 110], [1, 100, 105]])}\n${run(100, 106)}`, `${report("y", desk("a", "b", "c"), [[2, 0, 15]])}\n${run(0, 4)}`];
   assert.equal(unitTestsFrom(reports, 20), 60);
+});
+
+const RUNS = "https://github.com/RickSuDev/software-factory/actions/runs";
+
+test("a CI run is known by the URL of a run of this repo, or of one attempt at it", () => {
+  for (const url of [`${RUNS}/53055341531`, `${RUNS}/53055341531/attempts/2`]) assert.equal(isCiRun(url), true, url);
+  for (const other of [
+    undefined, 53055341531, "", "53055341531", RUNS, `${RUNS}/`, `${RUNS}/latest`, `${RUNS}/53055341531x`, `see ${RUNS}/53055341531`, `${RUNS}/53055341531\n`,
+    "https://github.com/RickSuDev/software-factory/pull/1641",
+    "https://github.com/acme/widgets/actions/runs/53055341531",
+    "https://github.com/RickSuDev/software-factory-copy/actions/runs/53055341531",
+  ]) assert.equal(isCiRun(other), false, String(other));
+});
+
+test("ciRunOf gives the run a times file names, and nothing for a file that names none or can't be read", () => {
+  writeFileSync(timesFile, JSON.stringify({ [CI_RUN]: `${RUNS}/1` }));
+  assert.equal(ciRunOf(timesFile), `${RUNS}/1`);
+  for (const text of ["{}", JSON.stringify({ [CI_RUN]: "measured on my laptop" }), "null", "{"]) {
+    writeFileSync(timesFile, text);
+    assert.equal(ciRunOf(timesFile), undefined, text);
+  }
+  rmSync(timesFile);
+  assert.equal(ciRunOf(timesFile), undefined);
+});
+
+test("failedIn names each scenario that didn't pass on its last attempt, on any machine", () => {
+  const ran = (name: string, ...statuses: string[]) => [
+    { pickle: { id: `p-${name}`, uri: "features/desk.feature", name, tags: [], steps: [{ id: "ps", text: "it is so", type: "Outcome" }] } },
+    { testCase: { id: `c-${name}`, pickleId: `p-${name}`, testSteps: [{ id: "t", pickleStepId: "ps" }] } },
+    ...statuses.flatMap((status, n) => [
+      { testCaseStarted: { id: `s-${name}-${n}`, testCaseId: `c-${name}`, attempt: n } },
+      { testStepFinished: { testCaseStartedId: `s-${name}-${n}`, testStepId: "t", testStepResult: { status } } },
+    ]),
+  ];
+  const text = (...lines: object[][]) => lines.flat().map((l) => JSON.stringify(l)).join("\n");
+  const first = text(ran("passed", "PASSED"), ran("failed", "FAILED"), ran("retried", "FAILED", "PASSED"));
+  const second = text(ran("undefined", "UNDEFINED"), ran("also passed", "PASSED"));
+  assert.deepEqual(failedIn([first, second]), ["failed", "undefined"]);
+  assert.deepEqual(failedIn([text(ran("passed", "PASSED"))]), []);
 });

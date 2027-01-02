@@ -16,6 +16,7 @@ import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts"
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { RULE_CHANGE_APPROVED } from "../store/rule-changes.ts";
+import { readinessRecords } from "../store/readiness-records.ts";
 import { criteriaHash, pollOnce, readinessFingerprint, REQUEUED_FOR_ADDRESS, REQUEUED_FOR_GREEN } from "./poller.ts";
 
 const REPO = "octo/repo";
@@ -642,6 +643,21 @@ describe("pollOnce", dbTest, () => {
     assert.equal(checks, 3, "a skipped check is no check on record");
   });
 
+  test("a skipped check saves no readiness record that repeats the newest one, and a save that failed is made good with no second judge call (#526, #528)", async () => {
+    const ext = await seed();
+    const records = async () => (await readinessRecords(db.pool, (await row(ext)).id)).map((r) => [r.verdict, r.criteria.map((c) => c.result)]);
+    await gateAgain(ext, /insert into readiness_record/);
+    assert.equal((await row(ext)).state, "Eligible", "an item never queues on a record that isn't saved");
+    assert.deepEqual(await records(), []);
+    await gateAgain(ext);
+    assert.equal((await row(ext)).state, "Queued");
+    const saved = await records();
+    assert.deepEqual(saved.map(([v]) => v), ["passed"]);
+    await gateAgain(ext);
+    assert.deepEqual(await records(), saved);
+    assert.equal(judged.length, 1);
+  });
+
   test("an oversized item whose split got no answer stays Eligible, and the next poll asks again and posts it", async () => {
     const big = async (item: FactoryItem, dor: Policy) =>
       [...dor.criteria.map((c) => JSON.stringify({ index: c.index, status: "failed", reason: "because" })), JSON.stringify({ flags: [], oversized: true })].join("\n");
@@ -1032,6 +1048,29 @@ describe("pollOnce", dbTest, () => {
     assert.equal(host.prs.find((p) => p.number === pr)?.merged ?? false, false);
     assert.deepEqual((await db.pool.query("select outcome from run where item_id = $1", [id])).rows, [{ outcome: "rules_edited" }]);
     assert.equal((await db.pool.query("select count(*)::int as n from question where item_id = $1 and closed_at is null", [id])).rows[0].n, 0);
+  });
+
+  test("polls that can't post the readiness comment keep one record of a check that asked no judge, and one per check that did (#528)", async () => {
+    const real = fake.adapter.comment;
+    const outcomes = async (ext: string) => {
+      const { id, state } = await row(ext);
+      return [state, (await readinessRecords(db.pool, id)).map((r) => r.otherFailures ?? r.criteria.map((c) => c.reason))];
+    };
+    fake.adapter.comment = async () => { throw new Error("403 Resource not accessible by integration"); };
+    try {
+      host.permissionsMissing.set(REPO, ["issues: write"]);
+      const ext = await seed();
+      for (let i = 0; i < 3; i++) await poll();
+      const lacks = ['The factory\'s App lacks the "issues: write" permission on this repo'];
+      assert.deepEqual(judged, []);
+      assert.deepEqual(await outcomes(ext), ["Eligible", [lacks]]);
+      host.permissionsMissing.clear();
+      verdict = "failed";
+      for (let i = 0; i < 2; i++) await poll();
+      assert.deepEqual(await outcomes(ext), ["Eligible", [lacks, ["because"], ["because"]]]);
+    } finally {
+      fake.adapter.comment = real;
+    }
   });
 
   test("an item that fails the gate is NotReady with a reasons comment", async () => {

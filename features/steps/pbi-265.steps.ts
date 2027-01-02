@@ -264,6 +264,9 @@ Given(re(`item "([^"]+)" is Eligible, below item "([^"]+)" on the board`), async
 });
 
 Given(re(`item "([^"]+)" is on Hold`), long, async function (name: string) {
+  // #893's scenarios run on a clock of their own, which the tick below isn't on, and hold the item through `holdItem`.
+  const own = (this as { holdItem?: (name: string) => Promise<void> }).holdItem;
+  if (own) return own(name);
   await press(this, "hold", name, "on hold for the scenario");
   assert.equal(p89(this).status, 201, `the hold was turned down with ${p89(this).status}`);
   await tickWithoutSlot(this);

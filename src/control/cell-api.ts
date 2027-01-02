@@ -28,7 +28,7 @@ import { approvedRulesHash } from "../store/rule-changes.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
 import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
-import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, LEFT_IN_PROGRESS, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
+import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, LEFT_IN_PROGRESS_SAID, prWork, renewLease, saysClosedWith, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
 import { saveHold } from "../store/rate-holds.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
@@ -37,6 +37,7 @@ import { currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
 import { parseCommand } from "./decisions.ts";
 import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
+import { keepUsageSoFar } from "../store/usage-so-far.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import type { FailedCheck } from "../scheduler/main-break.ts";
 import { GatewayUnavailable, handleModelRequest, type ApiKeyFirst, type Grant, type WebTool } from "./model-gateway.ts";
@@ -1160,6 +1161,11 @@ const routes: Record<string, Route> = {
       }
       if (r.stage_id === "green") f.green = true;
     }
+    // #907: the run's re-runs, whoever asked for them, so the cell doesn't say a commit's checks weren't re-run when the
+    // watcher, or a cell that died before reporting it, had them re-run.
+    const ciReruns = (await c.query<{ sha: string; checks: string[] }>(
+      "select sha, checks from ci_rerun where run_id = $1 order by requested_at, sha", [run.run_id],
+    )).rows;
     // PBI 680: each gate run an attempt reported, oldest first, so a self-review claim after a hand-back can tell
     // its reviewer where the full suite passed at the commit under review. #850: each names the attempt that reported
     // it, so a resumed Green that passes on one says which.
@@ -1270,7 +1276,7 @@ const routes: Record<string, Route> = {
       [run.run_id, stageId, run.item_id],
     );
     const resumable = (x: { stage_id: string; status: string; superseded: boolean; unpushed: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
-      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && !LEFT_IN_PROGRESS.includes(x.message ?? "") && !x.message?.startsWith(PUSH_WAIT_STOPPED) && (!saysLeaseRanOut(x.message) || x.restarted || x.stage_id === "green");
+      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && !saysClosedWith(x.message, UNLOCK_STOPPED) && !LEFT_IN_PROGRESS_SAID.includes(x.message ?? "") && !x.message?.startsWith(PUSH_WAIT_STOPPED) && (!saysLeaseRanOut(x.message) || x.restarted || x.stage_id === "green");
     // #1703: a claim sent from PR review to address starts a new pass there, so an old address attempt hands it nothing.
     const l = addressFirst ? undefined : (await lastAt(run.next_stage)).rows[0];
     // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
@@ -1403,7 +1409,7 @@ const routes: Record<string, Route> = {
     // run or CI check at the head, which may not cover them. One that reported a passed gate was done with them. The
     // stop spent no try. A claim that takes up a CI wait reads CI on the finished commit, and an unlock threw away what
     // the findings were about, so neither gets them.
-    if (!retry && !ciWait && run.next_stage === "green" && l?.status === "stopped" && !l.gate_passed && l.message !== UNLOCK_STOPPED && l.briefed_findings?.length) {
+    if (!retry && !ciWait && run.next_stage === "green" && l?.status === "stopped" && !l.gate_passed && !saysClosedWith(l.message, UNLOCK_STOPPED) && l.briefed_findings?.length) {
       retry = { stageId: "green", tried: 0, findings: l.briefed_findings };
     }
     // PBI 840: a feature change request a claim's base merge asked and the Product Owner turned down leaves the note on
@@ -1478,6 +1484,7 @@ const routes: Record<string, Route> = {
       ...(prSinceAddress ? { prSinceAddress } : {}),
       ...(notHandedOver ? { notHandedOver } : {}),
       failedCiHeads,
+      ...(ciReruns.length ? { ciReruns } : {}),
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
       ...(evidenceBack ? { evidenceBack } : {}),
@@ -2055,6 +2062,22 @@ const routes: Record<string, Route> = {
     }
     const to = await transitionItem(c, run.item_id, event, { actor: "agent", actorId: run.run_id }, detail);
     return { state: to };
+  },
+
+  // #1525: the tokens and cost of the running attempt so far, across all its agent calls. They're kept apart from its
+  // recorded ones, which stay 0 until its final report, or until the factory closes it as stopped and records these.
+  "POST usage": async (_deps, { c, run, body }) => {
+    const stageId = str(body.stageId, "stageId");
+    const attempt = int(body.attempt, "attempt");
+    const tokens = (v: unknown, name: string): number => {
+      if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 2 ** 31 - 1) throw new BadRequest(`${name} must be a whole number of 0 or more`);
+      return v as number;
+    };
+    const usage = { tokensIn: tokens(body.tokensIn, "tokensIn"), tokensOut: tokens(body.tokensOut, "tokensOut"), costUsd: body.costUsd as number, costPartial: body.costPartial === true };
+    if (typeof usage.costUsd !== "number" || !Number.isFinite(usage.costUsd) || usage.costUsd < 0) throw new BadRequest("costUsd must be a number of 0 or more");
+    if (body.costPartial !== undefined && typeof body.costPartial !== "boolean") throw new BadRequest("costPartial must be true or false");
+    if (!await keepUsageSoFar(c, run.run_id, stageId, attempt, usage)) throw new BadRequest(`the run has no attempt ${attempt} of the stage ${stageId}`);
+    return { ok: true };
   },
 
   "POST upload-url": async (deps, { c, run, body, now }) => {

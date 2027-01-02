@@ -13,7 +13,7 @@ import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
 import { ITEM_NOTES_PER_ATTEMPT } from "../core/item-note.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
-import { claimNext, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, OPERATOR_STOPPED, transitionItem } from "../store/items.ts";
+import { claimNext, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, OPERATOR_STOPPED, transitionItem, withNoUsage } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { openHeld } from "../testing/held-blobs.ts";
 import { workOutbox } from "../worker/outbox.ts";
@@ -2145,6 +2145,16 @@ describe("cell API", dbTest, () => {
     assert.ok(stored[0].includes("y".repeat(100)));
   });
 
+  test("context hands the cell the run's re-runs, and not another run's (#907)", async () => {
+    const cell = await claimed("address");
+    const other = (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, next_stage) values ($1, 99, 'address') returning id", [cell.itemId])).rows[0].id;
+    const add = (run: string, sha: string) => db.pool.query("insert into ci_rerun (run_id, sha, checks, requested_at) values ($1, $2, '{ci}', now())", [run, sha]);
+    await add(other, "c0ffee2");
+    assert.equal("ciReruns" in (await send(cell.runId, cell.token, "GET", "/context")).body, false);
+    await add(cell.runId, "c0ffee1");
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.ciReruns, [{ sha: "c0ffee1", checks: ["ci"] }]);
+  });
+
   test("context hands the next claim a head CI failed on that only open-pr's failed attempt recorded (PBI 315)", async () => {
     const cell = await claimed("open-pr");
     const a = { sha: "c0ffee3", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/2", failingTests: [] }] };
@@ -2318,6 +2328,30 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.retry, { stageId: "pr-review", ...carry });
   });
 
+  test("a usage report is kept apart from the attempt's recorded usage, and only while the attempt runs (#1525)", async () => {
+    const cell = await claimed("green");
+    const stage = (status: string, tokensIn: number) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt: 1, status, model: "m", effort: "medium", tokensIn, tokensOut: 0, costUsd: 0 });
+    const usage = { stageId: "green", attempt: 1, tokensIn: 100, tokensOut: 5, costUsd: 0.25 };
+    const post = (more: Record<string, unknown> = {}, token = cell.token) => send(cell.runId, token, "POST", "/usage", { ...usage, ...more });
+    const held = async () => (await db.pool.query("select tokens_in, tokens_in_so_far, cost_usd_so_far::float8 as cost, cost_partial_so_far as partial from stage_run where run_id = $1", [cell.runId])).rows;
+    assert.equal((await post()).status, 400, "the run never made the attempt");
+    assert.equal((await stage("started", 0)).status, 200);
+    for (const bad of [{ tokensIn: -1 }, { tokensOut: 1.5 }, { tokensIn: 2 ** 31 }, { costUsd: -1 }, { costUsd: "1" }, { costUsd: undefined }, { costPartial: "yes" }, { stageId: "" }, { attempt: 0 }]) {
+      assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await post({}, runToken(secret, cell.runId, cell.generation + 1))).status, 409);
+    assert.deepEqual(await held(), [{ tokens_in: 0, tokens_in_so_far: null, cost: null, partial: null }]);
+    assert.equal((await post()).status, 200);
+    assert.deepEqual(await held(), [{ tokens_in: 0, tokens_in_so_far: 100, cost: 0.25, partial: false }]);
+    assert.equal((await post({ costPartial: true })).status, 200);
+    assert.equal((await held())[0].partial, true);
+    assert.equal((await post()).status, 200);
+    assert.equal((await stage("passed", 90)).status, 200);
+    assert.equal((await post({ tokensIn: 500 })).status, 200);
+    assert.deepEqual(await held(), [{ tokens_in: 90, tokens_in_so_far: 100, cost: 0.25, partial: false }]);
+  });
+
   test("context hands a stopped Green attempt's briefed findings to the next claim, across every stop, until an attempt briefed with them passes its gate or ends itself (#850)", async () => {
     const cell = await claimed("green");
     const findings = ["The merge check \"merge_check\" failed on the merge of f00d into ba5e"];
@@ -2345,6 +2379,9 @@ describe("cell API", dbTest, () => {
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message, briefed_findings) values ($1, 'green', 5, 'stopped', $2, $3)",
       [cell.runId, UNLOCK_STOPPED, JSON.stringify(findings)]);
     assert.equal((await context()).retry, null);
+    await db.pool.query("update stage_run set message = $2 where run_id = $1 and attempt = 5", [cell.runId, withNoUsage(UNLOCK_STOPPED)]);
+    const unlocked = await context();
+    assert.deepEqual([unlocked.retry, unlocked.resume ?? null], [null, null]);
   });
 
   test("context keeps a failed merge check's finding when a usage limit follows the stop that ended its first Green attempt (#850)", async () => {

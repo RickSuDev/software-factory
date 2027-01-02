@@ -12,11 +12,12 @@ import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type OnHoldRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
+import { overdueItems } from "../store/ci-wait-overdue.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
 import { itemPrs } from "../store/item-prs.ts";
 import { issueRepos } from "../store/issues.ts";
-import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, LEFT_IN_PROGRESS, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
+import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, LEFT_IN_PROGRESS_SAID, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -157,7 +158,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
          where s.run_id = r.id order by s.started_at desc, s.attempt desc limit 1) as ci_failure
      from item i left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'InProgress' order by i.title`,
-    [LEASE_RAN_OUT, CELL_EXIT_DETAIL, LEFT_IN_PROGRESS],
+    [LEASE_RAN_OUT, CELL_EXIT_DETAIL, LEFT_IN_PROGRESS_SAID],
   )).rows.map(({ held, ...a }) => ({ ...a, badges: badges({ id: a.id, held }), waitsOn: [] as string[] }));
   const factory = overrides.filter((o) => o.scope === "factory").map((o) => ({ kind: o.kind, reason: o.reason }));
   // A restart being prepared (PBI 140) and a drain (PBI 316) both show how many cells still hold a live lease, counted
@@ -179,6 +180,8 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
   // claimable, as the scheduler skips them, and their rows say they wait on CI.
   const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date(), opts.repoHost);
+  // #893: the ones a tick didn't claim after that wait ended say so, and why, and never that they wait on CI.
+  const overdue = await overdueItems(pool);
   // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
   const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS,
     (await mainIsRed(pool)) ? { bugOnly: true, skip: onCi } : { skip: onCi, ...(prs >= capacity ? { only: work.map((w) => w.id) } : {}) });
@@ -218,7 +221,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
     badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
     data_collection: dataCollection.has(r.id),
-    ...(onCi.has(r.id) ? { waiting_on_ci: true } : {}),
+    ...(overdue.has(r.id) ? { ci_overdue: overdue.get(r.id)! } : onCi.has(r.id) ? { waiting_on_ci: true } : {}),
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({

@@ -370,7 +370,7 @@ export function fakeRepoHost(): RepoHost & {
       const pending = pendingChecks.get(key) ?? [];
       const runs = (ciChecks.get(key) ?? []).map((x) => ({ name: x.name, pending: x.conclusion === "pending" || pending.includes(x.name) }));
       return [...runs, ...pending.filter((n) => !runs.some((x) => x.name === n)).map((name) => ({ name, pending: true })),
-        ...(statuses.get(key) ?? []).map((x) => ({ name: x.context, pending: x.state === "pending", status: true as const }))];
+        ...(statuses.get(key) ?? []).map((x) => ({ name: x.context, pending: x.state === "pending", status: true as const, ...(x.state !== "pending" && x.updatedAt ? { completedAt: x.updatedAt } : {}) }))];
     },
     async requiredChecks(repo, branch) {
       return branchRules.get(`${repo}@${branch}`) ?? [];

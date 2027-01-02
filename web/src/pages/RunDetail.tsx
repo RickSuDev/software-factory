@@ -12,6 +12,7 @@ import { formatDuration } from "../../../src/core/durations.ts";
 import { featuresMissingLine, timeSpent, tokens } from "../../../src/http/format.ts";
 import { withEffort } from "../../../src/store/effort.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-change.ts";
+import { WAIT_REASONS } from "../../../src/core/wait-reasons.ts";
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
   runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type OpenDependency, type ReadinessCheck,
@@ -138,6 +139,41 @@ function TimeSection({ t }: { t: ItemDurations }) {
           </TableBody>
         </Table>
       ) : <Empty>No stage has run yet.</Empty>}
+    </>
+  );
+}
+
+/**
+ * #603: how long the item waited before each stage while it was ready for it, and each reason that held it with its time.
+ * The stages come in the order the item first waited for them. A wait that still goes on counts up to now. A stage's
+ * total counts every wait, those too old to be listed included.
+ */
+function WaitsSection({ waits, totals, zone, now }: {
+  waits: NonNullable<ItemData["waits"]>; totals: NonNullable<ItemData["waitTotals"]>; zone: string; now: Date;
+}) {
+  const ms = (w: (typeof waits)[number]) => Math.max(0, (w.to ? new Date(w.to) : now).getTime() - new Date(w.from).getTime());
+  const words = (time: number, goesOn: boolean) => `${formatDuration(time)}${goesOn ? " so far" : ""}`;
+  return (
+    <>
+      <H2>Waits between stages</H2>
+      {totals.length ? totals.map((t) => ({ ...t, ws: waits.filter((w) => w.before === t.before) })).map(({ before, count, endedMs, ws }) => (
+        <section key={before}>
+          <h3 className="mt-3 font-semibold">{`Before ${before}`}</h3>
+          <p>{`Waited ${words(ws.filter((w) => !w.to).reduce((sum, w) => sum + ms(w), endedMs), ws.some((w) => !w.to))}`}</p>
+          {count > ws.length && <p>{`Only the newest ${ws.length} of ${count} waits are listed. The time above counts them all.`}</p>}
+          <Table>
+            <Head columns={["Waited on", "From", "To", "Time"]} />
+            <TableBody>
+              {ws.map((w, i) => (
+                <TableRow key={i}>
+                  <TableCell>{WAIT_REASONS[w.reason] ?? w.reason}</TableCell><TableCell><Time at={w.from} zone={zone} /></TableCell>
+                  <TableCell>{w.to ? <Time at={w.to} zone={zone} /> : "still held"}</TableCell><TableCell>{words(ms(w), !w.to)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </section>
+      )) : <Empty>No wait between stages is recorded.</Empty>}
     </>
   );
 }
@@ -473,6 +509,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
         </>
       )}
       {d.durations && <TimeSection t={d.durations} />}
+      {d.waits && d.waitTotals && <WaitsSection waits={d.waits} totals={d.waitTotals} zone={zone} now={now} />}
       {d.retro && <RetroSection r={d.retro} />}
       <H2>Policy results</H2>
       {d.policies.length ? (

@@ -8881,10 +8881,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Then comes what held every other item: `kill`, `restart`, `drain`, `pause`, `rate_limit`, `usage_pause`, `red_main` or `wip_limit`.
     `red_main` doesn't hold the break's bug item.
     `wip_limit` doesn't hold an item that counts as Start now, unless a standing break has its bug item filed, when nothing goes over the limit.
-    For such a Start now item, and for every item with a slot free as the tick began, it's what halted the claims (`rate_limit`, `failed_start`, or `failed_tick` for a tick that threw), then `review_capacity`, and otherwise `claim_order`.
+    For such a Start now item, and for every item with a slot free as the tick began, it's what halted the claims (`rate_limit`, `failed_start`, or `failed_tick` for a tick that threw) if that stopped a claim that could have taken the item, then `review_capacity`, then `failed_tick` for a tick that threw, and otherwise `claim_order`.
     `haltedOnly` narrows a halt (`rate_limit` or `failed_start`) that didn't end every item's claims to the items it stopped:
     the PR item itself for a claim into its kept slot, the bug items for a standing break's bug item,
     and the Start now items left for a claim over the limit.
+    Any other halt holds only the items `couldTake` finds a claim still to come could have taken:
+    a Start now item over the limit, a PR item into its own kept slot, and other work into a slot left over or lent, though at review capacity never an item that resumes at open-pr into a lent one.
+    The rest wait on `review_capacity` or `claim_order`, as they would had the cell started.
+    `claimFree` shares the slots even when the claim of a returned loan's lender halts, so this holds there too.
     `WAIT_REASONS` in `src/core/wait-reasons.ts` holds the words for each.
     A wait with the same reason before the same stage is left as it is, so ten ticks write one row and a restarted scheduler carries it on.
     A tick that throws before it reaches the WIP limit records `failed_tick` too, unless it had found the reason already.

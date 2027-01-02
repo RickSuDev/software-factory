@@ -9270,7 +9270,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     In the same way, one that stops a claim for a standing break's bug item holds only the bug items, and one that stops a Start now claim over the limit holds only the Start now items left.
 
-    A tick that fails partway, such as on a read of GitHub, records the reasons too: those it had already found, and the failed tick for every other item.
+    An item that none of the slots left could take waits on the review capacity, or else on the items ahead in the claim order, whether or not another item's cell starts.
+
+    So at review capacity, a failed start in a lent slot holds the items that slot could take, but not one that resumes at open-pr.
+
+    A tick that fails partway, such as on a read of GitHub, records the reasons too: those it had already found, the review capacity among them, and the failed tick for every other item.
 
     With every slot taken, no Start now item to claim and no slot handed back on a loan, the scheduler reads CI and PRs only to decide whether to recall a loan and to report a CI wait that has ended, so an item that also waits on CI is recorded as waiting on the WIP limit.
 

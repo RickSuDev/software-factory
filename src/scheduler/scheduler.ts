@@ -104,10 +104,16 @@ const system: Actor = { actor: "system", actorId: "scheduler" };
  * #603: what a tick found that keeps ready items from being claimed, noted as it finds it. It decides no claim. `each` is
  * what holds one item alone, `rest` what holds every other, and `halted` why the tick's claims stopped early, if they
  * did: a claim that stopped only some items' claims is noted for those alone, by `haltedOnly`. `bugs` is the standing breaks' bug items, which a red main doesn't hold, and `overLimit` the Start now items, which
- * the WIP limit doesn't hold: none while a break's bug item stands, as nothing goes over the limit then. `capped` is set at review_capacity, when
- * that keeps work outside `prWork` from a slot: all of it, or only the items that resume at open-pr.
+ * the WIP limit doesn't hold: none while a break's bug item stands, as nothing goes over the limit then. `startNow` is
+ * every Start now item, a standing break or not. `capped` is set at review_capacity, when that keeps work outside
+ * `prWork` from a slot: all of it, or only the items that resume at open-pr. `open` is the slots the claims not yet done
+ * may fill, as `shareSlots` shares them, unset until the tick has shared its slots. `threw` is set when the tick threw.
  */
-type Left = { each: Map<string, WaitReason>; rest: WaitReason; halted?: WaitReason; capped?: "all" | "open-pr"; prWork: Set<string>; bugs: Set<string>; overLimit: Set<string> };
+type Left = {
+  each: Map<string, WaitReason>; rest: WaitReason; halted?: WaitReason; threw?: boolean; capped?: "all" | "open-pr"; open?: OpenSlots;
+  prWork: Set<string>; bugs: Set<string>; overLimit: Set<string>; startNow: Set<string>;
+};
+type OpenSlots = { kept: string[]; others: number; lent: string[] };
 
 /** A tick's deps, with what it noted so far. */
 type Tick = TickDeps & { left: Left };
@@ -122,6 +128,17 @@ function haltedOnly(left: Left, ids: Iterable<string>) {
   left.halted = undefined;
 }
 
+/**
+ * #603: whether a claim the tick hadn't finished could have taken `i`: one over the WIP limit, or one into a slot still
+ * `open` to it, by the same rules as the claims in `claimFree`. Only then did what halted the claims stop its own.
+ */
+function couldTake(left: Left, i: ReadyItem): boolean {
+  if (!left.open || left.overLimit.has(i.id)) return true;
+  if (left.prWork.has(i.id)) return left.open.kept.includes(i.id);
+  if (left.open.others > 0) return true;
+  return left.open.lent.length > 0 && !left.startNow.has(i.id) && !(left.capped && i.before === "open-pr");
+}
+
 /** #603: why the tick left `i` unclaimed. Its own hold or blocker comes first, since it's held back with or without a free slot. */
 function whyLeft(left: Left, i: ReadyItem): WaitReason {
   if (i.held) return "hold";
@@ -130,9 +147,10 @@ function whyLeft(left: Left, i: ReadyItem): WaitReason {
   if (own) return own;
   const exempt = (left.rest === "red_main" && left.bugs.has(i.id)) || (left.rest === "wip_limit" && left.overLimit.has(i.id));
   if (left.rest !== "claim_order" && !exempt) return left.rest;
-  if (left.halted) return left.halted;
+  const halted = left.halted ?? (left.threw ? "failed_tick" : undefined);
+  if (halted && couldTake(left, i)) return halted;
   if (!left.prWork.has(i.id) && (left.capped === "all" || (left.capped === "open-pr" && i.before === "open-pr"))) return "review_capacity";
-  return "claim_order";
+  return left.threw ? "failed_tick" : "claim_order";
 }
 
 /**
@@ -192,12 +210,12 @@ async function claimSkip(d: TickDeps, tally: Tally): Promise<{ waiting: Set<stri
  */
 export async function tick(d: TickDeps): Promise<TickResult> {
   const w = watch(SLOW_TICK_MS, SLOW_TICK_MS, (ms, step) => `slow: the scheduler tick has run for ${minutes(ms)}, in step "${step}"`, d.slow);
-  const left: Left = { each: new Map(), rest: "claim_order", prWork: new Set(), bugs: new Set(), overLimit: new Set() };
+  const left: Left = { each: new Map(), rest: "claim_order", prWork: new Set(), bugs: new Set(), overLimit: new Set(), startNow: new Set() };
   return watched(w, async () => {
     try {
       return await tickSteps({ ...d, left }, w);
     } catch (e) {
-      left.halted ??= "failed_tick";
+      left.threw = true;
       throw e;
     } finally {
       w.step("recording why items wait");
@@ -1117,6 +1135,7 @@ async function claimFree(
 ) {
   let free = policy.current_wip - counts.running;
   d.left.rest = free > 0 ? "claim_order" : "wip_limit";
+  d.left.startNow = new Set(counts.start_now);
   d.left.overLimit = new Set(counts.broken ? [] : counts.start_now);
   // PBI 897: a slot a borrower handed back on a recalled review loan is its lender's, even when a Start now cell fills
   // the count. One handed back on a CI loan goes to its lender only when a slot is free, as under PBI 735.
@@ -1151,12 +1170,18 @@ async function claimFree(
   // Each returned loan is settled on this tick, claimed or not, so its slot goes back once only. A lender that can't be
   // claimed now takes a free slot later.
   if (returned.length > 0) await settleReturned(d.pool, returned.map((r) => r.borrower));
+  let halted = false;
   for (const { lender, duringReview } of returned) {
     if (tried.has(lender)) continue;
     if (free <= 0 && (!duringReview || counts.broken || free + counts.running_start_now <= 0)) continue;
     const outcome = await startOne(d, { only: [lender], skip: tried }, result);
     tried.add(lender);
-    if (outcome === "halt") return;
+    if (outcome === "halt") {
+      // #603: this claim was for the lender alone. What it stopped for the rest depends on the slots left, shared below.
+      if (d.left.halted && !d.left.each.has(lender)) d.left.each.set(lender, d.left.halted);
+      halted = true;
+      break;
+    }
     if (outcome !== "started") continue;
     free--;
     (result.returned ??= []).push(lender);
@@ -1166,6 +1191,9 @@ async function claimFree(
   const capped = work.filter((w) => w.pr).length >= policy.review_capacity;
   d.left.prWork = new Set(work.map((w) => w.id));
   if (capped) d.left.capped = free > share.kept.length + share.lent.length ? "all" : share.lent.length > 0 ? "open-pr" : undefined;
+  // #603: the slots the claims below may still fill. The same share, so a slot a claim takes from it is no longer open.
+  d.left.open = share;
+  if (halted) return;
   // #893: the same list, so a kept slot a Start now item takes below leaves it too.
   result.kept = share.kept;
   // PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead
@@ -1191,12 +1219,14 @@ async function claimFree(
     await startOne(d, { only: [id], skip: tried }, result);
     haltedOnly(d.left, [id]);
   }
+  d.left.open = { ...share, kept: [] };
   const others = new Set([...tried, ...work.map((w) => w.id)]);
   for (let free = share.others; free > 0; free--) {
     const outcome = await startOne(d, { skip: others }, result);
     if (outcome === "halt") return;
     if (outcome === "none") break;
   }
+  d.left.open = { kept: [], others: 0, lent: share.lent };
   // PBI 735: the slot kept for a PR item waiting on CI, or on a reviewer (PBI 897), takes the next item in claim order, on loan, after the free
   // slots, so a claim a free slot could take holds no loan. At or over review capacity, no item whose run resumes at
   // open-pr takes one, so no PR opens from a lent slot. No Start now item takes one either: its cell is never told to
@@ -1207,6 +1237,7 @@ async function claimFree(
     if (outcome === "halt") return;
     if (outcome === "none") break;
   }
+  d.left.open = { kept: [], others: 0, lent: [] };
   // PBI 712: every Start now item still claimable is claimed now, in a cell over the WIP limit when every slot is
   // taken, past review_capacity too. No running cell stops for it. Its cell counts as running, so once the factory is
   // over the cap, an item without Start now is claimed only when fewer items are in flight than current WIP. A draining
@@ -1279,8 +1310,8 @@ type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?:
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
  * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started. #603: what halted it
- * is noted for the items left unclaimed. A caller whose halt doesn't end the tick's claims for every item narrows that
- * with `haltedOnly`.
+ * is noted for the items left unclaimed that a claim still to come could have taken (`couldTake`). A caller whose halt
+ * doesn't end the tick's claims narrows that with `haltedOnly`.
  */
 async function startOne(d: Tick, opts: ClaimOpts, result: Tally, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
   const outcome = await tryOne(d, opts, result, claimed);

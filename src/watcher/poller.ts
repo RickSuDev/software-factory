@@ -13,6 +13,7 @@ import { withdrawalDetail } from "../core/issue-close.ts";
 import { mergeEvent, type ItemEvent, type ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
+import type { RunningFactory } from "../scheduler/live-evidence.ts";
 import { filedAsIs } from "../scheduler/main-break.ts";
 import { itemTextHash, splitUnanswered, type SplitDeps } from "../gate/split.ts";
 import { splitDoneComment, splitDoneKey, type DoneChild } from "../gate/split-done.ts";
@@ -84,6 +85,11 @@ export type PollDeps = {
    * Unset, nothing is filed.
    */
   flakyTracker?: FlakyTracker;
+  /**
+   * #1731: the factory as it runs now, whose commit says whether a data collection PBI's merge is in the code that runs.
+   * Unset, no counting starts in the poll.
+   */
+  factory?: Pick<RunningFactory, "repo" | "commit">;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */

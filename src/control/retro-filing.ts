@@ -113,8 +113,9 @@ export type IssueRef = { repo: string; number: number };
  * #1735: a fact a fix depends on that no record holds, as the writer's reply gives it under "missingFact": what to
  * record, where to record it, and the decision that needs it. `ready` is what the repo's Definition of Ready asks every
  * item to name, for the recording, such as the spec section it implements. Absent when the writer gives none.
+ * #1731: `enough` is how much data is enough, such as "20 red attempts", as the data collection PBI's section holds it.
  */
-export type MissingFact = { fact: string; where: string; decision: string; ready?: string };
+export type MissingFact = { fact: string; where: string; decision: string; ready?: string; enough?: string };
 
 /** A label in a repo. */
 export type RepoLabel = { name: string; color: string; description: string };

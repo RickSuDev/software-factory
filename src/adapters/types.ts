@@ -47,6 +47,13 @@ export type FactoryWebhookEvent =
 /** #1548: one change of one label on an issue, as GitHub's issue events give it, who made it, or null for a deleted account, and when, an ISO time. */
 export type LabelChange = { label: string; change: "added" | "removed"; login: string | null; at: string };
 
+/**
+ * #1731: an issue that blocks an item, open or closed, as the backlog's own dependency read gives it. `closedAs` is why a
+ * closed one was closed, absent when the backlog records no reason. Its labels and body say whether it collects data,
+ * and how much is enough.
+ */
+export type Blocker = { externalId: string; repo: string | null; open: boolean; closedAs?: CloseReason; labels: string[]; body: string };
+
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   /**
@@ -69,6 +76,8 @@ export interface BacklogAdapter {
   readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<IssueStanding>;
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
+  /** #1731: every issue that blocks the item, the closed ones included. `repo` is as in `openDependencies`. */
+  blockers?(externalId: string, repo?: string | null): Promise<Blocker[]>;
   claim(externalId: string): Promise<void>;
   /** Clears the in-progress marker. Given the issue's `repo`, it goes straight to the issue, as `comment` does (PBI 583). */
   release(externalId: string, repo?: string | null): Promise<void>;

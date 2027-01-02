@@ -4252,6 +4252,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Each claim sets `lease_generation` to the previous value plus 1,
     and `lease_expires = now + 300s`.
     That is the claim half of Run contract 2.
+  - `stage_run.tokens_in_so_far int`, `stage_run.tokens_out_so_far int` and `stage_run.cost_usd_so_far numeric`,
+    added by `db/migrations/046_stage_run_usage_so_far.sql` (#1525),
+    for the usage a running attempt's cell last reported through `POST /usage`,
+    and null when it reported none.
+    `src/store/usage-so-far.ts` reads and writes them,
+    and `closeStartedAttempts` records them as the attempt's tokens and cost.
   - **Renewal.**
     `renewLease` with the current generation returns `"ok"` and pushes `lease_expires` out.
     With an older generation it returns `"lost"` and changes nothing.
@@ -4265,6 +4271,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     with `ended_at = now` and the message `LEASE_RAN_OUT`,
     "The cell's lease ran out before it reported this attempt."
     Rows that already ended keep what they had.
+    Each row it closes, for this or any reason below, takes its usage so far as its `tokens_in`, `tokens_out` and `cost_usd`.
+    One whose cell reported none keeps its zeros,
+    and its message gains `NO_USAGE_REPORTED`,
+    "No usage was reported before it was stopped.",
+    after the message and before any exit code (#1525).
+    Code that looks for one of these messages takes it with or without that sentence,
+    through `saysClosedWith`, `saysLeaseRanOut` or `LEFT_IN_PROGRESS_SAID`.
     `expireLeases` takes how each expired item's cell exited, by item ID, and `closeStartedAttempts` then writes `deadCellMessage`:
     `LEASE_RAN_OUT`,
     the cell's exit code,
@@ -4290,7 +4303,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     before the poller ends the old run.
     `overrideItem` does so for an InProgress item with `OPERATOR_STOPPED`,
     "An operator stopped the run while this attempt ran."
-    An unlock has closed the attempts with `UNLOCK_STOPPED` by then, so they keep that message.
+    An unlock has closed the attempts through `closeStartedAttempts` with `UNLOCK_STOPPED` by then, so they keep that message.
     `STOPPED_BY_EVENT` has an entry for every `ItemEvent`, so a new event doesn't compile without one:
     a message, `null` when the cell reports the move or the caller closes the attempts itself,
     or `undefined` when the event has no edge out of InProgress.
@@ -7675,6 +7688,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and the move's payload carries it,
     so the worker's board mirror posts it on the PBI once with `mirrorFeatureChange`,
     keyed `feature-change:<eventId>` (PBI 364).
+  - `POST /usage` takes `{ stageId, attempt, tokensIn, tokensOut, costUsd }`,
+    the attempt's usage so far across all its agent calls (#1525).
+    It replaces the usage so far reported before and leaves `tokens_in`, `tokens_out` and `cost_usd` alone.
+    An attempt that has ended keeps what it has, and the answer is still `{ ok: true }`.
+    Tokens that aren't whole numbers from 0 to 2147483647,
+    a cost that isn't a number of 0 or more,
+    or an attempt the run never made gets 400.
   - `POST /upload-url` takes `{ kind: "transcript" | "report", stageId, attempt }` and returns a write-only SAS URL,
     signed locally from the Azurite connection in `FACTORY_BLOB`,
     with its host swapped for `CELL_BLOB_HOST` as Task 2 Step 8 proved,
@@ -9521,6 +9541,17 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `close()` stops the uploads,
   and `end` waits for `meter.settled()` before its own uploads,
   so the complete transcript lands last at the same path (PBI 209).
+  On the same interval the meter sends the attempt's usage so far through `api.usage`,
+  when it has changed since the last report that worked and none is under way (#1525).
+  `usageTally` in `src/agent/usage-tally.ts` reads each call's messages:
+  a result message's `modelUsage` takes the place of everything before it,
+  and each reply since counts once by its id, costed with `apiRates` from `src/agent/rates.ts`.
+  A model with no rates there counts its tokens at no cost.
+  The client tries each report once.
+  A failed one is logged and the next tick sends the whole sum again.
+  `close()` still hands back the sums of the calls' own results,
+  which are the attempt's final figures.
+  As it starts, the worker prints the line in `src/worker/start-lines/1525.ts`, since such a close is rare.
   Before the first stage of a claim that needs the base,
   `runCell` calls `git.fetchBase(ctx.base)` once and merges the commit it returns with `git.mergeAt`.
   A claim needs it when `ctx.prNumber` is set,

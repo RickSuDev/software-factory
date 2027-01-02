@@ -35,6 +35,7 @@ describe("deadCellMessage (PBI 719)", () => {
   test("its message still says the lease ran out, as the plain lease message does", () => {
     assert.ok(saysLeaseRanOut(deadCellMessage({ code: 1, output: "boom" })));
     assert.ok(saysLeaseRanOut(LEASE_RAN_OUT));
+    assert.ok(saysLeaseRanOut(deadCellMessage({ code: 1, output: "boom" }, true)));
     assert.ok(!saysLeaseRanOut("work in progress"));
     assert.ok(!saysLeaseRanOut(null));
   });

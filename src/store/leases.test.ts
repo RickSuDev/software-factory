@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { PoolClient } from "pg";
 import { withTx } from "./db.ts";
-import { claimNext, closeStartedAttempts, CRITERIA_CHANGED, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_EXPIRY_MS, LEASE_RAN_OUT, OPERATOR_STOPPED, overrideItem, PR_MERGED, releaseLease, renewLease, reviewsSeenAtClaim, RULES_EDITED, transitionItem } from "./items.ts";
+import { claimNext, closeStartedAttempts, CRITERIA_CHANGED, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_EXPIRY_MS, LEASE_RAN_OUT, OPERATOR_STOPPED, overrideItem, PR_MERGED, releaseLease, renewLease, reviewsSeenAtClaim, RULES_EDITED, transitionItem, withNoUsage } from "./items.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const t0 = new Date("2026-11-06T10:00:00Z");
@@ -168,8 +168,8 @@ describe("leases", dbTest, () => {
     const rows = (await db.pool.query("select stage_id, status, ended_at, message from stage_run where run_id = $1 order by started_at", [run])).rows;
     assert.deepEqual(rows.map((r) => [r.stage_id, r.status, r.ended_at.toISOString(), r.message]), [
       ["specify", "passed", "2026-11-06T08:05:00.000Z", "Wrote 4 scenarios"],
-      ["red", "stopped", t0.toISOString(), LEASE_RAN_OUT],
-      ["green", "stopped", t0.toISOString(), LEASE_RAN_OUT],
+      ["red", "stopped", t0.toISOString(), withNoUsage(LEASE_RAN_OUT)],
+      ["green", "stopped", t0.toISOString(), withNoUsage(LEASE_RAN_OUT)],
     ]);
   });
 
@@ -185,8 +185,8 @@ describe("leases", dbTest, () => {
     const exit = { code: 1, output: "boom\n" };
     await withTx(db.pool, (c) => expireLeases(c, t0, new Map([[dead, exit]])));
     const message = async (run: string) => (await db.pool.query("select status, message from stage_run where run_id = $1", [run])).rows[0];
-    assert.deepEqual(await message(runs[0]!), { status: "stopped", message: deadCellMessage(exit) });
-    assert.deepEqual(await message(runs[1]!), { status: "stopped", message: LEASE_RAN_OUT });
+    assert.deepEqual(await message(runs[0]!), { status: "stopped", message: deadCellMessage(exit, true) });
+    assert.deepEqual(await message(runs[1]!), { status: "stopped", message: withNoUsage(LEASE_RAN_OUT) });
   });
 
   test("expireLeases sends an item to Failed through cell_died the third time in a row its lease runs out at one stage", async () => {
@@ -235,6 +235,23 @@ describe("leases", dbTest, () => {
     assert.deepEqual((await db.pool.query("select status from stage_run order by run_id")).rows.map((r) => r.status), ["started", "started"]);
   });
 
+  test("closeStartedAttempts records each attempt's usage so far, and says so for one with none (#1525)", async () => {
+    const id = await item("InProgress");
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id) values ($1) returning id", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, tokens_in, tokens_out, cost_usd, tokens_in_so_far, tokens_out_so_far, cost_usd_so_far) values
+         ($1, 'green', 1, 'failed', '2026-11-06T08:00:00Z', 130, 9, 1.7, 120, 8, 1.5),
+         ($1, 'green', 2, 'started', '2026-11-06T08:10:00Z', 0, 0, 0, 20, 1, 0.3),
+         ($1, 'green', 3, 'started', '2026-11-06T08:20:00Z', 0, 0, 0, null, null, null)`,
+      [run],
+    );
+    await withTx(db.pool, (c) => closeStartedAttempts(c, id, t0));
+    const rows = (await db.pool.query("select tokens_in, tokens_out, cost_usd::float8 as cost, message from stage_run where run_id = $1 order by attempt", [run])).rows;
+    assert.deepEqual(rows.map((r) => [r.tokens_in, r.tokens_out, r.cost, r.message]), [
+      [130, 9, 1.7, null], [20, 1, 0.3, LEASE_RAN_OUT], [0, 0, 0, withNoUsage(LEASE_RAN_OUT)],
+    ]);
+  });
+
   test("withdrawing an InProgress item closes its run's started attempts as stopped, saying it was withdrawn (PBI 574)", async () => {
     const id = await item("InProgress", "lease_owner = 'cell-a', lease_expires = now() + interval '1 hour'");
     const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'pr-review') returning id", [id])).rows[0].id;
@@ -249,8 +266,8 @@ describe("leases", dbTest, () => {
     const rows = (await db.pool.query("select stage_id, status, ended_at, message from stage_run where run_id = $1 order by started_at", [run])).rows;
     assert.deepEqual(rows.map((r) => [r.stage_id, r.status, r.ended_at.toISOString(), r.message]), [
       ["green", "passed", "2026-11-06T08:05:00.000Z", "All pass"],
-      ["address", "stopped", t0.toISOString(), ITEM_WITHDRAWN],
-      ["pr-review", "stopped", t0.toISOString(), ITEM_WITHDRAWN],
+      ["address", "stopped", t0.toISOString(), withNoUsage(ITEM_WITHDRAWN)],
+      ["pr-review", "stopped", t0.toISOString(), withNoUsage(ITEM_WITHDRAWN)],
     ]);
     assert.notEqual(ITEM_WITHDRAWN, LEASE_RAN_OUT);
     assert.match(ITEM_WITHDRAWN, /\bwithdrawn\b/i);
@@ -277,8 +294,8 @@ describe("leases", dbTest, () => {
       const rows = (await db.pool.query("select stage_id, status, ended_at, message from stage_run where run_id = $1 order by started_at", [run])).rows;
       assert.deepEqual(rows.map((r) => [r.stage_id, r.status, r.ended_at?.toISOString(), r.message]), [
         ["pr-review", "failed", "2026-11-06T08:05:00.000Z", "2 findings"],
-        ["address", "stopped", t0.toISOString(), message],
-        ["pr-review", "stopped", t0.toISOString(), message],
+        ["address", "stopped", t0.toISOString(), withNoUsage(message)],
+        ["pr-review", "stopped", t0.toISOString(), withNoUsage(message)],
       ]);
     });
   }

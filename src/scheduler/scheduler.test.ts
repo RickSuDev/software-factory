@@ -2144,7 +2144,7 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(asked.sort(), ["cell-alive", "cell-dead"]);
     const message = async (runId: string) => (await db.pool.query("select message from stage_run where run_id = $1", [runId])).rows[0].message;
     assert.match(await message(attempts["cell-dead"]!), /exited with code 1\..*\nboom$/s);
-    assert.equal(await message(attempts["cell-alive"]!), "The cell's lease ran out before it reported this attempt.");
+    assert.equal(await message(attempts["cell-alive"]!), "The cell's lease ran out before it reported this attempt. No usage was reported before it was stopped.");
   });
 
   test("a launcher that can't read a dead cell still lets its lease expire, with the lease message (PBI 719)", async () => {
@@ -2157,7 +2157,7 @@ describe("scheduler", dbTest, () => {
     };
     assert.deepEqual((await run()).expired, [id]);
     assert.equal((await db.pool.query("select message from stage_run where run_id = $1", [runId])).rows[0].message,
-      "The cell's lease ran out before it reported this attempt.");
+      "The cell's lease ran out before it reported this attempt. No usage was reported before it was stopped.");
   });
 
   test("the tick tidies away exited cells, keeping those of InProgress items (PBI 719)", async () => {

@@ -297,7 +297,7 @@ export type CellApi = {
   release(): Promise<void>;
   /** Gets a write-only URL from /upload-url and puts `body` there. */
   upload(b: { kind: "transcript" | "report"; stageId: string; attempt: number; body: string }): Promise<void>;
-  /** #1525: reports the usage so far of the attempt that runs. A cell whose claim was lost gets LeaseLost, as from every other call. */
+  /** #1525: reports the usage so far of the attempt that runs, in one try. A cell whose claim was lost gets LeaseLost, as from every other call. */
   usage?(b: UsageReport): Promise<void>;
   /**
    * PBI 838: the title and body of the run's own PR, `prNumber`, as the repo host has them now, read by the control
@@ -455,8 +455,8 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     policyResults: async (b) => void (await call("POST", "/policy-results", b)),
     pr: async (b) => void (await call("POST", "/pr", b)),
     itemNote: async (b) => void (await call("POST", "/item-note", b)),
-    // #1525: a stub, which sends nothing yet.
-    usage: async () => {},
+    // #1525: tried once, since the meter's next report gives everything used so far.
+    usage: async (b) => void (await call("POST", "/usage", b, { once: true })),
     release: async () => void (await call("POST", "/release", {})),
     handBack: async (b) => void (await call("POST", "/hand-back", b)),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),

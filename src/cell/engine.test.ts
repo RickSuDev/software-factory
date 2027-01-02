@@ -539,6 +539,63 @@ describe("stageMeter", () => {
   });
 });
 
+describe("stageMeter's reports of a running attempt's usage so far (#1525)", () => {
+  const args: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+  const turn = () => new Promise((r) => setImmediate(r));
+  const line = (id: string) => JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: 100_000, output_tokens: 0 } } });
+  const rates = () => ({ in: 10, out: 50, cacheRead: 1, cacheWrite: 12.5 });
+  const cutOff: AgentResult = { ok: false, text: "", costUsd: 0, tokensIn: 100_000, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" };
+
+  test("reports only when something was used since the last one, a failed transcript upload holds none back, and close ends them", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    t.mock.method(console, "error", () => {});
+    const sent: unknown[] = [];
+    let say!: (l: string) => void;
+    const meter = stageMeter((a) => new Promise(() => { say = a.onMessage!; }),
+      { upload: async () => { throw new Error("503"); }, usage: async (b) => void sent.push(b) }, undefined, undefined, rates);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    void meter.ask(args);
+    say("{}");
+    await tick();
+    assert.deepEqual(sent, [], "nothing used yet");
+    say(line("a"));
+    await tick();
+    await tick();
+    assert.deepEqual(sent, [{ stageId: "green", attempt: 1, tokensIn: 100_000, tokensOut: 0, costUsd: 1 }]);
+    say(line("b"));
+    meter.close();
+    await tick();
+    assert.equal(sent.length, 1);
+  });
+
+  test("the next attempt starts from nothing, settled() waits for a report in flight, and close() hands back the calls' own sums", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    const sent: number[] = [];
+    let land!: () => void;
+    const meter = stageMeter(async (a) => { a.onMessage?.(line("a")); return cutOff; },
+      { upload: async () => {}, usage: (b) => { sent.push(b.tokensIn); return new Promise((r) => { land = r; }); } }, undefined, undefined, rates);
+    meter.open("green", 1);
+    await meter.ask(args);
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
+    assert.equal(meter.close()?.costUsd, 0, "the final figures are the results' own");
+    let settled = false;
+    const done = meter.settled().then(() => { settled = true; });
+    await turn();
+    assert.equal(settled, false);
+    land();
+    await done;
+    meter.open("green", 2);
+    await meter.ask(args);
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
+    assert.deepEqual(sent, [100_000, 100_000]);
+    land();
+    meter.close();
+  });
+});
+
 describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () => {
   type Line = (l: string) => void;
   /** An agent whose calls each wait for `finish`, telling onMessage of the lines `say` hands them first. */

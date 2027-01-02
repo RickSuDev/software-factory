@@ -955,6 +955,10 @@ stateDiagram-v2
 
     So does a second board miss that takes an InProgress item to NeedsInput, with a message saying the item was taken off the board while the attempt ran (PBI 583).
 
+    An attempt closed in any of these ways records the tokens and cost its cell last reported,
+
+    as §12 describes (#1525).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
@@ -13487,6 +13491,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       cost_usd,
 
+      tokens_in_so_far,
+
+      tokens_out_so_far,
+
+      cost_usd_so_far,
+
       transcript_ref,
 
       message,
@@ -13905,6 +13915,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   Tokens and cost for a running stage stay 0 until the stage ends.
 
+  The cell reports what the attempt has used so far apart from them,
+
+  as "Usage while a stage runs" below describes (#1525).
+
   When the stage ends,
 
   passed,
@@ -13928,6 +13942,70 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and Run detail shows that attempt as stopped,
 
   with the transcript as far as it got (PBI 209).</p>
+
+  <p><b>Usage while a stage runs.</b>
+
+  While a stage runs,
+
+  the cell also reports the attempt's usage so far:
+
+  the tokens in,
+
+  the tokens out and the cost across all its agent calls.
+
+  It does so on the same 15-second interval as the transcript,
+
+  and only when the attempt has used more since the last report that worked.
+
+  A finished call counts as its result message says.
+
+  A call still in progress,
+
+  or one cut off before its result message,
+
+  has no cost of its own,
+
+  so it counts the tokens its messages have given,
+
+  at the model's API rates.
+
+  A failed report is logged and skipped,
+
+  never fails or stops the stage,
+
+  and the next one gives everything used so far.
+
+  The factory keeps the latest report in <code>tokens_in_so_far</code>,
+
+  <code>tokens_out_so_far</code> and <code>cost_usd_so_far</code>,
+
+  apart from the attempt's recorded tokens and cost.
+
+  When the cell reports the attempt's end,
+
+  that report's final figures are recorded and the usage so far is never added to them.
+
+  When the factory closes the attempt as stopped instead,
+
+  as on a withdrawal,
+
+  a lease that ran out or a second board miss,
+
+  it records the latest usage so far in the same transaction,
+
+  so the run's cost includes it.
+
+  When none was reported,
+
+  the attempt's message says so,
+
+  so its zeros don't read as a free attempt.
+
+  Usage after the last report is missed,
+
+  since a cell that lost its lease writes nothing.
+
+  An attempt the stall check fails doesn't record its usage so far (#1525).</p>
 
   <p><b>A transcript reads as a conversation (PBI 326).</b>
 

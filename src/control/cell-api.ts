@@ -2046,8 +2046,9 @@ const routes: Record<string, Route> = {
       if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 2 ** 31 - 1) throw new BadRequest(`${name} must be a whole number of 0 or more`);
       return v as number;
     };
-    const usage = { tokensIn: tokens(body.tokensIn, "tokensIn"), tokensOut: tokens(body.tokensOut, "tokensOut"), costUsd: body.costUsd as number };
+    const usage = { tokensIn: tokens(body.tokensIn, "tokensIn"), tokensOut: tokens(body.tokensOut, "tokensOut"), costUsd: body.costUsd as number, costPartial: body.costPartial === true };
     if (typeof usage.costUsd !== "number" || !Number.isFinite(usage.costUsd) || usage.costUsd < 0) throw new BadRequest("costUsd must be a number of 0 or more");
+    if (body.costPartial !== undefined && typeof body.costPartial !== "boolean") throw new BadRequest("costPartial must be true or false");
     if (!await keepUsageSoFar(c, run.run_id, stageId, attempt, usage)) throw new BadRequest(`the run has no attempt ${attempt} of the stage ${stageId}`);
     return { ok: true };
   },

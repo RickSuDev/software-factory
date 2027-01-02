@@ -248,8 +248,8 @@ export type PolicyResults = { file: "pr-review" | "dod"; source: "repo" | "defau
  */
 export type LeaseAnswer = { stop: boolean; restarting?: boolean; mainRed?: boolean };
 
-/** #1525: an attempt's usage so far: the tokens and cost across all its agent calls, one still in progress included. */
-export type UsageReport = { stageId: string; attempt: number; tokensIn: number; tokensOut: number; costUsd: number };
+/** #1525: an attempt's usage so far: the tokens and cost across all its agent calls, one still in progress included. `costPartial` says the cost leaves out tokens of a model with no known rates. */
+export type UsageReport = { stageId: string; attempt: number; tokensIn: number; tokensOut: number; costUsd: number; costPartial?: true };
 
 export type CellApi = {
   /**

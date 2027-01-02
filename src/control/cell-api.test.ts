@@ -2263,19 +2263,22 @@ describe("cell API", dbTest, () => {
       { stageId: "green", attempt: 1, status, model: "m", effort: "medium", tokensIn, tokensOut: 0, costUsd: 0 });
     const usage = { stageId: "green", attempt: 1, tokensIn: 100, tokensOut: 5, costUsd: 0.25 };
     const post = (more: Record<string, unknown> = {}, token = cell.token) => send(cell.runId, token, "POST", "/usage", { ...usage, ...more });
-    const held = async () => (await db.pool.query("select tokens_in, tokens_in_so_far, cost_usd_so_far::float8 as cost from stage_run where run_id = $1", [cell.runId])).rows;
+    const held = async () => (await db.pool.query("select tokens_in, tokens_in_so_far, cost_usd_so_far::float8 as cost, cost_partial_so_far as partial from stage_run where run_id = $1", [cell.runId])).rows;
     assert.equal((await post()).status, 400, "the run never made the attempt");
     assert.equal((await stage("started", 0)).status, 200);
-    for (const bad of [{ tokensIn: -1 }, { tokensOut: 1.5 }, { tokensIn: 2 ** 31 }, { costUsd: -1 }, { costUsd: "1" }, { costUsd: undefined }, { stageId: "" }, { attempt: 0 }]) {
+    for (const bad of [{ tokensIn: -1 }, { tokensOut: 1.5 }, { tokensIn: 2 ** 31 }, { costUsd: -1 }, { costUsd: "1" }, { costUsd: undefined }, { costPartial: "yes" }, { stageId: "" }, { attempt: 0 }]) {
       assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
     }
     assert.equal((await post({}, runToken(secret, cell.runId, cell.generation + 1))).status, 409);
-    assert.deepEqual(await held(), [{ tokens_in: 0, tokens_in_so_far: null, cost: null }]);
+    assert.deepEqual(await held(), [{ tokens_in: 0, tokens_in_so_far: null, cost: null, partial: null }]);
     assert.equal((await post()).status, 200);
-    assert.deepEqual(await held(), [{ tokens_in: 0, tokens_in_so_far: 100, cost: 0.25 }]);
+    assert.deepEqual(await held(), [{ tokens_in: 0, tokens_in_so_far: 100, cost: 0.25, partial: false }]);
+    assert.equal((await post({ costPartial: true })).status, 200);
+    assert.equal((await held())[0].partial, true);
+    assert.equal((await post()).status, 200);
     assert.equal((await stage("passed", 90)).status, 200);
     assert.equal((await post({ tokensIn: 500 })).status, 200);
-    assert.deepEqual(await held(), [{ tokens_in: 90, tokens_in_so_far: 100, cost: 0.25 }]);
+    assert.deepEqual(await held(), [{ tokens_in: 90, tokens_in_so_far: 100, cost: 0.25, partial: false }]);
   });
 
   test("context hands a stopped Green attempt's briefed findings to the next claim, across every stop, until an attempt briefed with them passes its gate or ends itself (#850)", async () => {

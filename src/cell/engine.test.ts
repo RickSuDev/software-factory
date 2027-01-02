@@ -570,6 +570,29 @@ describe("stageMeter's reports of a running attempt's usage so far (#1525)", () 
     assert.equal(sent.length, 1);
   });
 
+  test("a call that resumes a session adds only its own usage, and a model with no rates makes the cost partial", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    const sent: unknown[] = [];
+    const totals = [{ inputTokens: 100_000, outputTokens: 4_000, costUSD: 0.5 }, { inputTokens: 150_000, outputTokens: 5_000, costUSD: 0.75 }];
+    const meter = stageMeter(async (a) => {
+      a.onMessage?.(a.prompt === "cut" ? line("x") : JSON.stringify({ type: "result", modelUsage: { m: totals.shift() } }));
+      return { ...cutOff, sessionId: "s" };
+    }, { upload: async () => {}, usage: async (b) => void sent.push(b) }, undefined, undefined, () => null);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    await meter.ask(args);
+    await meter.ask({ ...args, resume: "s" });
+    await tick();
+    await meter.ask({ ...args, prompt: "cut", resume: "s" });
+    await tick();
+    meter.close();
+    assert.deepEqual(sent, [
+      { stageId: "green", attempt: 1, tokensIn: 150_000, tokensOut: 5_000, costUsd: 0.75 },
+      { stageId: "green", attempt: 1, tokensIn: 250_000, tokensOut: 5_000, costUsd: 0.75, costPartial: true },
+    ]);
+  });
+
   test("the next attempt starts from nothing, settled() waits for a report in flight, and close() hands back the calls' own sums", async (t) => {
     mock.timers.enable({ apis: ["setInterval"] });
     t.after(() => mock.timers.reset());

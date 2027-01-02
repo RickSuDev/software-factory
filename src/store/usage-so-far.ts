@@ -16,16 +16,17 @@ export async function usageSoFar(c: pg.Pool | pg.PoolClient, runId: string, stag
 
 /**
  * Keeps `u` as the attempt's usage so far, in place of any reported before. An attempt that has ended keeps what it
- * recorded, so a report that arrives after the end changes nothing. False when the run never made the attempt.
+ * recorded, so a report that arrives after the end changes nothing. `costPartial` says the cost leaves some tokens out. False when the run never made the attempt.
  */
-export async function keepUsageSoFar(c: pg.PoolClient, runId: string, stageId: string, attempt: number, u: Usage): Promise<boolean> {
+export async function keepUsageSoFar(c: pg.PoolClient, runId: string, stageId: string, attempt: number, u: Usage & { costPartial?: boolean }): Promise<boolean> {
   const r = await c.query(
     `update stage_run set
        tokens_in_so_far = case when status = 'started' then $4 else tokens_in_so_far end,
        tokens_out_so_far = case when status = 'started' then $5 else tokens_out_so_far end,
-       cost_usd_so_far = case when status = 'started' then $6 else cost_usd_so_far end
+       cost_usd_so_far = case when status = 'started' then $6 else cost_usd_so_far end,
+       cost_partial_so_far = case when status = 'started' then $7 else cost_partial_so_far end
      where run_id = $1 and stage_id = $2 and attempt = $3`,
-    [runId, stageId, attempt, u.tokensIn, u.tokensOut, u.costUsd],
+    [runId, stageId, attempt, u.tokensIn, u.tokensOut, u.costUsd, u.costPartial ?? false],
   );
   return r.rowCount! > 0;
 }

@@ -13497,6 +13497,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       cost_usd_so_far,
 
+      cost_partial_so_far,
+
       transcript_ref,
 
       message,
@@ -13959,6 +13961,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   A finished call counts as its result message says.
 
+  One that resumed an earlier call's session counts only what it added,
+
+  since its result gives the session's whole total.
+
   A call still in progress,
 
   or one cut off before its result message,
@@ -13969,6 +13975,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   at the model's API rates.
 
+  When the factory knows no rates for a model,
+
+  the cost leaves that model's tokens out and the report says it's partial.
+
   A failed report is logged and skipped,
 
   never fails or stops the stage,
@@ -13978,6 +13988,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   The factory keeps the latest report in <code>tokens_in_so_far</code>,
 
   <code>tokens_out_so_far</code> and <code>cost_usd_so_far</code>,
+
+  with <code>cost_partial_so_far</code> for a partial cost,
 
   apart from the attempt's recorded tokens and cost.
 
@@ -14000,6 +14012,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   the attempt's message says so,
 
   so its zeros don't read as a free attempt.
+
+  When its cost is partial,
+
+  the message says that too.
 
   Usage after the last report is missed,
 

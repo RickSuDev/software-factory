@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { apiRates, type ApiRates } from "../agent/rates.ts";
-import { sum, usageTally, type Spent } from "../agent/usage-tally.ts";
+import { sum, usageTally, type SessionSpent, type Spent } from "../agent/usage-tally.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
@@ -1133,6 +1133,8 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * cost, and for a call in progress, or one cut off before its result message, the tokens its messages gave, costed at
  * `rates`. It goes when that has changed since the last report that worked, whether or not the upload did. A failed
  * report is logged and skipped, and settled() waits for one in flight, so it lands before the attempt's closing report.
+ * A call that resumes a session counts only what it used itself, though its result gives the session's whole total. When
+ * a model has no known rates, the report says its cost is partial.
  * What close() hands back is as it was: the sums of the calls' own results.
  *
  * PBI 739: with `progress`, the attempt's first agent message, and after that the first one PROGRESS_REPORT_MS or more
@@ -1174,6 +1176,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let spends: (() => Spent)[] = [];
   let spentMore = false;
   let telling: Promise<void> | null = null;
+  // The totals of each session a call ran in, by its id, for a later call that resumes it.
+  const sessions = new Map<string, SessionSpent>();
   // PBI 739: the open attempt's progress report in flight, and when its last one went, by Date.now(), or null before its first.
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
@@ -1260,9 +1264,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       const calls = running;
       const lines: string[] = [];
       calls.add(lines);
-      const tally = usageTally(a.model, rates);
-      const used = spends;
-      const mine = used.push(tally.spent) - 1;
+      const tally = usageTally(a.model, rates, a.resume ? sessions.get(a.resume) : undefined);
+      spends.push(tally.spent);
       // The ids of the call's tool calls with no result yet: while any is open, the agent is waiting on a tool rather than gone silent.
       const pending = new Set<string>();
       const beat = () => {
@@ -1289,8 +1292,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
         clearInterval(t);
         calls.delete(lines);
       });
-      // A call that ended on its result message used what its result says. One cut off after it keeps its tally.
-      if (!tally.unfinished()) used[mine] = () => r;
+      const session = r.sessionId ?? a.resume;
+      if (session) sessions.set(session, tally.session());
       if (open === stage) spentMore = true;
       stage.costUsd += r.costUsd;
       stage.tokensIn += r.tokensIn;

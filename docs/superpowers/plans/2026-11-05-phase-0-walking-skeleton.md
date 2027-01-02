@@ -4252,12 +4252,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Each claim sets `lease_generation` to the previous value plus 1,
     and `lease_expires = now + 300s`.
     That is the claim half of Run contract 2.
-  - `stage_run.tokens_in_so_far int`, `stage_run.tokens_out_so_far int` and `stage_run.cost_usd_so_far numeric`,
+  - `stage_run.tokens_in_so_far int`, `stage_run.tokens_out_so_far int`, `stage_run.cost_usd_so_far numeric`
+    and `stage_run.cost_partial_so_far boolean`,
     added by `db/migrations/046_stage_run_usage_so_far.sql` (#1525),
     for the usage a running attempt's cell last reported through `POST /usage`,
     and null when it reported none.
     `src/store/usage-so-far.ts` reads and writes them,
-    and `closeStartedAttempts` records them as the attempt's tokens and cost.
+    and `closeStartedAttempts` records the first three as the attempt's tokens and cost.
   - **Renewal.**
     `renewLease` with the current generation returns `"ok"` and pushes `lease_expires` out.
     With an older generation it returns `"lost"` and changes nothing.
@@ -4276,7 +4277,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and its message gains `NO_USAGE_REPORTED`,
     "No usage was reported before it was stopped.",
     after the message and before any exit code (#1525).
-    Code that looks for one of these messages takes it with or without that sentence,
+    One whose `cost_partial_so_far` is true gains `COST_PARTIAL` in the same place,
+    "Its cost leaves out the tokens of a model with no known API rates."
+    Code that looks for one of these messages takes it with or without either sentence,
     through `saysClosedWith`, `saysLeaseRanOut` or `LEFT_IN_PROGRESS_SAID`.
     `expireLeases` takes how each expired item's cell exited, by item ID, and `closeStartedAttempts` then writes `deadCellMessage`:
     `LEASE_RAN_OUT`,
@@ -7688,12 +7691,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and the move's payload carries it,
     so the worker's board mirror posts it on the PBI once with `mirrorFeatureChange`,
     keyed `feature-change:<eventId>` (PBI 364).
-  - `POST /usage` takes `{ stageId, attempt, tokensIn, tokensOut, costUsd }`,
+  - `POST /usage` takes `{ stageId, attempt, tokensIn, tokensOut, costUsd, costPartial? }`,
     the attempt's usage so far across all its agent calls (#1525).
+    `costPartial: true` says the cost leaves out tokens of a model with no known rates.
     It replaces the usage so far reported before and leaves `tokens_in`, `tokens_out` and `cost_usd` alone.
     An attempt that has ended keeps what it has, and the answer is still `{ ok: true }`.
     Tokens that aren't whole numbers from 0 to 2147483647,
     a cost that isn't a number of 0 or more,
+    a `costPartial` that isn't true or false,
     or an attempt the run never made gets 400.
   - `POST /upload-url` takes `{ kind: "transcript" | "report", stageId, attempt }` and returns a write-only SAS URL,
     signed locally from the Azurite connection in `FACTORY_BLOB`,
@@ -9546,7 +9551,11 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `usageTally` in `src/agent/usage-tally.ts` reads each call's messages:
   a result message's `modelUsage` takes the place of everything before it,
   and each reply since counts once by its id, costed with `apiRates` from `src/agent/rates.ts`.
-  A model with no rates there counts its tokens at no cost.
+  Tokens of a model with no rates there are left out of the cost, and the report carries `costPartial: true`.
+  A call that resumes a session gets results that go on from the totals the session saved,
+  so the meter keeps each session's totals by its id and `usageTally` takes them off.
+  A result too small to hold those totals and the call's own replies comes from a session that saved none,
+  and counts whole.
   The client tries each report once.
   A failed one is logged and the next tick sends the whole sum again.
   `close()` still hands back the sums of the calls' own results,

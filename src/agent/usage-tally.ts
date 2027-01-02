@@ -91,7 +91,8 @@ export function usageTally(model: string, rates: (model: string) => ApiRates | n
         replies.clear();
         reported = used = total;
       } else if (m?.type === "assistant" && m.message?.usage && typeof m.message.id === "string") {
-        // A subagent may run on another model than the call, so each reply is charged at its own model's rates.
+        // A subagent may run on another model than the call, so each reply is charged at its own model's rates,
+        // or at the call's when its own model has none.
         const own = typeof m.message.model === "string" ? rates(m.message.model) : null;
         const reply = spentOn(m.message.usage, own ?? rates(model));
         replies.set(m.message.id, reply);

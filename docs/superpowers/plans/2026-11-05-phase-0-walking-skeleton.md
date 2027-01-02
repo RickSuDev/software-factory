@@ -9555,7 +9555,10 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   a result message's `modelUsage` takes the place of everything before it,
   unless it's zeroed, as after a crash, when what was counted before it stands,
   and each reply since counts once by its id, costed with `apiRates` from `src/agent/rates.ts`.
-  Tokens of a model with no rates there are left out of the cost, and the report carries `costPartial: true`.
+  A reply is charged at the rates of the model that wrote it, which for a subagent may not be the call's.
+  A reply from a model with no rates there is charged at the rates of the call's own model.
+  When the call's model has no rates there either,
+  the reply's tokens are left out of the cost, and the report carries `costPartial: true`.
   A call that resumes a session gets results that go on from the totals the session saved,
   so the meter keeps each session's totals by its id and `usageTally` takes them off.
   A result too small to hold those totals and the call's own replies comes from a session that saved none,

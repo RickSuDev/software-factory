@@ -14061,11 +14061,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   so it counts the tokens its messages have given,
 
-  at the model's API rates.
+  at the API rates of the model that wrote each message.
 
-  When the factory knows no rates for a model,
+  A message from a model the factory knows no rates for,
 
-  the cost leaves that model's tokens out and the report says it's partial.
+  as a subagent's may be,
+
+  is costed at the rates of the call's own model.
+
+  When the factory knows no rates for that model either,
+
+  the cost leaves the message's tokens out and the report says it's partial.
 
   A failed report is logged and skipped,
 

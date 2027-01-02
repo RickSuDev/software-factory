@@ -1134,8 +1134,9 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * cost, and for a call in progress, or one cut off before its result message, the tokens its messages gave, costed at
  * `rates`. It goes when that sum has changed since the last report that worked, whether or not the upload did. A failed
  * report is logged and skipped, and settled() waits for one in flight, so it lands before the attempt's closing report.
- * A call that resumes a session counts only what it used itself, though its result gives the session's whole total. When
- * a model has no known rates, the report says its cost is partial.
+ * A call that resumes a session counts only what it used itself, though its result gives the session's whole total. A
+ * reply from a model with no known rates is costed at the call's own model's, and when that has none either, the report
+ * says its cost is partial.
  * What close() hands back is as it was: the sums of the calls' own results.
  *
  * PBI 739: with `progress`, the attempt's first agent message, and after that the first one PROGRESS_REPORT_MS or more

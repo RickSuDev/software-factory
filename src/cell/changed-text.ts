@@ -14,6 +14,17 @@ export type Versions = (path: string) => AsyncIterable<string | null>;
 
 const holds = (text: string, quote: string) => quotedAt(text, quote) >= 0;
 const unique = <T>(xs: T[]) => [...new Set(xs)];
+/** Whether `quote` is one of `sentences`, or a run of them whole, as when a list is quoted on one line. */
+const holdsWhole = (sentences: string[], quote: string) => sentences.some((_, i) => {
+  let rest = quote;
+  for (let k = i; k < sentences.length && rest.startsWith(sentences[k]!); k++) {
+    rest = rest.slice(sentences[k]!.length);
+    if (!rest) return true;
+    if (rest[0] !== " ") return false;
+    rest = rest.slice(1);
+  }
+  return false;
+});
 
 /**
  * An entry as it's compared: its sentences not yet settled, those of them `main` holds now only as part of a longer
@@ -59,11 +70,12 @@ function settle(c: Compared, source: string | null, newest: boolean): void {
   const text = held.join(" ");
   if (newest) {
     c.now = held;
-    // A list item or criterion with no full stop may have grown on `main`, which then still holds its words. It's a
-    // changed sentence only if an earlier version held it whole, since the approved text may quote a part of a sentence.
-    c.partly = new Set(c.pending.filter((s) => !/[.!?]["')\]]*$/.test(s) && holds(text, s) && !held.includes(s)));
+    // A sentence may have grown on `main`, which then still holds its words: at its front, as with a condition put before
+    // "CI runs it.", or at its end when it has no full stop, as a list item. It's a changed sentence only if an earlier
+    // version held it whole, since the approved text may quote a part of a sentence.
+    c.partly = new Set(c.pending.filter((s) => holds(text, s) && !holdsWhole(held, s)));
   }
-  const here = c.pending.filter((s) => (c.partly.has(s) ? held.includes(s) : holds(text, s)));
+  const here = c.pending.filter((s) => (c.partly.has(s) ? holdsWhole(held, s) : holds(text, s)));
   c.pending = c.pending.filter((s) => !here.includes(s));
   if (newest) return;
   if (!here.length) return;
@@ -72,9 +84,12 @@ function settle(c: Compared, source: string | null, newest: boolean): void {
     const places = placesNow(held, c.now, line, s);
     // The Before quotes a sentence of `main` whole, or a part of it this version didn't hold.
     const quoted = (m: string) => holds(c.before.join(" "), m) || c.before.some((b) => holds(m, b) && !holds(text, b));
-    const onPurpose = (places.length > 0 && places.every((p) => p.main.some(quoted)))
-      || quotedElsewhere(held, c.now, line, s, places.map((p) => p.wording), quoted);
-    if (!onPurpose) c.found.set(s, unique(places.map((p) => p.wording)).join(" ") || null);
+    // A longer sentence that's new and holds this one whole is its rewording, wherever it stands and however much it adds.
+    const grown = places.some((p) => p.main.some((m) => holds(m, s))) ? [] : c.now.filter((m) => holds(m, s) && !held.includes(m));
+    const wordings = unique(grown.length ? grown : places.map((p) => p.wording));
+    const onPurpose = (places.length > 0 && places.every((p) => p.main.some(quoted))) || grown.some(quoted)
+      || quotedElsewhere(held, c.now, line, s, wordings, quoted);
+    if (!onPurpose) c.found.set(s, wordings.join(" ") || null);
   }
 }
 

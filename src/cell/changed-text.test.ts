@@ -172,6 +172,42 @@ test("a new sentence beside a reworded one isn't quoted as its other half", asyn
   }
 });
 
+test("a sentence main now holds only inside a longer one has changed, however it opens or ends", async () => {
+  const cases: [string, string][] = [
+    ["CI runs the scenarios again.", "Unless the owner stopped it, CI runs the scenarios again."],
+    ["`factory.json` names the command.", "When the repo has one, factory.json names the command."],
+    ["10 minutes is the limit!", "For a lease, 10 minutes is the limit!"],
+    ["Green asks \"is it done?\"", "After each run, Green asks \"is it done?\""],
+    ["CI runs the scenarios again", "Unless the owner stopped it, CI runs the scenarios again at once"],
+    // Too short to be found by its likeness.
+    ["CI waits.", "Unless the owner has already stopped the item from its page on the Floor, CI waits."],
+  ];
+  for (const [old, now] of cases) {
+    const approved = old.replaceAll("`", "");
+    const history = [`<p>Start.</p><p>${approved}</p><p>Mid. End.</p>`, `<p>Start.</p><p>${now}</p><p>Mid. End.</p>`];
+    assert.deepEqual(await changedIn(history, "Start.", `Go.\n\n${old}`), [[approved, now]]);
+    assert.deepEqual(await changedIn(history, old, "CI does something else."), [[approved, now]]);
+    // Moved as well, with and without a new sentence where it stood.
+    for (const there of ["", "<p>Retries stop.</p>"]) {
+      assert.deepEqual(await changedIn([history[0]!, `<p>Start.</p>${there}<p>Mid.</p><p>${now}</p><p>End.</p>`], "Start.", `Go.\n\n${old}`), [[approved, now]]);
+    }
+    // The Before quotes the longer one, so the item replaces it on purpose.
+    assert.deepEqual(await changedIn(history, now, old), []);
+  }
+});
+
+test("a part of a sentence main never held whole, or words main only laid out anew, haven't changed", async () => {
+  const long = "Unless the owner stopped it, CI runs the scenarios again.";
+  assert.deepEqual(await changedIn([`<p>Start. ${long} End.</p>`, `<p>Start. ${long} Ends.</p>`], "CI runs the scenarios again.", "CI runs the scenarios twice."), []);
+  assert.deepEqual(await changedIn(["<p>CI runs: one, two.</p>", "<p>CI runs:</p><ul><li>one,</li><li>two.</li></ul>"], "CI runs: one, two.", "CI runs: one."), []);
+});
+
+test("a sentence main dropped isn't given another's wording that held its words all along", async () => {
+  const other = "When main is red, CI waits.";
+  assert.deepEqual(await changedIn([`<p>Start. CI waits. Mid. ${other}</p>`, `<p>Start. Mid. ${other}</p>`], "Start.", "Go. CI waits."), [["CI waits.", null]]);
+  assert.deepEqual(await changedIn([`<p>Start. CI waits. Mid. ${other}</p>`, `<p>Start. CI stops. Mid. ${other}</p>`], "Start.", "Go. CI waits."), [["CI waits.", "CI stops."]]);
+});
+
 test("new text, text main still holds and text main put back haven't changed", async () => {
   assert.deepEqual(await changedIn(["<p>A one. B two.</p>", "<p>A one. B three.</p>"], "A one.", "A *one*. New `one`."), []);
   assert.deepEqual(await changedIn(["<p>A one.</p>", "<p>A two.</p>", "<p>A <i>one</i>.</p>"], "A one.", "A one. More."), []);

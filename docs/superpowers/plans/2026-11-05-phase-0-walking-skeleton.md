@@ -6043,6 +6043,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     #1713: before either agent runs, `changedApprovedText` in `src/cell/changed-text.ts` compares each approved Before and After, sentence by sentence and read as prose, with the same spec section or policy file on `main`.
     It reads the commit the claim fetched, and `fileVersions` walks the file's first-parent history back from there, newest first.
     A sentence `main` held earlier and no longer does has changed, unless the Before quotes the wording that stands in its place now.
+    A sentence `main` now holds only inside a longer one, as when it put a condition in front, has changed too when an earlier version held it whole, whatever it opens or ends with.
+    A new longer sentence that holds it is its current wording, wherever it stands.
+    A part of a sentence that `main` never held whole isn't reported.
     The newest version that held the sentence, lined up with what `main` holds now, gives that wording.
     A sentence `main` merged into the one beside it, however short, has that merged sentence in its place and isn't removed.
     It counts as merged only when that sentence says more than half of what it adds to its neighbour, function words left out, and says more of it than the sentence that stands in its own place.

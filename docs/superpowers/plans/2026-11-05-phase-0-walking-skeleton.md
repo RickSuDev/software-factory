@@ -115,8 +115,9 @@ as revised on this plan's branch with the 14 flow-review fixes.
   Each gets a stand-in for its run and sends model calls to the control plane's model gateway,
   which swaps in the real token (issue #33).
   Cells never run with `--bare`.
-- The triage model's ID lives in the SOP file only: `triage: claude-haiku-5-5`.
+- The triage model is chosen in the SOP file only: `triage: claude-haiku-5-5`.
   The SOP's `coding: claude-opus-5-5` is used while no coding model is set on the Configuration page (#1404).
+  The models' prices are in `src/agent/prices.ts`, which needs an entry for any new model, in the SOP or on that page (#1217).
 - Phase 0 dogfoods:
   the target repo is this repo,
   `RickSuDev/software-factory`,

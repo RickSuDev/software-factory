@@ -12237,13 +12237,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and routing" (<a href="https://platform.claude.com/docs/en/models/overview" target="_blank" rel="noopener">models</a>).
 
-  The triage model's ID lives in SOP config.
+  The triage model is chosen in SOP config only.
 
   The coding model is a runtime setting on the Configuration page,
 
   and the SOP's <code>models.coding</code> is used while none is set there,
 
-  so a model change needs no code change or restart.</p>
+  so a change to a model the factory holds a price for needs no code change or restart.
+
+  A new model, in the SOP or on the page, also needs an entry in the factory's price table, <code>src/agent/prices.ts</code>.
+
+  Without one it still runs, but a call of its that ends before its result is recorded at no cost (§12, #1217).</p>
 
   <h3>Local run</h3>
 

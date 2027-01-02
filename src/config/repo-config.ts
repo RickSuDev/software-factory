@@ -5,6 +5,14 @@ import YAML from "yaml";
 export const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
 export type WebTool = (typeof WEB_TOOLS)[number];
 
+/**
+ * #534: a project-wide check, a fast static check that holds for the whole repo, such as #278's that the SPA's code names
+ * no full web address. `rule` is the rule in one line, and `command` the command that enforces it. The cell runs the
+ * command with the changed files as its arguments. It exits non-zero when the rule is broken, and prints each violation
+ * as `<file>:<line>: <message>`, as scripts/prose-lint.mjs does.
+ */
+export type ProjectCheck = { rule: string; command: string };
+
 export type RepoConfig = {
   sensitivePaths: string[];
   reviewers: string[];
@@ -45,6 +53,8 @@ export type RepoConfig = {
    * behind its base merges as before.
    */
   mergeCheck?: string;
+  /** #534: `project_checks`, the repo's project-wide checks in order, each a `rule` and a `command`. Not read yet. */
+  projectChecks?: ProjectCheck[];
 };
 
 /** `failed_recheck_hours` when the key is missing (PBI 369). */

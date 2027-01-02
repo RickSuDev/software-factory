@@ -213,7 +213,14 @@ export type StageReport = {
    * attempt, and each expected scenario's verdict from it, `not run` for one with none.
    */
   redEvidence?: RedEvidence;
+  /**
+   * #534: on a Green attempt, each run of the repo's project-wide checks in order: whether every check passed, and how
+   * long the run took on the cell's clock. Not sent or stored yet.
+   */
+  projectChecks?: ProjectChecksRun[];
 };
+/** #534: one run of every project-wide check on a commit of Green's. */
+export type ProjectChecksRun = { result: "passed" | "failed"; ms: number };
 /** #820: a Red attempt's red evidence: the report it read, and each scenario Red expects with its verdict. */
 export type RedEvidence = { report: string; scenarios: { name: string; verdict: "red" | "green" | "crash" | "not run" }[] };
 /** PBI 550: one line of Green's gate, the repo's command for it, and its verdict. */

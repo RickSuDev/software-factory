@@ -17339,7 +17339,7 @@
   "Run detail shows the exit code and output on the closed attempt": [
    0.42
   ],
-  "A cell that had reported its usage in full and is still running when its lease runs out leaves only the lease message on its attempt": [
+  "A cell that had reported its usage, with a cost for all of it, and is still running when its lease runs out leaves only the lease message on its attempt": [
    0.09
   ],
   "A cell that printed 150 lines leaves its last 100 on the attempt": [

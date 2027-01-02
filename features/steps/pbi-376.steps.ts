@@ -24,28 +24,32 @@
 // - "first-keeps-working": the first worker's lock connection hides its own end from the worker, so the worker keeps
 //   ticking without the lock. Each run under it notes for bdd:repeat's report how the first worker heard of its lost
 //   lock, or that it never heard (PBI 571).
-// - "first-notices-late": #392's, described in features/steps/pbi-392.steps.ts.
+// - "first-notices-late": #392's. The first worker hears of its lost lock only once its board poll has taken in a copy
+//   of the item queued after the loss. Each run under it notes for bdd:repeat's report that this happened.
 // PBI 435's scenarios run PBI 157's workers in their own process, and set the "never" and "late" faults with this file's
 // Givens. So the hooks read the fault from the scenario's own context as well, for @pbi-435 scenarios, where no
 // PBI376_FAULT is set. A PBI 435 scenario can also hand bdd:repeat more environment for its inner runs, through `env`.
 import { After, AfterAll, AfterStep, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { HEARD_BY, LOCK_CHECK_MS, LostLock, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { NOTE } from "../../src/bdd/repeat.ts";
+import { isCountedRun } from "../../src/bdd/counted-run.ts";
 import { inTurn } from "../../src/bdd/ahead.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { long, need } from "./pbi-8.steps.ts";
-import { ctx as p157 } from "./pbi-157.steps.ts";
+import { askHost, ctx as p157 } from "./pbi-157.steps.ts";
+import { board } from "./pbi-156.steps.ts";
+import { copyOnHold } from "../support/copy-hold.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { isPbi721, runRepeat } from "./pbi-721.steps.ts";
 import { runNested } from "../../src/bdd/nested-runs.ts";
 import { waitFor } from "../../src/testing/wait.ts";
-import { clockTimeout, moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
+import { clockTimeout, moved, onFakeClocks, passUntil, passWithin } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
 /** Long enough for 20 runs of the takeover scenario back to back. */
@@ -383,7 +387,8 @@ export function launchedNoCell(out: string, n: number, name: string, s: number):
   }
 }
 
-Then("each run failed because the second worker launched no cell for item {string} within {int} seconds", function (name: string, s: number) {
+// The seconds are the second worker's own, on its fake clock (#396), which a step may say or leave out.
+Then("each run failed because the second worker launched no cell for item {string} within {int} seconds( on its clock)", function (name: string, s: number) {
   const r = result(this);
   const n = failedRuns(r.out).length;
   assert.ok(n > 0, `the script names no run as failed:\n${r.out}`);
@@ -482,13 +487,7 @@ type NewsWay = "error" | "end" | "pg_locks";
 function newsThrough(): NewsWay | undefined {
   const way = process.env.PBI571_NEWS_THROUGH as NewsWay | undefined;
   if (!way) return undefined;
-  const only = process.env.PBI571_NEWS_RUN;
-  if (!only) return way;
-  const counter = process.env.PBI571_RUN_COUNT;
-  assert.ok(counter, "PBI571_NEWS_RUN is set without PBI571_RUN_COUNT");
-  appendFileSync(counter, "run\n");
-  const run = readFileSync(counter, "utf8").split("\n").filter(Boolean).length;
-  return String(run) === only ? way : undefined;
+  return isCountedRun(process.env.PBI571_NEWS_RUN, process.env.PBI571_RUN_COUNT) ? way : undefined;
 }
 
 /** The way the news of the lost lock is let through in the scenario, when it is. */
@@ -529,4 +528,54 @@ After({ tags: "@pbi-157" }, function () {
   // Said before the workers are stopped, which would let the news through after all. #157's After hook, which ends the
   // worker host and with it the fault, runs after this one.
   process.stderr.write(`${heardNote(p157(this).workers.find((w) => w.name === "first")?.exit)}\n`);
+});
+
+// "first-notices-late" (#392): the race #376 ended, made to happen in every run. The worker host keeps the lock loss from
+// the first worker (features/fixtures/pbi-392-first-notices-late.ts) until the first worker has taken in a copy of the
+// item queued after the loss, and then lets it hear.
+const QUEUE_STEP = /^item "(.*)" is queued$/;
+
+/** The item the first worker took in a copy of before it was let hear of its lost lock, by scenario. */
+const copyBefore = new WeakMap<object, string>();
+
+Before({ tags: "@pbi-157" }, function () {
+  // Asked before any step, so each run is counted once, however early it fails.
+  copyOnHold();
+  if (fault(this) !== "first-notices-late") return;
+  const w = this as { pbi157HostFaults?: unknown[] };
+  (w.pbi157HostFaults ??= []).push({ name: "first-notices-late", firstWorker: "first" });
+});
+
+/**
+ * Whether the first worker has taken in a queued copy of item `name` and has nothing of it left to do or read: each
+ * status it sets on the board is there, and its board poll has listed each change up to now. Only then does the copy
+ * stay ahead of the scenario's own item in the queue. A change still to be listed would reach the scenario's item
+ * through the standby's first poll and give it the copy's board rank, and its random id would then decide which of the
+ * two the standby tries first.
+ */
+async function copyTakenIn(world: object, name: string): Promise<boolean> {
+  const b = await board(world);
+  const r = (await need().pool.query<{ cursor: string | null }>(
+    `select s.cursor from item i join backlog_source s on s.id = i.source_id
+     where s.id = $1 and i.external_id = $2 and i.state = 'Queued' and not exists (select from outbox o where o.item_id = i.id)`, [b.id, name])).rows[0];
+  return !!r && (await b.fake.adapter.listEligible(r.cursor)).items.length === 0;
+}
+
+AfterStep({ tags: "@pbi-157", ...long }, async function ({ pickleStep, result }) {
+  const name = QUEUE_STEP.exec(pickleStep.text)?.[1];
+  const c = p157(this);
+  if (fault(this) !== "first-notices-late" || result.status !== "PASSED" || name === undefined || c.stoppedAt === undefined) return;
+  const first = c.workers.find((w) => w.name === "first");
+  await passUntil(this, `the first worker takes in a copy of item "${name}" before it hears of its lost lock`, () => copyTakenIn(this, name));
+  assert.equal(first?.exit, undefined, `the first worker heard of its lost lock before it was let: ${String(first?.exit?.error)}`);
+  copyBefore.set(this, name);
+  await askHost(this, { t: "hear" });
+});
+
+After({ tags: "@pbi-157" }, function () {
+  const name = copyBefore.get(this);
+  const e = p157(this).workers.find((w) => w.name === "first")?.exit?.error;
+  // Said only once it has heard, and before the workers are stopped: #157's After hook runs after this one.
+  if (name === undefined || !(e instanceof LostLock)) return;
+  process.stderr.write(`${NOTE}the first worker took in a copy of item "${name}" before it heard of its lost lock\n`);
 });

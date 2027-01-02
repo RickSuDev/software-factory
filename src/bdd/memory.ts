@@ -141,6 +141,10 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
   "The takeover scenario passes on each of 3 runs back to back",
   "The second worker scenario passes on each of 3 runs back to back",
   "The takeover scenario fails on every run when the standby never takes over",
+  // #392: `npm run bdd:repeat` under #376's "first-notices-late" fault.
+  "The takeover scenario passes on each of 3 runs under the first-notices-late fault",
+  "The takeover scenario times out on each of 3 runs under the fault when the hold on the copy is taken out",
+  "Only the run without the hold on the copy times out, and the script names that run",
   // #435: `npm run bdd:repeat` on #435's scenarios.
   "The takeover passes on each of 3 runs back to back when the first worker hears of its lost lock late",
   // #571: `npm run bdd:repeat`, and a dry run of the suite.

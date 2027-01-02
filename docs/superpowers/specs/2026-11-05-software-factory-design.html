@@ -955,6 +955,10 @@ stateDiagram-v2
 
     So does a second board miss that takes an InProgress item to NeedsInput, with a message saying the item was taken off the board while the attempt ran (PBI 583).
 
+    An attempt closed in any of these ways records the tokens and cost its cell last reported,
+
+    as §12 describes (#1525).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
@@ -993,13 +997,13 @@ stateDiagram-v2
 
     It forgets the exits of cells no InProgress item's open run names.
 
-    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves only the lease message.
+    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves no exit code or output in the message.
 
-    A cell still running when its lease runs out leaves only the lease message,
+    A cell still running when its lease runs out leaves no exit code or output in the message either,
 
     and a cell that ends its claim and exits 0 changes no attempt's message.
 
-    The Container Apps launcher reads no exit yet, so a cell in Azure leaves only the lease message.
+    The Container Apps launcher reads no exit yet, so a cell in Azure leaves neither.
 
     After a failed attempt with retries left,
 
@@ -3918,6 +3922,10 @@ stateDiagram-v2
       Here and at address, the addresser's brief says a finding's counterexample stands for a class of inputs: name the class, fix all of it in one commit with a test for each kind of input in it, and say in the thread reply which class it fixed.
 
       It rules out a case, a regex branch or a word-list entry for the one input alone.
+
+      It also says to fix the same problem elsewhere in the PR's diff in the same commit, and to name each place in the reply.
+
+      Before it commits, the addresser follows each state an outside service can show while its fix waits, works out what each retry or wait the fix adds does on each pass while nothing changes, and tests two passes with nothing changed (#1383).
 
       When more patterns can't cover the class, the addresser says so in its reply and changes the approach, for example by parsing the structure instead of matching words.
 
@@ -7360,6 +7368,8 @@ Feature: Export invoices to CSV
     Each call is one review of one head, and the engine decides whether to call the reviewer again.
 
     Their rubric comes from <code>pr-review.md</code> alone.
+
+    The self-reviewer's brief and the PR reviewer's brief both hold the section "How to judge the lines", with the same words, which says how to look and adds no rule (#1383).
 
     The cell carries them under factory-only names,
 
@@ -13629,6 +13639,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       cost_usd,
 
+      tokens_in_so_far,
+
+      tokens_out_so_far,
+
+      cost_usd_so_far,
+
+      cost_partial_so_far,
+
       transcript_ref,
 
       message,
@@ -14081,6 +14099,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   Tokens and cost for a running stage stay 0 until the stage ends.
 
+  The cell reports what the attempt has used so far apart from them,
+
+  as "Usage while a stage runs" below describes (#1525).
+
   When the stage ends,
 
   passed,
@@ -14139,7 +14161,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   The entries change neither which steps run nor how an attempt ends.
 
-  Lease checks and renewals, progress reports and the uploads of the transcript so far get no entries,
+  Lease checks and renewals, progress reports, reports of the usage so far and the uploads of the transcript so far get no entries,
 
   nor does a command or request made while an agent's call is running, or before the attempt's first one.
 
@@ -14152,6 +14174,94 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   No entry holds a credential:
 
   tokens, an authorization header's value and a URL's password are replaced with <code>[removed]</code> before the entry is written.</p>
+
+  <p><b>Usage while a stage runs.</b>
+
+  While a stage runs,
+
+  the cell also reports the attempt's usage so far:
+
+  the tokens in,
+
+  the tokens out and the cost across all its agent calls.
+
+  It does so on the same 15-second interval as the transcript,
+
+  and only when those figures have changed since the last report that worked.
+
+  A finished call counts as its result message says,
+
+  unless a crash left that message's usage at zero,
+
+  when the call counts as one cut off before it.
+
+  One that resumed an earlier call's session counts only what it added,
+
+  since its result gives the session's whole total.
+
+  A call still in progress,
+
+  or one cut off before its result message,
+
+  has no cost of its own,
+
+  so it counts the tokens its messages have given,
+
+  at the API rates of the model that wrote each message.
+
+  A message from a model the factory knows no rates for,
+
+  as a subagent's may be,
+
+  is costed at the rates of the call's own model.
+
+  When the factory knows no rates for that model either,
+
+  the cost leaves the message's tokens out and the report says it's partial.
+
+  A failed report is logged and skipped,
+
+  never fails or stops the stage,
+
+  and the next one gives everything used so far.
+
+  The factory keeps the latest report in <code>tokens_in_so_far</code>,
+
+  <code>tokens_out_so_far</code> and <code>cost_usd_so_far</code>,
+
+  with <code>cost_partial_so_far</code> for a partial cost,
+
+  apart from the attempt's recorded tokens and cost.
+
+  When the cell reports the attempt's end,
+
+  that report's final figures are recorded and the usage so far is never added to them.
+
+  When the factory closes the attempt as stopped instead,
+
+  as on a withdrawal,
+
+  a lease that ran out or a second board miss,
+
+  it records the latest usage so far in the same transaction,
+
+  so the run's cost includes it.
+
+  When none was reported,
+
+  the attempt's message says so,
+
+  so its zeros don't read as a free attempt.
+
+  When its cost is partial,
+
+  the message says that too.
+
+  Usage after the last report is missed,
+
+  since a cell that lost its lease writes nothing.
+
+  An attempt the stall check fails doesn't record its usage so far (#1525).</p>
 
   <p><b>A transcript reads as a conversation (PBI 326).</b>
 

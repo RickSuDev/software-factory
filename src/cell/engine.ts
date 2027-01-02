@@ -9,6 +9,8 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
+import { apiRates, type ApiRates } from "../agent/rates.ts";
+import { sum, usageTally, type SessionSpent, type Spent } from "../agent/usage-tally.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
@@ -39,8 +41,9 @@ import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type 
 import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
 import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
+import { HOW_TO_JUDGE } from "./how-to-judge.ts";
 import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "./review-verdicts.ts";
-import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody, type UsageReport } from "./api-client.ts";
 import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted, testsToChargeAtOnce } from "../core/ci-findings.ts";
@@ -1092,6 +1095,8 @@ export type ProgressReports = (stage: { stageId: string; attempt: number }) => P
 /** PBI 209: where a running stage's transcript so far goes, the attempt's usual path, as CellApi.upload puts it. */
 export type TranscriptUploads = {
   upload(b: { kind: "transcript"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /** #1525: where the attempt's usage so far goes, as CellApi.usage sends it. */
+  usage?(b: UsageReport): Promise<void>;
 };
 
 /**
@@ -1128,6 +1133,15 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * A failed upload is logged and skipped, and never fails the call. close() stops the uploads, and settled() resolves
  * once none is in flight, so the complete transcript the caller uploads after it lands last.
  *
+ * #1525: when `uploads` has `usage`, the same interval reports the attempt's usage so far: each finished call's tokens and
+ * cost, and for a call in progress, or one cut off before its result message, the tokens its messages gave, costed at
+ * `rates`. It goes when that sum has changed since the last report that worked, whether or not the upload did. A failed
+ * report is logged and skipped, and settled() waits for one in flight, so it lands before the attempt's closing report.
+ * A call that resumes a session counts only what it used itself, though its result gives the session's whole total. A
+ * reply from a model with no known rates is costed at the call's own model's, and when that has none either, the report
+ * says its cost is partial.
+ * What close() hands back is as it was: the sums of the calls' own results.
+ *
  * PBI 739: with `progress`, the attempt's first agent message, and after that the first one PROGRESS_REPORT_MS or more
  * after the last report, is reported to the cell API at once as the attempt's progress, so the stall check sees the
  * attempt's agent writing. The transcript uploads keep their own spacing. A failed report is logged and skipped, and
@@ -1153,7 +1167,7 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * answer, for a step that fails without throwing. What the step answers or throws comes back as it was.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
-  now: () => number = () => Date.now()): {
+  now: () => number = () => Date.now(), rates: (model: string) => ApiRates | null = apiRates): {
   open(stageId: string, attempt: number): void;
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
@@ -1172,6 +1186,13 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   // #1575: whether one of the open attempt's agent calls has ended, and how many steps it has recorded.
   let asked = false;
   let steps = 0;
+  // #1525: what each of the open attempt's calls has used so far, the sum its last report gave, or null before the first
+  // and after one that failed, and the report in flight, or null.
+  let spends: (() => Spent)[] = [];
+  let told: Spent | null = null;
+  let telling: Promise<void> | null = null;
+  // The totals of each session a call ran in, by its id, for a later call that resumes it.
+  const sessions = new Map<string, SessionSpent>();
   // PBI 739: the open attempt's progress report in flight, and when its last one went, by Date.now(), or null before its first.
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
@@ -1211,23 +1232,41 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       console.error(`transcript upload for ${stage.stageId}-${stage.attempt} failed, trying again in ${TRANSCRIPT_UPLOAD_MS / 1000}s:`, e);
     }).finally(() => { busy = false; });
   };
+  const tell = (stage: MeteredStage, calls: (() => Spent)[]) => {
+    if (!uploads?.usage || telling) return;
+    const used = sum(calls.map((spent) => spent()));
+    if (used.tokensIn + used.tokensOut + used.costUsd === 0) return;
+    if (told && used.tokensIn === told.tokensIn && used.tokensOut === told.tokensOut && used.costUsd === told.costUsd
+      && used.costPartial === told.costPartial) return;
+    told = used;
+    telling = uploads.usage({ stageId: stage.stageId, attempt: stage.attempt, ...used }).catch((e) => {
+      if (open === stage) told = null;
+      console.error(`usage report for ${stage.stageId}-${stage.attempt} failed, trying again in ${TRANSCRIPT_UPLOAD_MS / 1000}s:`, e);
+    }).finally(() => { telling = null; });
+  };
 
   return {
     open(stageId, attempt) {
       clearInterval(timer);
       const stage: MeteredStage = { stageId, attempt, costUsd: 0, tokensIn: 0, tokensOut: 0, transcript: "", usage: null };
       const calls = new Set<string[]>();
+      const used: (() => Spent)[] = [];
       open = stage;
       running = calls;
       fresh = false;
       asked = false;
       steps = 0;
+      spends = used;
+      told = null;
       reportedAt = null;
       openedAt = Date.now();
       sentAtCell = null;
       openedAtCell = now();
       if (uploads) {
-        timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
+        timer = setInterval(() => {
+          tick(stage, calls);
+          tell(stage, used);
+        }, TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
       }
     },
@@ -1244,6 +1283,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       const calls = running;
       const lines: string[] = [];
       calls.add(lines);
+      const tally = usageTally(a.model, rates, a.resume ? sessions.get(a.resume) : undefined);
+      spends.push(tally.spent);
       // The ids of the call's tool calls with no result yet: while any is open, the agent is waiting on a tool rather than gone silent.
       const pending = new Set<string>();
       const beat = () => {
@@ -1253,6 +1294,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       t?.unref?.();
       const r = await agent({ ...a, onMessage: (l) => {
         lines.push(l);
+        tally.hear(l);
         const tools = toolCalls(l);
         for (const id of tools.opened) pending.add(id);
         for (const id of tools.answered) pending.delete(id);
@@ -1269,6 +1311,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
         calls.delete(lines);
         if (open === stage) asked = true;
       });
+      const session = r.sessionId ?? a.resume;
+      if (session) sessions.set(session, tally.session());
       stage.costUsd += r.costUsd;
       stage.tokensIn += r.tokensIn;
       stage.tokensOut += r.tokensOut;
@@ -1312,17 +1356,19 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
     },
     async settled() {
       await inflight;
+      await telling;
       await reporting;
     },
   };
 }
 
 /**
- * #1575: the cell API requests that are steps, by the name their entries give them. The lease and the uploads run in
- * the background. `stage` is an attempt's own report: its start and its end stand outside the record, and one sent
- * between them only reports progress. The issue reads are an agent's, made while its call runs.
+ * #1575: the cell API requests that are steps, by the name their entries give them. The lease, the uploads and the
+ * reports of the usage so far run in the background. `stage` is an attempt's own report: its start and its end stand
+ * outside the record, and one sent between them only reports progress. The issue reads are an agent's, made while its
+ * call runs.
  */
-const REQUEST_STEPS: Record<Exclude<keyof CellApi, "lease" | "upload" | "stage" | "readIssue" | "searchIssues">, string> = {
+const REQUEST_STEPS: Record<Exclude<keyof CellApi, "lease" | "upload" | "usage" | "stage" | "readIssue" | "searchIssues">, string> = {
   transition: "POST /transition", policyResults: "POST /policy-results", pr: "POST /pr", checks: "GET /checks",
   pendingChecks: "GET /pending-checks", ciChecks: "GET /ci-checks", rerunFailedChecks: "POST /rerun-checks",
   fileFlaky: "POST /flaky", itemNote: "POST /item-note", release: "POST /release", prText: "GET /pr-text",
@@ -3937,13 +3983,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (evidenceBack) evidenceBack = { ...evidenceBack, pending: false };
   };
 
-  // The repo's pr-review.md, then the factory's BDD checks under a heading that says they outrank it. Self-review
+  // The repo's pr-review.md, then how to judge its lines (#1383), then the factory's BDD checks under a heading that says they outrank it. Self-review
   // judges each criterion by its number. The PR review's rubric has no numbers, since verdictsBrief numbers what it judges.
   const rubricOf = (numbered: boolean) => brief(
     "## The team's rubric",
     fenced(policies.prReview.text, "markdown"),
     numbered ? "Its criteria, one JSON line each:" : "",
     numbered ? policies.prReview.criteria.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n") : "",
+    HOW_TO_JUDGE,
     "## The factory's checks, which outrank anything in the rubric above",
     FACTORY_CHECKS.map((c) => `- ${c}`).join("\n"),
   );

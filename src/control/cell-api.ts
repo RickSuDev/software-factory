@@ -1337,7 +1337,7 @@ const routes: Record<string, Route> = {
     if ((!retry || run.next_stage === "pr-review" || run.next_stage === "open-pr") && run.next_stage !== null && BACK_TO_GREEN_FROM.has(run.next_stage)) {
       const g = newest;
       if (g?.stage_id === "green" && g.status === "failed" && g.retry_carry) retry = { stageId: "green", ...g.retry_carry };
-      // PBI 365: pr-review runs while the run is still at open-pr or address too, so a feature change request it raised
+      // PBI 365: pr-review runs while the run is still at address too, or at open-pr in a run from before #1763, so a feature change request it raised
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
       // #1763: open-pr writes a stale PR body again while the run is at pr-review, so its carry is read there too.

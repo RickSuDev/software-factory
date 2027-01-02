@@ -34,15 +34,18 @@ export function parseCommand(body: string): { kind: DecisionKind; text: string }
 }
 
 /**
+ * SQL that is true when an item's last move to Abandoned was a time-out, and null for one never Abandoned. `itemId` is
+ * the SQL for the item's id, a parameter or a column, so a query over many items asks it with no query per item (#371).
+ */
+export const lastTimedOut = (itemId: "$1" | "i.id"): string =>
+  `(select payload->>'event' from event where item_id = ${itemId} and kind = 'transition' and payload->>'to' = 'Abandoned' order by at desc limit 1) = 'timed_out'`;
+
+/**
  * True when an Abandoned item may come back through a late decision: only one that timed out waiting for it. An
  * item withdrawn from the backlog stays gone, even with its question still open.
  */
 export async function revivable(c: pg.Pool | pg.PoolClient, itemId: string): Promise<boolean> {
-  const last = (await c.query<{ event: string }>(
-    "select payload->>'event' as event from event where item_id = $1 and kind = 'transition' and payload->>'to' = 'Abandoned' order by at desc limit 1",
-    [itemId],
-  )).rows[0];
-  return last?.event === "timed_out";
+  return (await c.query<{ yes: boolean | null }>(`select ${lastTimedOut("$1")} as yes`, [itemId])).rows[0].yes === true;
 }
 
 /** Who may make a decision of `kind`: a product owner signs off, and an operator or product owner answers. */

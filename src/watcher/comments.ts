@@ -4,7 +4,7 @@
 import type pg from "pg";
 import type { BacklogAdapter } from "../adapters/types.ts";
 import type { Clock } from "../clock.ts";
-import { parseCommand, revivable } from "../control/decisions.ts";
+import { lastTimedOut, parseCommand } from "../control/decisions.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { claimComment, CONSUMER, writeOutboxRows } from "../store/outbox.ts";
@@ -12,24 +12,24 @@ import { claimComment, CONSUMER, writeOutboxRows } from "../store/outbox.ts";
 /** The kind of the event that logs a comment command a poll read. Its payload's `event` is a webhook `comment` event's. */
 export const COMMENT_READ = "comment_read";
 
-type Waiting = { id: string; external_id: string; state: string; asked: Date };
+type Waiting = { id: string; external_id: string; asked: Date };
 
-/** The board's items a comment could decide on, with when the question or request each waits on was asked. */
+/**
+ * The board's items a comment could decide on, with when the question or request each waits on was asked. An Abandoned
+ * item takes a late decision only when it timed out waiting for it, as `revivable` has it. A withdrawn one keeps its
+ * question open for good, so the query leaves those out itself, and a poll costs one query however many there are.
+ */
 async function waitingItems(pool: pg.Pool, sourceId: string): Promise<Waiting[]> {
-  const rows = (await pool.query<Waiting>(
+  return (await pool.query<Waiting>(
     `select * from (
-       select i.id, i.external_id, i.state,
+       select i.id, i.external_id,
               case when i.state = 'FeatureChangeRequest'
                 then (select max(at) from event where item_id = i.id and kind = 'transition' and payload->>'event' = 'feature_change_requested')
                 else (select min(asked_at) from question where item_id = i.id and answer is null and closed_at is null) end as asked
-       from item i where i.source_id = $1 and i.state in ('SignOff', 'NeedsInput', 'FeatureChangeRequest', 'Abandoned')) w
+       from item i where i.source_id = $1 and (i.state in ('SignOff', 'NeedsInput', 'FeatureChangeRequest') or (i.state = 'Abandoned' and ${lastTimedOut("i.id")}))) w
      where asked is not null order by external_id`,
     [sourceId],
   )).rows;
-  const out: Waiting[] = [];
-  // An Abandoned item takes a late decision only when it timed out waiting for it.
-  for (const r of rows) if (r.state !== "Abandoned" || (await revivable(pool, r.id))) out.push(r);
-  return out;
 }
 
 /**
@@ -40,7 +40,8 @@ async function waitingItems(pool: pg.Pool, sourceId: string): Promise<Waiting[]>
  * off the board, whose comments wait until it's back.
  *
  * One item's failed read is logged and stops no other. Only when every read succeeded does the board's
- * `comments_read_at` move on, to when the reading began, so a comment posted before that time has been read.
+ * `comments_read_at` move on, to when the reading began, so a comment posted before that time has been read, unless its
+ * item is off the board. Such an item doesn't hold the time back, since it may stay off the board for days.
  */
 export async function readComments(d: {
   pool: pg.Pool; adapter: BacklogAdapter; sourceId: string; clock: Clock; repoOf: (externalId: string) => Promise<string | null>;

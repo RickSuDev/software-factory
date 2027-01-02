@@ -3569,7 +3569,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     an applied `decide` a decision announcement row,
     and webhook intake one comment command row per item,
     on any board,
-    whose `external_id` a comment names.
+    whose `external_id` a comment names,
+    other than an item a poll already took the comment in for.
+    A board poll writes comment command rows too,
+    through `readComments` in `src/watcher/comments.ts` (#371).
     PBI 219's worker handles the rows (see `src/worker/outbox.ts` below).
   - `transitionItem(c, itemId: string, event: ItemEvent, actor: Actor, detail?: Record<string, unknown>): Promise<ItemState>`.
     It throws `IllegalTransition` when `next` returns null.
@@ -4847,9 +4850,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `claimComment` in `src/store/outbox.ts` records the comment's id in `comment_command`,
     for `handleWebhook` too,
     so only the first of the two to bring a comment writes its row.
-    An item the read left out isn't read until it's back on the board.
+    An item the read left out isn't read until it's back on the board,
+    and `comments_read_at` moves on without it.
     A failed read is logged and holds up no other item,
-    and `backlog_source.comments_read_at` moves on only when every read succeeded;
+    and `backlog_source.comments_read_at` moves on only when every read it made succeeded;
   - reads `prState` for every InReview item,
     before any withdrawal,
     so a PR merged just before its item closed still counts as a merge;
@@ -10037,6 +10041,7 @@ from spec §6 rows 1 to 7:
   `webhook` event and,
   for a comment,
   one `comment_commands` outbox row per item with that issue number on any board,
+  other than an item a poll already took the comment in for (#371),
   in one transaction,
   and 200 for a redelivery,
   which records nothing.

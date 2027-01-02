@@ -73,11 +73,32 @@ describe("readComments", dbTest, () => {
     assert.deepEqual(reads, ["1", "4"]);
   });
 
+  test("withdrawn items with a question still open cost a poll no query and no read, one that timed out before among them", async () => {
+    await item("1", "NeedsInput");
+    const queries = async () => {
+      const real = db.pool.query;
+      let n = 0;
+      db.pool.query = ((...a: unknown[]) => { n++; return (real as (...b: unknown[]) => unknown).apply(db.pool, a); }) as typeof real;
+      try { await read(); } finally { db.pool.query = real; }
+      return n;
+    };
+    const before = await queries();
+    for (const ext of ["2", "3", "4"]) {
+      const id = await item(ext, "Abandoned");
+      for (const [event, at] of [["timed_out", "2026-12-01T11:00:00Z"], ["withdrawn", "2026-12-01T11:30:00Z"]]) {
+        await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload, at) values ('system', 'x', $1, 'transition', $2, $3)", [id, { to: "Abandoned", event }, at]);
+      }
+    }
+    assert.equal(await queries(), before);
+    assert.deepEqual(reads, ["1", "1"]);
+  });
+
   test("an item off the board isn't read, and its comment waits until it's back", async () => {
     await item("1", "NeedsInput");
     say("1", "/answer a");
     await read(async () => null);
     assert.deepEqual([reads, await queued()], [[], []]);
+    assert.deepEqual(await readAt(), NOW, "it doesn't hold back the time for the board's other items");
     await read();
     assert.deepEqual(await queued(), ["/answer a"]);
   });

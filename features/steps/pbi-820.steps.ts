@@ -69,7 +69,7 @@ const names = (text: string) => [...text.matchAll(/"([^"]*)"/g)].map((m) => m[1]
 type Planned = { name: string; tags: string[]; verdict: "red" | "skipped" };
 
 /** A Cucumber Messages report in the shape PBI 961's fake shell writes: a Context, an Action and an Outcome step each. */
-function plainReport(scenarios: Planned[]): string {
+export function plainReport(scenarios: Planned[]): string {
   const lines: object[] = [{ testRunStarted: { timestamp: { seconds: 0, nanos: 0 } } }];
   scenarios.forEach((s, i) => {
     const steps = [

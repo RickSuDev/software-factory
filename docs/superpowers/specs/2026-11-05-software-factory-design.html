@@ -6210,6 +6210,8 @@ Feature: Export invoices to CSV
 
     #376's first-keeps-working and #435's late lock-loss notice, both at once when a run sets both,
 
+    #392's first-notices-late, which lets the first worker hear of its lost lock only once it has taken in a copy of the queued item,
+
     and #396's real-timer record, which the host loads before any factory code.
 
     A run with the late notice fails when the notice never reached the first worker's lock client,

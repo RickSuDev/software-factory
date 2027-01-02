@@ -2705,7 +2705,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 157's own scenarios run their first, second and third workers in a worker host, `features/fixtures/pbi-157-worker-host.ts`, started as a nested run with an IPC channel.
   Each worker's proxy, board view, launcher, readiness judge, the repo host and the egress set-up stay in the test process, and the host's workers call them over the channel.
   Each worker's fake clock in the test process is a stand-in that moves the host's clock on, then its own timers.
-  PBI 376's "first-keeps-working" fault, `features/fixtures/pbi-376-first-keeps-working.ts`, is set in the host.
+  PBI 376's "first-keeps-working" fault, `features/fixtures/pbi-376-first-keeps-working.ts`, is set in the host,
+  and so is #392's "first-notices-late".
   Other features' scenarios that run PBI 157's steps reach into a worker's own objects, so their workers still run in the test process.
   PBI 376's first @ac-4 scenario still starts the three faults' runs ahead, and now waits for all three before it finishes, so no nested run outlives the scenario that started it.
   `npm run bdd` names a directory to cucumber-js in `BDD_RUN_MEMORY`, as `<its pid>:<directory>`,
@@ -2755,6 +2756,14 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so every tick of the standby failed on pinning it.
   `rehome` now holds each copy it moves,
   and the scheduler never claims a held item.
+  #392 makes that race happen in every run, so a lost hold fails a scenario.
+  Under `PBI376_FAULT=first-notices-late`, the worker host keeps the lock loss from the first worker (`features/fixtures/pbi-392-first-notices-late.ts`)
+  until its board poll has taken in and queued a copy of the item queued after the loss, and has no change left to list.
+  The fault is an order of events, with no number of seconds in it.
+  Each run under it notes for its report that the first worker took in the copy before it heard of its lost lock.
+  #392's scenarios run the takeover scenario 3 times under the fault, where it passes,
+  and again with the hold taken out through `PBI392_NO_HOLD`, which `features/support/copy-hold.ts` reads, where it times out.
+  `PBI392_NO_HOLD_RUN` limits that to one run, which `isCountedRun` in `src/bdd/counted-run.ts` tells, as it does for #571's fault.
   PBI 571 lets a run leave notes for its report:
   each line of a run's output that holds `bdd:repeat note: ` gives the rest of the line as a note,
   and a passed run's notes follow its "run <i> of <n> passed" line,

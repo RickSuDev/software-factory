@@ -1,6 +1,7 @@
 // Engine cases from plan Task 14 Step 3 that the PBI 14 scenarios don't already pin. Each runs in a real temporary
 // git repo cloned from a bare origin, with a scripted agent, a recording cell API and a fake repo host.
 import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
+import { HOW_TO_JUDGE } from "./how-to-judge.ts";
 import type { FlakyRerun } from "../control/flaky-filing.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -842,6 +843,16 @@ function asksForNewApproach(prompts: string[]) {
   }
 }
 
+/** #1383: a fix covers the same problem elsewhere in the diff, and its own waits and retries are checked. */
+function asksForEveryPlace(prompts: string[]) {
+  assert.ok(prompts.length > 0, "the PR addresser ran");
+  for (const prompt of prompts) {
+    assert.match(prompt, /fix the same problem elsewhere in the PR's diff, in the same commit, and name each place in your reply/);
+    assert.match(prompt, /Before you commit, work out what each retry or wait your fix adds does on each pass while nothing changes/);
+    assert.match(prompt, /Test two passes with nothing changed between them/);
+  }
+}
+
 describe("runCell", () => {
   test("every agent call, the risk classifier's included, and every stage report name the effort the cell started with (PBI 319)", async () => {
     const h = harness({ ctx: { effort: "xhigh" } });
@@ -1535,6 +1546,19 @@ describe("runCell", () => {
     const engine = brief.indexOf("## The factory's checks, which outrank anything in the rubric above");
     assert.ok(rubric >= 0 && engine > rubric);
     assert.match(brief.slice(engine), /Every step definition asserts something/);
+  });
+
+  test("both reviewers' briefs hold how to judge the lines once, between the repo's rubric and the factory's checks (#1383)", async () => {
+    const h = harness();
+    h.deps.policies.prReview = policy("pr-review", "- [ ] Code is readable.\n\nRead the docs folder first.\n");
+    assert.equal(await h.run(), "done");
+    for (const agent of ["factory-self-reviewer", "factory-pr-reviewer"]) {
+      const brief = h.agentCalls.find((a) => a.agent === agent)!.prompt;
+      assert.equal(brief.split(HOW_TO_JUDGE).length, 2, `${agent} gets the section once`);
+      const at = brief.indexOf(HOW_TO_JUDGE);
+      assert.ok(brief.indexOf("Read the docs folder first.") < at, `${agent}'s rubric comes first`);
+      assert.ok(brief.slice(at + HOW_TO_JUDGE.length).startsWith("\n\n## The factory's checks"), `a heading ends ${agent}'s section`);
+    }
   });
 
   test("APPROVED with a failed rubric verdict starts another round", async () => {
@@ -2780,6 +2804,12 @@ describe("runCell", () => {
     const h = fixedAndReplied();
     assert.equal(await h.run(), "done");
     asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
+  test("the address brief asks for the same problem elsewhere in the diff, and for a check of the fix's waits and retries (#1383)", async () => {
+    const h = fixedAndReplied();
+    assert.equal(await h.run(), "done");
+    asksForEveryPlace(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
   });
 
   test("a thread address fixed and replied in is resolved once CI passes (#1419)", async () => {
@@ -7498,6 +7528,14 @@ describe("the PR review stage", () => {
     const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
     assert.equal(await h.run(), "done");
     asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
+  test("every round's addresser brief asks for the same problem elsewhere in the diff, and for a check of the fix's waits and retries (#1383)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
+    assert.equal(await h.run(), "done");
+    const briefs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt);
+    assert.equal(briefs.length, 3);
+    asksForEveryPlace(briefs);
   });
 
   test("a reply that names the class a fix covers doesn't count against max_replies (#1419)", async () => {

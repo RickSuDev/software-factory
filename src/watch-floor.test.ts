@@ -1,12 +1,14 @@
 // Runs the watch-floor skill's script, .claude/skills/watch-floor/watch-floor.mjs, with a stand-in `gh` first on PATH.
 // The board's own scenarios are in features/pbi-1566-watch-floor-sets-priority-by-board-entry.feature and
-// features/pbi-1648-watch-floor-priority-costs-few-points.feature.
+// features/pbi-1648-watch-floor-priority-costs-few-points.feature. The wait for the cells before a restart runs here on a
+// fake clock, and its scenarios are in features/pbi-1621-watch-floor-withdraws-its-restart-after-an-hour.feature.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { floorSession, waitForCells } from "../.claude/skills/watch-floor/watch-floor.mjs";
 import type { Board, Call } from "../features/fixtures/pbi-1566-stand-in-gh.ts";
 
 const STAND_IN = join(import.meta.dirname, "../features/fixtures/pbi-1566-stand-in-gh.ts");
@@ -94,4 +96,197 @@ describe("watch-floor --priority", posixOnly, () => {
       assert.deepEqual(commands, status === 0 ? ["project item-edit"] : []);
     });
   }
+});
+
+describe("watch-floor --restart, the wait for the cells", () => {
+  const OURS = "ours";
+  type Shown = { restart: { running: number } | null; factory: { kind: string; reason: string }[]; productionLine: object[] };
+  /** What the Floor shows while #1379's cell runs, or once it has ended, with the overrides in force. */
+  const shown = (running: number, factory = [{ kind: "restart", reason: OURS }]): Shown => ({
+    restart: factory.some((o) => o.kind === "restart") ? { running } : null,
+    factory,
+    productionLine: [
+      ...(running ? [{ external_id: "1379", state: "InProgress", stage: "self_review" }] : []),
+      { external_id: "7", state: "Queued", stage: null },
+    ],
+  });
+
+  /** Runs the wait on a fake clock. `at` gives the Floor's answer at a minute, and `withdraw` what a request to withdraw does then. */
+  const wait = async (at: (minute: number) => Shown | null, withdraw: (minute: number) => void = () => {}, reason: string | null = OURS) => {
+    let ms = 0;
+    const asked: number[] = [];
+    const end = await waitForCells({
+      reason,
+      floor: async () => at(ms / 60_000),
+      withdraw: async () => { asked.push(ms / 60_000); withdraw(ms / 60_000); },
+      say: () => {}, now: () => ms, sleep: async (n: number) => { ms += n; },
+    });
+    return { end, asked, minute: ms / 60_000 };
+  };
+  const fail = (status?: number) => { throw Object.assign(new Error("no luck"), { status }); };
+
+  test("withdraws its own Prepare restart after an hour and names what held it", async () => {
+    const { end, asked } = await wait(() => shown(1));
+    assert.deepEqual(asked, [60]);
+    assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+  });
+
+  test("leaves one it found in force on for the whole wait", async () => {
+    const { end, asked, minute } = await wait(() => shown(1), undefined, null);
+    assert.deepEqual(asked, []);
+    assert.equal(minute, 120);
+    assert.match(end.stop!, /1 cell\(s\) still running after 120 minutes; Prepare restart is left on/);
+  });
+
+  test("goes ahead when the last cell has ended by the hour", async () => {
+    assert.deepEqual((await wait((m) => shown(m < 60 ? 1 : 0))).end, {});
+  });
+
+  // The withdrawal clears only the script's own request, so none of these holds it up, and a second restart is the owner's.
+  for (const kind of ["drain", "pause", "kill", "restart", "wip"]) {
+    test(`withdraws its own at the hour while the owner's ${kind} is in force`, async () => {
+      const { end, asked } = await wait(() => shown(1, [{ kind: "restart", reason: OURS }, { kind, reason: "the owner's" }]));
+      assert.deepEqual(asked, [60]);
+      assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+    });
+
+    test(`lifts no ${kind} the owner sets after the Floor's answer and before the withdrawal`, async () => {
+      let ms = 0;
+      const ours = { kind: "restart", reason: OURS }, owners = { kind, reason: "the owner's" };
+      let inForce = [ours];
+      const { floor, override } = floorSession({
+        jar: "s", signIn: async () => "s",
+        call: async (_jar, path, init) => {
+          if (path.endsWith("/floor")) {
+            const answer = shown(1, inForce);
+            if (ms === 60 * 60_000) inForce = [...inForce, owners];
+            return answer;
+          }
+          // As src/api/main.ts answers: withdraw_restart clears the one it names, and resume would clear them all.
+          const sent = JSON.parse((init as { body: string }).body) as { kind: string; restart?: string };
+          inForce = sent.kind === "resume" ? [] : inForce.filter((o) => !(sent.kind === "withdraw_restart" && o.kind === "restart" && o.reason === sent.restart));
+          return { ok: true };
+        },
+      });
+      const end = await waitForCells({
+        reason: OURS, floor, withdraw: () => override("withdraw_restart", "r", { restart: OURS }),
+        say: () => {}, now: () => ms, sleep: async (n: number) => { ms += n; },
+      });
+      assert.deepEqual(end.held, ["#1379 (self_review)"]);
+      assert.deepEqual(inForce, [owners]);
+    });
+  }
+
+  test("counts a lost withdrawal as done when the next poll shows only the owner's Prepare restart", async () => {
+    const { end } = await wait((m) => shown(1, [{ kind: "restart", reason: m > 60 ? "the owner's" : OURS }]), () => fail());
+    assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+  });
+
+  test("goes on under the owner's Prepare restart once its own is cleared, and never withdraws that one", async () => {
+    const at = (ends: number) => (m: number) => shown(m < ends ? 1 : 0, [{ kind: "restart", reason: m > 10 ? "the owner's" : OURS }]);
+    const ended = await wait(at(90));
+    assert.deepEqual([ended.end, ended.asked], [{}, []]);
+    const held = await wait(at(250));
+    assert.deepEqual(held.asked, []);
+    assert.match(held.end.stop!, /after 120 minutes; Prepare restart is left on/);
+  });
+
+  test("asks once and stops when Prepare restart is already gone as it withdraws", async () => {
+    const { end, asked } = await wait(() => shown(1), () => fail(409));
+    assert.deepEqual(asked, [60]);
+    assert.match(end.stop!, /already cleared when the script asked to withdraw it after 60 minutes, by Resume or a worker restart, with #1379/);
+  });
+
+  test("says an earlier lost withdrawal may have cleared it when a later one finds it gone", async () => {
+    const { end, asked } = await wait(() => shown(1), (m) => fail(m > 60 ? 409 : 502));
+    assert.deepEqual(asked, [60, 60.5]);
+    assert.match(end.stop!, /or an earlier withdrawal of the script's own/);
+  });
+
+  test("waits for the Floor to name an item before it withdraws", async () => {
+    const { asked } = await wait((m) => (m < 61 ? { ...shown(1), productionLine: [] } : shown(1)));
+    assert.deepEqual(asked, [61]);
+  });
+
+  test("stops at once when the factory refuses the withdrawal", async () => {
+    const { end, asked } = await wait(() => shown(1), () => fail(403));
+    assert.deepEqual(asked, [60]);
+    assert.match(end.stop!, /withdrawal failed \(no luck\).*Prepare restart is still on/);
+  });
+
+  for (const status of [undefined, 401, 502]) {
+    test(`asks again at the next poll when the withdrawal ends with ${status ?? "no answer"}`, async () => {
+      const { end, asked } = await wait(() => shown(1), (m) => { if (m < 61) fail(status); });
+      assert.deepEqual(asked, [60, 60.5, 61]);
+      assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 61 });
+    });
+  }
+
+  test("counts a withdrawal whose answer was lost as done once the Floor shows no Prepare restart", async () => {
+    const { end } = await wait((m) => shown(1, m > 60 ? [] : undefined), () => fail());
+    assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+  });
+
+  test("never claims a clearing that comes after the Floor showed the failed withdrawal hadn't gone through", async () => {
+    // With no item to name, the script doesn't ask again.
+    const { end, asked, minute } = await wait((m) => (m > 60 && m < 90 ? { ...shown(1), productionLine: [] } : shown(1, m >= 90 ? [] : undefined)), () => fail(502));
+    assert.deepEqual(asked, [60]);
+    assert.equal(minute, 90);
+    assert.match(end.stop!, /cleared during the drain, by Resume or a worker restart;/);
+  });
+
+  test("says it can't tell who cleared Prepare restart when the Floor was away after the failed withdrawal", async () => {
+    const { end } = await wait((m) => (m > 60 && m < 65 ? null : shown(1, m >= 65 ? [] : undefined)), () => fail(502));
+    assert.equal(end.held, undefined);
+    assert.match(end.stop!, /by Resume, a worker restart or the script's own withdrawal after 60 minutes.*#1379/);
+  });
+
+  test("never claims a clearing after a withdrawal that got a 401", async () => {
+    const { end } = await wait((m) => shown(1, m > 60 ? [] : undefined), () => fail(401));
+    assert.match(end.stop!, /cleared during the drain, by Resume or a worker restart;/);
+  });
+
+  test("signs in again at the next poll when the session ends at the withdrawal", async () => {
+    let ms = 0, live = "first";
+    const posted: number[] = [];
+    const { floor, override } = floorSession({
+      jar: "first",
+      signIn: async () => (live = "second"),
+      call: async (jar, path) => {
+        if (path.endsWith("/overrides")) { posted.push(ms / 60_000); if (posted.length === 1) live = "ended"; }
+        if (jar !== live) fail(401);
+        return shown(1);
+      },
+    });
+    const end = await waitForCells({
+      reason: OURS, floor, withdraw: () => override("withdraw_restart", "r", { restart: OURS }),
+      say: () => {}, now: () => ms, sleep: async (n: number) => { ms += n; },
+    });
+    assert.deepEqual(posted, [60, 60.5]);
+    assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+  });
+
+  test("says the withdrawal failed when it never went through", async () => {
+    // The 502s may have gone through, but the Floor shows Prepare restart still on. The last one, a 401, can't have.
+    const { end } = await wait(() => shown(1), (m) => fail(m < 120 ? 502 : 401));
+    assert.match(end.stop!, /after 120 minutes; the withdrawal failed \(no luck\); Prepare restart is left on/);
+  });
+
+  // The withdrawal at minute 60 or at the last poll loses its answer, and the time runs out before the Floor answers again.
+  for (const [when, at, minutes] of [
+    ["the Floor stays silent to the end", (m: number) => (m > 60 ? null : shown(1)), 60],
+    ["it was sent at the last poll", (m: number) => (m < 120 ? { ...shown(1), productionLine: [] } : shown(1)), 120],
+  ] as const) {
+    test(`says at the limit that an unanswered withdrawal may have gone through when ${when}`, async () => {
+      const { end, asked, minute } = await wait(at, () => fail());
+      assert.deepEqual(asked, [minutes]);
+      assert.equal(minute, 120);
+      assert.match(end.stop!, new RegExp(`after 120 minutes; the withdrawal after ${minutes} minutes got no good answer \\(no luck\\) while #1379 \\(self_review\\) held the restart.*Prepare restart may be off`));
+      assert.doesNotMatch(end.stop!, /left on/);
+    });
+  }
+
+  test("stops when somebody else clears Prepare restart", async () => {
+    assert.match((await wait((m) => shown(1, m > 10 ? [] : undefined))).end.stop!, /cleared during the drain/);
+  });
 });

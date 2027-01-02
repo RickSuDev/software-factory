@@ -8374,6 +8374,31 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When Floor by then asks for a restart onto a newer commit,
   it also names that commit and still exits with code 0 (#1598).
   A worker that isn't on the commit after 10 minutes ends it on a STOP line.
+  When cells still run an hour after it posted Prepare restart,
+  it withdraws it with `withdraw_restart` on `POST /v1/overrides`, restarts nothing and exits with code 5 (#1621).
+  Its last line names each item that held the restart and the commit the factory stays on,
+  and says to run `--restart` again once those items have left their stages.
+  It never withdraws a Prepare restart that was already in force when it started.
+  For that one it waits for up to 120 minutes, then ends on a STOP line and leaves Prepare restart on.
+  The withdrawal clears only the Prepare restart the script posted,
+  so the owner's Drain, Pause, kill switch or second Prepare restart stays in force,
+  even one set after the Floor's answer the script decided on.
+  When the script's own is cleared while the owner's second one is in force,
+  the wait goes on as under one it found in force.
+  A 409, which says the script's Prepare restart is gone already, ends it on a STOP line that says so,
+  and any other refusal ends it at once on one that says Prepare restart is still on.
+  An API older than the script refuses the kind with a 400 and clears nothing.
+  One that gets no answer, a 401 or a server error is asked for again at the next poll that the Floor answers,
+  30 seconds later at the soonest.
+  A 401 makes that poll sign in again.
+  One with no answer or a server error may still have gone through,
+  so when the very next poll shows Prepare restart cleared, the script counts the withdrawal as done.
+  When the Floor first answers at a later poll and shows it cleared, a STOP line says the script can't tell who did it.
+  When the 120 minutes end before the Floor answers again, the STOP line says Prepare restart may be off,
+  and names the items that held it.
+  When the Floor showed Prepare restart still on after the withdrawal, a later clearing is somebody else's,
+  and ends on the STOP line for a Prepare restart cleared during the drain.
+  `waitForCells` in the script holds these rules, and `src/watch-floor.test.ts` covers it on a fake clock.
   The skill's `watch-floor.mjs --priority <issue> <1 or 2>` sets an issue's Priority on the board.
   It reads the board with a GraphQL query, 100 entries to a page, and stops at the page that holds the issue (#1648).
   It never runs `gh project item-list`, which costs about 1,200 of the 5,000 GraphQL points an hour that the factory shares.
@@ -8680,6 +8705,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and keeps its own row,
     already cleared,
     for the audit trail.
+  - `withdrawRestart(c, { posted, by, cause }): Promise<boolean>` clears only the active factory `restart` that the user `by` posted with the reason `posted`,
+    keeping `cause` in its `cleared_cause`,
+    and answers whether there was one (#1621).
+    The worker prints the line in `src/worker/start-lines/1621.ts` once as it starts, as its live evidence.
   - `clearRestartOnStart(c)` clears an active factory `restart`.
     `src/main.ts` and `src/worker/main.ts` each call it once at start,
     so the restarted factory runs and starts cells again up to current WIP (PBI 140,
@@ -10739,6 +10768,9 @@ from spec §6 rows 1 to 7:
   kind `wip` with the limit as its value,
   which clears the pin before it.
   Nothing applies the pin yet.
+  Kind `withdraw_restart` takes a `reason` and, as `restart`, the reason a Prepare restart was posted with.
+  It clears only that one, when the same user posted it, and answers 200,
+  409 when none such is in force and 400 when either is missing (#1621).
   `POST /webhooks/github` is checked by its signature and never by a bearer token.
   Since step 6d (PBI 287) it calls `webhookIntake` in `src/api/webhook.ts`,
   which runs `handleWebhook` with `parseGitHubWebhook` and no `onComment`:

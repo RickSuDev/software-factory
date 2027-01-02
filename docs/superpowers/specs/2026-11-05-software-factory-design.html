@@ -8642,7 +8642,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A turn that hasn't ended 20 seconds after the interrupt is cut off: the cell ends the agent's process and every command it started,
 
-    and the call fails, saying so, with no result message's cost, only the tokens its messages reported.
+    and the call fails, saying so, with the tokens its responses reported and the cost those tokens come to, as §12 says (#1217).
 
     A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
 
@@ -12335,13 +12335,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and routing" (<a href="https://platform.claude.com/docs/en/models/overview" target="_blank" rel="noopener">models</a>).
 
-  The triage model's ID lives in SOP config.
+  The triage model is chosen in SOP config only.
 
   The coding model is a runtime setting on the Configuration page,
 
   and the SOP's <code>models.coding</code> is used while none is set there,
 
-  so a model change needs no code change or restart.</p>
+  so a change to a model the factory holds a price for needs no code change or restart.
+
+  A new model, in the SOP or on the page, also needs an entry in the factory's price table, <code>src/agent/rates.ts</code>.
+
+  Without one it still runs, but what its calls use that no result covers is recorded at no cost (§12, #1217),
+  and the cost of a running attempt's usage so far leaves its tokens out (§12, #1525).</p>
 
   <h3>Local run</h3>
 
@@ -14262,6 +14267,50 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and a cell call made while no stage is open is an error,
 
   so the model is never asked and no call goes unrecorded.
+
+  A call that gives its final result is charged the cost in that result.
+
+  A call that resumes a session can give a result that includes what the session's earlier calls spent,
+
+  so it is charged only for what its result adds to what those calls were charged, tokens and cost alike,
+
+  whether they gave a result or were cut off.
+
+  When the session had saved only the total of an earlier result, without what a later cut-off turn used,
+
+  only that total is taken off.
+
+  A result too small to hold either total and the tokens the call's own responses took in carried nothing over,
+
+  so it is charged whole (#1217).
+
+  A call that ends before one, because its time limit passed, its process died, the cell cut it off or the factory stopped it,
+
+  is charged for the tokens its responses reported, at the prices of the model that wrote each response,
+
+  or of the call's own model when the factory has no price for that one,
+
+  with tokens read from or written to the prompt cache at their own prices (#1217).
+
+  A call that ends that way in a turn after a result, as one a background task's end started,
+
+  is charged that result and the tokens its responses reported since.
+
+  A result with zeroed usage, as a crash may give, says nothing of what was used, so the responses' tokens stand (#1217).
+
+  So an attempt's cost counts whether it passes, fails or is stopped.
+
+  For what no result covers that cost is a lower bound,
+
+  since Claude Code doesn't report the output of a response cut off midway, the output of a subagent's responses,
+
+  or a subagent's response that calls no tool.
+
+  The factory holds those prices itself, so when it has none for either model the response adds tokens and no cost.
+
+  When a finished attempt is reported with tokens used and a cost of zero,
+
+  the cell API still records it, and logs a line naming the run, the stage and the attempt.
 
   The readiness gate runs before any run exists,
 

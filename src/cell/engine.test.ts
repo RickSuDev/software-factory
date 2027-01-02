@@ -2431,6 +2431,68 @@ describe("runCell", () => {
       assert.ok(h.agentCalls.find((a) => a.stage === "open-pr")!.prompt.includes("The body names no log line."));
     });
 
+    // A body that met the check drops the held findings before it reaches GitHub, so an attempt that ends after that
+    // leaves nothing but its own end. `openPrUnfinished` is what /context says while the last one didn't pass.
+    for (const how of ["a usage limit", "a refused write", "no CI on its commit", "a stop"] as const) {
+      test(`runs Open PR again, claim after claim, while its rewrite ends on ${how}, and hands over only the new body`, async () => {
+        const body = (l: string) => `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${l}\`.`;
+        const old = { ...written, summary: body("the old log line") };
+        const claim = async (broken: boolean, ctx: Partial<CellContext>) => {
+          let stop = false;
+          const h = harness({ nextStage: "pr-review", ctx: { prNumber: 7, prWrittenFrom: old, ...ctx }, script: (a, s) => {
+            if (broken && how === "a usage limit" && a.mode === "judge" && a.prompt.includes('{"tier":')) return { ok: false, text: "", limit: { resetsAt: 1800000000 } };
+            if (s === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")) {
+              if (broken && how === "no CI on its commit") commitWork(a.cwd, "more.ts", "export {};\n");
+              if (broken && how === "a stop") stop = true;
+              return { text: body("the new log line") };
+            }
+          } });
+          commitWork(h.dir, "app.ts", 'console.log("the new log line");\n');
+          git(h.dir, "push", "-q", "origin", "HEAD");
+          h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] The PR body's "Live evidence" section names a log line that proves the change.\n`);
+          h.deps.ctx.dodCheckedSha = git(h.dir, "rev-parse", "HEAD");
+          const head = h.deps.ctx.dodCheckedSha;
+          let now = Date.now();
+          h.deps.now = () => new Date(now);
+          h.deps.sleep = async (ms) => { now += ms; };
+          if (broken && how === "a refused write") h.deps.repoHost.openOrUpdatePr = async () => { throw Object.assign(new Error("Validation Failed"), { status: 422 }); };
+          if (broken && how === "no CI on its commit") h.deps.api.checks = async (sha) => ({ status: sha === head ? "success" : "none", failedChecks: [] });
+          if (how === "a stop") {
+            const renew = h.deps.api.lease;
+            h.deps.api.lease = async (...x: Parameters<typeof renew>) => { const r = await renew(...x); return stop ? { ...r, stop: true } : r; };
+          }
+          await h.run().catch(() => undefined);
+          const end = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").at(-1)?.body;
+          const dod = h.calls.filter((c) => c.route === "/policy-results" && c.body.file === "dod").at(-1)?.body;
+          return { h, end, next: { dodVerdicts: dod?.verdicts ?? held, openPrUnfinished: end?.status !== "passed",
+            ...(end?.bodyFindings ? { heldBodyFindings: end.bodyFindings } : {}) } as Partial<CellContext> };
+        };
+        let ctx: Partial<CellContext> = { dodVerdicts: held, heldBodyFindings: ["The body names a line the branch no longer prints."] };
+        for (let n = 1; n <= 2; n++) {
+          const { h, end, next } = await claim(true, ctx);
+          assert.deepEqual(h.started(), ["open-pr"], `claim ${n}`);
+          assert.notEqual(end!.status, "passed");
+          assert.equal(end!.bodyFindings, undefined, "the attempt leaves no finding of the body");
+          assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
+          ctx = next;
+        }
+        const { h } = await claim(false, ctx);
+        assert.deepEqual(h.started(), ["open-pr", "pr-review"]);
+        assert.equal(h.transitions().at(-1).event, "pr_opened");
+        assert.ok(h.prs.at(-1)!.body.startsWith(body("the new log line")), h.prs.at(-1)!.body);
+      });
+    }
+
+    test("goes to Green first when Open PR's last attempt ended on a head CI failed on, or Green's failed since", async () => {
+      const failedCi = later({ openPrUnfinished: true });
+      failedCi.deps.ctx.failedCiHeads = [{ sha: git(failedCi.dir, "rev-parse", "HEAD"), checks: [] }] as unknown as CellContext["failedCiHeads"];
+      await failedCi.run();
+      assert.equal(failedCi.started()[0], "green");
+      const failedGreen = later({ openPrUnfinished: true, retry: { stageId: "green", tried: 1, findings: ["a test fails"] } });
+      await failedGreen.run();
+      assert.equal(failedGreen.started()[0], "green");
+    });
+
     // The wait on the base merge's CI ran past the cap, so a claim asked the pending-CI question, and the next one takes
     // up the wait that question names.
     for (const [what, stageAttempts] of [["a PR nobody worked on since", {}], ["a PR address worked on before", { address: 1 }]] as const) {
@@ -8280,6 +8342,12 @@ describe("the PR review stage", () => {
 
   test("address goes to Open PR before the PR review while the PR's body still has to be written again (#1703)", async () => {
     const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment], prNumber: 7, heldBodyFindings: ["The body names no log line."] }, script: reviewer([]) });
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.started(), ["address", "open-pr", "pr-review"]);
+  });
+
+  test("address goes to Open PR before the PR review when Open PR's last attempt didn't pass and left no finding (#1763)", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment], prNumber: 7, openPrUnfinished: true }, script: reviewer([]) });
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.started(), ["address", "open-pr", "pr-review"]);
   });

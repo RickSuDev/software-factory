@@ -204,6 +204,11 @@ export type CellContext = {
    */
   heldBodyFindings?: string[];
   /**
+   * #1763: the run is at pr-review or address, and its last Open PR attempt didn't pass, so the PR may still hold the
+   * body that attempt was to replace, or a commit it never read CI on. Open PR runs before the PR review. Absent otherwise.
+   */
+  openPrUnfinished?: boolean;
+  /**
    * #1322: why Open PR sent the run back to Green for its live evidence, from the attempt that did, and whether Green
    * has yet to pass since. Absent when the run was never sent back for it.
    */
@@ -5638,8 +5643,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 301: pr-review is a further stage. The run stays at address, so a restarted cell runs address again.
     await atBoundary();
     // #1703, #1075: an earlier claim's PR review or Open PR held findings on the PR's body, so Open PR writes it again
-    // before the PR review, as in a claim that starts at PR review.
-    if (heldBodyFindings.length) {
+    // before the PR review, as in a claim that starts at PR review. So it does when its last attempt didn't pass (#1763).
+    if (heldBodyFindings.length || ctx.openPrUnfinished) {
       bodyBack = true;
       return [];
     }
@@ -5960,7 +5965,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // would hand the PR over with the body that failed, and only Open PR reads the held findings, so the claim starts at
     // Open PR. Open PR checks every line, so a line about the branch that fails there still goes to Green. A pr-review
     // CI wait is taken by PR review first, since that fix's CI decides where the run goes.
-    const staleBody = !mergeHeld && start === "pr-review" && (heldBodyFindings.length > 0 || carry?.stageId === "open-pr") && ctx.ciWait?.stageId !== "pr-review";
+    // #1763: so does a claim whose run's last Open PR attempt didn't pass, whatever it left. A body that met the Definition
+    // of Done drops the held findings before it's written to GitHub, so an attempt that ends in between, on a usage limit
+    // or a refused write, leaves none, and one that pushed a commit no CI ran on leaves a head whose check passed. A head
+    // CI failed on and Green's own carry still go to Green first, below, and Open PR runs after it.
+    const openPrOwed = ctx.openPrUnfinished === true && carry?.stageId !== "green" && !failedHeads.has(await git.head());
+    const staleBody = !mergeHeld && start === "pr-review" && (heldBodyFindings.length > 0 || carry?.stageId === "open-pr" || openPrOwed) && ctx.ciWait?.stageId !== "pr-review";
     if (staleBody) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       bodyBack = true;

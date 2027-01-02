@@ -3673,6 +3673,12 @@ stateDiagram-v2
 
       and it reads CI and checks the Definition of Done before the PR review at any head where the last check failed or never ran (#1763).
 
+      When the run's last Open PR attempt didn't pass, whether a stop, a usage limit, a refused write or a commit with no CI ended it,
+
+      the next claim runs Open PR before the PR review, after address when it starts there,
+
+      so the PR is never handed over with the body that attempt was to replace (#1763).
+
       A claim that ends this way at open-pr having written no PR body carries the self-review rounds and each scenario's results alone, on its wait or its pending-CI question, and the next claim lists them in the body it writes (#701).
 
       The scheduler also passes the item over while no check has reported on the commit yet, for the 10 minutes in which the factory reads that as running.

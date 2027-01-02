@@ -1207,6 +1207,12 @@ const routes: Record<string, Route> = {
        order by started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.body_findings ?? [];
+    // #1763: the run's last Open PR attempt didn't pass, whatever ended it. Its new body may have met the Definition of
+    // Done and never reached GitHub, or its commit may have had no CI, and neither leaves a finding behind. So a run that
+    // already has its PR, at pr-review or address, still owes an Open PR pass before the PR review.
+    const openPrUnfinished = (run.next_stage === "pr-review" || run.next_stage === "address") && (await c.query<{ status: string }>(
+      "select status from stage_run where run_id = $1 and stage_id = 'open-pr' order by attempt desc limit 1", [run.run_id],
+    )).rows.some((r) => r.status !== "passed");
     // #1322: why Open PR sent the run back to Green for its live evidence, for the rest of the run, so it's sent back
     // once, whether a Green attempt has passed since, and whether an Open PR body has been checked after that. With it, the
     // line Green named then.
@@ -1306,7 +1312,8 @@ const routes: Record<string, Route> = {
       ciPending: a.ci_pending, ciPendingSha: a.ci_pending_sha }));
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
-    const ownWait = l?.status === "stopped" && l.ci_wait
+    // #1763: a wait an older PR review attempt left is over once an Open PR attempt has run since, passed or not.
+    const ownWait = l?.status === "stopped" && l.ci_wait && !(run.next_stage === "pr-review" && newest?.stage_id === "open-pr")
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}), ...(l.ci_wait.unread === true ? { unread: true as const } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
@@ -1497,6 +1504,7 @@ const routes: Record<string, Route> = {
       ...(ciReruns.length ? { ciReruns } : {}),
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
+      ...(openPrUnfinished ? { openPrUnfinished } : {}),
       ...(evidenceBack ? { evidenceBack } : {}),
       ...(sentBack?.line ? { evidenceLine: sentBack.line } : {}),
       ...(prWrittenFrom ? { prWrittenFrom } : {}),

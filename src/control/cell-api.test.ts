@@ -2446,6 +2446,39 @@ describe("cell API", dbTest, () => {
     assert.equal((await context()).retry, null);
   });
 
+  for (const nextStage of ["pr-review", "address"]) {
+    test(`a claim at ${nextStage} is told while the run's last Open PR attempt didn't pass, however it ended (#1763)`, async () => {
+      const cell = await claimed(nextStage);
+      const at = (stage: string, status: string) => db.pool.query(
+        "insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, $2, (select count(*) + 1 from stage_run where run_id = $1 and stage_id = $2), $3, clock_timestamp())",
+        [cell.runId, stage, status]);
+      const unfinished = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.openPrUnfinished;
+      assert.equal(await unfinished(), undefined, "no Open PR attempt yet");
+      for (const status of ["failed", "stopped", "started"]) {
+        await at("open-pr", "passed");
+        await at("pr-review", "failed");
+        assert.equal(await unfinished(), undefined);
+        await at("open-pr", status);
+        for (let i = 0; i < 2; i++) assert.equal(await unfinished(), true, status);
+        await at("green", "stopped");
+        assert.equal(await unfinished(), true, "a stage that ran since wrote no PR body");
+      }
+    });
+  }
+
+  test("a wait an older PR review attempt left is gone once Open PR ran since and didn't pass (#1763)", async () => {
+    const cell = await claimed("pr-review");
+    const at = (stage: string, status: string) => db.pool.query(
+      "insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, $2, 1, $3, clock_timestamp())", [cell.runId, stage, status]);
+    const wait = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.ciWait?.sha;
+    await at("pr-review", "stopped");
+    await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('system', 'test', $1, 'transition', $2)",
+      [cell.itemId, JSON.stringify({ event: "ci_pending", stageId: "pr-review", attempt: 1, sha: "a".repeat(40), since: new Date().toISOString() })]);
+    assert.equal(await wait(), "a".repeat(40));
+    await at("open-pr", "failed");
+    assert.equal(await wait(), undefined);
+  });
+
   test("a usage report is kept apart from the attempt's recorded usage, and only while the attempt runs (#1525)", async () => {
     const cell = await claimed("green");
     const stage = (status: string, tokensIn: number) => send(cell.runId, cell.token, "POST", "/stage",

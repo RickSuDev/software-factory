@@ -12362,7 +12362,12 @@ from spec §6 rows 1 to 7:
 - The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
-  `stageRecords` gives each readiness check with its whole readiness record, uncut, or its verdict and that what it judged wasn't recorded (#528), each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  `stageRecords` gives each readiness check with its whole readiness record, or its verdict and that what it judged wasn't recorded, within the limits below (#528), each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  #528: `readinessInputs` bounds what the readiness checks take in the prompt, since an item can be checked on every poll.
+  The check given whole and the newest one with a readiness record are always in full, and their sizes come out of `RETRO_READINESS_LIMIT` (60,000 characters) first.
+  The others are in full, newest first, until one doesn't fit.
+  That one and each older one give only their time and outcome, up to `RETRO_READINESS_LIST_LIMIT` (20,000) between them, and one record, `EARLIER_CHECKS` ("Earlier readiness checks"), counts the rest by outcome.
+  Each text of a readiness check, in its record, its verdict, its split outcome or its child's title, goes through `removeCredentials` before it's quoted or cut.
   #597: a split check's record gives its `split` outcome in place of a verdict: the proposed titles, the rejection's reason, no split or no answer.
   A split call with no outcome says it rewrote a body or ran before outcomes were kept, since its row doesn't say which.
   Since PBI 917 it also gives each review round's findings and each feature change request.

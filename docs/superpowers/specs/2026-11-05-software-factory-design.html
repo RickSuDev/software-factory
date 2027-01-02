@@ -1979,7 +1979,7 @@ stateDiagram-v2
 
     each named by its stage:
 
-    each readiness check with when it ran and its whole readiness record, or its verdict when it has none (#528),
+    each readiness check with when it ran and its whole readiness record, or its verdict when it has none, within the limit below (#528),
 
     a split check with what came of it in place of a verdict (#597),
 
@@ -2033,9 +2033,19 @@ stateDiagram-v2
 
     and an attempt with no stored transcript says so (#1052).
 
+    An item can be checked on every poll, so its readiness checks share 60,000 characters, the newest in full first (#528).
+
+    The newest readiness record is always in full, whatever its size.
+
+    Past that limit, each older check gives only its time and its verdict, up to 20,000 characters more,
+
+    and one record counts the checks older still, by verdict.
+
+    Every record stays stored and on the item page.
+
     An agent's commands can hold a credential, and the Retro files what it finds in a repo that may be public,
 
-    so each digest entry has its credentials replaced with <code>[removed]</code> before it's cut:
+    so each digest entry, and each text of a readiness check (#528), has its credentials replaced with <code>[removed]</code> before it's cut:
 
     GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
 
@@ -2264,6 +2274,8 @@ stateDiagram-v2
     A transcript given in full holds everything the agent said and each command it ran, with no entry cut or left out,
 
     and the item's other records come as the Retro read them, their digests sharing what it leaves of the 160,000 characters.
+
+    A readiness check given in full takes its size out of the readiness checks' 60,000 characters in the same way (#528).
 
     A search answers with each matching line's path, line number and text, or says it matched nothing.
 

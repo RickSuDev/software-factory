@@ -67,6 +67,8 @@ type Mine = {
   /** Commands the cell's shell was handed, in order. */
   shellLog: string[];
   installed: boolean;
+  /** #1217: the judge's calls report no tokens and no cost, so an attempt's spend is its PR addresser's alone. */
+  judgeFree: boolean;
 };
 
 function mine(world: object): Mine {
@@ -75,10 +77,11 @@ function mine(world: object): Mine {
   return w.pbi980;
 }
 
-Before({ tags: "@pbi-980" }, function () {
+// #1217's scenarios run on this file's run too, and script what the PR addresser's calls spend on top of it.
+Before({ tags: "@pbi-980 or @pbi-1217" }, function () {
   (this as { pbi980?: Mine }).pbi980 = {
     extra: new Map(), queued: new Map(), standing: new Map(), actions: new Map(), every: "none", labels: new Map(), shas: new Map(),
-    addresser: [], shellLog: [], installed: false,
+    addresser: [], shellLog: [], installed: false, judgeFree: false,
   };
 });
 
@@ -162,7 +165,7 @@ function install(world: object) {
       const again = String(a.prompt).includes(ASKED_AGAIN);
       const attempt = attemptNow(run);
       const text = judged.map((index) => JSON.stringify({ index, ...answerFor(m, index, again, attempt) })).join("\n");
-      return answer(text, a.model);
+      return { ...answer(text, a.model), ...(m.judgeFree ? { costUsd: 0, tokensIn: 0, tokensOut: 0 } : {}) };
     }
     if (a.agent !== ADDRESSER || a.resume) return prev ? prev(a, base) : base(a);
     const n = m.addresser.length + 1;
@@ -186,6 +189,14 @@ BeforeStep({ tags: "@pbi-980" }, function ({ pickleStep }) {
 // ---- what the shared steps hand over to ----
 
 export const pbi980 = {
+  /** #1217's "the cell runs" puts this file's fakes on the run first, then its own in front of them. */
+  install,
+  /** The report address's attempt ended with, by its ordinal, such as "second" (#1217). */
+  record,
+  /** #1217's "the judge's calls use no tokens and cost nothing". */
+  judgeIsFree(world: object) {
+    mine(world).judgeFree = true;
+  },
   active: (world: object) => (world as { pbi980?: Mine }).pbi980 !== undefined,
   /** #229's "the repo's Definition of Done line N is ...". */
   setLine(world: object, n: number, line: string) {

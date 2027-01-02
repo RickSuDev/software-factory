@@ -10227,7 +10227,7 @@ from spec §6 rows 1 to 7:
     After open-pr that is pr-review,
     so the restarted cell starts with the PR review and open-pr's agent doesn't run again (#1763).
     That claim merges the base, pushes the merge and waits for CI on it as any claim at pr-review does.
-    It first asks `prState`, and a merged PR ends the attempt failed with a message naming the PR.
+    Unless it resumes a CI wait, it first asks `prState`, and a merged PR ends the attempt failed with a message naming the PR.
     It takes the summary, the tier, the self-review rounds and the scenario results from `ctx.prWrittenFrom`,
     so a clean review writes the PR body again, asks people to look and sends `pr_opened` with the tier,
     as after an open-pr in the same claim.

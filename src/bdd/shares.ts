@@ -7,6 +7,10 @@
 // that gets a scenario had at most the even share before it, so no machine's total ends above the even share by more
 // than the longest scenario. A scenario with no measured time counts as the mean of those that have one.
 //
+// The scenarios can go out in rounds, each from the longest to the shortest on top of what the rounds before it gave, and
+// the bound above holds after each. A round's shares don't depend on which scenarios a later round holds, or on which are
+// in none, so machines that disagree about those still agree on that round's (#1753, src/bdd/suite-checks.ts).
+//
 // The times file, TIMES_FILE under the directory the run starts in, is a JSON object. It maps a feature file's path to
 // an object that maps a scenario's name to a list of seconds, one for each scenario of that name in the file that CI
 // runs, in the order the file holds them. Rows of an outline that share a name are scenarios of one name:
@@ -78,8 +82,14 @@ function secondsOf(scenarios: readonly SharedScenario[], times: unknown): (numbe
   });
 }
 
-/** The scenarios of `scenarios`, the suite's in its own order, that the machine `sharing` names runs, in that order. */
-export function shareOf<T extends SharedScenario>(scenarios: readonly T[], { machine, machines, timesFile }: Sharing): T[] {
+/**
+ * The scenarios of `scenarios`, the suite's in its own order, that the machine `sharing` names runs, in that order.
+ * `roundOf` gives the round each goes out in, from 0, or undefined for one that no machine runs. The times are read for
+ * all of `scenarios`, so one that no machine runs changes neither the mean nor the time of another with its name.
+ */
+export function shareOf<T extends SharedScenario>(
+  scenarios: readonly T[], { machine, machines, timesFile }: Sharing, roundOf: (scenario: T) => number | undefined = () => 0,
+): T[] {
   const times = readTimes(timesFile);
   const measured = secondsOf(scenarios, times);
   const known = measured.filter((s) => s !== undefined);
@@ -88,13 +98,21 @@ export function shareOf<T extends SharedScenario>(scenarios: readonly T[], { mac
   // unit tests against.
   const unitTests = known.length ? asSeconds(held(times, UNIT_TESTS)) ?? 0 : 0;
   const totals = Array.from({ length: machines }, (_, m) => ({ before: m === 0 ? unitTests : 0, seconds: 0, scenarios: 0 }));
-  const all = measured.map((s) => s ?? mean);
-  const most = all.reduce((a, b) => a + b, 0) / machines + all.reduce((a, b) => Math.max(a, b), 0);
+  const rounds: { i: number; seconds: number }[][] = [];
+  scenarios.forEach((s, i) => {
+    const round = roundOf(s);
+    if (round !== undefined) (rounds[round] ??= []).push({ i, seconds: measured[i] ?? mean });
+  });
   const mine = new Set<number>();
-  all
-    .map((seconds, i) => ({ i, seconds }))
-    .sort((a, b) => b.seconds - a.seconds || a.i - b.i)
-    .forEach(({ i, seconds }) => {
+  let sum = 0;
+  let longest = 0;
+  rounds.forEach((round) => {
+    for (const { seconds } of round) {
+      sum += seconds;
+      longest = Math.max(longest, seconds);
+    }
+    const most = sum / machines + longest;
+    round.sort((a, b) => b.seconds - a.seconds || a.i - b.i).forEach(({ i, seconds }) => {
       const least = (among: typeof totals, busy: (t: (typeof totals)[number]) => number) =>
         among.reduce((a, b) => (busy(b) < busy(a) || (busy(b) === busy(a) && b.scenarios < a.scenarios) ? b : a));
       // The machine with the least scenario time always has room, but for a rounding error in the sums.
@@ -104,6 +122,7 @@ export function shareOf<T extends SharedScenario>(scenarios: readonly T[], { mac
       to.scenarios++;
       if (to === totals[machine - 1]) mine.add(i);
     });
+  });
   return scenarios.filter((_, i) => mine.has(i));
 }
 
@@ -113,19 +132,21 @@ const inSeconds = (t: { seconds: number; nanos: number }) => t.seconds + t.nanos
 type Message = {
   testRunStarted?: { timestamp: { seconds: number; nanos: number } };
   testRunFinished?: { timestamp: { seconds: number; nanos: number } };
-  pickle?: { id: string; uri: string; name: string };
+  pickle?: { id: string; uri: string; name: string; tags?: { name: string }[] };
   testCase?: { id: string; pickleId: string };
   testCaseStarted?: { id: string; testCaseId: string; timestamp: { seconds: number; nanos: number } };
   testCaseFinished?: { testCaseStartedId: string; timestamp: { seconds: number; nanos: number } };
 };
 
+/** A scenario the reports name: whether it's tagged `@local`, and how long it ran, undefined when it never ran to its end. */
+type Reported = SharedScenario & { local: boolean; seconds?: number };
+
 /**
- * The times file's object for one run of the suite, from the Cucumber Messages reports of all its machines. Every
- * report names all the suite's scenarios in the same order, and holds the runs of its own machine's. A scenario that ran
- * more than once, as a retried one does, counts all its attempts, and one that never ran is left out.
+ * The scenarios of one run of the suite, from the Cucumber Messages reports of all its machines. Every report names all
+ * the suite's scenarios in the same order, those the run left out included, and holds the runs of its own machine's.
  */
-export function timesFrom(reports: readonly string[]): Times {
-  const found = new Map<string, { uri: string; name: string; seconds?: number }>();
+function scenariosIn(reports: readonly string[]): Reported[] {
+  const found = new Map<string, Reported>();
   for (const report of reports) {
     // Ids are a report's own, so a scenario is known across reports by its file, its name and its place among those.
     const nth = new Map<string, number>();
@@ -136,13 +157,13 @@ export function timesFrom(reports: readonly string[]): Times {
       if (!line.trim()) continue;
       const m = JSON.parse(line) as Message;
       if (m.pickle) {
-        const { id, uri, name } = m.pickle;
+        const { id, uri, name, tags = [] } = m.pickle;
         const same = JSON.stringify([uri, name]);
         const n = nth.get(same) ?? 0;
         nth.set(same, n + 1);
         const key = JSON.stringify([uri, name, n]);
         pickles.set(id, key);
-        if (!found.has(key)) found.set(key, { uri, name });
+        if (!found.has(key)) found.set(key, { uri, name, local: tags.some((t) => t.name === "@local") });
       } else if (m.testCase) cases.set(m.testCase.id, pickles.get(m.testCase.pickleId)!);
       else if (m.testCaseStarted) started.set(m.testCaseStarted.id, { key: cases.get(m.testCaseStarted.testCaseId)!, at: inSeconds(m.testCaseStarted.timestamp) });
       else if (m.testCaseFinished) {
@@ -152,11 +173,24 @@ export function timesFrom(reports: readonly string[]): Times {
       }
     }
   }
+  return [...found.values()];
+}
+
+/**
+ * The times file's object for one run of the suite, from the reports of all its machines. A scenario that ran more than
+ * once, as a retried one does, counts all its attempts, and one that never ran is left out.
+ */
+export function timesFrom(reports: readonly string[]): Times {
   const times: Times = {};
-  for (const { uri, name, seconds } of found.values()) {
+  for (const { uri, name, seconds } of scenariosIn(reports)) {
     if (seconds !== undefined) ((times[uri] ??= {})[name] ??= []).push(Math.round(seconds * 100) / 100);
   }
   return times;
+}
+
+/** The scenarios CI runs, those not tagged `@local`, that `reports` name and that ran in none of them. */
+export function notRunIn(reports: readonly string[]): SharedScenario[] {
+  return scenariosIn(reports).filter((s) => !s.local && s.seconds === undefined).map(({ uri, name }) => ({ uri, name }));
 }
 
 /** The names of the scenarios that ran in `reports` and didn't pass, as Green judges them (`greenGate` in messages.ts). */

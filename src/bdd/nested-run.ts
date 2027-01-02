@@ -268,6 +268,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     file: "features/steps/pbi-1379.steps.ts",
     reason: "It checks which scenarios `npm run bdd -- --shard` itself runs on each machine, so it starts `npm run bdd` over a practice suite of its own.",
   },
+  {
+    file: "features/steps/pbi-1753.steps.ts",
+    reason: "It checks which scenarios `npm run bdd -- --shard` itself leaves out on a branch in CI, so it starts `npm run bdd` over a practice suite in a practice git repo of its own.",
+  },
 ];
 
 /** The arguments cucumber-js's bin gets for a nested run that loads `stepFiles`, writing its report to `report`. */

@@ -1524,6 +1524,8 @@ A task that touches one of them follows this section and does not restate it.
       so a `ci:` line takes its check's verdict.
       A `run:` line the gate covers passes with a reason naming the check and its URL,
       and `gateNote` says the full suite passed in CI.
+      There, and in the notes `suiteNote` writes of a pass in CI, "the full suite" means what CI runs on that branch,
+      which is without the suite's own checks when the branch doesn't change the test tooling (#1753).
       A passed green attempt's `/stage` report carries `gate`, from `gateLines`:
       `bdd.run`, `commands.test` and `commands.lint`, each `passed` with its command and a reason that says where it ran,
       in the cell at the commit, or in CI with the check's name and URL.
@@ -2479,7 +2481,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `shareOf` in `src/bdd/shares.ts` gives the scenarios out from the longest to the shortest, each to the machine with the least time so far,
   so no machine's total is above the even share by more than the longest scenario.
   Each machine works out its own share from the same scenarios and the same times file, so each scenario goes to exactly one.
+  The scenarios on the list of suite checks below go out in a second round, on top of what the first gave each machine (#1753).
   The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> --run <url> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
+  That run is one on `main`, or a branch's whose machines each said the list left out no scenario (#1753).
+  Any other branch's reports lack the listed scenarios, and the script writes the whole file anew, so their times would be lost.
+  So it writes nothing, and names up to 5 of them, when `notRunIn` in `src/bdd/shares.ts` finds scenarios not tagged `@local` that ran in none of the reports.
   Machine 1 runs `npm test` as well, so the file also holds what those `<seconds>` count as in scenarios' time, and machine 1 starts from it and gets that much less of the suite.
   Even so, no machine's scenarios go above the even share by more than the longest one.
   The file names the CI run its times came from, by the URL the script takes as `--run <url>` (#1636).
@@ -2487,9 +2493,27 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `src/bdd/scenario-times.test.ts`, which `npm test` runs, fails when the file names no GitHub Actions run of this repo.
   It reads only the file, so it can't show that the times match that run.
   Downloading a run's artifacts needs a GitHub credential.
-  The script can write it again from a CI run's reports.
+  The script can write it again from the reports of such a run.
   A scenario with no time in it counts as the mean of those that have one.
   With no times file, or one that can't be read, the scenarios are dealt out in turn.
+  The plugin asks `shareWithoutSuiteChecks` in `src/bdd/suite-checks.ts` for the machine's share, and `withoutSuiteChecks` there says which scenarios the run keeps (#1753).
+  Each machine decides that for itself, and one can decide otherwise, as when a git command fails on it alone.
+  The first round holds only the scenarios that aren't on the list, whose shares don't depend on the decision, so each of them still goes to exactly one machine.
+  Such a machine can only add or miss listed scenarios.
+  `SUITE_CHECKS` in `src/bdd/suite-checks-list.ts` maps a feature file to the names of its scenarios whose only subject is the test suite itself, an outline's name standing for all its rows.
+  With `GITHUB_ACTIONS` set to `true` and `GITHUB_REF` naming a branch other than `main`, the run leaves the listed scenarios out.
+  It reads the files the branch changes with `git diff --no-renames` from the merge base of `origin/main` and `HEAD`.
+  It keeps every scenario when one of them is the test tooling:
+  a file under `src/bdd/` or `features/support/`,
+  `scripts/bdd.ts`, `scripts/bdd-repeat.ts`, `scripts/coverage.ts` or `scripts/fetch-test-images.ts`,
+  `package.json`, `package-lock.json`, a `cucumber` configuration file such as `cucumber.json`, or `.github/workflows/ci.yml`.
+  It keeps every scenario of a listed feature file when the branch changes that file or a step file named after the same issue, such as `pbi-376.steps.ts` or `pbi-376-db.steps.ts` for `features/pbi-376-*.feature`.
+  It keeps every scenario when git can't say what the branch changes, as with no `origin/main`, no merge base or no git history.
+  It keeps every scenario when the diff is empty too.
+  Each machine fetches `origin/main` as its job starts, so a branch that lands on `main` in between has an empty diff on the later machines, and a branch that changes the tooling then still gives every machine the same scenarios.
+  In GitHub Actions it prints one line on stderr, "the list left out <n> scenarios of the suite, because the branch doesn't change the test tooling", or "the list left out no scenario, because <why>".
+  A cell's run and a person's have no `GITHUB_ACTIONS`, so they keep every scenario and print no such line, with `--shard` or without.
+  `src/bdd/suite-checks-list.test.ts` fails on a name on the list that its feature file doesn't hold, and gives the name.
   `features/support/step-matching.ts` puts `src/bdd/step-matching.ts`'s faster matching in place of cucumber-js's own (#1379).
   It turns a definition down when the step doesn't start with the plain text the definition's pattern starts with,
   and otherwise runs the pattern alone, asking for the arguments only once it matches.
@@ -3829,7 +3853,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     so a cell never runs it.
     After it,
     `bdd.run` passes `--tags "not @local"`.
-    CI runs every scenario except `@local` ones either way.
+    CI runs every scenario except `@local` ones on `main` either way,
+    and since #1753 it leaves out the suite's own checks on a branch that doesn't change the test tooling.
   - A scenario that needs Docker,
     the Aspire CLI and the owner's secrets is tagged `@local`,
     such as PBI 2's `aspire run` scenarios.
@@ -6594,7 +6619,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     other scenarios are ignored here.
     Since PBI 961, Red runs `bdd.run` with `--tags "<pbiTag>"` added,
     so other scenarios don't run at Red,
-    and CI's run of the full suite at Green checks them.
+    and CI's run at Green checks them,
+    but for the suite's own checks, which it leaves out on a branch that doesn't change the test tooling and runs on `main` (#1753).
     Since #524, each Red attempt's prompt holds the red brief from `redBrief(...)` in `src/cell/red-brief.ts`,
     a `## The red brief` section with four parts:
     the item's scenarios by path and name, a `@local` one among them,

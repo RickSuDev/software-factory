@@ -1427,7 +1427,9 @@ A task that touches one of them follows this section and does not restate it.
       A diff longer than `MAX_PROMPT_DIFF`, 400,000 characters, could overrun the model's context,
       so the prompt gives the git command that prints it instead, for the judge to run.
       When git can't read the whole branch diff, the check goes on:
-      the cell logs the error, and the prompt tells the judge to read the changes with `git diff <base>...<head>`.
+      the cell logs the error, and the prompt gives the judge the command from `wholeBranchCommand`, a `git diff` of `<base>...<head>`.
+      Every one of these diffs is in git's own format and shows a moved submodule,
+      whatever `.gitmodules` or the git config asks for.
       When a merge of the base conflicted since the pass,
       the prompt says the diff starts from git's own merge, so the conflict markers it removes show both sides.
       The newest verdicts come from `/context`'s `newestDodVerdicts` and from the claim's own checks.

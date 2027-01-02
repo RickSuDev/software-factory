@@ -92,9 +92,18 @@ async function holdsMarkers(dir: string, tree: string, head: string, staged: Sta
   });
 }
 
-/** The diff from `from` to `head`, in git's own format whatever the repo's or the user's git config asks for. */
+/**
+ * The git arguments of a diff for the judge, in git's own format whatever the repo's or the user's git config asks for.
+ * A moved submodule shows too, though `.gitmodules` or the config says to ignore it.
+ */
+const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "--submodule=short"];
+
+/** The command that gives the whole branch diff, for the judge to run when the cell couldn't read it. */
+export const wholeBranchCommand = (base: string, head: string) => `git ${DIFF.join(" ")} ${base}...${head}`;
+
+/** The diff from `from` to `head`, and its command. */
 async function changes(dir: string, from: string, head: string): Promise<Changes> {
-  const args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", from, head];
+  const args = [...DIFF, from, head];
   const diff = await git(dir, ...args);
   return { diff: diff.length > MAX_PROMPT_DIFF ? null : diff, command: `git ${args.join(" ")}` };
 }

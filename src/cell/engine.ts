@@ -61,7 +61,7 @@ import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 import { approvedTextBlock, changedTextBlock, changedTextNote, missingApprovedText, missingTextBlock, wordForWordNote } from "./approved-text.ts";
 import type { ChangedText } from "./approved-text.ts";
 import { changedApprovedText, fileVersions } from "./changed-text.ts";
-import { changedSince, mergedTree, type NewestVerdict, passedAt, type Since, sinceNote, unchangedReason, wholeBranch, wholeNote } from "./dod-since.ts";
+import { changedSince, mergedTree, type NewestVerdict, passedAt, type Since, sinceNote, unchangedReason, wholeBranch, wholeBranchCommand, wholeNote } from "./dod-since.ts";
 import { isRulesFile } from "../gate/rule-changes.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
 import { STEP_TYPE, stepName, type StepKind, type StepLine } from "../core/factory-steps.ts";
@@ -3065,7 +3065,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const base = await baseNow();
         return wholeBranch(dir, base, head).then(wholeNote, (e: unknown) => {
           console.error(`reading the whole branch diff failed, so the Definition of Done's judge reads it itself:`, e);
-          return `Judge everything the item's branch changed since it left the base. Read it with \`git diff ${base}...${head}\`.`;
+          return `Judge everything the item's branch changed since it left the base. Read it with \`${wholeBranchCommand(base, head)}\`.`;
         });
       };
       const toJudge = since?.changes ? sinceNote({ ...since, changes: since.changes }) : judged.every(aboutBody) ? "" : await whole();

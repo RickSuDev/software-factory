@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
-import { changedSince, MAX_PROMPT_DIFF, mergedTree, passedAt, sinceNote, wholeBranch, wholeNote, type NewestVerdict } from "./dod-since.ts";
+import { changedSince, MAX_PROMPT_DIFF, mergedTree, passedAt, sinceNote, wholeBranch, wholeBranchCommand, wholeNote, type NewestVerdict } from "./dod-since.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -25,6 +25,8 @@ function repo() {
   git("init", "-q", "-b", "item");
   git("config", "user.email", "t@example.com");
   git("config", "user.name", "t");
+  // Git for Windows turns this on, and the marker tests match lines that end in a bare newline.
+  git("config", "core.autocrlf", "false");
   git("update-ref", "refs/remotes/origin/main", commit("shared.txt", "shared\n"));
   const onBase = (path: string, text: string) => {
     git("checkout", "-q", "--detach", "origin/main");
@@ -122,6 +124,7 @@ describe("changedSince", () => {
   test("one marker line left behind gives null", async () => {
     const { dir, commit, passed, marked } = midMerge();
     const settled = marked.replace(/^<{7}[^]*?^>{7}.*\n/gm, "settled\n");
+    assert.doesNotMatch(settled, /^[<|>]{7}/m);
     assert.equal(await changedSince(dir, "origin/main", passed, commit("shared.txt", `${settled}>>>>>>> origin/main\n`)), null);
   });
 
@@ -156,6 +159,36 @@ describe("changedSince", () => {
     assert.match(since!.changes!.diff!, /^-another item's$/m);
   });
 });
+
+/** Each way git can be told to leave out a submodule's move, or to show it in another format. */
+const submoduleSettings: { name: string; gitmodules?: string; config?: [string, string] }[] = [
+  { name: "`ignore = all` in .gitmodules", gitmodules: "\tignore = all\n" },
+  { name: "`submodule.<name>.ignore` in the config", config: ["submodule.sub.ignore", "all"] },
+  { name: "`diff.ignoreSubmodules` in the config", config: ["diff.ignoreSubmodules", "all"] },
+  { name: "`diff.submodule` in the config", config: ["diff.submodule", "log"] },
+];
+for (const { name, gitmodules = "", config } of submoduleSettings) {
+  test(`a moved submodule shows in both diffs, and in their commands, despite ${name}`, async () => {
+    const { dir, git } = repo();
+    const base = git("rev-parse", "origin/main");
+    writeFileSync(join(dir, ".gitmodules"), `[submodule "sub"]\n\tpath = sub\n\turl = https://example.com/x\n${gitmodules}`);
+    git("add", ".gitmodules");
+    git("update-index", "--add", "--cacheinfo", `160000,${base},sub`);
+    git("commit", "-q", "-m", "add the submodule");
+    const passed = git("rev-parse", "HEAD");
+    git("update-index", "--cacheinfo", `160000,${passed},sub`);
+    git("commit", "-q", "-m", "move the submodule");
+    const head = git("rev-parse", "HEAD");
+    if (config) git("config", ...config);
+    const since = (await changedSince(dir, "origin/main", passed, head))!.changes!;
+    const whole = await wholeBranch(dir, "origin/main", head);
+    for (const changes of [since, whole]) {
+      assert.ok(changes.diff!.includes(`+Subproject commit ${passed}\n`), changes.diff!);
+      assert.equal(git(...changes.command.split(" ").slice(1)), changes.diff!.trim());
+    }
+    assert.equal(git(...wholeBranchCommand("origin/main", head).split(" ").slice(1)), whole.diff!.trim());
+  });
+}
 
 test("a diff too long for a prompt is named by the command that gives it", async () => {
   const { dir, git, commit } = repo();

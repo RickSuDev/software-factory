@@ -21,6 +21,7 @@ import type { BackgroundRead } from "./background-runs.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
+import { wholeBranchCommand } from "./dod-since.ts";
 import { stallFindings } from "../scheduler/stall.ts";
 import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, ITEM_NOTE_NOTE, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread, earlierFindingsBrief } from "./engine.ts";
 import { reviewBody, reviewFirstLine } from "./review-summary.ts";
@@ -6384,7 +6385,7 @@ describe("runCell", () => {
       assert.equal(await h.run(), "done");
       const asks = h.agentCalls.filter((a) => a.prompt.startsWith("# Definition of Done"));
       assert.equal(asks.length, 1);
-      assert.ok(asks[0]!.prompt.includes(`\`git diff ${base}...${head}\``), asks[0]!.prompt);
+      assert.ok(asks[0]!.prompt.includes(`\`${wholeBranchCommand(base, head)}\``), asks[0]!.prompt);
       assert.doesNotMatch(asks[0]!.prompt, /^`{3,}diff$|already passed/m);
       assert.equal(h.prs.length > 0, true, "the check didn't go on to open the PR");
     });

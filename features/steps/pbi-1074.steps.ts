@@ -529,6 +529,9 @@ Then(/^the PR addresser ran (\d+) times? in (address|pr-review)'s first attempt$
 });
 
 Then(/^the PR addresser ran (\d+) times?$/, function (n: string) {
+  // #1703 says it of its own claim.
+  const own = (this as { addresserRuns?: () => number }).addresserRuns;
+  if (own) return assert.equal(own(), Number(n), `the PR addresser ran ${own()} times`);
   settled(this);
   const m = mine(this);
   assert.equal(m.addresser.length, Number(n), `the PR addresser ran in ${describeAddresser(m)}`);

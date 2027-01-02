@@ -47,6 +47,8 @@ import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import { botKey, loginKey } from "../adapters/types.ts";
+import { readinessChecks, type SplitCheckOutcome } from "../store/readiness-checks.ts";
+import { judgedItem, readinessEntries, recordHeads, recordsOf, type ReadinessEntry, type ReadinessRecord } from "../store/readiness-records.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { withTx } from "../store/db.ts";
@@ -55,7 +57,6 @@ import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort, type Effort } from "../store/effort.ts";
 import { finalOfMove, type FinalStage } from "../core/final-stage.ts";
 import { lineDiff, type FeatureChangeFile } from "../core/feature-change.ts";
-import type { SplitCheckOutcome } from "../store/readiness-checks.ts";
 
 export { finalOfMove, parentFinal, type FinalStage } from "../core/final-stage.ts";
 
@@ -113,6 +114,22 @@ export const TRANSCRIPT_DIGEST_LIMIT = 40_000;
  * TRANSCRIPT_DIGEST_LIMIT.
  */
 export const RETRO_DIGESTS_LIMIT = 160_000;
+
+/**
+ * #528: the most characters an item's readiness checks take in the prompt between them, as recordLine lists them, when
+ * given in full. An item can be checked on every poll, so without it enough checks would outgrow the model's context
+ * window. The newest readiness record is given in full whatever its size, which comes out of this first.
+ */
+export const RETRO_READINESS_LIMIT = 60_000;
+
+/** #528: the most readiness records read whole. One takes over 150 characters in the prompt, so more never fit RETRO_READINESS_LIMIT. */
+export const RETRO_READINESS_READ = 400;
+
+/** #528: the most characters the checks past RETRO_READINESS_LIMIT take, each listed with only its time and verdict. */
+export const RETRO_READINESS_LIST_LIMIT = 20_000;
+
+/** #528: the one record that counts the checks past RETRO_READINESS_LIST_LIMIT. */
+export const EARLIER_CHECKS = "Earlier readiness checks";
 
 /** #1052: a commit on an item's branch, as a branch reader gives it, oldest first. `at` is its committer time. */
 export type BranchCommit = { sha: string; subject: string; at: Date; mergedBase: boolean };
@@ -390,7 +407,8 @@ const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /**
  * The records of the item's runs a Retro cites, in the order they were kept:
- * - Each readiness check, under Readiness, with its verdict, or what came of a split check (#597), and when it ran.
+ * - Each readiness check, under Readiness, with when it ran and its whole record (#528), or its verdict when it has none.
+ *   A split check has what came of it in place of a verdict (#597). What they take between them is bounded: see readinessInputs.
  * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
  *   (#1052) When `sources.transcript` finds its stored transcript, the record holds its digest, and when none is
  *   stored the record says so. The digests share RETRO_DIGESTS_LIMIT (digestLimits), each up to TRANSCRIPT_DIGEST_LIMIT.
@@ -423,15 +441,10 @@ export async function stageRecords(
   /** The record `name`, its detail written with the cut that name gets. */
   const recordOf = (stage: string, record: string, detail: (cut: Cut) => string): RetroRecord =>
     ({ stage, record, detail: detail(cutFor(record)), ...(isWhole(record) ? { whole: true as const } : {}) });
-  const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; split: SplitCheckOutcome | null; ran_at: Date }>(
-    "select kind, child, verdict, split, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],
-  )).rows;
-  checks.forEach((k, i) => {
-    const what = k.child ? `the split child ${JSON.stringify(k.child)}` : "the item";
-    out.push(recordOf("Readiness", `Readiness check ${i + 1}`, (cut) => (k.kind === "split"
-      ? `asked the coding model at ${iso(k.ran_at)}: ${splitText(k.split, cut)}`
-      : `judged ${what} at ${iso(k.ran_at)}: ${verdictText(k.verdict, cut)}`)));
-  });
+  const heads = await recordHeads(c, itemId);
+  const checks = readinessEntries(await readinessChecks(c, itemId), heads);
+  const wholeCheck = checks.flatMap((e, i) => (e.record && isWhole(readinessName(i)) ? [e.record] : []));
+  out.push(...readinessInputs(checks, await recordsOf(c, [...heads.slice(-RETRO_READINESS_READ), ...wholeCheck]), isWhole, recordOf));
 
   const rows = (await c.query<{
     run_number: number; stage_id: string; attempt: number; status: string; tokens_in: number | null; tokens_out: number | null;
@@ -742,14 +755,100 @@ function commitsRecord(stage: string, record: string, branch: string, before: st
   };
 }
 
+/** #528: the name of the item's readiness check at `i`, oldest first. */
+const readinessName = (i: number) => `Readiness check ${i + 1}`;
+
+/**
+ * #528: the item's readiness checks as records, oldest first. `records` holds the newest RETRO_READINESS_READ records and
+ * the one given whole, by id. The record given whole and the newest check that has a
+ * readiness record are always in full. The others are too, newest first, while all of them fit RETRO_READINESS_LIMIT.
+ * From the first that doesn't fit, each older one gives only its time and verdict, up to RETRO_READINESS_LIST_LIMIT,
+ * and EARLIER_CHECKS counts the rest by verdict, so no number of checks can outgrow the prompt.
+ */
+function readinessInputs(
+  entries: ReadinessEntry[], records: Map<string, ReadinessRecord>, isWhole: (name: string) => boolean,
+  recordOf: (stage: string, record: string, detail: (cut: Cut) => string) => RetroRecord,
+): RetroRecord[] {
+  const name = readinessName;
+  const recordAt = (i: number) => records.get(entries[i].record?.id ?? "");
+  const full = (i: number) => recordOf("Readiness", name(i), (cut) => readinessText(entries[i], recordAt(i), cut));
+  const size = (r: RetroRecord) => recordLine(r).length + 1;
+  const newest = entries.findLastIndex((e) => e.record);
+  const shown = new Map<number, RetroRecord>();
+  entries.forEach((_e, i) => {
+    if (i === newest || isWhole(name(i))) shown.set(i, full(i));
+  });
+  const left = RETRO_READINESS_LIMIT - [...shown.values()].reduce((n, r) => n + size(r), 0);
+  let i = entries.length - 1;
+  /** Shows each check from `i` back as `as` gives it, until one takes more than `room` or `as` gives none. */
+  const showWhile = (room: number, as: (i: number) => RetroRecord | null) => {
+    for (; i >= 0; i--) {
+      if (shown.has(i)) continue;
+      const r = as(i);
+      if (!r) return;
+      room -= size(r);
+      if (room < 0) return;
+      shown.set(i, r);
+    }
+  };
+  showWhile(left, (k) => (entries[k].record && !recordAt(k) ? null : full(k)));
+  showWhile(RETRO_READINESS_LIST_LIMIT, (k) => recordOf("Readiness", name(k), () =>
+    `at ${iso(entries[k].at)}: ${readinessOutcome(entries[k])}. The rest of this check was left out to keep these records within their size`));
+  const rest = entries.filter((_e, k) => k <= i && !shown.has(k));
+  const listed = [...shown].sort(([a], [b]) => a - b).map(([, r]) => r);
+  if (!rest.length) return listed;
+  const counts = new Map<string, number>();
+  for (const e of rest) counts.set(readinessOutcome(e), (counts.get(readinessOutcome(e)) ?? 0) + 1);
+  return [recordOf("Readiness", EARLIER_CHECKS, () =>
+    `${count(rest.length, "older check")} from ${iso(rest[0].at)} to ${iso(rest.at(-1)!.at)}, only counted here to keep these records within their size: `
+      + [...counts].map(([what, n]) => `${n} x ${what}`).join("; ")), ...listed];
+}
+
+/** #528: one readiness check in full: when it ran and its whole record, or its verdict when it has none. */
+function readinessText({ at, call }: ReadinessEntry, record: ReadinessRecord | undefined, cut: Cut): string {
+  if (call?.kind === "split") return `asked the coding model at ${iso(at)}: ${splitText(call.split ?? null, cut)}`;
+  const what = call?.child ? `the split child ${quoted(call.child)}` : "the item";
+  const judged = record ? readinessRecordText(record)
+    : `${verdictText(call?.verdict ?? null, cut)}${call && judgedItem(call) && call.verdict?.outcome !== "error" ? ". What this check judged wasn't recorded" : ""}`;
+  return `judged ${what} at ${iso(at)}: ${judged}`;
+}
+
+/** #528: a readiness check's outcome in a few words, with none of the judge's or the item's text. */
+function readinessOutcome({ call, record }: ReadinessEntry): string {
+  if (call?.kind === "split") return `a split check, ${call.split?.outcome ?? "its outcome wasn't kept"}`;
+  return `judged ${call?.child ? "a split child" : "the item"}, ${record?.verdict ?? call?.verdict?.outcome ?? "its verdict wasn't kept"}`;
+}
+
+/**
+ * #528: a text a readiness check keeps, quoted for the prompt. An issue or a judge's reason can hold a credential, which
+ * goes before the text is quoted or cut, since neither a quoted line break nor half a token matches its shape.
+ */
+const quoted = (s: string) => JSON.stringify(removeCredentials(s));
+
 type Verdict = { outcome?: string; lines?: { criterion?: string; reason?: string }[]; flags?: unknown[] };
 type CiFailure = { sha?: string; checks?: { name?: string; failingTests?: string[] }[] };
 
 function verdictText(v: Verdict | null, cut: Cut): string {
   if (!v?.outcome) return "its verdict wasn't kept";
-  const lines = (v.lines ?? []).map((l) => `${l.criterion ?? "?"}: ${l.reason ?? ""}`);
-  const flags = (v.flags ?? []).map((f) => (typeof f === "string" ? f : JSON.stringify(f)));
+  const lines = (v.lines ?? []).map((l) => `${removeCredentials(l.criterion ?? "?")}: ${removeCredentials(l.reason ?? "")}`);
+  const flags = (v.flags ?? []).map((f) => (typeof f === "string" ? removeCredentials(f)
+    : JSON.stringify(f, (_k, x) => (typeof x === "string" ? removeCredentials(x) : x))));
   return cut([v.outcome, ...lines, ...(flags.length ? [`flags: ${flags.join("; ")}`] : [])].join(". "));
+}
+
+/**
+ * #528: the whole of a readiness record, on one line, its credentials removed. Nothing else in it is cut, since the Retro
+ * traces why the item was let through.
+ */
+function readinessRecordText(r: ReadinessRecord): string {
+  const list = (entries: string[]) => entries.map((e, i) => `${i + 1}) ${e}`).join("; ") || "none";
+  return [
+    `verdict: ${r.verdict}`,
+    ...(r.otherFailures ? [`Failed besides its dor.md lines: ${list(r.otherFailures.map(quoted))}`] : []),
+    `Definition of Ready lines judged: ${list(r.criteria.map((e) => `${quoted(e.line)}: ${e.result}, because ${quoted(e.reason)}`))}`,
+    `Acceptance criteria judged, with whether each can become a scenario: ${list(r.acceptanceCriteria.map((a) => `${quoted(a.text)}: ${a.canBeScenario ? "yes" : "no"}, because ${quoted(a.reason)}`))}`,
+    r.openQuestions.length ? `Open questions: ${list(r.openQuestions.map(quoted))}` : "No open questions",
+  ].join(". ");
 }
 
 /**
@@ -758,8 +857,8 @@ function verdictText(v: Verdict | null, cut: Cut): string {
  */
 function splitText(s: SplitCheckOutcome | null, cut: Cut): string {
   if (!s) return "it rewrote a body, or was a split check from before the factory kept split outcomes (#597)";
-  if (s.outcome === "proposed") return cut(`a split check that proposed ${s.children.length} children: ${s.children.map((t) => JSON.stringify(t)).join(", ")}`);
-  if (s.outcome === "rejected") return cut(`a split check whose proposal was rejected: ${s.reason}`);
+  if (s.outcome === "proposed") return cut(`a split check that proposed ${s.children.length} children: ${s.children.map(quoted).join(", ")}`);
+  if (s.outcome === "rejected") return cut(`a split check whose proposal was rejected: ${removeCredentials(s.reason)}`);
   return s.outcome === "no split" ? "a split check that proposed no split" : "a split check that got no answer";
 }
 

@@ -121,6 +121,11 @@ export type CellContext = {
    */
   prSinceAddress?: boolean;
   /**
+   * #1703: address worked, or works in this claim, on the run's PR before it was ever In review, since a claim at PR
+   * review went to address first for a person's open thread. So it's handed over as a first PR is. Absent otherwise.
+   */
+  notHandedOver?: boolean;
+  /**
    * PBI 315: each head CI failed on in an earlier claim of this run, with its failed checks, oldest first, as the
    * run's attempts reported them with `ciFailure`: Green's on the failure it fixes, and those of open-pr, address
    * or pr-review on the failure they found. Absent or empty when no earlier claim saw CI fail.
@@ -4938,6 +4943,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     && (ctx.nextStage === "address" || ((ctx.stageAttempts.address ?? 0) > 0 && !ctx.prSinceAddress));
   const askPeople = async (prNumber: number) => {
     if (!addressed(prNumber)) { await d.repoHost.requestReviewers(ctx.repo, prNumber, config.reviewers); return; }
+    // #1703: address worked on this PR before people were ever asked to look, so the first ask is still due, and whoever
+    // asked for changes meanwhile is asked again below.
+    if (ctx.notHandedOver) await d.repoHost.requestReviewers(ctx.repo, prNumber, config.reviewers);
     if (!d.repoHost.prReviews || !d.repoHost.requestReviewFrom) return;
     const trusted = new Set((ctx.trustedLogins ?? []).map(loginKey));
     for (const { author, state } of latestReviews(await d.repoHost.prReviews(ctx.repo, prNumber))) {
@@ -5714,6 +5722,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (!reviews) { await back(); return null; }
     // PBI 301: pr-review is a further stage. The run stays at address, so a restarted cell runs address again.
     await atBoundary();
+    // #1703, #1075: an earlier claim's PR review or Open PR held findings on the PR's body, so Open PR writes it again
+    // before the PR review, as in a claim that starts at PR review.
+    if (heldBodyFindings.length) {
+      bodyBack = true;
+      return [];
+    }
+    // #1703: a PR nobody was asked to look at yet is handed over as after open-pr, with its tier and its review rounds.
+    if (ctx.notHandedOver) {
+      if (lastWritten) takeResults(lastWritten);
+      opened = { ...prOf(ctx.prNumber!), ...(lastWritten ? { summary: lastWritten.summary, risk: { tier: lastWritten.tier, reasons: lastWritten.reasons } } : {}) };
+      return prReview(opened, handOverOpened);
+    }
     return prReview({ number: ctx.prNumber!, url: `https://github.com/${ctx.repo}/pull/${ctx.prNumber}` }, async () => { await askPeople(ctx.prNumber!); await end("passed"); await back(); });
   };
 
@@ -6007,8 +6027,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await atBoundary();
     }
     // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
-    // The PR is open already. One that address worked on before was handed to people then, so a clean review only hands
-    // it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
+    // The PR is open already. One that address worked on after people were asked to look is with them, so a clean review
+    // only hands it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
     // #1075: an earlier claim's PR review went back to Open PR on a stale PR body, and that claim ended before Open PR
     // wrote a body that passed: Open PR's retry was spent and the item went to Needs input, or a usage limit or a restart
     // cut the rewrite short. The run's next stage is still pr-review, since only a passed attempt moves it. A clean review
@@ -6026,7 +6046,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
       const handBack = async () => { await askPeople(ctx.prNumber!); await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
-      const back = await prReview(opened, addressed(ctx.prNumber) ? handBack : handOverOpened);
+      const back = await prReview(opened, addressed(ctx.prNumber) && !ctx.notHandedOver ? handBack : handOverOpened);
       if (!back) return "done";
       carried = back;
       await atBoundary();

@@ -39,6 +39,7 @@ import { gate, type GateResult } from "../../src/gate/readiness.ts";
 import { loadPolicy, parseCriteria, type Policy, type PolicyName } from "../../src/policy/policy.ts";
 import { ctx as pr128, REVIEWER } from "./pbi-128.steps.ts";
 import { commitWork, runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 const FEATURE = "features/pbi-482.feature";
 const BRANCH = "factory/pbi-482-r1";
@@ -586,7 +587,7 @@ When("the readiness check judges the item, against this repo's {string}", async 
   const reply = m.judgeReply;
   try {
     m.outcome = await gate(item, {
-      readinessSha: "pbi-1091", dor: await dor(), dodExists: true, configValid: true, repoKnown: true,
+      readinessSha: "pbi-1091", dor: await dor(), dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord,
       judge: async (_i, d) => reply(d), adapter: fake.adapter,
     });
   } catch (e) {

@@ -162,7 +162,7 @@ describe("gate: an oversized item (PBI 143)", () => {
   test("an invalid split posts nothing and the readiness comment says why", async () => {
     const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: ["one", "two"] });
     const out = await gate(s.item, s.ctx(judged(true, "failed"), { split: split(true, "no") }));
-    assert.deepEqual(out.split, { proposed: false, reason: "the coding model's reply couldn't be read" });
+    assert.deepEqual(out.split, { proposed: false, reason: "the coding model's reply couldn't be read", noSplit: true });
     const all = await s.fake.comments(s.id);
     assert.equal(all.length, 1);
     assert.match(all[0], /a split couldn't be proposed because the coding model's reply couldn't be read/);
@@ -351,7 +351,8 @@ describe("gate's readiness checks (PBI 132)", () => {
       await gate(s.item, ctx);
       assert.deepEqual(checks, [
         { ...spend, kind: "judge", ranAt: at, verdict: { outcome: "passed" } },
-        { model: "claude-opus-5-5", effort: "high", tokensIn: 4000, tokensOut: 600, costUsd: 0.21, kind: "split", ranAt: at },
+        { model: "claude-opus-5-5", effort: "high", tokensIn: 4000, tokensOut: 600, costUsd: 0.21, kind: "split", ranAt: at,
+          split: ok ? { outcome: "proposed", children: ["A", "B"] } : { outcome: "no answer" } },
       ], String(ok));
       checks.length = 0;
       await gate(s.item, ctx);
@@ -365,7 +366,7 @@ describe("gate's readiness checks (PBI 132)", () => {
     const checks: ReadinessCheck[] = [];
     await gate(s.item, s.ctx(oversized, { split: splitDeps(async () => { throw new Error("never started"); }), now: () => at,
       recordCheck: async (_i, c) => { checks.push(c); } }));
-    assert.deepEqual(checks, [{ model: "claude-opus-5-5", effort: "high", tokensIn: 0, tokensOut: 0, costUsd: 0, kind: "split", ranAt: at }]);
+    assert.deepEqual(checks, [{ model: "claude-opus-5-5", effort: "high", tokensIn: 0, tokensOut: 0, costUsd: 0, kind: "split", ranAt: at, split: { outcome: "no answer" } }]);
   });
 
   test("a check that can't be recorded is logged, and the judge's reply or error still comes out", async () => {
@@ -783,6 +784,8 @@ describe("gate's check verdicts (PBI 348)", () => {
     assert.deepEqual(checks.map((c) => [c.kind, c.child, c.verdict?.outcome]), [
       ["judge", undefined, "passed"], ["split", undefined, undefined], ["judge", "A", "passed"], ["judge", "B", "passed"],
     ]);
+    // #597: only the split check's own row says what came of it.
+    assert.deepEqual(checks.map((c) => c.split), [undefined, { outcome: "proposed", children: ["A", "B"] }, undefined, undefined]);
   });
 });
 

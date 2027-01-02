@@ -94,6 +94,9 @@ test("a final result reads as how the call ended, with its cost and tokens summe
     assert.ok(r.kind === "result" && r.ended === ended && !r.ok, `${subtype}: ${JSON.stringify(r)}`);
     assert.equal(r.message, subtype === "success" ? "API Error" : "one\ntwo");
   }
+  const summary = "Wrote the steps.";
+  const answered = end("success", false, { result: JSON.stringify({ summary }), structured_output: { summary } });
+  assert.ok(answered.kind === "result" && answered.message === summary, "a structured answer's summary stands for its JSON (#1714)");
 });
 
 test("a line that isn't a JSON object reads as itself, unreadable, and blank lines read as nothing", () => {

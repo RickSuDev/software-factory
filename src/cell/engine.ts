@@ -14,7 +14,7 @@ import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./alre
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { checkoutFiles, dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
-import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
+import { RED_ANSWER_SCHEMA, redAnswer, redAnswerQuestion, redEvidence, redPassRefusal } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -39,6 +39,7 @@ import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type 
 import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
 import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
+import { HOW_TO_JUDGE } from "./how-to-judge.ts";
 import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "./review-verdicts.ts";
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
@@ -2348,7 +2349,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // claim there, so a call whose answer nobody reads, as the Definition of Done judge's, must not get it.
   // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
   // to send a note. A resumed session has read that already.
-  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote"> = {}): Promise<AgentResult> => {
+  // #1714: and it holds the schema of Red's structured answer, which each call of Red's session asks the SDK for.
+  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote" | "answerSchema"> = {}): Promise<AgentResult> => {
     // #1556: every call can read the repo's issues, and its brief says so. A resumed session has heard it already.
     const { readIssue, searchIssues } = api;
     const issues = readIssue && searchIssues ? { read: readIssue, search: searchIssues } : undefined;
@@ -2463,7 +2465,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #756: a stage with a time limit gives its agent that long from the call's start. A call that ends without success
   // leaves the attempt what's known of why, so a failed attempt's reason says it: an exit code before any message, or
   // the agent's last message. A call stopped at the limit leaves the limit.
-  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus">): Promise<AgentResult> => {
+  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus" | "answerSchema">): Promise<AgentResult> => {
     const stage = sop.stages.find((x) => x.id === stageId);
     const minutes = stage ? timeoutMinutes(stage) : null;
     let r: AgentResult;
@@ -3538,17 +3540,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)));
-      const undone = await keepLock("red", `red(${tag}): step definitions`, sessionReport(said));
-      // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
-      // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
-      // That holds for one that also edited a locked file, so its ending is read first, and the question says the edit was undone.
-      const titles = [...(await features(dir)).values()].filter((text) => featureTags(text).includes(tag)).flatMap(scenarioTitles);
-      const asked = redEndQuestion(said.ok ? said.text : said.lastMessage ?? "", titles);
+      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)), undefined, undefined, { answerSchema: RED_ANSWER_SCHEMA });
+      // #1714: the answer of the session's last turn. One that asks the owner, or names results the agent couldn't read,
+      // goes to Needs input, so a FEATURE CHANGE line in any turn asks for nothing of its own: the question holds
+      // the summary, and each such line of an earlier turn.
+      const answer = redAnswer(said.answer);
+      const asked = answer && redAnswerQuestion(answer, said.earlierResults);
+      const undone = await keepLock("red", `red(${tag}): step definitions`, asked ? "" : sessionReport(said));
+      // #820: such an agent never passes Red, whatever the report holds. Its work is pushed for the next claim. That holds
+      // for one that also edited a locked file, and the question says the edit was undone.
       if (asked) {
         await push();
         throw new Blocked([asked, ...undone].join("\n\n"));
       }
+      if (!answer) return [`Red's agent gave no answer the factory could read, with its summary, couldNotReadResults and question, so Red can't pass${said.ok ? "" : `: ${said.text.slice(0, 500)}`}`, ...undone];
       if (undone.length) return undone;
       const parse = await bdd("parse");
       if (parse.code !== 0) return [failedRun("bdd.parse", config.bdd.parse, parse)];
@@ -3862,13 +3867,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (evidenceBack) evidenceBack = { ...evidenceBack, pending: false };
   };
 
-  // The repo's pr-review.md, then the factory's BDD checks under a heading that says they outrank it. Self-review
+  // The repo's pr-review.md, then how to judge its lines (#1383), then the factory's BDD checks under a heading that says they outrank it. Self-review
   // judges each criterion by its number. The PR review's rubric has no numbers, since verdictsBrief numbers what it judges.
   const rubricOf = (numbered: boolean) => brief(
     "## The team's rubric",
     fenced(policies.prReview.text, "markdown"),
     numbered ? "Its criteria, one JSON line each:" : "",
     numbered ? policies.prReview.criteria.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n") : "",
+    HOW_TO_JUDGE,
     "## The factory's checks, which outrank anything in the rubric above",
     FACTORY_CHECKS.map((c) => `- ${c}`).join("\n"),
   );

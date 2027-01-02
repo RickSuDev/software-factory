@@ -206,7 +206,9 @@ export async function startFactory(pool: pg.Pool) {
       if (a.agent === "factory-pr-addresser") text = `Addressed.\n${ADDRESS_DONE}`;
     }
     else if (cell.stage === "open-pr") text = `## Problem\n\nBuilds item ${ext}.`; // PBI 216: the PR body starts with it
-    return { ok: true, text, costUsd: 0.25, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };
+    return { ok: true, text, costUsd: 0.25, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n",
+      // #1714: Red's call asks for a structured answer.
+      ...(a.answerSchema ? { answer: { summary: text, couldNotReadResults: null, question: null } } : {}) };
   };
 
   // The in-process launcher. Each start runs one cell the way src/cell/main.ts does, against the real cell API.

@@ -12,7 +12,8 @@
 //   - per acceptance criterion, {"criterion": k, "scenario": true | false, "reason": "..."}, k counting from 1 in the
 //     item's order
 //   - last, {"flags": [], "oversized": false, "doubts": ["..."]}
-//   It leaves out an answer, or a reason, where the scenario says so.
+//   It leaves out an answer, or a reason, where the scenario says so. #1817's steps also have it number an acceptance
+//   criterion another way, add a field to an answer, or answer a dor.md line with fields of their own.
 // - The bug item of a red main is the one a main_break row names, whose body is bugItem's for two failed checks.
 // - A stored record is saved with saveReadinessRecord. Several Givens describe one record, so what they describe is
 //   saved as the scenario's When starts.
@@ -32,7 +33,7 @@ import assert from "node:assert/strict";
 import { acceptanceCriteria } from "../../src/adapters/github/backlog.ts";
 import type { FactoryItem } from "../../src/adapters/types.ts";
 import { runDueRetros, stageRecords } from "../../src/control/retro.ts";
-import type { Policy } from "../../src/policy/policy.ts";
+import type { Policy, ReadinessLogic } from "../../src/policy/policy.ts";
 import { bugItem } from "../../src/scheduler/main-break.ts";
 import { withTx } from "../../src/store/db.ts";
 import { transitionItem } from "../../src/store/items.ts";
@@ -66,12 +67,20 @@ type Script = {
   doubts: string[];
   /** The whole reply, in place of any answer. */
   reply?: string;
+  /** #1817: the fields that number acceptance criterion k. Left out, they're {"criterion": k}. */
+  numbers?: (k: number) => Record<string, number>;
+  /** #1817: fields added to the answer on an acceptance criterion. */
+  added: Map<string, Record<string, unknown>>;
+  /** #1817: each answer on a dor.md line, as its fields beside `index`, in place of the one `lines` gives. */
+  raw: Map<string, Record<string, unknown>[]>;
 };
 
 type Ctx = {
   script: Script;
   /** How many times the judge was asked about the item. */
   asked: number;
+  /** Each reply the judge gave, oldest first. */
+  replies: string[];
   /** The records the Givens describe, saved as the When starts. */
   stored: ReadinessRecord[];
   saved: boolean;
@@ -81,22 +90,22 @@ type Ctx = {
   prompts: string[];
 };
 
-const freshScript = (): Script => ({ lines: new Map(), criteria: new Map(), leftOut: new Set(), twice: new Set(), doubts: [] });
+const freshScript = (): Script => ({ lines: new Map(), criteria: new Map(), leftOut: new Set(), twice: new Set(), doubts: [], added: new Map(), raw: new Map() });
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi528?: Ctx };
-  w.pbi528 ??= { script: freshScript(), asked: 0, stored: [], saved: false, prompts: [] };
+  w.pbi528 ??= { script: freshScript(), asked: 0, replies: [], stored: [], saved: false, prompts: [] };
   return w.pbi528;
 }
 
-Before({ tags: "@pbi-528", ...long }, async function () {
+Before({ tags: "@pbi-528 or @pbi-1817", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
   await d.pool.query("update wip_policy set mode = 'fixed', current_wip = 1, usage_paused_until = null");
 });
 
-After({ tags: "@pbi-528", ...long }, async function () {
+After({ tags: "@pbi-528 or @pbi-1817", ...long }, async function () {
   // PBI 89 and PBI 265 close their control plane only in their own scenarios.
   const c = p89(this);
   await c.close?.();
@@ -121,7 +130,7 @@ function itemId(world: object, n: number): string {
   return it.id;
 }
 
-async function boardItem(world: object, n: number): Promise<FactoryItem> {
+export async function boardItem(world: object, n: number): Promise<FactoryItem> {
   const fi = await p89(world).fake!.adapter.getItem(String(n));
   assert.ok(fi, `item ${n} isn't on the board`);
   return fi;
@@ -195,7 +204,7 @@ Given("item {int} is waiting for its readiness check", async function (n: number
 // ---- the judge ----
 
 /** The dor.md line `line`, which has to be one the item is judged against. */
-function known(world: object, line: string): string {
+export function known(world: object, line: string): string {
   assert.ok(dorLines(world).includes(line), `"${line}" isn't a line of the Definition of Ready`);
   return line;
 }
@@ -244,6 +253,8 @@ Given("the judge will have these doubts left about item {int}:", function (_n: n
 function judgeReply(s: Script, item: FactoryItem, dor: Policy): string {
   if (s.reply !== undefined) return s.reply;
   const lines = dor.criteria.filter((c) => !s.leftOut.has(c.text)).flatMap((c) => {
+    const raw = s.raw.get(c.text);
+    if (raw) return raw.map((fields) => JSON.stringify({ index: c.index, ...fields }));
     const a = s.lines.get(c.text) ?? { result: "passed", reason: `The item meets line ${c.index}.` };
     const answer = JSON.stringify({ index: c.index, status: a.result, reason: a.reason });
     return s.twice.has(c.text) ? [answer, answer] : [answer];
@@ -251,22 +262,25 @@ function judgeReply(s: Script, item: FactoryItem, dor: Policy): string {
   const criteria = item.acceptanceCriteria.flatMap((t, i) => {
     if (s.leftOut.has(t)) return [];
     const a = s.criteria.get(t) ?? { scenario: true, reason: `A test can check criterion ${i + 1}.` };
-    return [JSON.stringify({ criterion: i + 1, ...a })];
+    return [JSON.stringify({ ...(s.numbers?.(i + 1) ?? { criterion: i + 1 }), ...a, ...s.added.get(t) })];
   });
   return [...lines, ...criteria, JSON.stringify({ flags: [], oversized: false, doubts: s.doubts })].join("\n");
 }
 
 // ---- the readiness check ----
 
-async function check(world: object): Promise<void> {
+/** One pass of the poller, under the factory's current readiness logic unless `logic` gives another. */
+export async function check(world: object, logic?: ReadinessLogic): Promise<void> {
   const c = p89(world);
   const m = ctx(world);
   await pollOnce({
-    pool: pool(), adapter: c.fake!.adapter, repoHost: c.host!, sourceId: c.sourceId!,
+    pool: pool(), adapter: c.fake!.adapter, repoHost: c.host!, sourceId: c.sourceId!, ...(logic ? { logic } : {}),
     judge: async (item: FactoryItem, dor: Policy, spent) => {
       m.asked++;
       spent?.({ model: "claude-haiku-4-5", effort: "medium", tokensIn: 1000, tokensOut: 50, costUsd: 0.003 });
-      return judgeReply(m.script, item, dor);
+      const reply = judgeReply(m.script, item, dor);
+      m.replies.push(reply);
+      return reply;
     },
   });
 }
@@ -276,9 +290,9 @@ When("the poller runs a readiness check on item {int}", long, async function (_n
 });
 
 /** The item's first check, which fails `line`. The judge then answers the next one as if no step had scripted it. */
-async function firstCheckFails(world: object, n: number, line: string, reason: string): Promise<void> {
+export async function firstCheckFails(world: object, n: number, line: string, reason: string, logic?: ReadinessLogic): Promise<void> {
   ctx(world).script.lines.set(known(world, line), { result: "failed", reason });
-  await check(world);
+  await check(world, logic);
   assert.equal(await stateOf(world, n), "NotReady", `item ${n}'s first readiness check didn't turn it away`);
   ctx(world).script = freshScript();
 }
@@ -302,7 +316,7 @@ function passedOrFailed(s: string): "passed" | "failed" {
   return s;
 }
 
-function yes(s: string): boolean {
+export function yes(s: string): boolean {
   assert.ok(s === "yes" || s === "no", `"${s}" isn't yes or no`);
   return s === "yes";
 }
@@ -316,7 +330,7 @@ const doubtsOf = (t: DataTable): string[] => t.hashes().map((r) => r.doubt);
 const records = (world: object, n: number) => readinessRecords(pool(), itemId(world, n));
 
 /** The item's only readiness record. */
-async function theRecord(world: object, n: number): Promise<ReadinessRecord> {
+export async function theRecord(world: object, n: number): Promise<ReadinessRecord> {
   const rs = await records(world, n);
   assert.equal(rs.length, 1, `item ${n} has ${rs.length} readiness records`);
   return rs[0];

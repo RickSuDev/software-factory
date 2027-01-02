@@ -1,13 +1,14 @@
 // #1732: restores a backup into an empty database and empty blob storage. The whole file is read once before anything is
 // written, the database changes in one transaction that commits last, and a restore that stops deletes each blob and
-// container it made. So a restore that stops changes nothing.
+// container it made. So a restore that stops changes nothing, unless the blob storage no longer answers those deletes, which
+// it then says.
 import { BlobServiceClient, type ContainerClient } from "@azure/storage-blob";
 import { existsSync } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { Readable } from "node:stream";
 import type pg from "pg";
 import { applyMigrations, PROBE_RUNS_TABLE } from "../store/db.ts";
+import { realTimer, STALL_MS, type StartTimer } from "./backup.ts";
 import { BACKUP_FILE, NotWhole, partialName, readBackup, type Header } from "./format.ts";
 
 export type RestoreDeps = {
@@ -18,13 +19,15 @@ export type RestoreDeps = {
   folder: string;
   name: string;
   log: (line: string) => void;
+  /** What ends a request the blob storage doesn't answer. A timer by default. */
+  startTimer?: StartTimer;
 };
 
 export type Restored = { takenAt: string; rows: number; blobs: number };
 
 /** A row batch's most bytes, unless one row alone is larger. */
 const BATCH_BYTES = 1_000_000;
-/** A blob up to this size is read whole. A larger one is sent in blocks of this size. */
+/** A blob up to this size is read whole. A larger one is sent in blocks of about this size. */
 const BLOCK_BYTES = 8_000_000;
 
 const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
@@ -36,7 +39,7 @@ export async function restoreBackup(d: RestoreDeps): Promise<Restored> {
   const { end } = await readBackup(path).catch((e: unknown) => {
     throw e instanceof NotWhole ? new Error(`The backup isn't whole: ${e.message}. Nothing was restored.`) : e;
   });
-  const blobs = blobWriter(d.blob);
+  const blobs = blobWriter(d.blob, d.startTimer ?? realTimer);
   if (await blobs.holdsFiles()) throw new Error("The blob storage already holds files, so nothing was restored. A backup is restored only into empty blob storage.");
   const c = await d.pool.connect();
   let restored: Restored;
@@ -187,15 +190,35 @@ async function untracked(c: pg.PoolClient, folder: string): Promise<string[]> {
   return left.length ? ["The restored factory has no record of these backup files, so it never deletes them. Delete the ones you don't need by hand:", ...left] : [];
 }
 
-function blobWriter(connection: string) {
+function blobWriter(connection: string, startTimer: StartTimer) {
   const service = BlobServiceClient.fromConnectionString(connection, { retryOptions: { maxTries: 3, retryDelayInMs: 1000, maxRetryDelayInMs: 5000 } });
   const containers = new Map<string, ContainerClient>();
   const made: ContainerClient[] = [];
   const written: { container: ContainerClient; name: string }[] = [];
+  /**
+   * Makes one call to the blob storage, its retries included, and ends it after STALL_MS. The SDK itself sets no limit on
+   * the wait for an answer. Each call has a signal of its own, so `undo` still works after one was ended.
+   */
+  async function answered<T>(call: (abortSignal: AbortSignal) => Promise<T>): Promise<T> {
+    const stalled = new AbortController();
+    const stopTimer = startTimer(() => stalled.abort(new Error("The blob storage didn't answer for 10 minutes.")), STALL_MS);
+    try {
+      return await call(stalled.signal);
+    } catch (e) {
+      throw stalled.signal.aborted ? stalled.signal.reason : e;
+    } finally {
+      stopTimer();
+    }
+  }
   return {
     async holdsFiles(): Promise<boolean> {
-      for await (const { name } of service.listContainers()) {
-        for await (const _ of service.getContainerClient(name).listBlobsFlat()) return true;
+      const names = await answered(async (abortSignal) => {
+        const found: string[] = [];
+        for await (const { name } of service.listContainers({ abortSignal })) found.push(name);
+        return found;
+      });
+      for (const name of names) {
+        if (!(await answered((abortSignal) => service.getContainerClient(name).listBlobsFlat({ abortSignal }).next())).done) return true;
       }
       return false;
     },
@@ -204,27 +227,48 @@ function blobWriter(connection: string) {
       const name = path.slice(cut + 1);
       let container = containers.get(path.slice(0, cut));
       if (!container) {
-        container = service.getContainerClient(path.slice(0, cut));
-        if ((await container.createIfNotExists()).succeeded) made.push(container);
+        const fresh = service.getContainerClient(path.slice(0, cut));
+        if ((await answered((abortSignal) => fresh.createIfNotExists({ abortSignal }))).succeeded) made.push(fresh);
+        container = fresh;
         containers.set(path.slice(0, cut), container);
       }
       const blob = container.getBlockBlobClient(name);
       // Noted first, since an upload that failed may still have stored it.
       written.push({ container, name });
-      if (size > BLOCK_BYTES) await blob.uploadStream(Readable.from(bytes), BLOCK_BYTES, 2);
-      else {
+      if (size <= BLOCK_BYTES) {
         const parts: Buffer[] = [];
         for await (const b of bytes) parts.push(b);
-        await blob.uploadData(Buffer.concat(parts));
+        const whole = Buffer.concat(parts);
+        await answered((abortSignal) => blob.uploadData(whole, { abortSignal }));
+        return;
       }
+      // Block by block here, since the SDK's uploadStream gives its blocks' requests no abort signal.
+      const ids: string[] = [];
+      let parts: Buffer[] = [];
+      let held = 0;
+      const stage = async () => {
+        const block = Buffer.concat(parts);
+        parts = [];
+        held = 0;
+        const id = Buffer.from(String(ids.length).padStart(8, "0")).toString("base64");
+        await answered((abortSignal) => blob.stageBlock(id, block, block.length, { abortSignal }));
+        ids.push(id);
+      };
+      for await (const b of bytes) {
+        parts.push(b);
+        held += b.length;
+        if (held >= BLOCK_BYTES) await stage();
+      }
+      if (held) await stage();
+      await answered((abortSignal) => blob.commitBlockList(ids, { abortSignal }));
     },
-    /** Deletes what this restore stored. */
+    /** Deletes what this restore stored. It stops at the first delete that fails, so a dead storage holds it up once. */
     async undo(log: (line: string) => void): Promise<void> {
       try {
-        for (const w of written) await w.container.getBlobClient(w.name).deleteIfExists();
-        for (const m of made) await m.deleteIfExists();
+        for (const w of written) await answered((abortSignal) => w.container.getBlobClient(w.name).deleteIfExists({ abortSignal }));
+        for (const m of made) await answered((abortSignal) => m.deleteIfExists({ abortSignal }));
       } catch (e) {
-        log(`The blob storage still holds files that this restore stored, since they couldn't be deleted: ${(e as Error).message}`);
+        log(`The blob storage may still hold files that this restore stored, since they couldn't be deleted: ${(e as Error).message}`);
       }
     },
   };

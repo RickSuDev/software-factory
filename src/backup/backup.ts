@@ -23,8 +23,11 @@ export const KEPT = 7;
 const BACKUP_LOCK_KEY = 7402;
 /** Tables whose rows a backup leaves out: sign-in sessions. */
 const LEFT_OUT = ["session"];
-/** A backup that writes nothing for this long fails, so one stuck on a dead disk or connection is tried again. */
-const STALL_MS = 10 * 60_000;
+/**
+ * A backup that writes nothing for this long fails, so one stuck on a dead disk or connection is tried again. The restore
+ * waits as long for each answer of the blob storage.
+ */
+export const STALL_MS = 10 * 60_000;
 const ROWS_AT_ONCE = 200;
 const UNLOCK_WAIT_MS = 5_000;
 /** How often, and how far apart, a partial file that another program holds is tried again. */
@@ -32,6 +35,9 @@ const LOCKED_TRIES = 60;
 const LOCKED_WAIT_MS = 1_000;
 /** What Windows answers while another program, such as a sync client or a virus scanner, has the file open. */
 const LOCKED = new Set(["EBUSY", "EPERM", "EACCES"]);
+
+/** Calls `end` in `ms`, unless the function it returns is called first. */
+export type StartTimer = (end: () => void, ms: number) => () => void;
 
 export type BackupDeps = {
   pool: pg.Pool;
@@ -43,15 +49,15 @@ export type BackupDeps = {
   createFile?: (path: string) => Writable;
   /** Ends the backup under way when the worker stops. */
   signal?: AbortSignal;
-  /** Calls `end` in `ms`, unless the function it returns is called first: what ends a stuck backup. A timer by default. */
-  startTimer?: (end: () => void, ms: number) => () => void;
+  /** What ends a stuck backup. A timer by default. */
+  startTimer?: StartTimer;
   /** Waits `ms`, or rejects once `signal` is aborted: between tries at a file another program holds. A timer by default. */
   wait?: (ms: number, signal: AbortSignal) => Promise<unknown>;
   /** What it logs never holds the folder's path, since live evidence can quote the worker's log on a public issue. */
   log?: Pick<Console, "log" | "error">;
 };
 
-const realTimer = (end: () => void, ms: number) => {
+export const realTimer: StartTimer = (end, ms) => {
   const t = setTimeout(end, ms).unref();
   return () => clearTimeout(t);
 };

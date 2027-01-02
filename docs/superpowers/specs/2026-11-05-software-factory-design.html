@@ -12223,8 +12223,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and takes back the files it stored when it stops partway,
     so a restore that stops with an error changes nothing.
 
+    A call to the blob storage that isn't answered within 10 minutes stops the restore with an error.
+    When the blob storage doesn't answer the deletes either, files may be left in it, and the command says so.
+
     One that is killed, such as by a power cut, leaves the database as it was but may leave files in the blob storage.
-    The next restore then refuses, until the new storage volume is removed.
+    While files are left there, the next restore refuses, until the new storage volume is removed.
 
     A copy that the owner renamed can be restored from too,
     and it stays the owner's:

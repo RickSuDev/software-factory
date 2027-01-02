@@ -15,7 +15,7 @@ import { createPool, migrate } from "../store/db.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { backUpIfDue } from "./backup.ts";
 import { backupName, NotWhole, partialName, readBackup } from "./format.ts";
-import { restoreBackup } from "./restore.ts";
+import { restoreBackup, type RestoreDeps } from "./restore.ts";
 
 const T0 = new Date("2027-03-02T03:00:00.123Z");
 const later = (hours: number) => new Date(T0.getTime() + hours * 3_600_000);
@@ -112,7 +112,7 @@ describe("backing up and restoring", dbTest, () => {
     return pool;
   }
 
-  const restore = (pool: pg.Pool, to: BlobAccount, log: string[] = [], o: { folder?: string; name?: string } = {}) =>
+  const restore = (pool: pg.Pool, to: BlobAccount, log: string[] = [], o: Partial<RestoreDeps> = {}) =>
     restoreBackup({ pool, blob: to.connection, folder: dir, name: NAME, log: (l) => void log.push(l), ...o });
 
   /** Writes `n` backups, one a day from the `from`th day on. */
@@ -179,6 +179,42 @@ describe("backing up and restoring", dbTest, () => {
     assert.deepEqual([...to.blobs.keys()], []);
     assert.equal((await pool.query("select 1 from pg_tables where schemaname = 'public'")).rowCount, 0);
   });
+
+  for (const [what, which, left] of [
+    ["the look for files", (method) => method === "GET", []],
+    ["a container's making", (method, path) => method === "PUT" && path === "transcripts/", []],
+    ["a file", (method, path) => method === "PUT" && path === "transcripts/b", []],
+    ["a large file's block", (method, path) => method === "PUT" && path === "transcripts/c-large", []],
+    ["a file, and then the deletes", (method, path) => method === "DELETE" || path === "transcripts/b", ["transcripts/a"]],
+  ] as [string, (method: string, path: string) => boolean, string[]][]) {
+    test(`a restore whose blob storage never answers ${what} ends after 10 minutes`, { timeout: 60_000 }, async () => {
+      blob.put("transcripts/a", "a");
+      blob.put("transcripts/b", "b");
+      blob.put("transcripts/c-large", randomBytes(9_000_000));
+      await backUp(T0);
+      const pool = await emptyDb();
+      const to = await blobAccount();
+      extra.push(() => to.close());
+      const timers = new Set<{ end: () => void; ms: number }>();
+      const waits: number[][] = [];
+      to.neverAnswer(which, () => {
+        waits.push([...timers].map((t) => t.ms));
+        for (const t of timers) t.end();
+      });
+      const log: string[] = [];
+      const startTimer = (end: () => void, ms: number) => {
+        const t = { end, ms };
+        timers.add(t);
+        return () => void timers.delete(t);
+      };
+      await assert.rejects(restore(pool, to, log, { startTimer }), { message: "The blob storage didn't answer for 10 minutes." });
+      assert.deepEqual(waits, left.length ? [[600_000], [600_000]] : [[600_000]], "each request that got no answer was waited for once");
+      assert.equal(timers.size, 0, "no timer outlives the restore");
+      assert.deepEqual([...to.blobs.keys()], left);
+      assert.equal(log.filter((l) => l.startsWith("The blob storage may still hold files")).length, left.length, "it says when files may be left");
+      assert.equal((await pool.query("select 1 from pg_tables where schemaname = 'public'")).rowCount, 0);
+    });
+  }
 
   test("a restore from the owner's renamed copy leaves that copy the owner's, and the original the factory's to delete", async () => {
     await backUp(T0);

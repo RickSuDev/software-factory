@@ -8899,7 +8899,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   such as those made after the restored backup.
   The factory never deletes them, so the owner does by hand.
   It deletes the blobs it stored when it stops partway with an error.
-  One that is killed leaves them, and the runbook says to remove the new storage volume.
+  Each call to the blob storage, the deletes included, has an abort signal of its own that ends it after 10 minutes (`STALL_MS`),
+  and the restore then stops with an error.
+  When a delete fails or isn't answered, it deletes no more, and prints that files may be left.
+  One that is killed leaves them too, and in both cases the runbook says to remove the new storage volume.
   The next start's `migrate` applies any later migration.
 
 - [ ] **Step 1:

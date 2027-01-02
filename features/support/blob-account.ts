@@ -17,6 +17,8 @@ export type BlobAccount = {
   stopAnsweringAfter(reads: number): void;
   /** From now on a read of the blob at `path` gives half of it and then nothing more. Resolves once one has. */
   hangOn(path: string): Promise<void>;
+  /** From now on it takes the requests that `which` picks and never answers them. It calls `reached` at each one. */
+  neverAnswer(which: (method: string, path: string) => boolean, reached: () => void): void;
   close(): Promise<void>;
 };
 
@@ -35,6 +37,7 @@ export async function blobAccount(): Promise<BlobAccount> {
   const staged = new Map<string, Map<string, Buffer>>();
   let readsLeft = Infinity;
   let hanging: { path: string; reached: () => void } | undefined;
+  let silent: { which: (method: string, path: string) => boolean; reached: () => void } | undefined;
   const at = new Date(0).toUTCString();
 
   const send = (res: ServerResponse, status: number, headers: Record<string, string | number> = {}, body?: Buffer | string) =>
@@ -53,6 +56,7 @@ export async function blobAccount(): Promise<BlobAccount> {
     const path = `${container}/${name}`;
     const head = req.method === "HEAD";
     const body = await bodyOf(req);
+    if (silent?.which(req.method!, path)) return silent.reached();
     if (readsLeft <= 0) return void req.socket.destroy();
 
     if (!container) {
@@ -132,6 +136,7 @@ export async function blobAccount(): Promise<BlobAccount> {
       readsLeft = reads;
     },
     hangOn: (path) => new Promise<void>((reached) => void (hanging = { path, reached })),
+    neverAnswer: (which, reached) => void (silent = { which, reached }),
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

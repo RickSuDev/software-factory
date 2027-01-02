@@ -66,7 +66,7 @@ A backup that was cut short or lost doesn't count towards the newest 7, and the 
 
 ### Restore
 
-The command fills an empty database and empty blob storage. It stops with an error, and changes nothing, when the database holds an item, the blob storage holds a file, or the backup isn't whole. If only one of the two data volumes was lost, the other still holds data, so remove that volume too before you start. Keep a copy of it until the restore has worked.
+The command fills an empty database and empty blob storage. It stops with an error, and changes nothing, when the database holds an item, the blob storage holds a file, or the backup isn't whole. It also stops with an error when the blob storage leaves a call unanswered for 10 minutes. If only one of the two data volumes was lost, the other still holds data, so remove that volume too before you start. Keep a copy of it until the restore has worked.
 
 1. On a new machine, follow ["Getting started" in the README](../../../README.md#getting-started) up to the first start, and let OneDrive download the backup.
 2. Move `config/sources.yml` out of the checkout, so the factory reads no board and its new database holds no item.
@@ -90,7 +90,7 @@ The command fills an empty database and empty blob storage. It stops with an err
 7. Press Ctrl+C on `aspire run`, put `config/sources.yml` back, and run `aspire run` again. Its migrate brings an older backup's database up to date.
 8. Sign in, and set the backup folder on the Configuration page again if its path is another one on this machine.
 
-If the restore was cut off before it ended, such as by Ctrl+C, a closed terminal or a power cut, the database is still empty but the blob storage may hold some of the files. The next try then stops, because the blob storage already holds files. Press Ctrl+C on `aspire run`, remove the new storage volume (`docker volume ls` lists it), and run `aspire run` again. Then go on from step 4, with the new `FACTORY_BLOB`. Check that it's the new machine's volume, or the one made for this restore, before you remove it.
+If the restore was cut off before it ended, such as by Ctrl+C, a closed terminal or a power cut, or it said that the blob storage may still hold files, the database is still empty but the blob storage may hold some of the files. The next try then stops, because the blob storage already holds files. Press Ctrl+C on `aspire run`, remove the new storage volume (`docker volume ls` lists it), and run `aspire run` again. Then go on from step 4, with the new `FACTORY_BLOB`. Check that it's the new machine's volume, or the one made for this restore, before you remove it.
 
 An item that was running when the backup was taken starts its stage again once its old claim has run out.
 

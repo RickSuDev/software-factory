@@ -12259,11 +12259,12 @@ The second draft is filed as written, its data collection PBI included.
   `DATA_COLLECTION_LABEL_DEF` is created first when the repo lacks the label.
 - The retro PBI is filed next, with the issue it waits for under "The data it depends on".
   `RetroTracker.addBlockedBy` then adds the blocker, and the retro PBI goes on the board last.
-- A data collection PBI holds `dataMarker`, and a blocked retro PBI holds `blockerMarker` beside its `filingMarker`.
+- A data collection PBI holds `dataMarker`, and a blocked retro PBI holds `blockerMarker` right after its `filingMarker`.
   A try that finds its own `dataMarker` uses that PBI whatever the writer says, and never counts it as covering the problem.
   `ensureBoarded` first puts that PBI on the board, before the coverage check, so a try that ends in a comment doesn't leave it on no board.
   It skips one that is closed, and one an `item` row shows the factory took in, since adding it again sets its status back.
   A try that finds its own retro PBI reads the blocker from `blockerMarker` with `blockerIn`, and adds it when `RetroTracker.blockedBy` doesn't list it.
+  `blockerIn` counts only a marker right after the PBI's own `filingMarker`, so one in the writer's text, a quoted diff or another issue's title adds no blocker.
 - `coveringPrompt` marks each `data-collection` issue and says one that only collects data about a problem doesn't cover it.
 - `CLAUDE.md` tells every session to do the same for an item it files or a decision it makes.
 - The worker prints the line in `src/worker/start-lines/1735.ts` once as it starts, as #1735's live evidence.

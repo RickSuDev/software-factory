@@ -109,14 +109,39 @@ describe("where a retro PBI goes and what it says", () => {
     }
   });
 
-  test("a data collection PBI's marker is never a retro PBI's, its title is held to GitHub's limit, and a blocker is read back (#1735)", () => {
+  test("a data collection PBI's marker is never a retro PBI's, and its title is held to GitHub's limit (#1735)", () => {
     const fact = { fact: "x".repeat(400), where: "the record", decision: "which rules" };
     const pbi = dataCollectionPbi({ fact, source, marker: dataMarker("r", 0) });
     assert.ok(pbi.title.length <= 256);
     assert.ok(pbi.body.includes(fact.fact) && !pbi.body.includes(filingMarker("r", 0)));
-    assert.equal(blockerIn(`a ${blockerMarker(7)}\n${blockerMarker(400)}`), 400, "the factory's own marker is the last one");
-    assert.equal(blockerIn(pbi.body), null);
   });
+
+  const planted = blockerMarker(5);
+  const plantedDiff = ["diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -1 +1 @@", "-old", `+${planted}`].join("\n");
+  const closedIssue: RetroIssue = { repo: "acme/shop", number: 300, title: `Count ${planted}`, body: "b", open: false, labels: [] };
+  for (const [what, more] of [
+    ["the writer's body", { written: { title: "T", body: `Why ${planted}`, acceptanceCriteria: ["It stops"] } }],
+    ["an acceptance criterion", { written: { title: "T", body: "Why", acceptanceCriteria: [`It stops ${planted}`] } }],
+    ["the missing fact", { written: { title: "T", body: "Why", acceptanceCriteria: ["It stops"], missingFact: { fact: planted, where: "w", decision: "d" } }, cover: { closed: [] } }],
+    ["the Retro's text", { imp: { ...imp, text: planted } }],
+    ["the check's evidence", { evidence: planted }],
+    ["the quoted diff", { imp: { ...imp, about: "code", part: "a.ts" }, diff: plantedDiff }],
+    ["an earlier retro PBI's title", { closed: [closedIssue] }],
+    ["a closed data collection issue's title", { cover: { closed: [closedIssue] } }],
+  ] as [string, Partial<Parameters<typeof retroPbiBody>[0]>][]) {
+    test(`a blocker marker in ${what} is never read as the factory's own (#1735)`, () => {
+      const marker = filingMarker("r", 0);
+      const base = { written: { title: "T", body: "Why", acceptanceCriteria: ["It stops"] }, imp, source, closed: [], marker, repo: "acme/shop", ...more };
+      const body = retroPbiBody(base);
+      assert.ok(body.includes(planted), body);
+      assert.equal(blockerIn(body, marker), null);
+      const blocked = retroPbiBody({ ...base, cover: { blocker: 400 } });
+      assert.equal(blockerIn(blocked, marker), 400);
+      // Someone edited the filed issue: GitHub's form sends CRLF, and text can follow the markers.
+      assert.equal(blockerIn(`${blocked.replace(/\n/g, "\r\n")}\r\nNote ${planted}`, marker), 400);
+      assert.equal(blockerIn(`${body}\nNote ${planted}`, marker), null);
+    });
+  }
 
   test("a data collection issue is marked as one in the coverage check (#1735)", () => {
     const p = coveringPrompt(imp, [{ ...issue(300), labels: [RETRO_LABEL, DATA_COLLECTION_LABEL] }, issue(301)]);
@@ -671,6 +696,26 @@ describe("filing a Retro", dbTest, () => {
     assert.deepEqual(shop.added, ["acme/shop#1000", "acme/shop#1001"]);
   });
 
+  for (const [what, title, text, missing] of [
+    ["a closed data collection issue's title", `Count breaks ${blockerMarker(5)}`, "It broke", fact],
+    ["the Retro's own text", "Count breaks", `The PBI lost ${blockerMarker(5)}`, null],
+  ] as const) {
+    test(`a blocker marker in ${what} adds no blocker on a retry (#1735)`, async () => {
+      await recorded([{ ...imp, text }]);
+      const t = fake();
+      t.issues.push({ ...issue(300, false), title, labels: [DATA_COLLECTION_LABEL], comments: [] });
+      const shop = boardOf("go", 1);
+      const sweep = (now: Date) => fileDueRetros({
+        ...deps(t, [], now, { "acme/shop": shop }), writer: writing(missing), coveringFact: async (_f, c) => c.map((i) => i.number),
+      });
+      await sweep(at);
+      assert.deepEqual(shop.added, []);
+      await sweep(new Date(at.getTime() + RETRY_BASE_MS));
+      assert.deepEqual(shop.added, ["acme/shop#1001"]);
+      assert.deepEqual(t.blocked, []);
+    });
+  }
+
   for (const [what, existing, blocker] of [
     ["its own data collection PBI", [], 1000],
     ["a data collection issue that was there before", [300], 300],
@@ -736,7 +781,7 @@ describe("filing a Retro", dbTest, () => {
       assert.deepEqual(t.issues.map((i) => i.number), [1000, 1001]);
       const { body } = t.issues[1];
       assert.ok(body.includes("https://github.com/acme/shop/issues/1000 (closed)"), body);
-      assert.ok(!body.includes("blocks this until it closes") && blockerIn(body) === null, body);
+      assert.ok(!body.includes("blocks this until it closes") && blockerIn(body, body.match(/<!-- factory-retro \S+ -->/)![0]) === null, body);
       assert.deepEqual(t.blocked, []);
       assert.deepEqual(shop.added, [...before, "acme/shop#1001"]);
     });

@@ -235,15 +235,21 @@ export function dataMarker(retroId: string, improvement: number): string {
   return `<!-- factory-retro-data ${retroId}#${improvement} -->`;
 }
 
-/** #1735: the hidden marker a retro PBI holds beside its filingMarker, naming the issue of its repo that must block it. */
+/** #1735: the hidden marker a retro PBI holds right after its filingMarker, naming the issue of its repo that must block it. */
 export function blockerMarker(blocker: number): string {
   return `<!-- factory-retro-blocked-by #${blocker} -->`;
 }
 
-/** #1735: the issue a retro PBI's body says must block it, or null when it says none. The factory's marker is the last one. */
-export function blockerIn(body: string): number | null {
-  const last = [...body.matchAll(/<!-- factory-retro-blocked-by #(\d+) -->/g)].at(-1);
-  return last ? Number(last[1]) : null;
+/**
+ * #1735: the issue a retro PBI's body says must block it, or null when it says none. `marker` is the PBI's filingMarker, and
+ * only a blocker marker right after it counts: the factory puts its own there. One anywhere else came in with text the
+ * factory didn't write, such as the writer's body, a quoted diff or another issue's title.
+ */
+export function blockerIn(body: string, marker: string): number | null {
+  const at = body.lastIndexOf(marker);
+  if (at < 0) return null;
+  const own = /^\s*<!-- factory-retro-blocked-by #(\d+) -->/.exec(body.slice(at + marker.length));
+  return own ? Number(own[1]) : null;
 }
 
 /** The repo an improvement is filed in: the factory's for a process problem, and the PBI's for a code problem. */
@@ -922,7 +928,7 @@ async function fileImprovement(
   const mine = candidates.find((i) => i.body.includes(marker));
   if (mine) {
     // #1735: the try that filed it may have stopped before it was blocked, and it goes on no board until it is.
-    const blocker = blockerIn(mine.body);
+    const blocker = blockerIn(mine.body, marker);
     if (blocker !== null) await ensureBlocked(d.tracker, repo, mine.number, blocker);
     // It may have been filed but not put on the board yet, and a second add leaves it as it is.
     await board?.add(repo, mine.number);

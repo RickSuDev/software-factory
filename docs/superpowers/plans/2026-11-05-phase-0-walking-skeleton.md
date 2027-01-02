@@ -4128,6 +4128,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.priority_set_at`,
     added by `044_item_priority_set.sql`,
     holds when the owner last set the item's priority on its page (#755).
+    `item.data_collection_label`,
+    added by `045_item_data_collection_label.sql`,
+    holds whether the item's issue carried the `data-collection` label at the last poll that read it (#1733).
   - `ci_wait_overdue`,
     added by `045_ci_wait_overdue.sql` (#893),
     holds one row per item, for its latest CI wait that ended with the item unclaimed:
@@ -4136,9 +4139,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `sha`,
     `ended_at`,
     and `reasons`, from the latest tick that didn't claim the item.
-    `item.data_collection_label`,
-    added by `045_item_data_collection_label.sql`,
-    holds whether the item's issue carried the `data-collection` label at the last poll that read it (#1733).
+    The same migration grants `factory_app` this table,
+    and `head_wait`, `main_break` and `main_rerun`,
+    which their own migrations left out.
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.

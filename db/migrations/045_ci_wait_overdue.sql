@@ -9,3 +9,7 @@ create table ci_wait_overdue (
   ended_at timestamptz not null,
   reasons text[] not null
 );
+-- The services connect as factory_app. Every read of the waits joins head_wait, and the same tick reads main_break and
+-- main_rerun, which their own migrations never granted, so the grant on the new table alone wouldn't let it report a wait.
+grant select, insert, update on ci_wait_overdue, head_wait, main_break to factory_app;
+grant select, insert, update, delete on main_rerun to factory_app;

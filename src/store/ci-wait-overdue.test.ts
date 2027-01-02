@@ -1,11 +1,13 @@
 // #893: when a CI wait that is over ended.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { fakeRepoHost } from "../adapters/fake.ts";
 import { RateLimited, type RateLimitHold } from "../adapters/github/rate-limit.ts";
 import type { CiCheck } from "../adapters/types.ts";
-import { waitEndedAt } from "./ci-wait-overdue.ts";
+import { CI_WAIT_OVERDUE, currentWaits, overdueItems, recordOverdue, waitEndedAt } from "./ci-wait-overdue.ts";
 import type { CiWait } from "./ci-wait.ts";
+import { createPool } from "./db.ts";
+import { dbTest, startTestDb } from "./test-db.ts";
 
 const at = (hhmm: string) => new Date(`2026-12-06T${hhmm}:00Z`);
 const wait: CiWait = { itemId: "1", repo: "acme/shop", sha: "c1", since: at("09:00") };
@@ -150,5 +152,37 @@ describe("waitEndedAt", () => {
     assert.equal(await ended(broken, at("09:20")), null);
     assert.equal(await ended(null), "10:00");
     assert.equal(await ended(null, at("09:20")), null);
+  });
+});
+
+describe("the record of overdue waits", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db.stop();
+  });
+
+  it("can be read and kept by factory_app, the services' role", async () => {
+    const id = async (sql: string, args: unknown[] = []) => (await db.pool.query<{ id: string }>(`${sql} returning id`, args)).rows[0]!.id;
+    const source = await id("insert into backlog_source (adapter, url) values ('fake', 'overdue-role')");
+    const repo = await id("insert into repo (host_adapter, url) values ('fake', 'https://github.com/acme/shop')");
+    const item = await id("insert into item (source_id, external_id, title, state) values ($1, '893', 't', 'Queued')", [source]);
+    await id("insert into run (item_id, repo_id, next_stage, pr_number) values ($1, $2, 'address', 7)", [item, repo]);
+    await id("insert into event (item_id, actor, actor_id, kind, payload) values ($1, 'system', 't', 'transition', $2)",
+      [item, { event: "ci_pending", sha: "c1", since: at("09:00").toISOString() }]);
+    const pool = createPool(`${db.url}${db.url.includes("?") ? "&" : "?"}options=${encodeURIComponent("-c role=factory_app")}`);
+    try {
+      assert.equal((await pool.query("select current_user as u")).rows[0].u, "factory_app");
+      const [w] = await currentWaits(pool);
+      assert.equal(w?.itemId, item);
+      const actor = { actor: "system", actorId: "t" } as const;
+      for (const reasons of [["first"], ["second"]]) await recordOverdue(pool, actor, w!, { since: at("10:00"), reasons }, at("10:01"));
+      assert.deepEqual((await overdueItems(pool)).get(item), { since: at("10:00"), reasons: ["second"] });
+      assert.equal((await pool.query("select 1 from event where item_id = $1 and kind = $2", [item, CI_WAIT_OVERDUE])).rowCount, 1);
+    } finally {
+      await pool.end();
+    }
   });
 });

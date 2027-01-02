@@ -668,7 +668,7 @@ describe("cell API", dbTest, () => {
     const cell = await claimed("green");
     const stage = (body: object) => send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", ...body });
     const handedOn = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.greenHandoff;
-    const run = { command: "npm run bdd", output: "2 scenarios (2 passed)\n", ended: "finished", passed: ["Totals add up"], failed: [], artifact: null };
+    const run = { command: "npm run bdd", output: "2 scenarios (2 passed)\n", unread: ["$f: only the shell can work out its name"], ended: "finished", passed: ["Totals add up"], failed: [], artifact: null };
     const handoff = { attempt: 1, runs: [run], progressNotes: "The refund total is left" };
     assert.equal(await handedOn(), undefined);
     assert.equal((await stage({ attempt: 1, status: "failed", failureReason: "no", handoff })).status, 200);
@@ -680,8 +680,8 @@ describe("cell API", dbTest, () => {
     await stage({ attempt: 3, status: "started", handoff });
     assert.deepEqual(await handedOn(), handoff);
     assert.equal((await stage({ attempt: 3, status: "stopped", handoff: { runs: [{ ...run, ended: "running" }], progressNotes: null } })).status, 400);
-    assert.equal((await stage({ attempt: 3, status: "stopped", handoff: { attempt: 9, runs: [], progressNotes: "a\0b\ud800" } })).status, 200);
-    assert.deepEqual(await handedOn(), { attempt: 3, runs: [], progressNotes: "a\uFFFDb\uFFFD" });
+    assert.equal((await stage({ attempt: 3, status: "stopped", handoff: { attempt: 9, runs: [], progressNotes: "a\0b\ud800 ghs_abcdefghijklmnopqrstuvwxyz0123" } })).status, 200);
+    assert.deepEqual(await handedOn(), { attempt: 3, runs: [], progressNotes: "a\uFFFDb\uFFFD [removed]" });
     await db.pool.query("update run set signed_off_at = now() + interval '1 hour' where id = $1", [cell.runId]);
     assert.equal(await handedOn(), undefined);
     await db.pool.query("update run set signed_off_at = null where id = $1", [cell.runId]);

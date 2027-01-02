@@ -7039,19 +7039,28 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - Since #522 a Green attempt that ends `stopped` or `failed` saves a handoff for the next one (`src/cell/green-handoff.ts`).
     `outputFiles` in `src/cell/background-runs.ts` finds the files a background run's command writes to, by a redirect or `tee`,
     and `watchFiles` reads what the run wrote to each as the run ends.
+    It follows `cd`, variables the command sets to plain values, subshells and `bash -c`, with the environment the run gets (`commandEnv`).
     It skips a file the run left alone, and the part an append found there.
-    A file whose name only the shell can work out, such as a glob, isn't read.
-    `BackgroundRuns.kept` gives the attempt's runs, each with all it wrote and whether the cell stopped it.
+    A file it can't find or read has a line in the run's `unread` that says why,
+    such as one whose name only the shell can work out, as from a glob or `$(mktemp)`, one that wasn't there, or one the run hadn't changed.
+    One under `/dev` has none.
+    `watchReport` reads the scenarios of `bdd.report` as the run ends, if it changed during the run (`reportScenarios` in `src/bdd/messages.ts`).
+    `BackgroundRuns.kept` gives the attempt's runs, each with all it wrote, its `unread`, its report and whether the cell stopped it.
+    Two runs that went on at once and both ran scenarios get no report, since either may have written it.
     `end` builds the handoff with `buildHandoff` before its closing report, which carries it as `handoff`.
     Output and scenario names over `HANDOFF_OUTPUT_LIMIT`, 20,000 characters for one run, are cut,
     keeping the line of totals, the names, failed ones first within half the limit, and the end of the output,
-    and the whole output goes to `api.storeArtifact`.
+    and the whole output goes to `api.storeArtifact`, which gives the blob store `CALL_TIMEOUT_MS`, 90 seconds, to take it.
+    The artifacts of one handoff are stored at once.
     When that fails, other than by a lost lease, the handoff goes out with no link.
     Past `HANDOFF_TOTAL_LIMIT`, 200,000 characters across the runs, the older runs keep 1,000 each.
-    Terminal colours and other control characters are left out of the handoff, and stay in the artifact.
+    Terminal colours and other control characters are left out of the handoff and the artifact,
+    and then `removeCredentials` takes the credentials out of both, before anything is cut.
     `scenarioSummary` names scenarios only when the output holds cucumber-js's line of totals.
     It reads `<name> ✔` and `<name> ✖` lines, the pretty format's headings, and the lists of failed, undefined, pending and ambiguous scenarios.
-    cucumber-js's default format names no scenario that passed, so those show only in the totals.
+    cucumber-js's default format names no scenario that passed, so the names and verdicts also come from the run's report,
+    when it holds as many scenarios, and as many that passed, as the line of totals says.
+    Without such a report, `unread` says the names of the passed scenarios are missing.
     The progress notes are the last text message of Green's own agent, a subagent's and the CLI's own messages aside.
     Green's brief ends with `handoffText` of the handoff before it, from this claim or from the context's `greenHandoff`.
     An attempt whose agent never ran, as one that only reads CI, saves none and leaves the earlier one standing.
@@ -7518,9 +7527,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A malformed one gets 400 and stores nothing.
     It keeps at most 500 scenarios and cuts the path and each name to 1,000 characters.
     The report of a stopped or failed Green attempt whose agent ran carries its `handoff` (#522),
-    `{ attempt, runs: [{ command, output, ended, passed, failed, artifact }], progressNotes }` with each `ended` `finished` or `cut off`,
+    `{ attempt, runs: [{ command, output, unread, ended, passed, failed, artifact }], progressNotes }` with each `ended` `finished` or `cut off`,
     which `/stage` stores in `stage_run.handoff`, from migration 047 (`handoffOf` in `src/control/cell-api.ts`).
-    It keeps the last 20,000 characters of each output.
+    It keeps the last 20,000 characters of each output, and removes any credential the cell missed.
     Any other report's is ignored, and a malformed one gets 400 and stores nothing.
     A `started` report's `briefedFindings` is kept as the stall check's carry above says (#1292):
     at most 50, each whole up to 40,000 characters, a longer one left out rather than cut,

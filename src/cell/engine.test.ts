@@ -143,6 +143,7 @@ function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; 
       pr: async (b) => rec("/pr", b),
       checks: async (sha) => (rec("/checks", { sha }), { status: "success", failedChecks: [] }),
       release: async () => void rec("/release"),
+      storeArtifact: async ({ name }) => ({ url: `/artifacts/${name}` }),
       prText: async () => ({ title: "Item 482", body: "Refs #482" }),
       upload: async (b) => {
         rec("/upload-url", { kind: b.kind, stageId: b.stageId, attempt: b.attempt });
@@ -8773,6 +8774,30 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.deepEqual([handoff.runs.length, handoff.runs[0].ended, handoff.runs[0].artifact], [1, "cut off", null]);
     assert.ok(handoff.runs[0].output.endsWith("progress\nthe end\n"), handoff.runs[0].output.slice(-100));
     assert.equal(stored[0], `${"progress\n".repeat(5000)}the end\n`);
+  });
+
+  test("a Green attempt's handoff holds a run redirected through a variable, with the scenarios of the report it wrote, and names what it couldn't read (#522)", async () => {
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      const of = (id: string, name: string, status: string) => [{ pickle: { id, name, tags: [], steps: [{ id: `s${id}`, type: "Outcome", text: "ok" }] } }, { testCase: { id: `c${id}`, pickleId: id, testSteps: [{ id: `t${id}`, pickleStepId: `s${id}` }] } },
+        { testCaseStarted: { id: `r${id}`, testCaseId: `c${id}` } }, { testStepFinished: { testCaseStartedId: `r${id}`, testStepId: `t${id}`, testStepResult: { status } } }];
+      const from = join(h.root, "report.ndjson");
+      writeFileSync(from, [...of("1", "Totals add up", "PASSED"), ...of("2", "Refunds", "FAILED")].map((m) => JSON.stringify(m)).join("\n"));
+      const ids = [`OUT=${join(h.root, "full.txt")}; mkdir -p reports; cp ${from} reports/bdd.ndjson; echo "2 scenarios (1 failed, 1 passed)" > "$OUT" 2>&1`,
+        `f=$(mktemp ${h.root}/XXXXXX); echo lost > $f`].map((c) => a.backgroundRun!(c));
+      // Gives up only after 60 real seconds.
+      for (const until = Date.now() + 60_000; Date.now() < until;) {
+        const reads = await Promise.all(ids.map((id) => a.readBackground!(id as string)));
+        if (reads.every((r) => !r.denied && !r.running)) break;
+        await new Promise((res) => setTimeout(res, 20));
+      }
+      throw new Error("the agent's process died");
+    } });
+    await assert.rejects(h.run(), /the agent's process died/);
+    const { handoff } = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green").at(-1)!.body;
+    const { output, passed, failed, ended, unread } = handoff.runs[0];
+    assert.deepEqual({ output, passed, failed, ended, unread }, { output: "2 scenarios (1 failed, 1 passed)\n", passed: ["Totals add up"], failed: ["Refunds"], ended: "finished", unread: [] });
+    assert.deepEqual([handoff.runs[1].output, handoff.runs[1].unread], ["", ["$f: only the shell can work out its name"]]);
   });
 
   test("a Green attempt briefed with the handoff before it that passes saves none, and no later brief holds the old one (#522)", async () => {

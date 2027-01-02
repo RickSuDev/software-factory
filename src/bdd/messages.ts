@@ -72,6 +72,21 @@ export function classify(ndjson: string): Results {
   return results;
 }
 
+/** #522: a report's scenarios: how many it holds and how many passed, and the names of those that passed and that failed. */
+export type ReportScenarios = { total: number; passes: number; passed: string[]; failed: string[] };
+
+/**
+ * #522: the scenarios of a Cucumber Messages report, for a Green attempt's handoff. Each name is given once, and one
+ * that several scenarios share, as an outline's rows can, failed when any of them did. A skipped scenario, or one with
+ * no result, is only in `total`.
+ */
+export function reportScenarios(ndjson: string): ReportScenarios {
+  const all = [...classify(ndjson).values()];
+  const green = all.filter((r) => r.verdict === "green");
+  const failed = new Set(all.filter((r) => r.verdict !== "green" && !/^(?:SKIPPED at|no result for) /.test(r.reason)).map((r) => r.name));
+  return { total: all.length, passes: green.length, passed: [...new Set(green.map((r) => r.name))].filter((n) => !failed.has(n)), failed: [...failed] };
+}
+
 function tagged(results: Results, tag: string): ScenarioResult[] {
   return [...results.values()].filter((r) => r.tags.includes(tag));
 }

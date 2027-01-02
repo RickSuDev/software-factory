@@ -8709,6 +8709,14 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     each file read as the run ends, so a later run that writes over it loses nothing.
 
+    The handoff names each such file the cell couldn't find or read, and why, so a result it lacks is never taken for no output.
+
+    The names of the scenarios that passed and failed also come from the <code>bdd.report</code> the run wrote, when its counts agree with the output's totals,
+
+    since cucumber-js's default format doesn't name the ones that passed.
+
+    Credentials are removed from the handoff and its artifacts before anything is cut.
+
     A run is finished when it ended by itself, whatever its exit status, and cut off when the cell stopped it.
 
     The progress notes are the last message the attempt's own agent wrote.
@@ -13715,7 +13723,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       A stopped or failed Green attempt's <code>handoff</code> holds what it left for the next one,
 
-      as <code>{ attempt, runs: [{ command, output, ended, passed, failed, artifact }], progressNotes }</code>.
+      as <code>{ attempt, runs: [{ command, output, unread, ended, passed, failed, artifact }], progressNotes }</code>.
 
       It is null when the attempt's agent never ran, and for any other attempt (#522).
 

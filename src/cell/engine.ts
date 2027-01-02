@@ -53,7 +53,7 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import { docsToCompareBrief } from "./docs-to-compare.ts";
-import { BackgroundRuns, outputFiles, watchFiles, type Owner } from "./background-runs.ts";
+import { BackgroundRuns, outputFiles, watchFiles, watchReport, type Owner } from "./background-runs.ts";
 import { agentMessage, buildHandoff, handoffText, type GreenHandoff } from "./green-handoff.ts";
 import { headFromFiles, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
@@ -2353,7 +2353,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const handoff = c.stageId === "green" && status !== "passed" && c.progressNotes !== undefined
       ? await buildHandoff({ attempt: c.attempt, runs: backgroundRuns.kept(ownerOf(c)), progressNotes: c.progressNotes }, async (name, body) => {
         try {
-          return (await api.storeArtifact?.({ stageId: c.stageId, attempt: c.attempt, name, body }))?.url ?? null;
+          return (await api.storeArtifact({ stageId: c.stageId, attempt: c.attempt, name, body })).url;
         } catch (e) {
           if (e instanceof LeaseLost) throw e;
           console.error(`${status} attempt ${c.stageId}-${c.attempt}: storing ${name} failed, so the handoff goes without its link:`, e);
@@ -2451,16 +2451,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         let streamed = false;
         const at = withinCheckout(cwd);
         // #522: the files the command sends its output to, each read as the run ends, before a later run writes over it.
-        const files = outputFiles(command, at);
-        const written = files.length ? watchFiles(files) : null;
+        // Its scenarios' names come from the report it writes, as cucumber-js's default format leaves out the ones that passed.
+        const written = watchFiles(outputFiles(command, at, commandEnv()));
+        const report = watchReport(join(dir, config.bdd.report));
         const ended = exec(inBashPipefail(command), at, runSignal, (stream, chunk) => {
           streamed = true;
           backgroundRuns.write(id, stream, chunk);
         }).then(async (r) => {
           const cutOff = r.stopped || runSignal.aborted;
           if (!streamed && r.all) backgroundRuns.write(id, "stdout", r.all);
-          const end = { code: r.code, ...(r.stopped ? { stoppedAtMinutes: limitMinutes } : {}), cutOff };
-          backgroundRuns.end(id, written ? { ...end, written: await written() } : end);
+          backgroundRuns.end(id, { code: r.code, ...(r.stopped ? { stoppedAtMinutes: limitMinutes } : {}), cutOff, ...await written(), report: await report() });
           return backgroundRunResult(command, r, limitMinutes);
         });
         runs.push(ended);

@@ -303,8 +303,8 @@ export type CellApi = {
   release(): Promise<void>;
   /** Gets a write-only URL from /upload-url and puts `body` there. */
   upload(b: { kind: "transcript" | "report"; stageId: string; attempt: number; body: string }): Promise<void>;
-  /** #522: stores `body` as an artifact on the run's own item, under `name`, and answers the link to it, a path on the dashboard. */
-  storeArtifact?(b: { stageId: string; attempt: number; name: string; body: string }): Promise<{ url: string }>;
+  /** #522: stores `body` as an artifact on the run's own item, under `name`, and answers the link to it, a path on the dashboard. The store has CALL_TIMEOUT_MS to take it. */
+  storeArtifact(b: { stageId: string; attempt: number; name: string; body: string }): Promise<{ url: string }>;
   /** #1525: reports the usage so far of the attempt that runs, in one try. A cell whose claim was lost gets LeaseLost, as from every other call. */
   usage?(b: UsageReport): Promise<void>;
   /**
@@ -503,7 +503,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     },
     async storeArtifact({ stageId, attempt, name, body }) {
       const { url, path } = await call("POST", "/upload-url", { kind: "artifact", stageId, attempt, name });
-      const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body });
+      const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
       if (!res.ok) throw new Error(`upload artifact ${stageId}-${attempt} ${name}: ${res.status}`);
       return { url: `/bff/v1/blobs/${path}` };
     },

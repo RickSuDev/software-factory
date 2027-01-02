@@ -1,6 +1,8 @@
 // #522: the handoff of a Green attempt that was stopped or failed: what its background test runs printed, which
 // scenarios they say passed and failed, and the attempt's last progress notes. The cell saves it on the item with the
 // attempt's closing `/stage` report, as `handoff`, and the next Green attempt's brief carries `handoffText` of it.
+import type { ReportScenarios } from "../bdd/messages.ts";
+import { removeCredentials } from "../core/credentials.ts";
 import { fenced } from "../core/fence.ts";
 import type { KeptRun } from "./background-runs.ts";
 
@@ -8,11 +10,13 @@ import type { KeptRun } from "./background-runs.ts";
 export type HandoffRun = {
   /** The command as the agent gave it. */
   command: string;
-  /** What the run wrote, to its file or to the cell, cut to HANDOFF_OUTPUT_LIMIT. Empty when it had written nothing. */
+  /** What the run wrote, to its file or to the cell, cut to HANDOFF_OUTPUT_LIMIT. Empty when the cell found none. */
   output: string;
+  /** A line for each part of the run's results the cell couldn't find or read, such as a file whose name only the shell knows. */
+  unread: string[];
   /** "finished" when the run ended by itself, whatever its exit status, and "cut off" when the cell stopped it. */
   ended: "finished" | "cut off";
-  /** The scenarios the run's whole output says passed and failed, by name. Empty when it holds no scenario summary. */
+  /** The scenarios the run's whole output, or the report it wrote, says passed and failed, by name. Empty when the output holds no scenario summary. */
   passed: string[];
   failed: string[];
   /** The link to the artifact that holds the whole output, when `output` was cut. Null when `output` is all of it. */
@@ -40,9 +44,16 @@ export const HANDOFF_TOTAL_LIMIT = 10 * HANDOFF_OUTPUT_LIMIT;
 const MIN_OUTPUT = 1000;
 /** The most characters of a run's command a handoff holds. */
 const COMMAND_LIMIT = 2000;
+/** The most `unread` lines a handoff holds of one run, and the most characters of each. */
+const UNREAD_LIMIT = 20;
+const UNREAD_CHARS = 500;
 
 /** A terminal's escape sequences, such as colours, and then any other control character but tabs and line ends. */
 const plain = (s: string) => s.toWellFormed().replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r\n/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+
+/** Text as a handoff holds it, with no credential. It must be whole: one cut in half no longer looks like one, nor one with a colour in it. */
+const safe = (s: string) => removeCredentials(plain(s));
+const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max).toWellFormed()}…` : s);
 
 /** The line that sums up a run's scenarios, such as `3 scenarios (1 failed, 2 passed)`. */
 const TOTALS = /^\s*\d+ scenarios? \(.*\)\s*$/;
@@ -59,7 +70,7 @@ const FAILING = new Set(["Failed", "Ambiguous", "Undefined", "Pending", "Unknown
 /**
  * The scenarios a run's output says passed and failed, by name in the order it first names them, and its line of
  * totals. An output with no line of totals holds no scenario summary, so it names none. cucumber-js's default format
- * names only the scenarios that didn't pass, and the totals then say how many passed.
+ * names only the scenarios that didn't pass, and the totals then say how many passed: `withReport` adds their names.
  */
 export function scenarioSummary(output: string): { passed: string[]; failed: string[]; totals: string | null } {
   const lines = plain(output).split("\n");
@@ -90,6 +101,21 @@ export function scenarioSummary(output: string): { passed: string[]; failed: str
   return { passed: of("passed"), failed: of("failed"), totals };
 }
 
+/**
+ * `summary` with the names from `report`, the Cucumber Messages report the run wrote, and whether the names of the
+ * scenarios that passed are still missing. The report is the run's only when it holds as many scenarios, and as many
+ * that passed, as the line of totals says.
+ */
+function withReport(summary: ReturnType<typeof scenarioSummary>, report: ReportScenarios | null): ReturnType<typeof scenarioSummary> & { unnamed: boolean } {
+  if (summary.totals === null) return { ...summary, unnamed: false };
+  const total = Number(/^\d+/.exec(summary.totals)![0]);
+  const passes = Number(/(\d+) passed/.exec(summary.totals)?.[1] ?? 0);
+  if (report?.total !== total || report.passes !== passes) return { ...summary, unnamed: passes > 0 && !summary.passed.length };
+  const names = (list: string[]) => list.map(safe);
+  const failed = [...new Set([...names(report.failed), ...summary.failed.filter((n) => !report.passed.includes(n))])];
+  return { totals: summary.totals, failed, passed: [...new Set([...names(report.passed), ...summary.passed])].filter((n) => !failed.includes(n)), unnamed: false };
+}
+
 /** As many of `names`, from the first, as hold at most `room` characters between them. */
 function within(names: string[], room: number): string[] {
   let used = 0;
@@ -100,11 +126,10 @@ function within(names: string[], room: number): string[] {
 const count = (n: number) => n.toLocaleString("en-US");
 
 /** A run's output and scenario names, cut to `limit` characters between them, and whether anything was left out. */
-function fit(raw: string, limit: number): Pick<HandoffRun, "output" | "passed" | "failed"> & { cut: boolean } {
-  const output = plain(raw);
-  const { passed, failed, totals } = scenarioSummary(output);
+function fit(output: string, report: ReportScenarios | null, limit: number): Pick<HandoffRun, "output" | "passed" | "failed"> & { cut: boolean; unnamed: boolean } {
+  const { passed, failed, totals, unnamed } = withReport(scenarioSummary(output), report);
   const length = (names: string[]) => names.reduce((n, x) => n + x.length, 0);
-  if (output.length + length(passed) + length(failed) <= limit) return { output, passed, failed, cut: false };
+  if (output.length + length(passed) + length(failed) <= limit) return { output, passed, failed, cut: false, unnamed };
   // The names take half at most, the failed ones first, so the end of the output always has room.
   const half = Math.floor(limit / 2);
   const keptFailed = within(failed, half);
@@ -119,24 +144,29 @@ function fit(raw: string, limit: number): Pick<HandoffRun, "output" | "passed" |
   if (line > 0 && line < end.length / 2) end = end.slice(line);
   end = end.toWellFormed();
   const left = output.length - end.length;
-  return { output: `${top}${left ? note(left) : ""}${end}`, passed: keptPassed, failed: keptFailed, cut: true };
+  return { output: `${top}${left ? note(left) : ""}${end}`, passed: keptPassed, failed: keptFailed, cut: true, unnamed };
 }
 
 /**
- * The handoff of Green attempt `attempt`, from the runs it started and the last message its agent wrote. `store` keeps
- * the whole output of a run the handoff cuts as an artifact on the item and answers its link, or null when it couldn't.
+ * The handoff of Green attempt `attempt`, from the runs it started and the last message its agent wrote, with the
+ * credentials in them removed. `store` keeps the whole output of a run the handoff cuts as an artifact on the item and
+ * answers its link, or null when it couldn't. The artifacts are stored at once, so a slow store holds the report once.
  */
 export async function buildHandoff(a: { attempt: number; runs: KeptRun[]; progressNotes: string | null },
   store: (name: string, body: string) => Promise<string | null>): Promise<GreenHandoff> {
   let left = HANDOFF_TOTAL_LIMIT;
-  const runs: HandoffRun[] = [];
+  const runs: Promise<HandoffRun>[] = [];
   for (const [i, r] of [...a.runs.entries()].reverse()) {
-    const { cut, ...kept } = fit(r.output, Math.min(HANDOFF_OUTPUT_LIMIT, Math.max(MIN_OUTPUT, left)));
+    const whole = safe(r.output);
+    const { cut, unnamed, ...kept } = fit(whole, r.report, Math.min(HANDOFF_OUTPUT_LIMIT, Math.max(MIN_OUTPUT, left)));
     left -= kept.output.length + [...kept.passed, ...kept.failed].join("").length;
-    runs.unshift({ command: r.command.length > COMMAND_LIMIT ? `${r.command.slice(0, COMMAND_LIMIT).toWellFormed()}…` : r.command, ...kept,
-      ended: r.cutOff ? "cut off" : "finished", artifact: cut ? await store(`run-${i + 1}.txt`, r.output) : null });
+    const unread = [...r.unread, ...(unnamed ? ["the names of the scenarios that passed: its output gives only their number, and the cell found no test report of this run"] : [])].map((u) => clip(safe(u), UNREAD_CHARS));
+    const over = unread.length - UNREAD_LIMIT;
+    runs.unshift((async () => ({ command: clip(safe(r.command), COMMAND_LIMIT), ...kept,
+      unread: over > 0 ? [...unread.slice(0, UNREAD_LIMIT), `and ${count(over)} more`] : unread,
+      ended: r.cutOff ? "cut off" : "finished", artifact: cut ? await store(`run-${i + 1}.txt`, whole) : null }))());
   }
-  return { attempt: a.attempt, runs, progressNotes: a.progressNotes };
+  return { attempt: a.attempt, runs: await Promise.all(runs), progressNotes: a.progressNotes === null ? null : safe(a.progressNotes) };
 }
 
 /**
@@ -157,16 +187,17 @@ export function agentMessage(line: string): string | null {
 
 /**
  * The handoff as the next Green attempt's brief holds it, word for word. It says "no output" of a run that had written
- * nothing, and "no progress notes" of an attempt whose agent wrote no message.
+ * nothing, names what of a run's results the cell couldn't find or read, and says "no progress notes" of an attempt whose agent wrote no message.
  */
 export function handoffText(h: GreenHandoff): string {
-  const names = (what: string, list: string[]) => (list.length ? `Scenarios its output says ${what}:\n\n${fenced(list.join("\n"))}` : "");
+  const names = (what: string, list: string[]) => (list.length ? `Scenarios its results say ${what}:\n\n${fenced(list.join("\n"))}` : "");
   const runs = h.runs.map((r, i) => [
     `### Test run ${i + 1}, ${r.ended}\n\n${fenced(r.command)}`,
     r.ended === "finished" ? "The run finished: it ended by itself, whether or not its tests passed." : "The run was cut off: the cell stopped it before it ended, so its results aren't complete.",
     names("failed", r.failed),
     names("passed", r.passed),
-    r.output.trim() ? `Its output:\n\n${fenced(r.output.replace(/\n+$/, ""))}` : "It had written no output.",
+    r.output.trim() ? `Its output:\n\n${fenced(r.output.replace(/\n+$/, ""))}` : "The cell found no output of it, printed or in a file its command names.",
+    r.unread.length ? `The cell couldn't find or read this, so it's missing here:\n\n${fenced(r.unread.join("\n"))}` : "",
     r.artifact ? `That isn't all of it. The whole output is stored on the item, for a person signed in to the dashboard: ${r.artifact}` : "",
   ].filter(Boolean).join("\n\n"));
   return [

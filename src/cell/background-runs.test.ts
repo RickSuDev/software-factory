@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BackgroundRuns, MAX_READ_CHARS, outputFiles, watchFiles, type Owner } from "./background-runs.ts";
 
@@ -135,20 +135,44 @@ describe("BackgroundRuns (PBI 636)", () => {
 });
 
 describe("the files a background run writes (#522)", () => {
-  const paths = (command: string) => outputFiles(command, "/repo").map((f) => f.path);
+  const env = { HOME: "/home/me", CI: "true" };
+  const found = (command: string) => outputFiles(command, "/repo", env);
+  const paths = (command: string) => found(command).files.map((f) => f.path);
 
   test("finds redirects and tee, from the directory the command is in", () => {
-    assert.deepEqual(outputFiles("npm run bdd > /tmp/bdd-full.txt 2>&1; echo \"exit: $?\" >> /tmp/bdd-full.txt", "/repo"), [{ path: "/tmp/bdd-full.txt", append: false }]);
-    assert.deepEqual(outputFiles("npm test >>out.txt", "/repo"), [{ path: "/repo/out.txt", append: true }]);
+    assert.deepEqual(found("npm run bdd > /tmp/bdd-full.txt 2>&1; echo \"exit: $?\" >> /tmp/bdd-full.txt"), { files: [{ path: "/tmp/bdd-full.txt", append: false }], unnamed: [] });
+    assert.deepEqual(found("npm test >>out.txt").files, [{ path: "/repo/out.txt", append: true }]);
     assert.deepEqual(paths("npm test &> 'my out.txt' 2>\"err.txt\""), ["/repo/my out.txt", "/repo/err.txt"]);
-    assert.deepEqual(outputFiles("npm test 2>&1 | tee -a /tmp/t.log | tail -5", "/repo"), [{ path: "/tmp/t.log", append: true }]);
+    assert.deepEqual(found("npm test 2>&1 | tee -a /tmp/t.log | tail -5").files, [{ path: "/tmp/t.log", append: true }]);
     assert.deepEqual(paths("cd web && npm test > out.txt"), ["/repo/web/out.txt"]);
-    assert.deepEqual(paths("npm test > ~/t.log"), [join(homedir(), "t.log")]);
+    assert.deepEqual(paths("npm test > ~/t.log"), ["/home/me/t.log"]);
   });
 
-  test("leaves out what's quoted, a copied descriptor and a name only the shell can work out", () => {
-    assert.deepEqual(paths("npm test -- --name 'a > b' \"c > d\" 2>&1 >&2"), []);
-    assert.deepEqual(paths("npm test > $NO_SUCH_VARIABLE_522/x > out-*.txt > $(date).log"), []);
+  test("leaves out what's quoted and a copied descriptor, and answers the names only the shell can work out", () => {
+    assert.deepEqual(found("npm test -- --name 'a > b' \"c > d\" \\> e 2>&1 >&2 # > f"), { files: [], unnamed: [] });
+    assert.deepEqual(found("npm test > $NO_SUCH_VARIABLE_522/x > out-*.txt > $(date).log; npm test > `mktemp`; cd $(mktemp -d) && npm test > out.txt"),
+      { files: [], unnamed: ["$NO_SUCH_VARIABLE_522/x", "out-*.txt", "$(date).log", "`mktemp`", "out.txt"] });
+  });
+
+  test("follows variables the command sets, subshells, bash -c, and each file tee gets", () => {
+    assert.deepEqual(paths('OUT=/tmp/bdd-full.txt; npm run bdd > "$OUT" 2>&1'), ["/tmp/bdd-full.txt"]);
+    assert.deepEqual(paths("export D=/tmp/a F='b c' && npm test > $D/\"${F}.txt\""), ["/tmp/a/b c.txt"]);
+    assert.deepEqual(paths("npm test > ${TMPDIR:-/tmp}/t.log; npm test > $PWD/u.log"), ["/tmp/t.log", "/repo/u.log"]);
+    assert.deepEqual(found("f=$(mktemp); npm test > $f"), { files: [], unnamed: ["$f"] });
+    // Set for npm alone, so the shell's own OUT names the file.
+    assert.deepEqual(found("OUT=/tmp/x npm test > $OUT"), { files: [], unnamed: ["$OUT"] });
+    assert.deepEqual(paths("(cd web && npm test) > out.txt"), ["/repo/out.txt"]);
+    assert.deepEqual(paths("(cd web && npm test > in.txt); npm test > out.txt"), ["/repo/web/in.txt", "/repo/out.txt"]);
+    assert.deepEqual(paths("O=/tmp/o; cd web; bash -lc \"npm test > $O; cd x\"; npm test > y"), ["/tmp/o", "/repo/web/y"]);
+    assert.deepEqual(found("O=/tmp/o; bash -c 'npm test > $O'").unnamed, ["$O"]);
+    assert.deepEqual(paths("npm test 2>&1 | tee a.txt b.txt 2>/dev/null"), ["/repo/a.txt", "/repo/b.txt", "/dev/null"]);
+    assert.deepEqual(paths("npm test >& all.txt"), ["/repo/all.txt"]);
+  });
+
+  test("a long command is read in time in proportion to its length", () => {
+    const from = process.cpuUsage().user;
+    for (const s of ["a", "a=", "a=b ", "\"", "(", " ", "$", "/", "\\"]) found(`npm test ${s.repeat(20_000)} > `);
+    assert.ok(process.cpuUsage().user - from < 20_000_000);
   });
 
   test("reads what a run wrote, and nothing it left alone", async () => {
@@ -159,11 +183,13 @@ describe("the files a background run writes (#522)", () => {
       writeFileSync(at("log"), "an earlier run\n");
       symlinkSync("/proc/self/environ", at("environ"));
       mkdirSync(at("folder"));
-      const read = watchFiles([{ path: at("stale"), append: false }, { path: at("log"), append: true }, { path: at("new"), append: false }, { path: at("none"), append: false },
-        { path: at("environ"), append: false }, { path: at("folder"), append: false }, { path: "/dev/stdout", append: false }]);
+      const read = watchFiles({ unnamed: ["$(mktemp)"], files: [{ path: at("stale"), append: false }, { path: at("log"), append: true }, { path: at("new"), append: false }, { path: at("none"), append: false },
+        { path: at("environ"), append: false }, { path: at("folder"), append: false }, { path: "/dev/stdout", append: false }] });
       appendFileSync(at("log"), "this run ✔\n");
       writeFileSync(at("new"), "new\n");
-      assert.deepEqual(await read(), ["this run ✔\n", "new\n"]);
+      assert.deepEqual(await read(), { written: ["this run ✔\n", "new\n"], unread: [
+        "$(mktemp): only the shell can work out its name", `${at("stale")}: the run hadn't changed it`, `${at("none")}: there was no such file when the run ended`,
+        `${at("environ")}: it isn't an ordinary file`, `${at("folder")}: it isn't an ordinary file`] });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -178,9 +204,26 @@ describe("the files a background run writes (#522)", () => {
     runs.write(ids[1]!, "stdout", "last line\n");
     runs.end(ids[1]!, { code: 1, cutOff: false, written: ["first line\nlast line\n"] });
     runs.end(ids[2]!, { code: 1, cutOff: true });
+    const rest = { unread: [], report: null };
     assert.deepEqual(runs.kept(own), [
-      { command: "a", output: "all passed\nexit: 0\n", cutOff: false }, { command: "b", output: "first line\nlast line\n", cutOff: false },
-      { command: "c", output: "", cutOff: true }, { command: "d", output: "", cutOff: true },
+      { command: "a", output: "all passed\nexit: 0\n", cutOff: false, ...rest }, { command: "b", output: "first line\nlast line\n", cutOff: false, ...rest },
+      { command: "c", output: "", cutOff: true, ...rest }, { command: "d", output: "", cutOff: true, ...rest },
     ]);
+  });
+
+  test("a report is the run's own only when no other run that ran scenarios went on beside it", () => {
+    const report = { total: 1, passes: 1, passed: ["Totals add up"], failed: [] };
+    const reports = (other: string) => {
+      const runs = new BackgroundRuns();
+      const [a, b] = [runs.start(own, "a"), runs.start(own, "b")];
+      runs.write(b, "stdout", other);
+      for (const id of [a, b]) runs.end(id, { code: 0, report: id === a ? report : null });
+      const later = runs.start(own, "c");
+      runs.write(later, "stdout", "1 scenario (1 passed)\n");
+      runs.end(later, { code: 0, report });
+      return runs.kept(own).map((r) => r.report);
+    };
+    assert.deepEqual(reports("41 tests passed\n"), [report, null, report]);
+    assert.deepEqual(reports("1 scenario (1 passed)\n"), [null, null, report]);
   });
 });

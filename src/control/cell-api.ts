@@ -151,22 +151,22 @@ export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: 
 /**
  * #522: a stopped or failed Green attempt's `handoff` (src/cell/green-handoff.ts), under the attempt its report names.
  * The cell has cut it already, so each text is only held to those limits, and NUL and unpaired surrogates, which
- * Postgres refuses in jsonb, become U+FFFD. Null on any other attempt's report, and a malformed one is turned down.
+ * Postgres refuses in jsonb, become U+FFFD, and a credential the cell missed is removed. Null on any other attempt's report, and a malformed one is turned down.
  */
 export function handoffOf(stageId: string, attempt: number, status: string, v: unknown): GreenHandoff | null {
   if (v === undefined || stageId !== "green" || (status !== "stopped" && status !== "failed")) return null;
   const h = v as { runs?: unknown; progressNotes?: unknown } | null;
   const strings = (x: unknown): x is string[] => Array.isArray(x) && x.every((s) => typeof s === "string");
   const isRun = (x: Record<string, unknown> | null) => !!x && typeof x.command === "string" && typeof x.output === "string"
-    && (x.ended === "finished" || x.ended === "cut off") && strings(x.passed) && strings(x.failed) && (x.artifact === null || typeof x.artifact === "string");
+    && (x.ended === "finished" || x.ended === "cut off") && strings(x.unread) && strings(x.passed) && strings(x.failed) && (x.artifact === null || typeof x.artifact === "string");
   if (!h || !Array.isArray(h.runs) || !h.runs.every(isRun) || !(h.progressNotes === null || typeof h.progressNotes === "string")) {
-    throw new BadRequest("handoff must be { runs: [{ command, output, ended, passed, failed, artifact }], progressNotes }, each run's ended finished or cut off");
+    throw new BadRequest("handoff must be { runs: [{ command, output, unread, ended, passed, failed, artifact }], progressNotes }, each run's ended finished or cut off");
   }
-  const clean = (s: string) => withoutNul(s.toWellFormed());
+  const clean = (s: string) => removeCredentials(withoutNul(s.toWellFormed()));
   return {
     attempt,
-    runs: (h.runs as HandoffRun[]).map((r) => ({ command: clean(r.command), output: clean(r.output.slice(-HANDOFF_OUTPUT_LIMIT)), ended: r.ended,
-      passed: r.passed.map(clean), failed: r.failed.map(clean), artifact: r.artifact === null ? null : clean(r.artifact) })),
+    runs: (h.runs as HandoffRun[]).map((r) => ({ command: clean(r.command), output: clean(r.output).slice(-HANDOFF_OUTPUT_LIMIT).toWellFormed(), unread: r.unread.map(clean), ended: r.ended,
+      passed: r.passed.map(clean), failed: r.failed.map(clean), artifact: r.artifact === null ? null : withoutNul(r.artifact.toWellFormed()) })),
     progressNotes: h.progressNotes === null ? null : clean(h.progressNotes as string),
   };
 }

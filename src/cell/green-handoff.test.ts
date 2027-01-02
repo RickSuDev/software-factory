@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { agentMessage, buildHandoff, HANDOFF_OUTPUT_LIMIT, HANDOFF_TOTAL_LIMIT, handoffText, scenarioSummary } from "./green-handoff.ts";
+import type { KeptRun } from "./background-runs.ts";
 
 const noStore = async () => { throw new Error("nothing to store"); };
-const run = (output: string, cutOff = false) => ({ command: "npm run bdd", output, cutOff });
+const run = (output: string, cutOff = false, more: Partial<KeptRun> = {}): KeptRun => ({ command: "npm run bdd", output, unread: [], report: null, cutOff, ...more });
 const held = (r: { output: string; passed: string[]; failed: string[] }) => r.output.length + [...r.passed, ...r.failed].join("").length;
 
 describe("scenarioSummary (#522)", () => {
@@ -57,6 +58,38 @@ describe("buildHandoff (#522)", () => {
     assert.deepEqual(r.failed, ["Refunds show negative"]);
     assert.ok(r.passed.length > 100 && r.output.includes(`and ${(2000 - r.passed.length).toLocaleString("en-US")} scenarios' names`), r.output.slice(0, 300));
     assert.ok(r.output.endsWith("the end\n"));
+  });
+
+  test("the scenarios that passed are named from the run's own report, when the totals agree with it", async () => {
+    const out = "..F\n\nFailed scenarios:\n  1) Refunds # a.feature:4\n\n3 scenarios (1 failed, 2 passed)\n";
+    const of = async (report: KeptRun["report"]) => (await buildHandoff({ attempt: 1, runs: [run(out, false, { report })], progressNotes: null }, noStore)).runs[0]!;
+    const own = { total: 3, passes: 2, passed: ["Totals", "Rounding"], failed: ["Refunds"] };
+    const r = await of(own);
+    assert.deepEqual([r.passed, r.failed, r.unread], [["Totals", "Rounding"], ["Refunds"], []]);
+    for (const other of [null, { ...own, total: 4 }, { ...own, passes: 1 }]) {
+      const { passed, failed, unread } = await of(other);
+      assert.deepEqual([passed, failed, unread.length], [[], ["Refunds"], 1]);
+      assert.match(unread[0]!, /names of the scenarios that passed/);
+    }
+  });
+
+  test("what the cell couldn't read is said to be missing, and no run is said to have written nothing for it", async () => {
+    const t = handoffText(await buildHandoff({ attempt: 1, runs: [run("", false, { unread: ["$f: only the shell can work out its name"] })], progressNotes: null }, noStore));
+    assert.match(t, /couldn't find or read this, so it's missing here:\n\n```\n\$f: only the shell/);
+  });
+
+  test("credentials are removed from all a handoff holds, and from the artifact, before anything is cut", async () => {
+    const token = "ghs_abcdefghijklmnopqrstuvwxyz0123";
+    const stored: string[] = [];
+    // The cut falls inside the token when it's made first.
+    const end = "x".repeat(HANDOFF_OUTPUT_LIMIT - 100);
+    const h = await buildHandoff({ attempt: 1, progressNotes: `I used ${token}`, runs: [
+      run(`Authorization: Bearer ${token}\n`, false, { command: `GH_TOKEN=${token} npm test`, unread: [`/tmp/${token}: gone`] }),
+      ...Array.from({ length: 34 }, (_, i) => run(`start\n\u001b[33m${token}\u001b[0m ${end}${"y".repeat(i * 5)}`)),
+    ] }, async (_n, body) => { stored.push(body); return "/link"; });
+    assert.ok(stored.length);
+    assert.doesNotMatch(JSON.stringify(h) + handoffText(h) + stored.join(), /ghs_|uvwxyz0123/);
+    assert.match(h.runs[0]!.output, /^Authorization: Bearer \[removed\]$/m);
   });
 
   test("many runs share a total, and the newest keep the most", async () => {

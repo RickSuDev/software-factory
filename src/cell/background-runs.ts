@@ -6,12 +6,14 @@
 // naming the request and the command it was for.
 //
 // #522: a run that sends its output to a file has that file read as it ends, so the attempt's handoff holds what it wrote
-// there (src/cell/green-handoff.ts).
+// there (src/cell/green-handoff.ts), or says the cell couldn't find or read it.
 import { statSync } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { open, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
+import { reportScenarios, type ReportScenarios } from "../bdd/messages.ts";
 import { fenced } from "../core/fence.ts";
+import { quotedBody, SHELL_CALL } from "../core/pipefail.ts";
 
 /** Who started a run, or asks to read one: a cell, by its own name, and one attempt of one stage in it. */
 export type Owner = { cell: string; stageId: string; attempt: number };
@@ -23,10 +25,17 @@ export type RunEnd = {
   cutOff?: boolean;
   /** #522: what the run wrote to the files its command names. */
   written?: string[];
+  /** #522: a line for each file its command names that the cell couldn't find or read. */
+  unread?: string[];
+  /** #522: the scenarios of the `bdd.report` it wrote, or null when it wrote none. */
+  report?: ReportScenarios | null;
 };
 
-/** #522: a run as an attempt's handoff reads it: all it wrote, to its files and to the cell, and whether the cell stopped it. */
-export type KeptRun = { command: string; output: string; cutOff: boolean };
+/**
+ * #522: a run as an attempt's handoff reads it: all it wrote, to its files and to the cell, what of that the cell
+ * couldn't read, the scenarios of the report it wrote, and whether the cell stopped it.
+ */
+export type KeptRun = { command: string; output: string; unread: string[]; report: ReportScenarios | null; cutOff: boolean };
 
 /** What an attempt's request to read a background run's output gets. `text` is what its agent hears. */
 export type BackgroundRead =
@@ -65,7 +74,10 @@ export const BACKGROUND_OUTPUT_TOOL = "mcp__factory__background_output";
 export const NOT_YOURS = "You can only read the output of background processes your own attempt started. That run belongs to another attempt or another cell.";
 const UNKNOWN = (id: string) => `The cell started no background run with the id \`${id}\`. You can only read the output of background processes your own attempt started, by the id the cell gave you when it took the run.`;
 
-type Run = { owner: Owner; command: string; output: string; end: RunEnd | null };
+/** `beside` holds the runs that were going at some time while this one was. */
+type Run = { owner: Owner; command: string; output: string; end: RunEnd | null; beside: Set<Run> };
+/** #522: an output that holds cucumber-js's line of totals, so its run may have written the report. */
+const RAN_SCENARIOS = /^\s*\d+ scenarios? \(/m;
 
 const sameOwner = (a: Owner, b: Owner) => a.cell === b.cell && a.stageId === b.stageId && a.attempt === b.attempt;
 const ownerKey = (o: Owner) => JSON.stringify([o.cell, o.stageId, o.attempt]);
@@ -120,68 +132,156 @@ function readText(r: Run, offset: number | undefined): string {
 
 /** #522: a file a command sends its output to, and whether the command adds to what the file held. */
 export type OutputFile = { path: string; append: boolean };
+/** #522: the files a command sends its output to, and the names of those only the shell can work out, as the command gives them. */
+export type Outputs = { files: OutputFile[]; unnamed: string[] };
+/** #522: what a run wrote to its files, and a line for each file the cell couldn't find or read, saying why. */
+export type Written = { written: string[]; unread: string[] };
 
-const WORD = String.raw`(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&<>()"'\x60]+)+`;
-/** In order: a `cd`, a `tee` after a pipe, a redirect, or a quoted string, which is matched so nothing in it is. */
-const OUTPUTS = new RegExp(String.raw`(?:^|[;&|({\n])\s*cd\s+(?<cd>${WORD})|\|&?\s*tee(?<flags>(?:\s+-\S+)*)\s+(?<tee>${WORD})|(?:&|\d+)?(?<to>>>?)\|?(?![&(])\s*(?<file>${WORD})|"(?:\\.|[^"\\])*"|'[^']*'`, "g");
+const QUOTED = String.raw`"(?:\\[^]|[^"\\])*"|'[^']*'`;
+const WORD = String.raw`(?:${QUOTED}|\\[^]|[^\s;|&<>()"'\x60\\])+`;
+/** The words after a command on its line, without a descriptor's number before a redirect, such as the 2 of `2>&1`. */
+const ARGS = String.raw`(?:[ \t]+(?!\d+[<>])${WORD})*`;
+const ASSIGN = String.raw`[A-Za-z_]\w*\+?=(?:${WORD})?`;
+/** Where a command can start. */
+const START = String.raw`(?<=(?:^|[;&|({\n]|\b(?:then|do|else)\s)\s*)`;
+/**
+ * In order: a comment, a shell run with `-c`, a `cd`, a `tee`, variables set, a redirect, a subshell's start or end, and
+ * a quoted or escaped part, which is matched so nothing in it is.
+ */
+const OUTPUTS = new RegExp([
+  String.raw`(?<=^|\s)#[^\n]*`,
+  String.raw`(?<=^|[\s;&|(])(?<shell>${SHELL_CALL.source})`,
+  String.raw`${START}cd(?![^\s;&|)])(?<cd>${ARGS})`,
+  String.raw`${START}tee(?![^\s;&|)])(?<tee>${ARGS})`,
+  String.raw`${START}(?:export[ \t]+)?(?<set>${ASSIGN}(?:[ \t]+${ASSIGN})*)`,
+  String.raw`(?:&|\d+)?(?<to>>>?)(?:\||&(?!\s*[\d-]))?(?![&(])[ \t]*(?<file>${WORD})?`,
+  String.raw`(?<paren>[()])`,
+  String.raw`\\[^]|${QUOTED}`,
+].join("|"), "g");
+const words = (s: string) => s.match(new RegExp(WORD, "g")) ?? [];
+
+/** Where a command is and the variables it has set. Null is one the cell can't work out. */
+type Scope = { at: string | null; vars: Map<string, string | null> };
 
 /**
- * #522: the files `command`, started in `cwd`, sends its output to, by a redirect or through `tee`, each once. One whose
- * name the shell works out, as from a glob or a variable the cell's environment doesn't hold, is left out.
+ * #522: the files `command`, started in `cwd` with `env`, sends its output to, by a redirect or through `tee`, each
+ * once. It follows `cd`, variables set to plain values, subshells and `bash -c`. A name it can't work out, as one from
+ * a glob or a command's output, is in `unnamed`.
  */
-export function outputFiles(command: string, cwd: string): OutputFile[] {
+export function outputFiles(command: string, cwd: string, env: Record<string, string | undefined>): Outputs {
   const files = new Map<string, OutputFile>();
-  let at = cwd;
-  const pathOf = (word: string): string | null => {
-    let unknown = false;
-    const path = word.replace(/^~(?=\/|$)/, homedir()).replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|[^'"]+/g, (bare: string, single?: string, double?: string) => {
-      if (single !== undefined) return single;
-      if (double === undefined && /[*?[]/.test(bare)) unknown = true;
-      return (double ?? bare).replace(/\$(?:(\w+)|\{(\w+)\})/g, (_all, a?: string, b?: string) => process.env[(a ?? b)!] ?? (unknown = true, ""))
-        .replace(/\\(.)/g, "$1");
-    });
-    return unknown || !path || /[$`]/.test(path) ? null : resolve(at, path);
+  const unnamed = new Set<string>();
+  const scan = (text: string, scope: Scope) => {
+    const outer: Scope[] = [];
+    /** A word as the shell expands it, or null when only the shell can. */
+    const expand = (word: string): string | null => {
+      let unknown = false;
+      const variables = (s: string, escaped: RegExp) => s.replace(/\\([^])|\$(?:(\w+)|\{(\w+)(?::?-([^{}$`]*))?\})|[$`]/g, (all, esc?: string, a?: string, b?: string, or?: string) => {
+        if (esc !== undefined) return escaped.test(esc) ? esc : all;
+        const name = a ?? b;
+        if (name === undefined) return unknown = true, "";
+        const value = scope.vars.has(name) ? scope.vars.get(name) : name === "PWD" ? scope.at : env[name] ?? or;
+        return value ?? (unknown = true, "");
+      });
+      const out = word.replace(/^~(?=\/|$)/, () => env.HOME ?? homedir()).replace(/'([^']*)'|"((?:\\[^]|[^"\\])*)"|(?:\\[^]|[^'"\\])+/g, (bare: string, single?: string, double?: string) => {
+        if (single !== undefined) return single;
+        if (double !== undefined) return variables(double, /["\\$`]/);
+        if (/[*?[]/.test(bare.replace(/\\[^]/g, ""))) unknown = true;
+        return variables(bare, /[^]/);
+      });
+      return unknown ? null : out;
+    };
+    const within = (word: string): string | null => {
+      const path = expand(word);
+      return !path || (scope.at === null && !isAbsolute(path)) ? null : resolve(scope.at ?? "/", path);
+    };
+    const add = (word: string, append: boolean, next: string) => {
+      // A command's output in the name, `$(mktemp)`, comes after the word.
+      const rest = /^(?:\([^()]*\)|`[^`]*`)[^\s;|&<>()]*/.exec(next)?.[0] ?? "";
+      const path = rest ? null : within(word);
+      if (path === null) unnamed.add(word + rest);
+      else if (!files.has(path)) files.set(path, { path, append });
+    };
+    for (const m of text.matchAll(OUTPUTS)) {
+      const g = m.groups!;
+      const next = text.slice(m.index + m[0].length);
+      if (g.shell) {
+        SHELL_CALL.lastIndex = m.index;
+        const quoted = SHELL_CALL.exec(text)![2]!;
+        // In double quotes this shell puts its variables in. In single quotes the other shell has only the exported ones.
+        scan(quotedBody(quoted), { at: scope.at, vars: new Map([...scope.vars].map(([k, v]) => [k, quoted.startsWith('"') ? v : null])) });
+      } else if (g.cd !== undefined) {
+        const to = words(g.cd).filter((w) => !/^-./.test(w))[0];
+        scope.at = to === undefined ? env.HOME ?? homedir() : to === "-" || /^[(`]/.test(next) ? null : within(to);
+      } else if (g.tee !== undefined) {
+        const args = words(g.tee);
+        const named = args.filter((w) => !w.startsWith("-"));
+        for (const [i, w] of named.entries()) add(w, args.some((x) => /^-(?:\w*a|-append$)/.test(x)), i === named.length - 1 ? next : "");
+      } else if (g.set) {
+        const given = g.set.match(new RegExp(ASSIGN, "g"))!;
+        for (const [i, one] of given.entries()) {
+          const [, name, plus, value] = /^(\w+)(\+?)=([^]*)$/.exec(one)!;
+          const open = i === given.length - 1 && /^[(`]/.test(next);
+          // One set for a single command, as in `OUT=x npm test`, isn't the shell's own.
+          if (open || plus) scope.vars.set(name!, null);
+          else if (/^[ \t]*(?:[;&|)\n]|$)/.test(next)) scope.vars.set(name!, expand(value!));
+        }
+      } else if (g.to) add(g.file ?? "", g.to === ">>", next);
+      else if (g.paren === "(") outer.push({ at: scope.at, vars: new Map(scope.vars) });
+      else if (g.paren === ")") scope = outer.pop() ?? scope;
+    }
   };
-  for (const { groups: g } of command.matchAll(OUTPUTS)) {
-    if (!g) continue;
-    if (g.cd) at = pathOf(g.cd) ?? at;
-    const word = g.tee ?? g.file;
-    const path = word ? pathOf(word) : null;
-    if (path && !files.has(path)) files.set(path, { path, append: g.to === ">>" || /-\w*a/.test(g.flags ?? "") });
-  }
-  return [...files.values()];
+  scan(command.replace(/\\\n/g, ""), { at: cwd, vars: new Map() });
+  return { files: [...files.values()], unnamed: [...unnamed] };
 }
 
 /** The most of a file the cell reads, from its end, as much as it holds of a command's own output. */
 const MAX_FILE = 64 * 1024 * 1024;
+/** The largest Cucumber Messages report the cell reads. A cut one can't be read, since its scenarios' names come first. */
+const MAX_REPORT = 256 * 1024 * 1024;
+
+type Mark = { ino: number; size: number; mtimeMs: number };
+/** How a file stands, or null when there's none the cell can look at. */
+function markOf(path: string): Mark | null {
+  try {
+    const { ino, size, mtimeMs } = statSync(path);
+    return { ino, size, mtimeMs };
+  } catch {
+    return null;
+  }
+}
+const unchanged = (was: Mark | null, now: Mark) => was !== null && was.ino === now.ino && was.size === now.size && was.mtimeMs === now.mtimeMs;
 
 /**
  * #522: marks how the files stand before a run starts, and answers a function that reads what the run wrote to each:
  * nothing of a file it left alone, which may hold an earlier run's output, and only what it added to one it appends to.
- * Only an ordinary file is read, never a device, which could hold the read for good, or the kernel's own files.
+ * Only an ordinary file is read, never a device, which could hold the read for good, or the kernel's own files. Each
+ * file it read nothing or only a part of, but for one under /dev, has a line in `unread`.
  */
-export function watchFiles(files: OutputFile[]): () => Promise<string[]> {
-  const before = files.map(({ path }) => {
-    try {
-      const { ino, size, mtimeMs } = statSync(path);
-      return { ino, size, mtimeMs };
-    } catch {
-      return null;
-    }
-  });
+export function watchFiles({ files, unnamed }: Outputs): () => Promise<Written> {
+  const before = files.map((f) => markOf(f.path));
   return async () => {
     const written: string[] = [];
+    const unread = unnamed.map((name) => `${name || "a file"}: only the shell can work out its name`);
     for (const [i, f] of files.entries()) {
+      if (f.path.startsWith("/dev/")) continue;
       try {
         const path = await realpath(f.path);
-        if (/^\/(?:dev|proc|sys)\//.test(path) || !statSync(path).isFile()) continue;
+        if (/^\/(?:dev|proc|sys)\//.test(path) || !statSync(path).isFile()) {
+          unread.push(`${f.path}: it isn't an ordinary file`);
+          continue;
+        }
         const file = await open(path, "r");
         try {
           const now = await file.stat();
-          const was = before[i];
-          const same = was && was.ino === now.ino;
-          if (same && was.size === now.size && was.mtimeMs === now.mtimeMs) continue;
-          const from = Math.max(same && f.append && now.size >= was.size ? was.size : 0, now.size - MAX_FILE);
+          const was = before[i]!;
+          if (unchanged(was, now)) {
+            unread.push(`${f.path}: the run hadn't changed it`);
+            continue;
+          }
+          const start = was && was.ino === now.ino && f.append && now.size >= was.size ? was.size : 0;
+          const from = Math.max(start, now.size - MAX_FILE);
+          if (from > start) unread.push(`${f.path}: the first ${(from - start).toLocaleString("en-US")} bytes of it, which is too large to read whole`);
           const buffer = Buffer.alloc(now.size - from);
           const { bytesRead } = await file.read(buffer, 0, buffer.length, from);
           written.push(buffer.toString("utf8", 0, bytesRead));
@@ -189,11 +289,31 @@ export function watchFiles(files: OutputFile[]): () => Promise<string[]> {
           await file.close();
         }
       } catch (e) {
-        // The run never made the file, or it can't be read: the handoff goes without it.
-        if ((e as { code?: unknown }).code !== "ENOENT") console.error(`reading ${f.path}, which a background run writes, failed:`, e);
+        const code = (e as { code?: unknown }).code;
+        if (code !== "ENOENT") console.error(`reading ${f.path}, which a background run writes, failed:`, e);
+        unread.push(code === "ENOENT" ? `${f.path}: there was no such file when the run ended` : `${f.path}: reading it failed${typeof code === "string" ? ` with ${code}` : ""}`);
       }
     }
-    return written;
+    return { written, unread };
+  };
+}
+
+/**
+ * #522: marks how `bdd.report` stands before a run starts, and answers a function that reads its scenarios once the run
+ * has ended, or null when the run left it alone or it can't be read.
+ */
+export function watchReport(path: string): () => Promise<ReportScenarios | null> {
+  const before = markOf(path);
+  return async () => {
+    const now = markOf(path);
+    if (!now || unchanged(before, now)) return null;
+    try {
+      if (now.size > MAX_REPORT) throw new Error(`it holds ${now.size} bytes, over the ${MAX_REPORT} the cell reads`);
+      return reportScenarios(await readFile(path, "utf8"));
+    } catch (e) {
+      console.error(`reading the scenarios of ${path}, which a background run wrote, failed:`, e);
+      return null;
+    }
   };
 }
 
@@ -213,7 +333,9 @@ export class BackgroundRuns {
   /** A run `owner` started, with `command`. Gives back the run's id, which a request to read the run names. */
   start(owner: Owner, command: string): string {
     const id = `bg-${this.next++}`;
-    this.runs.set(id, { owner: { ...owner }, command, output: "", end: null });
+    const run: Run = { owner: { ...owner }, command, output: "", end: null, beside: new Set([...this.runs.values()].filter((r) => !r.end)) };
+    for (const r of run.beside) r.beside.add(run);
+    this.runs.set(id, run);
     return id;
   }
 
@@ -251,10 +373,14 @@ export class BackgroundRuns {
     return answer;
   }
 
-  /** #522: the runs `owner` started, in order, for its handoff. One that never ended counts as cut off. */
+  /**
+   * #522: the runs `owner` started, in order, for its handoff. One that never ended counts as cut off. Two that ran
+   * scenarios at once wrote one report between them, so neither has it as its own.
+   */
   kept(owner: Owner): KeptRun[] {
     return [...this.runs.values()].filter((r) => sameOwner(r.owner, owner))
-      .map((r) => ({ command: r.command, output: allOf(r), cutOff: !r.end || r.end.cutOff === true }));
+      .map((r) => ({ command: r.command, output: allOf(r), unread: r.end?.unread ?? [],
+        report: [...r.beside].some((b) => RAN_SCENARIOS.test(allOf(b))) ? null : r.end?.report ?? null, cutOff: !r.end || r.end.cutOff === true }));
   }
 
   /** The transcript lines `reader`'s requests to read background runs wrote, one per request, in order. */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { httpCellApi, LeaseLost, Rejected, rejectedReport } from "./api-client.ts";
+import { CALL_TIMEOUT_MS, httpCellApi, LeaseLost, Rejected, rejectedReport } from "./api-client.ts";
 import { NetworkError, RateLimitedCall } from "./retry.ts";
 
 const cfg = { controlUrl: "http://cell-api.test", runId: "r1", runToken: "t", generation: 1 };
@@ -81,7 +81,7 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
   { method: "handBack", route: "POST /hand-back", send: (api) => api.handBack({ call: "GET /context", status: 502, error: "Bad Gateway", resetAt: null, message: "GET /context failed" }) },
   { method: "moveSop", route: "POST /sop-move", send: (api) => api.moveSop({ from: "0.1.0", to: "0.2.0" }) },
   { method: "upload", route: "POST /upload-url", send: (api) => api.upload({ kind: "report", stageId: "red", attempt: 1, body: "{}" }) },
-  { method: "storeArtifact", route: "POST /upload-url", send: (api) => api.storeArtifact!({ stageId: "green", attempt: 1, name: "run-1.txt", body: "x" }) },
+  { method: "storeArtifact", route: "POST /upload-url", send: (api) => api.storeArtifact({ stageId: "green", attempt: 1, name: "run-1.txt", body: "x" }) },
   { method: "reportRateLimit", route: "POST /rate-limit", send: (api) => api.reportRateLimit({ status: 429, headers: { "retry-after": "300" } }) },
   { method: "itemNote", route: "POST /item-note", send: (api) => api.itemNote({ stageId: "green", attempt: 1, text: "The export drops the last row." }) },
   { method: "usage", route: "POST /usage", send: (api) => api.usage({ stageId: "green", attempt: 1, tokensIn: 100, tokensOut: 5, costUsd: 0.01 }) },
@@ -125,9 +125,22 @@ test("storeArtifact puts the body at the upload URL and answers the dashboard's 
     sent.push([init?.method, url, init?.body]);
     return init?.method === "PUT" ? new Response(null, { status: 201 }) : json(200, { url: "http://blob.test/put", path: "artifacts/r/green-1-run-1.txt" });
   }) as unknown as typeof globalThis.fetch;
-  assert.deepEqual(await httpCellApi(cfg, { fetch }).storeArtifact!({ stageId: "green", attempt: 1, name: "run-1.txt", body: "all of it" }), { url: "/bff/v1/blobs/artifacts/r/green-1-run-1.txt" });
+  assert.deepEqual(await httpCellApi(cfg, { fetch }).storeArtifact({ stageId: "green", attempt: 1, name: "run-1.txt", body: "all of it" }), { url: "/bff/v1/blobs/artifacts/r/green-1-run-1.txt" });
   assert.deepEqual(JSON.parse(String(sent[0]![2])), { kind: "artifact", stageId: "green", attempt: 1, name: "run-1.txt" });
   assert.deepEqual(sent[1], ["PUT", "http://blob.test/put", "all of it"]);
+});
+
+test("a blob store that takes an artifact and never answers is given up on at the call's time limit (#522)", async (t) => {
+  const limits: number[] = [];
+  const stop = new AbortController();
+  t.mock.method(AbortSignal, "timeout", (ms: number) => { limits.push(ms); return stop.signal; });
+  const fetch = (async (_url: string, init?: RequestInit) => init?.method !== "PUT" ? json(200, { url: "http://blob.test/put", path: "p" })
+    : new Promise((_, reject) => {
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+      stop.abort(new DOMException("no answer", "TimeoutError"));
+    })) as unknown as typeof globalThis.fetch;
+  await assert.rejects(httpCellApi(cfg, { fetch }).storeArtifact({ stageId: "green", attempt: 1, name: "run-1.txt", body: "x" }), { name: "TimeoutError" });
+  assert.deepEqual(limits, [CALL_TIMEOUT_MS, CALL_TIMEOUT_MS]);
 });
 
 test("a usage report that fails is tried once, since the next one gives everything used so far (#1525)", async () => {

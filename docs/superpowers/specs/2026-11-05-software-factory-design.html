@@ -2302,6 +2302,40 @@ stateDiagram-v2
 
     which stays closed.
 
+    The writer also says whether the fix depends on a fact that no record holds, and then what to record, where, and which decision needs it (#1735).
+
+    A reply that names a fact and leaves one of those out counts as one that can't be read.
+
+    For the data collection PBI it also gives whatever the repo's Definition of Ready asks an item to name, such as the spec section the recording implements, and that PBI's body says it.
+
+    That body is held to the same check before filing as the retro PBI's, and one that fails sends the writer's reply back once with the reason, before either PBI is filed.
+
+    The second reply is filed as written.
+
+    A data collection PBI an earlier try already filed isn't checked again.
+
+    For a missing fact the factory reads every issue in that repo with the <code>data-collection</code> label, open or closed, whoever filed it, and the ones it is filing for the same Retro,
+
+    and one agent call on the coding model says which of them collect that fact, in whatever words.
+
+    The newest open one that does blocks the retro PBI, whose body links it.
+
+    When only closed ones do, whatever they were closed as, the retro PBI links them and nothing blocks it.
+
+    When none does, the factory first files a data collection PBI in the same repo, with the <code>data-collection</code>, <code>retro</code> and opt-in labels, and puts it on the same board.
+
+    It creates the <code>data-collection</code> label in a repo that lacks one.
+
+    Credentials are taken out of the data collection PBI's title and body as they are for a retro PBI, and out of the title before it's cut (#1052).
+
+    The retro PBI is then filed, blocked by the data collection PBI, and put on the board last, so the factory never takes it in while its blocker is missing.
+
+    It is free to start once the data collection PBI closes, by the rule every blocked item follows.
+
+    The check for issues that cover a problem is told which ones carry the <code>data-collection</code> label, and that one which only collects data about a problem doesn't cover it.
+
+    The worker prints one line as it starts saying the filing blocks such a fix by a data collection PBI, which is the change's live evidence.
+
     A retro PBI or comment about a code problem quotes the part of the item's merged diff it names,
 
     that file's hunks of the merged PR's diff in a fenced <code>diff</code> block.
@@ -2367,6 +2401,16 @@ stateDiagram-v2
     Each retro PBI holds a hidden marker naming its Retro and improvement,
 
     so one filed but not recorded is found on the next try instead of filed again.
+
+    A data collection PBI holds a marker of its own, naming the Retro and the improvement that first needed the fact,
+
+    so the next try blocks that improvement's retro PBI by it even when the writer then words the fact another way or names none (#1735).
+
+    That try first puts an open one the factory hasn't taken in on the board, even when the problem then only gets a comment.
+
+    A blocked retro PBI's marker names its blocker, so a try that stopped before adding the blocker is finished by the next one, which adds it and then puts the retro PBI on the board.
+
+    Only a blocker named right after the PBI's own marker counts, so one in text the factory didn't write, such as another issue's title, adds none.
 
     A Retro recorded before PBI 452 doesn't say what each improvement is about,
 
@@ -4515,7 +4559,15 @@ stateDiagram-v2
 
       with the factory's opt-in label and a <code>retro</code> label.
 
-      A problem an open issue already covers, a <code>retro</code> PBI or an ordinary one, gets a comment there instead of a new PBI.</td>
+      A problem an open issue already covers, a <code>retro</code> PBI or an ordinary one, gets a comment there instead of a new PBI.
+
+      When the fix for a problem depends on a fact that no record holds, the Retro also files a data collection PBI, which says what to record and carries a data-collection label beside those two, and files the problem's PBI as blocked by it.
+
+      Before it files one, it checks every existing data collection PBI, open or closed, and files no second one for the same fact.
+
+      When an open one covers the fact, the problem's PBI is blocked by that one.
+
+      When only a closed one covers it, the problem's PBI links it and isn't blocked.</td>
       
       <td>Retry.
 
@@ -5855,7 +5907,9 @@ Feature: Export invoices to CSV
 
     and adds up the scenarios' own times, so the total doesn't depend on how many machines or workers ran them.
 
-    It prints a GitHub warning when the total is over the suite's limit, 100 minutes,
+    A job in <code>ci.yml</code> runs it on each push to <code>main</code> whose tests passed, and it isn't a required check.
+
+    It prints a GitHub warning when the total is over the suite's limit, 480 minutes,
 
     and one for each scenario that took more than 30 seconds, with its name, feature file and time.
 
@@ -7026,6 +7080,36 @@ Feature: Export invoices to CSV
     The earlier gate run stands in only in the brief:
 
     the Definition of Done check in that claim runs its lines as before.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Self-review compares the docs with the code (#787).</b>
+
+    The self-reviewer's brief tells it to compare what the code does with what the docs to compare say,
+
+    and to report a finding for every place where they differ.
+
+    A file, input, config key or source the code reads and those docs don't list is one,
+
+    and so is a behaviour they describe and the code doesn't have.
+
+    The docs to compare are the spec sections, plan tasks and other docs that the change touches or the item names,
+
+    whether or not the diff edits them.
+
+    Every round's brief lists the doc files the branch's diff edits at that round, deleted ones included:
+
+    Markdown files, and HTML files under <code>docs/</code>.
+
+    It also lists each spec section and plan task the item's title, acceptance criteria or issue text names by number,
+
+    in a list as well as alone, and a range such as <code>Tasks 18 to 20</code> as a range.
+
+    Only the numbers are taken from that text, since it's untrusted.
+
+    The brief says so when there are none to list, or when git can't list the diff, and the review goes on.
+
+    Such a finding takes the same fix loop as any other, with no state or route of its own.
 
     <span class="tag call">My call</span></li>
 

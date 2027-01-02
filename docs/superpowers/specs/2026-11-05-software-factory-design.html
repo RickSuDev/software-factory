@@ -3915,6 +3915,10 @@ stateDiagram-v2
 
       It rules out a case, a regex branch or a word-list entry for the one input alone.
 
+      It also says to fix the same problem elsewhere in the PR's diff in the same commit, and to name each place in the reply.
+
+      Before it commits, the addresser follows each state an outside service can show while its fix waits, works out what each retry or wait the fix adds does on each pass while nothing changes, and tests two passes with nothing changed (#1383).
+
       When more patterns can't cover the class, the addresser says so in its reply and changes the approach, for example by parsing the structure instead of matching words.
 
       The brief also lists the findings already resolved on the files the current findings are on, each with its path and text, and says repeated findings on one file mean the approach needs changing.
@@ -7356,6 +7360,8 @@ Feature: Export invoices to CSV
     Each call is one review of one head, and the engine decides whether to call the reviewer again.
 
     Their rubric comes from <code>pr-review.md</code> alone.
+
+    The self-reviewer's brief and the PR reviewer's brief both hold the section "How to judge the lines", with the same words, which says how to look and adds no rule (#1383).
 
     The cell carries them under factory-only names,
 

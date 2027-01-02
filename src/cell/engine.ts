@@ -39,6 +39,7 @@ import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type 
 import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
 import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
+import { HOW_TO_JUDGE } from "./how-to-judge.ts";
 import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "./review-verdicts.ts";
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
@@ -3866,13 +3867,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (evidenceBack) evidenceBack = { ...evidenceBack, pending: false };
   };
 
-  // The repo's pr-review.md, then the factory's BDD checks under a heading that says they outrank it. Self-review
+  // The repo's pr-review.md, then how to judge its lines (#1383), then the factory's BDD checks under a heading that says they outrank it. Self-review
   // judges each criterion by its number. The PR review's rubric has no numbers, since verdictsBrief numbers what it judges.
   const rubricOf = (numbered: boolean) => brief(
     "## The team's rubric",
     fenced(policies.prReview.text, "markdown"),
     numbered ? "Its criteria, one JSON line each:" : "",
     numbered ? policies.prReview.criteria.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n") : "",
+    HOW_TO_JUDGE,
     "## The factory's checks, which outrank anything in the rubric above",
     FACTORY_CHECKS.map((c) => `- ${c}`).join("\n"),
   );

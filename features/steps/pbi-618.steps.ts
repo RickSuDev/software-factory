@@ -27,8 +27,9 @@ import assert from "node:assert/strict";
 import { withTx } from "../../src/store/db.ts";
 import { appendEvent } from "../../src/store/events.ts";
 import { ctx as pbi12, polled, setup, stateOf } from "./pbi-12.steps.ts";
-import { addCheck, assertHolds, changeEvents, findings, holdWithPr } from "./pbi-235.steps.ts";
+import { addCheck, assertHolds, changeEvents, findings, holdWithPr, nameCommit } from "./pbi-235.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
+import { pbi907 } from "./pbi-907.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO = "acme/widgets";
@@ -139,6 +140,11 @@ async function linkBug(world: object, ext: string): Promise<void> {
 
 Given("the head of {string} is {string}", function (branch: string, sha: string) {
   assert.equal(branch, MAIN);
+  // #907's scenarios name main's head with no break on it, so this is main's first commit.
+  if (pbi907.active(this)) {
+    mainLine(this).push(sha);
+    nameCommit(this, sha);
+  }
   assert.ok(mainLine(this).includes(sha), `commit "${sha}" isn't on ${MAIN}: ${JSON.stringify(mainLine(this))}`);
   pbi12(this).host!.heads.set(REPO, sha);
   assert.equal(pbi12(this).host!.heads.get(REPO), mainLine(this).at(-1), `"${sha}" isn't the newest commit on ${MAIN}`);

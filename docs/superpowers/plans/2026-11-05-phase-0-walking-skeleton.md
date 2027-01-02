@@ -536,6 +536,10 @@ A task that touches one of them follows this section and does not restate it.
      of any stage,
      oldest first,
      so a later claim on the same run knows each head CI already failed on (PBI 315);
+   - `ciReruns`,
+     the run's `ci_rerun` rows by commit, each with its re-run checks,
+     and absent when there are none,
+     so a failure charged on a commit the watcher or an earlier cell re-ran doesn't say its checks weren't re-run (#907);
    - `fixesBreak`,
      true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
      and false otherwise,
@@ -746,9 +750,10 @@ A task that touches one of them follows this section and does not restate it.
    `actOnCi` puts it through `settleCi`, which `readCi` uses for the read after the session too:
    the failed checks are re-run once through `rerunOnce`,
    and a re-run still going ends the claim with `ciPending`, its `rerun` and `sessionAgain: true`.
+   Failed checks that name 3 or more failing tests between them aren't re-run (#907).
    A re-run an earlier claim asked for is noted as it ended, with no second one.
    A re-run that has passed by the next read starts the session.
-   Checks that failed again, that were re-run before, or that GitHub refused to re-run end the attempt `failed` with `ciFailure`,
+   Checks that failed again, that were re-run before, that GitHub refused to re-run, or that name 3 or more failing tests end the attempt `failed` with `ciFailure`,
    and the item goes back to Green with the failed checks as findings,
    or to Needs input with the base question when the base commit fails the same tests.
    Each Definition of Done line whose `ci:` check failed is stored as failed first, with no judge and no command run.
@@ -833,7 +838,9 @@ A task that touches one of them follows this section and does not restate it.
    rather than pushing a head GitHub would reject.
    It reads CI on the head instead, as on a commit it pushed:
    CI still running ends the claim with `ciPending` naming the head and `since` now,
-   and a failure is re-run once there and charged on the head.
+   and a failure is re-run once there,
+   unless the failed checks name 3 or more failing tests between them (#907),
+   and charged on the head.
    The attempt gets a note naming both commits.
    Since PBI 809 a claim at address,
    or a claim at any stage that resumes a `ciWait` on a PR,
@@ -1148,6 +1155,8 @@ A task that touches one of them follows this section and does not restate it.
     Before that, `headCiFailure` re-runs the head's failed checks once through `rerunChecksOnSha`,
     recording the re-run in `ci_rerun` by run and sha, as `POST rerun-checks` does (PBI 233),
     so a commit's checks are re-run once whichever asks.
+    When `testsToChargeAtOnce` counts 3 or more failing tests over the failed checks, once every check has finished,
+    it asks for no re-run and records none, and the failure counts on that same read (#907).
     It reads the checks again and waits while a re-run check is pending or finished no later than the ask,
     whose time is kept past the old runs' finish so GitHub's old failure never reads as the re-run's.
     The wait ends at `RERUN_DEADLINE_MS`, 30 minutes after the `ci_rerun` row's `requested_at`,
@@ -1770,8 +1779,15 @@ A task that touches one of them follows this section and does not restate it.
       so while any check on the commit reads `pending` the cell keeps reading `/ci-checks` under the same pending-CI cap,
       and reads the failed set only once none does.
       A commit that turns out not to have failed after that wait goes on as it reads.
-      It then takes the checks that failed with `failedNames`,
-      and asks `POST /rerun-checks` to re-run only those,
+      It then takes the checks that failed with `failedNames`.
+      When they name 3 or more failing tests between them, each counted once by `testsToChargeAtOnce` in `src/core/ci-findings.ts`,
+      `rerunOnce` asks for no re-run,
+      and the failure is charged at once with `notRerunNote`'s sentence in the attempt's message,
+      which says the checks weren't re-run and how many tests failed (#907).
+      On a commit `ctx.ciReruns` names, `alreadyRerunNote` says instead that the checks were already re-run once.
+      `headCiFailure` uses the same count for an In review item.
+      The worker prints the line in `src/worker/start-lines/907.ts` once as it starts, as its live evidence.
+      Below 3, it asks `POST /rerun-checks` to re-run only the failed checks,
       then waits on `GET /checks` again,
       with a fresh pending-CI cap,
       as for any push.
@@ -9440,6 +9456,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedBot?: string | null;   // the repo's trusted bot, whose threads and reviews are the factory's own (PBI 318)
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
+  ciReruns?: { sha: string; checks: string[] }[];   // the run's re-runs before this claim, the watcher's included (#907)
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
   redMainChecks?: { name: string; url: string; tests: string[] }[];   // a red main's bug item's failed checks, which every brief's item data holds (#996)
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638), and which every stage's brief holds whole (#1533, #1543)

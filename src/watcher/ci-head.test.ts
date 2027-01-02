@@ -232,6 +232,48 @@ describe("headCiFailure re-runs the failed checks once first (PBI 233)", () => {
   });
 });
 
+describe("headCiFailure re-runs nothing when the failed checks name 3 or more tests (#907)", () => {
+  const three = ["totals include VAT", "rounds to cents", "signs in"];
+
+  test("fails the head on the first read, with no re-run asked for or recorded", async () => {
+    const h = host("c0ffee1");
+    const { rows, l } = ledger();
+    report(h, "c0ffee1", [
+      { name: "ci", conclusion: "failure", url: url(1), failingTests: three.slice(0, 2) },
+      { name: "e2e", conclusion: "failure", url: url(2), failingTests: three.slice(1) },
+    ]);
+    assert.deepEqual((await headCiFailure(h, REPO, 57, {}, l))?.checks.map((c) => c.name), ["ci", "e2e"]);
+    assert.equal(h.reruns.length, 0);
+    assert.equal(rows.size, 0);
+  });
+
+  test("still waits for a check that runs", async () => {
+    const h = host("c0ffee1");
+    const { l } = ledger();
+    report(h, "c0ffee1", [{ name: "ci", conclusion: "failure", url: url(1), failingTests: three }, { name: "e2e", conclusion: "pending", url: url(2) }]);
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l), null);
+    assert.equal(h.reruns.length, 0);
+  });
+
+  test("still waits for a re-run that was already asked for", async () => {
+    const h = host("c0ffee1");
+    const { rows, l } = ledger();
+    rows.set("c0ffee1", { checks: ["e2e"], requestedAt: new Date(Date.now() - 120_000) });
+    report(h, "c0ffee1", [{ name: "ci", conclusion: "failure", url: url(1), failingTests: three }, { name: "e2e", conclusion: "pending", url: url(2) }]);
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l), null);
+  });
+
+  test("leaves the item in review when the base fails the same tests", async () => {
+    const h = host("c0ffee1");
+    const { l } = ledger();
+    h.heads.set(REPO, "ma1n001");
+    report(h, "c0ffee1", [{ name: "ci", conclusion: "failure", url: url(1), failingTests: three }]);
+    report(h, "ma1n001", [{ name: "ci", conclusion: "failure", url: url(9), failingTests: three }]);
+    assert.equal(await headCiFailure(h, REPO, 57, {}, l), null);
+    assert.equal(h.reruns.length, 0);
+  });
+});
+
 describe("headCiFailure stops waiting for a re-run that never shows once its deadline has passed (PBI 394)", () => {
   function stuck() {
     const h = host("c0ffee1");

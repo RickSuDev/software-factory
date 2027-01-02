@@ -75,7 +75,8 @@ type Running = {
   /** #701: the checks start running only once the claim's first open-pr session has started. */
   afterOpenPrSession?: boolean;
 };
-type Answer = { claim: number; sha: string; status: string; at: number };
+/** `running`: a check still ran at the read, though `/checks` may answer failure, as another had failed (#907). */
+type Answer = { claim: number; sha: string; status: string; at: number; running?: true };
 type Saved = Pick<CellCtx, "checks" | "apiExtra" | "now" | "sleep">;
 type Mine = {
   t: number;
@@ -190,7 +191,7 @@ function installMine(world: object) {
     const list = overlay(world, sha, checksNow(world, sha, false));
     const failed = list.filter((x) => x.conclusion === "failure");
     const status = failed.length ? "failure" : "pending";
-    m.answers.push({ claim: m.claim, sha, status, at: m.t });
+    m.answers.push({ claim: m.claim, sha, status, at: m.t, running: true });
     return { status, failedChecks: failed.map((x) => ({ name: x.name, url: x.url })) };
   }) as unknown as CellCtx["checks"];
   const prevCi = run.apiExtra?.ciChecks as ((sha: string, ...rest: unknown[]) => Promise<CiCheck[]>) | undefined;
@@ -476,7 +477,7 @@ function assertEndedOnRunningCi(world: object, calls: Call[], claim: number, lab
   assert.deepEqual(after.map((x) => x.body), [], "the cell went on reporting after it ended its claim on running CI");
   const reads = mine(world).answers.filter((a) => a.claim === claim && a.sha === sha);
   assert.ok(reads.length > 0, `the factory never read CI on ${short(sha)} in that claim`);
-  assert.equal(reads.at(-1)!.status, "pending", `CI on ${short(sha)} wasn't still running when the claim ended: it last read ${reads.at(-1)!.status}`);
+  assert.ok(reads.at(-1)!.status === "pending" || reads.at(-1)!.running, `CI on ${short(sha)} wasn't still running when the claim ended: it last read ${reads.at(-1)!.status}`);
 }
 
 Then("the cell ended its claim while CI on {string} was still running", function (label: string) {

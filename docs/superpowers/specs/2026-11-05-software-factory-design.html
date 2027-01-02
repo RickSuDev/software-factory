@@ -955,6 +955,10 @@ stateDiagram-v2
 
     So does a second board miss that takes an InProgress item to NeedsInput, with a message saying the item was taken off the board while the attempt ran (PBI 583).
 
+    An attempt closed in any of these ways records the tokens and cost its cell last reported,
+
+    as §12 describes (#1525).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
@@ -993,13 +997,13 @@ stateDiagram-v2
 
     It forgets the exits of cells no InProgress item's open run names.
 
-    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves only the lease message.
+    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves no exit code or output in the message.
 
-    A cell still running when its lease runs out leaves only the lease message,
+    A cell still running when its lease runs out leaves no exit code or output in the message either,
 
     and a cell that ends its claim and exits 0 changes no attempt's message.
 
-    The Container Apps launcher reads no exit yet, so a cell in Azure leaves only the lease message.
+    The Container Apps launcher reads no exit yet, so a cell in Azure leaves neither.
 
     After a failed attempt with retries left,
 
@@ -3923,6 +3927,10 @@ stateDiagram-v2
 
       It rules out a case, a regex branch or a word-list entry for the one input alone.
 
+      It also says to fix the same problem elsewhere in the PR's diff in the same commit, and to name each place in the reply.
+
+      Before it commits, the addresser follows each state an outside service can show while its fix waits, works out what each retry or wait the fix adds does on each pass while nothing changes, and tests two passes with nothing changed (#1383).
+
       When more patterns can't cover the class, the addresser says so in its reply and changes the approach, for example by parsing the structure instead of matching words.
 
       The brief also lists the findings already resolved on the files the current findings are on, each with its path and text, and says repeated findings on one file mean the approach needs changing.
@@ -5839,7 +5847,11 @@ Feature: Export invoices to CSV
 
     The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
 
-    The times it holds now come from CI's run 53055341531, on <code>main</code> at 839f5d8 on 2026-12-31.
+    The file names the CI run its times came from (#1636).
+
+    The script writes nothing without that run's URL, or when a scenario failed in the run.
+
+    The unit tests fail when the file names no GitHub Actions run of this repo.
 
     A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.
 
@@ -7397,6 +7409,8 @@ Feature: Export invoices to CSV
 
     Their rubric comes from <code>pr-review.md</code> alone.
 
+    The self-reviewer's brief and the PR reviewer's brief both hold the section "How to judge the lines", with the same words, which says how to look and adds no rule (#1383).
+
     The cell carries them under factory-only names,
 
     such as <code>factory-self-reviewer</code>.
@@ -8668,7 +8682,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A turn that hasn't ended 20 seconds after the interrupt is cut off: the cell ends the agent's process and every command it started,
 
-    and the call fails, saying so, with no result message's cost, only the tokens its messages reported.
+    and the call fails, saying so, with the tokens its responses reported and the cost those tokens come to, as §12 says (#1217).
 
     A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
 
@@ -12371,13 +12385,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and routing" (<a href="https://platform.claude.com/docs/en/models/overview" target="_blank" rel="noopener">models</a>).
 
-  The triage model's ID lives in SOP config.
+  The triage model is chosen in SOP config only.
 
   The coding model is a runtime setting on the Configuration page,
 
   and the SOP's <code>models.coding</code> is used while none is set there,
 
-  so a model change needs no code change or restart.</p>
+  so a change to a model the factory holds a price for needs no code change or restart.
+
+  A new model, in the SOP or on the page, also needs an entry in the factory's price table, <code>src/agent/rates.ts</code>.
+
+  Without one it still runs, but what its calls use that no result covers is recorded at no cost (§12, #1217),
+  and the cost of a running attempt's usage so far leaves its tokens out (§12, #1525).</p>
 
   <h3>Local run</h3>
 
@@ -13691,6 +13710,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       cost_usd,
 
+      tokens_in_so_far,
+
+      tokens_out_so_far,
+
+      cost_usd_so_far,
+
+      cost_partial_so_far,
+
       transcript_ref,
 
       message,
@@ -14151,6 +14178,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   Tokens and cost for a running stage stay 0 until the stage ends.
 
+  The cell reports what the attempt has used so far apart from them,
+
+  as "Usage while a stage runs" below describes (#1525).
+
   When the stage ends,
 
   passed,
@@ -14174,6 +14205,94 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and Run detail shows that attempt as stopped,
 
   with the transcript as far as it got (PBI 209).</p>
+
+  <p><b>Usage while a stage runs.</b>
+
+  While a stage runs,
+
+  the cell also reports the attempt's usage so far:
+
+  the tokens in,
+
+  the tokens out and the cost across all its agent calls.
+
+  It does so on the same 15-second interval as the transcript,
+
+  and only when those figures have changed since the last report that worked.
+
+  A finished call counts as its result message says,
+
+  unless a crash left that message's usage at zero,
+
+  when the call counts as one cut off before it.
+
+  One that resumed an earlier call's session counts only what it added,
+
+  since its result gives the session's whole total.
+
+  A call still in progress,
+
+  or one cut off before its result message,
+
+  has no cost of its own,
+
+  so it counts the tokens its messages have given,
+
+  at the API rates of the model that wrote each message.
+
+  A message from a model the factory knows no rates for,
+
+  as a subagent's may be,
+
+  is costed at the rates of the call's own model.
+
+  When the factory knows no rates for that model either,
+
+  the cost leaves the message's tokens out and the report says it's partial.
+
+  A failed report is logged and skipped,
+
+  never fails or stops the stage,
+
+  and the next one gives everything used so far.
+
+  The factory keeps the latest report in <code>tokens_in_so_far</code>,
+
+  <code>tokens_out_so_far</code> and <code>cost_usd_so_far</code>,
+
+  with <code>cost_partial_so_far</code> for a partial cost,
+
+  apart from the attempt's recorded tokens and cost.
+
+  When the cell reports the attempt's end,
+
+  that report's final figures are recorded and the usage so far is never added to them.
+
+  When the factory closes the attempt as stopped instead,
+
+  as on a withdrawal,
+
+  a lease that ran out or a second board miss,
+
+  it records the latest usage so far in the same transaction,
+
+  so the run's cost includes it.
+
+  When none was reported,
+
+  the attempt's message says so,
+
+  so its zeros don't read as a free attempt.
+
+  When its cost is partial,
+
+  the message says that too.
+
+  Usage after the last report is missed,
+
+  since a cell that lost its lease writes nothing.
+
+  An attempt the stall check fails doesn't record its usage so far (#1525).</p>
 
   <p><b>A transcript reads as a conversation (PBI 326).</b>
 
@@ -14222,6 +14341,50 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and a cell call made while no stage is open is an error,
 
   so the model is never asked and no call goes unrecorded.
+
+  A call that gives its final result is charged the cost in that result.
+
+  A call that resumes a session can give a result that includes what the session's earlier calls spent,
+
+  so it is charged only for what its result adds to what those calls were charged, tokens and cost alike,
+
+  whether they gave a result or were cut off.
+
+  When the session had saved only the total of an earlier result, without what a later cut-off turn used,
+
+  only that total is taken off.
+
+  A result too small to hold either total and the tokens the call's own responses took in carried nothing over,
+
+  so it is charged whole (#1217).
+
+  A call that ends before one, because its time limit passed, its process died, the cell cut it off or the factory stopped it,
+
+  is charged for the tokens its responses reported, at the prices of the model that wrote each response,
+
+  or of the call's own model when the factory has no price for that one,
+
+  with tokens read from or written to the prompt cache at their own prices (#1217).
+
+  A call that ends that way in a turn after a result, as one a background task's end started,
+
+  is charged that result and the tokens its responses reported since.
+
+  A result with zeroed usage, as a crash may give, says nothing of what was used, so the responses' tokens stand (#1217).
+
+  So an attempt's cost counts whether it passes, fails or is stopped.
+
+  For what no result covers that cost is a lower bound,
+
+  since Claude Code doesn't report the output of a response cut off midway, the output of a subagent's responses,
+
+  or a subagent's response that calls no tool.
+
+  The factory holds those prices itself, so when it has none for either model the response adds tokens and no cost.
+
+  When a finished attempt is reported with tokens used and a cost of zero,
+
+  the cell API still records it, and logs a line naming the run, the stage and the attempt.
 
   The readiness gate runs before any run exists,
 

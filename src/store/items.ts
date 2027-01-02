@@ -756,11 +756,27 @@ export const DEAD_CELL_CHARS = 32_000;
 
 /**
  * PBI 719: the message on an attempt whose cell exited before it reported the attempt. It starts with LEASE_RAN_OUT,
- * gives the cell's exit code and holds the last DEAD_CELL_LINES lines the cell printed, oldest first.
+ * gives the cell's exit code and holds the last DEAD_CELL_LINES lines the cell printed, oldest first. A `note`,
+ * one of USAGE_NOTES, comes before the exit code, so the cell's output can't bury it (#1525).
  */
-export function deadCellMessage(exit: CellExit): string {
-  return `${LEASE_RAN_OUT} ${cellExitDetail(exit)}`;
+export function deadCellMessage(exit: CellExit, note?: string): string {
+  return `${note ? `${LEASE_RAN_OUT} ${note}` : LEASE_RAN_OUT} ${cellExitDetail(exit)}`;
 }
+
+/** #1525: what the message of an attempt the factory closes adds when its cell had reported no usage, so its zeros don't read as a free attempt. */
+export const NO_USAGE_REPORTED = "No usage was reported before it was stopped.";
+
+/** #1525: what it adds when the usage its cell reported had tokens of a model with no known API rates, so the cost recorded isn't read as all of it. */
+export const COST_PARTIAL = "Its cost leaves out the tokens of a model with no known API rates.";
+
+/** #1525: what the message of an attempt the factory closes may add about its usage. */
+const USAGE_NOTES: readonly string[] = [NO_USAGE_REPORTED, COST_PARTIAL];
+
+/** #1525: a message the factory writes on closing an attempt, as it reads when the attempt's cell had reported no usage. */
+export const withNoUsage = (message: string): string => `${message} ${NO_USAGE_REPORTED}`;
+
+/** #1525: whether `said`, an attempt's message, is `message`, one the factory writes on closing an attempt, with or without one of USAGE_NOTES. */
+export const saysClosedWith = (said: string | null | undefined, message: string): boolean => said === message || USAGE_NOTES.some((n) => said === `${message} ${n}`);
 
 /** How cellExitDetail begins, after the sentence it's appended to, so a reader can cut the detail off a message. */
 export const CELL_EXIT_DETAIL = " The cell exited with code ";
@@ -787,14 +803,21 @@ export function cellExitDetail(exit: CellExit): string {
  * InProgress item moves without a report from its cell (PBI 574, PBI 583, #1103), so a later claim never finds an
  * attempt of the gone cell still started. A null `now` ends
  * the attempts at the database's clock, as an event with no `at` is timed.
+ *
+ * #1525: each attempt records the usage so far its cell last reported as its tokens and cost. One whose cell reported
+ * none keeps what it holds, and its message says so with NO_USAGE_REPORTED.
+ * One whose cost so far leaves tokens out says so with COST_PARTIAL.
  */
 export async function closeStartedAttempts(
   c: pg.PoolClient, itemId: string, now: Date | null, exit?: CellExit | null, message: string = LEASE_RAN_OUT,
 ): Promise<void> {
   await c.query(
-    `update stage_run s set status = 'stopped', ended_at = coalesce($2, clock_timestamp()), message = $3
+    `update stage_run s set status = 'stopped', ended_at = coalesce($2, clock_timestamp()),
+       message = case when s.cost_usd_so_far is null then $4 when s.cost_partial_so_far then $5 else $3 end,
+       tokens_in = coalesce(s.tokens_in_so_far, s.tokens_in), tokens_out = coalesce(s.tokens_out_so_far, s.tokens_out),
+       cost_usd = coalesce(s.cost_usd_so_far, s.cost_usd)
      from run r where r.id = s.run_id and r.item_id = $1 and r.ended_at is null and s.status = 'started'`,
-    [itemId, now, exit ? deadCellMessage(exit) : message],
+    [itemId, now, ...[undefined, NO_USAGE_REPORTED, COST_PARTIAL].map((note) => (exit ? deadCellMessage(exit, note) : note ? `${message} ${note}` : message))],
   );
 }
 
@@ -874,8 +897,10 @@ export const STOPPED_BY_EVENT: Record<ItemEvent, string | null | undefined> = {
 /**
  * Every message on an attempt stopped because its item left InProgress without a report from its cell. The cell was
  * fenced mid-attempt, so a later claim starts the stage afresh, and no agent sent the message, so Floor skips it.
+ * LEFT_IN_PROGRESS_SAID holds each as it may be stored, with and without each of USAGE_NOTES (#1525).
  */
 export const LEFT_IN_PROGRESS: readonly string[] = [...Object.values(STOPPED_BY_EVENT).filter((m) => typeof m === "string"), OPERATOR_STOPPED];
+export const LEFT_IN_PROGRESS_SAID: readonly string[] = LEFT_IN_PROGRESS.flatMap((m) => [m, ...USAGE_NOTES.map((n) => `${m} ${n}`)]);
 
 /** PBI 549: the number of times in a row an item's cell may die at one stage. The last sends the item to Failed. */
 export const CELL_DEATHS_TO_FAIL = 3;

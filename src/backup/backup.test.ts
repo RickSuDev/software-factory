@@ -5,7 +5,7 @@ import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, re
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { Writable } from "node:stream";
 import { after, before, beforeEach, describe, test, type TestContext } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -29,9 +29,11 @@ test("a backup's name is the second its try started, in UTC", () => {
 
 test("the folder's path is taken out of a reason however it's spelled there, and before the reason is cut", () => {
   const long = `/home/${"x".repeat(300)}/someone`;
+  // `join` writes this folder with the system's own separator, so the error's path and what's left of it follow the system too.
+  const joined = join("/a//someone/", "b");
   for (const [text, folder, want] of [
     ["The backup folder /a/someone isn't there.", "/a/someone", "The backup folder isn't there."],
-    ["EBUSY: rename '/a/someone/b.partial' -> '/a/someone/b'", "/a//someone/", "EBUSY: rename 'the backup folder/b.partial' -> 'the backup folder/b'"],
+    [`EBUSY: rename '${joined}.partial' -> '${joined}'`, "/a//someone/", `EBUSY: rename 'the backup folder${sep}b.partial' -> 'the backup folder${sep}b'`],
     ["EPERM: open 'C:\\a\\someone\\b'", "C:\\a\\someone\\", "EPERM: open 'the backup folder\\b'"],
     ["EPERM: open '/a/some  one/b'", "/a/some  one", "EPERM: open 'the backup folder/b'"],
     [`EBUSY: rename '${long}/b.partial' -> '${long}/b'`, long, "EBUSY: rename 'the backup folder/b.partial' -> 'the backup folder/b'"],

@@ -710,13 +710,13 @@ describe("githubRepoHost", () => {
         { name: "e2e", status: "queued", conclusion: null },
       ] }),
       "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 2, statuses: [
-        { context: "deploy/preview", state: "pending" },
-        { context: "license", state: "error" },
+        { context: "deploy/preview", state: "pending", updated_at: "2026-12-06T09:00:00Z" },
+        { context: "license", state: "error", updated_at: "2026-12-06T09:40:00Z" },
       ] }),
     });
     assert.deepEqual(await host.reportedChecksOnSha!("o/r", "abc"), [
       { name: "lint", pending: false }, { name: "e2e", pending: true },
-      { name: "deploy/preview", pending: true, status: true }, { name: "license", pending: false, status: true },
+      { name: "deploy/preview", pending: true, status: true }, { name: "license", pending: false, status: true, completedAt: "2026-12-06T09:40:00Z" },
     ]);
     assert.equal(calls.length, 2, "a failed Actions job's log isn't downloaded");
     assert.ok(calls.every((c) => c.params.ref === "abc"));

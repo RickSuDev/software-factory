@@ -1,7 +1,7 @@
 // The readiness gate (plan Task 9): the engine's own rules first, then the judge on every dor.md line.
 import type { BacklogAdapter, FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult, JudgeSpend } from "../agent/run.ts";
-import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind } from "../store/readiness-checks.ts";
+import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind, SplitCheckOutcome } from "../store/readiness-checks.ts";
 import { jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ow
 import { proposedBody } from "./propose.ts";
 import { checkRuleChanges, coversRule, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
-import { codingModelOf, itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, WITH_RULES_TIMEOUT_MS, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
+import { codingModelOf, itemTextHash, proposeSplit, splitCheckOutcome, splitComment, splitKey, splitUnanswered, WITH_RULES_TIMEOUT_MS, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
 export type GateContext = {
   readinessSha: string;
@@ -118,31 +118,32 @@ function engineRules(item: FactoryItem, ctx: GateContext): Verdict[] {
 }
 
 /**
- * What a judge call records beside its spend (PBI 348): `verdict` reads what the call decided from what it returned,
- * and a call that threw records an error verdict. `child` is the title of the proposed child judged for its parent.
+ * What a call records beside its spend. For a judge call (PBI 348), `verdict` reads what the call decided from what it
+ * returned, and a call that threw records an error verdict. `child` is the title of the proposed child judged for its
+ * parent. For a split check (#597), `split` reads what came of it.
  */
-type Judged<T> = { verdict: (r: T) => CheckVerdict; child?: string };
+type Told<T> = { verdict: (r: T) => CheckVerdict; child?: string } | { split: (r: T) => SplitCheckOutcome };
 
 /**
  * Makes one AI call for the gate, then records what it spent as a readiness check of `kind`, whether it answered or
- * threw (PBI 132), with its verdict when `judged` says how to read one (PBI 348). A call that reports no spend records
- * nothing. A check that can't be recorded is logged, so the call's own reply or error is what comes out: a reply isn't
- * thrown away and paid for again on the next poll, and a usage limit still reads as a usage limit.
+ * threw (PBI 132), with its verdict or its split outcome when `told` says how to read one (PBI 348, #597). A call that
+ * reports no spend records nothing. A check that can't be recorded is logged, so the call's own reply or error is what
+ * comes out: a reply isn't thrown away and paid for again on the next poll, and a usage limit still reads as a usage
+ * limit.
  */
 async function recorded<T>(item: FactoryItem, ctx: GateContext, kind: ReadinessCheckKind, call: (spent: (s: JudgeSpend) => void) => Promise<T>,
-  judged?: Judged<T>): Promise<T> {
+  told?: Told<T>): Promise<T> {
   const ranAt = (ctx.now ?? (() => new Date()))();
   let spend: JudgeSpend | null = null;
-  let verdict: CheckVerdict | undefined = judged ? { outcome: "error" } : undefined;
+  let said: Pick<ReadinessCheck, "verdict" | "split"> = told && "verdict" in told ? { verdict: { outcome: "error" } } : {};
   try {
     const r = await call((s) => { spend = s; });
-    if (judged) verdict = judged.verdict(r);
+    if (told) said = "verdict" in told ? { verdict: told.verdict(r) } : { split: told.split(r) };
     return r;
   } finally {
     if (spend && ctx.recordCheck) {
-      const check: ReadinessCheck = { ...(spend as JudgeSpend), kind, ranAt };
-      if (verdict) check.verdict = verdict;
-      if (judged?.child !== undefined) check.child = judged.child;
+      const check: ReadinessCheck = { ...(spend as JudgeSpend), kind, ranAt, ...said };
+      if (told && "verdict" in told && told.child !== undefined) check.child = told.child;
       try {
         await ctx.recordCheck(item, check);
       } catch (e) {
@@ -168,10 +169,14 @@ function spending(agent: SplitDeps["agent"], spent: (s: JudgeSpend) => void): Sp
   };
 }
 
-/** Asks for a split through `recorded`, so the coding model's call is a `split` readiness check. A cached split asks nothing. */
+/**
+ * Asks for a split through `recorded`, so the coding model's call is a `split` readiness check that holds what came of it
+ * (#597). A cached split asks nothing.
+ */
 async function recordedSplit(item: FactoryItem, ctx: GateContext, deps: SplitDeps): Promise<SplitOutcome> {
   const rules = await rulesFor(ctx.dor, ctx);
-  return recorded(item, ctx, "split", (spent) => proposeSplit(item, { ...deps, agent: spending(deps.agent, spent) }, ctx.dor ?? undefined, rules, ctx.log));
+  return recorded(item, ctx, "split", (spent) => proposeSplit(item, { ...deps, agent: spending(deps.agent, spent) }, ctx.dor ?? undefined, rules, ctx.log),
+    { split: splitCheckOutcome });
 }
 
 /**

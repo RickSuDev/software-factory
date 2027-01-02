@@ -993,7 +993,15 @@ A task that touches one of them follows this section and does not restate it.
    Since PBI 958 Green's brief then carries `ciGateBriefNote(gateChecks, gateCommands())`, after the Definition of Done:
    it says CI runs those three commands after Green hands over, each as `config.yml` gives it,
    and tells Green to run only the scenarios and unit tests its change touches, not the full suite.
-   With no `ci:` check on any line the note is empty and the brief is as before.
+   With no `ci:` check on any line the note is empty.
+   Either way the brief then carries `greenRunOrderNote(gateChecks, config.bdd.run, tag)` (#523):
+   it says to run only the item's scenarios while making them pass, with the command `itemRun(config.bdd.run, tag)`.
+   With no `ci:` check it rules out the full scenario suite, in the foreground or in the background, until they all pass,
+   then asks for one full run with `bdd.run` before Green finishes.
+   When that run shows a regression, Green reruns only the failing scenarios by name or tag while it fixes them,
+   then makes one more full run.
+   With a `ci:` check it asks for no full run in the cell, since CI makes it on the commit Green hands over.
+   What makes Green done is unchanged.
    CI still running ends the claim with `ciPending`,
    and the run resumes at green.
    The next claim's green takes `ciWait` in its first attempt,

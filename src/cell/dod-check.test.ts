@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { parseCriteria, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
-import { checkDefinitionOfDone, ciGateBriefNote, fixPassSuiteNote, gateCover, gateNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
+import { checkDefinitionOfDone, ciGateBriefNote, fixPassSuiteNote, gateCover, gateNote, greenRunOrderNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -239,6 +239,35 @@ describe("ciGateBriefNote", () => {
   });
   test("is empty when the Definition of Done names no CI check", () => {
     assert.equal(ciGateBriefNote([], cmds), "");
+  });
+});
+
+// #523: Green iterates on the item's own scenarios, and the full scenario suite runs once at the end.
+describe("greenRunOrderNote", () => {
+  const bddRun = `npx cucumber-js --tags "not @wip"`;
+  const own = `\`npx cucumber-js --tags "not @wip" --tags "@pbi-7"\``;
+  test("gives the command that runs only the item's scenarios, whoever makes the full run", () => {
+    for (const checks of [[], ["ci"]]) {
+      const n = greenRunOrderNote(checks, bddRun, "@pbi-7");
+      assert.ok(n.includes(`While you make the item's scenarios pass, run only the scenarios tagged \`@pbi-7\`, with ${own}.`), n);
+    }
+  });
+  test("with no CI check, rules out a full run until the item's scenarios pass, then asks for one, and one more after a regression", () => {
+    const n = greenRunOrderNote([], bddRun, "@pbi-7");
+    const at = [
+      "Until every `@pbi-7` scenario passes, don't run the full scenario suite, in the foreground or in the background.",
+      `Once every \`@pbi-7\` scenario passes, run the full scenario suite once, with \`${bddRun}\`, before you finish.`,
+      "rerun only the failing scenarios by name or tag while you fix them",
+      "After the fix, run the full scenario suite once more before you finish.",
+    ].map((s) => n.indexOf(s));
+    assert.ok(at.every((i, k) => i > (at[k - 1] ?? -1)), `${at}: ${n}`);
+  });
+  test("with a CI check, leaves every full run to CI, and reruns what CI found failing by name or tag", () => {
+    const n = greenRunOrderNote(["ci"], bddRun, "@pbi-7");
+    assert.match(n, /start no full run in this cell, in the foreground or in the background/);
+    assert.match(n, /rerun only the failing scenarios by name or tag while you fix them, and leave the next full run to CI/);
+    assert.doesNotMatch(n, /run the full scenario suite/);
+    assert.ok(!n.includes(`\`${bddRun}\``), n);
   });
 });
 

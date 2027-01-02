@@ -737,7 +737,7 @@ const stoppedAt = (what: string, command: string, minutes: number) =>
   `the cell stopped ${what} \`${command}\` at its time limit of ${minutes} minute${minutes === 1 ? "" : "s"}`;
 
 /**
- * The command Red runs (PBI 961): the repo's bdd.run with a filter on the item's tag added. cucumber-js ANDs every
+ * The command Red runs (PBI 961), and Green while it makes the item's scenarios pass (#523): the repo's bdd.run with a filter on the item's tag added. cucumber-js ANDs every
  * `--tags` it's given, so bdd.run's own filter, such as `not @local`, still holds, and no scenario without the item's
  * tag runs in the cell. CI runs the rest of the suite on the pushed commit.
  */
@@ -1595,6 +1595,28 @@ export function ciGateBriefNote(checks: string[], commands: string[]): string {
   return [
     `CI runs ${list} on your commit after you hand over: the Definition of Done names the CI check ${check}, so Green's gate leaves them to CI and the cell doesn't run them. The suite must still pass there: a scenario CI finds failing elsewhere comes back on your next claim, named as CI reported it.`,
     "Run only the scenarios and unit tests your change touches, not the full suite: CI runs it, and a full run in the cell holds a WIP slot for a run CI repeats.",
+  ].join("\n\n");
+}
+
+/**
+ * #523: the order Green runs scenarios in. While it makes the item's scenarios pass it runs only those, with the
+ * command given, and no full run. Once they pass, the full scenario suite runs once, and once more after a fix to a
+ * regression it shows. Green makes those full runs itself, or leaves them to CI when `checks` names a CI check that
+ * runs its gate (PBI 958).
+ */
+export function greenRunOrderNote(checks: string[], bddRun: string, tag: string): string {
+  const full = bddRun.trim();
+  return [
+    "## Which scenarios to run, and when",
+    `While you make the item's scenarios pass, run only the scenarios tagged \`${tag}\`, with \`${itemRun(full, tag)}\`.`,
+    ...(checks.length ? [
+      `CI makes the full run on the commit you hand over, so start no full run in this cell, in the foreground or in the background. Once every \`${tag}\` scenario passes, you can also check other scenarios your change touches, by name or tag.`,
+      "When CI's full run shows a regression, rerun only the failing scenarios by name or tag while you fix them, and leave the next full run to CI.",
+    ] : [
+      `Until every \`${tag}\` scenario passes, don't run the full scenario suite, in the foreground or in the background.`,
+      `Once every \`${tag}\` scenario passes, run the full scenario suite once, with \`${full}\`, before you finish.`,
+      "When that run shows a regression, rerun only the failing scenarios by name or tag while you fix them. After the fix, run the full scenario suite once more before you finish.",
+    ]),
   ].join("\n\n");
 }
 
@@ -3865,7 +3887,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const tree = await treeSnapshot();
         // #1322: every attempt until one passes is told of the send-back, since a retry's findings are its last attempt's.
         const sentBack = evidenceBack?.pending ? evidenceBackNote(evidenceBack, await itemStartLine()) : "";
-        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, await startLineBrief(), ciGateBriefNote(gateChecks, gateCommands()), resumed("green"),
+        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, await startLineBrief(), ciGateBriefNote(gateChecks, gateCommands()),
+          greenRunOrderNote(gateChecks, config.bdd.run, tag), resumed("green"),
           earlier ? earlierDodNote(earlier) : owedByStopped && !last.length ? owedNote(briefed) : retryNote(briefed), sentBack));
         const named = sentBack ? evidenceLineIn(said.text) : null;
         if (named !== null) {

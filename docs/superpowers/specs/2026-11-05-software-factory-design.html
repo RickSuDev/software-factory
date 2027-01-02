@@ -2750,13 +2750,15 @@ stateDiagram-v2
 
       <td>Builder agent</td>
 
-      <td>TDD inside each scenario:
+      <td>TDD inside each scenario: a failing unit test, the least code that passes it, then refactor.
 
-      a failing unit test,
+      While it makes the item's scenarios pass, the agent runs only the scenarios tagged <code>@pbi-N</code>, where N is the item's number, and starts no full-suite run in the foreground or the background.
 
-      the least code that passes it,
+      Once every <code>@pbi-N</code> scenario passes, it runs the full scenario suite once.
 
-      then refactor.
+      When that run shows a regression, the agent fixes it against the failing scenarios by name or tag, then runs the full suite once more.
+
+      Green's brief gives this order, with the command for the item's scenarios: <code>bdd.run</code> with the item's tag filter added (#523).
 
       Exits only when every scenario and the full unit suite pass,
 
@@ -2783,6 +2785,8 @@ stateDiagram-v2
       Green's brief tells its agent so: the agent runs the scenarios and unit tests its change touches,
 
       and leaves the full suite, <code>commands.test</code> and <code>commands.lint</code> to CI, which names any scenario failing elsewhere on Green's next claim.
+
+      CI's run on that commit is then the one full run at the end, the agent makes none in the cell, and CI makes the one more after a fix (#523).
 
       CI still running on the commit ends the claim as at stage 7 (PBI 515):
 

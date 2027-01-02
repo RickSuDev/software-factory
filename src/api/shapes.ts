@@ -87,6 +87,8 @@ export type RunDetail = {
   moveEnded?: { control: "Move up" | "Move down"; at: Date } | null;
   /** The item's claim key (PBI 320): its priority and whether it's final-stage, and the items they come from. */
   claim?: ClaimKey | null;
+  /** #1733: whether the item's own issue carries the "data-collection" label. */
+  dataCollection?: boolean;
   /** The viewer's IANA time zone, from their browser's `tz` cookie (PBI 189). Defaults to UTC. */
   zone?: string;
   /** The time now, for how long a running attempt has taken so far (PBI 189). Defaults to the real time. */

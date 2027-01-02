@@ -201,6 +201,11 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
   const named = <T extends { id: string }>(rows: T[]) => withRepo(rows).map((r) => ({ ...r, pr_number: null, pr_url: null, ...prOf.get(r.id) }));
   const part = (id: string) => parents.get(id) ?? null;
+  // #1733: the In progress and queued items whose own issue carries the "data-collection" label, which Production Line
+  // marks. The label stays on a finished item, so the read names the rows it's for.
+  const dataCollection = new Set((await pool.query<{ id: string }>(
+    "select id from item where id = any($1::uuid[]) and data_collection_label", [[...active, ...queue].map((r) => r.id)],
+  )).rows.map((r) => r.id));
   const waiting: Omit<WaitingOnYouRow, "repo">[] = [
     ...asked.map((r) => ({ ...r, why: r.state === "SignOff" ? "sign-off" as const : "question" as const, partOf: part(r.id) })),
     ...reviews.map((r) => ({ ...r, why: "review" as const, partOf: part(r.id) })),
@@ -212,12 +217,13 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
     badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
+    data_collection: dataCollection.has(r.id),
     ...(onCi.has(r.id) ? { waiting_on_ci: true } : {}),
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({
     waiting: named(waiting),
-    inProgress: named(active.map((a) => ({ ...a, partOf: part(a.id) }))),
+    inProgress: named(active.map((a) => ({ ...a, partOf: part(a.id), data_collection: dataCollection.has(a.id) }))),
     claimable: named(claimable.flatMap((c) => (inQueue.has(c.id) ? [queued(inQueue.get(c.id)!)] : []))),
     queue: named(queue.map(queued)),
   });
@@ -350,7 +356,7 @@ export async function featureChangeDecision(pool: pg.Pool, id: string): Promise<
 /**
  * Where an item stands, for Run detail in the API (redesign step 8b): an operator's override
  * buttons, or null for anyone else, its Start now with its open dependencies (PBI 1080) and a Move the board's order
- * ended, which anyone sees, its claim key,
+ * ended, which anyone sees, its claim key, whether its issue carries the "data-collection" label (#1733),
  * a Split parent's children and a Failed item's last re-check. `repoHost` is the one Floor reads CI with, so a dependency
  * the scheduler passes over while CI on its commit runs says so, as Floor's row for it does (PBI 515).
  */
@@ -358,7 +364,9 @@ export async function itemStanding(
   pool: pg.Pool, id: string, state: string, canOperate: boolean, now = new Date(),
   repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile">>,
 ) {
-  const held = (await pool.query<{ held: boolean }>("select held from item where id = $1", [id])).rows[0].held;
+  const { held, dataCollection } = (await pool.query<{ held: boolean; dataCollection: boolean }>(
+    `select held, data_collection_label as "dataCollection" from item where id = $1`, [id],
+  )).rows[0];
   // An active Start now shows to anyone who opens the page (PBI 265).
   const startNow = (await pool.query<{ reason: string; by: string | null }>(
     `select o.reason, u.github_login as by from override o left join "user" u on u.id = o.created_by
@@ -401,6 +409,7 @@ export async function itemStanding(
     unlocked,
     moveEnded,
     claim,
+    dataCollection,
     splitInto: (await splitChildren(pool, [id])).get(id) ?? [],
     recheck: await recheckOf(pool, id, state),
     featuresMissing: await featuresMissingOf(pool, id, state),

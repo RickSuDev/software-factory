@@ -9,6 +9,7 @@
 import type { FactoryItem } from "../adapters/types.ts";
 import { fenced } from "../core/fence.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
+import { rulesPart, type RulesFile } from "./authoring.ts";
 import { jsonLines, type Policy, type Verdict } from "../policy/policy.ts";
 import { factoryFiled, withoutSection, type IssueAuthorship } from "./file-split.ts";
 
@@ -36,8 +37,14 @@ export const REWRITE_ITEM_HEADING = "Rewrite this item's body so it meets the te
 /** Whose body a rewrite request is for: a split's child (PBI 264), or an item a person wrote (PBI 439). */
 export type RewriteOf = "child" | "item";
 
-/** The rewrite request for `child`, which failed `failed` against `dor`. */
-export function rewritePrompt(child: FactoryItem, dor: Policy, failed: Verdict[], of: RewriteOf = "child"): string {
+/** #538: who found what a rewrite request lists: the readiness judge, or the factory's check of a body it wrote, before the judge is asked. */
+export type FoundBy = "judge" | "check";
+
+/**
+ * The rewrite request for `child`, which failed `failed` against `dor`, as `by` found. `rules` is the factory's rules as
+ * `main` holds them, for a body that may have to quote one (#538).
+ */
+export function rewritePrompt(child: FactoryItem, dor: Policy, failed: Verdict[], of: RewriteOf = "child", rules?: RulesFile[], by: FoundBy = "judge"): string {
   const data = JSON.stringify({ title: child.title, body: child.body, acceptanceCriteria: child.acceptanceCriteria }, null, 2);
   const noun = of === "child" ? "child item" : "item";
   return [
@@ -54,11 +61,14 @@ export function rewritePrompt(child: FactoryItem, dor: Policy, failed: Verdict[]
     "",
     fenced(data, "json"),
     "",
-    "The readiness judge found that it fails these criteria, one JSON line each with the judge's reason:",
+    by === "judge"
+      ? "The readiness judge found that it fails these criteria, one JSON line each with the judge's reason:"
+      : "You wrote that body, and the factory's check before the readiness judge found that it fails these criteria, one JSON line each with the reason:",
     ...failed.map((v) => JSON.stringify({ index: v.index, criterion: v.criterion, reason: v.reason })),
     "",
     "Rewrite the body so it meets every criterion of the dor.md above, the failed ones above all, with the same scope and title.",
     ...(of === "item" ? ["Keep the body's other sections, such as a \"## Changes the factory's rules\" section, unless a failed criterion is about one."] : []),
+    ...(rules?.length ? [...rulesPart(rules, `the ${noun}`), ""] : []),
     `Leave acceptance criteria out of the body: the factory keeps the ${of === "child" ? "child's" : "item's"} acceptance criteria itself, word for word.`,
     ISSUE_REFERENCE_RULE,
     'Answer one JSON line {"body":"..."}. Write nothing else.',

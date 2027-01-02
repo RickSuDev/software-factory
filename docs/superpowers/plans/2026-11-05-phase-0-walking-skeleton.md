@@ -2483,6 +2483,19 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The script can write it again from a CI run's reports.
   A scenario with no time in it counts as the mean of those that have one.
   With no times file, or one that can't be read, the scenarios are dealt out in turn.
+  Before it shares them out, the plugin asks `withoutSuiteChecks` in `src/bdd/suite-checks.ts` which scenarios the run keeps (#1753).
+  `SUITE_CHECKS` in `src/bdd/suite-checks-list.ts` maps a feature file to the names of its scenarios whose only subject is the test suite itself, an outline's name standing for all its rows.
+  With `GITHUB_ACTIONS` set to `true` and `GITHUB_REF` naming a branch other than `main`, the run leaves the listed scenarios out.
+  It reads the files the branch changes with `git diff --no-renames` from the merge base of `origin/main` and `HEAD`.
+  It keeps every scenario when one of them is the test tooling:
+  a file under `src/bdd/` or `features/support/`,
+  `scripts/bdd.ts`, `scripts/bdd-repeat.ts`, `scripts/coverage.ts` or `scripts/fetch-test-images.ts`,
+  `package.json`, `package-lock.json`, a `cucumber` configuration file such as `cucumber.json`, or `.github/workflows/ci.yml`.
+  It keeps every scenario of a listed feature file when the branch changes that file or a step file named after the same issue, such as `pbi-376.steps.ts` or `pbi-376-db.steps.ts` for `features/pbi-376-*.feature`.
+  It keeps every scenario when git can't say what the branch changes, as with no `origin/main`, no merge base or no git history.
+  In GitHub Actions it prints one line on stderr, "the list left out <n> scenarios of the suite, because the branch doesn't change the test tooling", or "the list left out no scenario, because <why>".
+  A cell's run and a person's have no `GITHUB_ACTIONS`, so they keep every scenario and print no such line, with `--shard` or without.
+  `src/bdd/suite-checks-list.test.ts` fails on a name on the list that its feature file doesn't hold, and gives the name.
   `features/support/step-matching.ts` puts `src/bdd/step-matching.ts`'s faster matching in place of cucumber-js's own (#1379).
   It turns a definition down when the step doesn't start with the plain text the definition's pattern starts with,
   and otherwise runs the pattern alone, asking for the arguments only once it matches.
@@ -3822,7 +3835,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     so a cell never runs it.
     After it,
     `bdd.run` passes `--tags "not @local"`.
-    CI runs every scenario except `@local` ones either way.
+    CI runs every scenario except `@local` ones on `main` either way,
+    and since #1753 it leaves out the suite's own checks on a branch that doesn't change the test tooling.
   - A scenario that needs Docker,
     the Aspire CLI and the owner's secrets is tagged `@local`,
     such as PBI 2's `aspire run` scenarios.
@@ -6491,7 +6505,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     other scenarios are ignored here.
     Since PBI 961, Red runs `bdd.run` with `--tags "<pbiTag>"` added,
     so other scenarios don't run at Red,
-    and CI's run of the full suite at Green checks them.
+    and CI's run at Green checks them,
+    but for the suite's own checks, which it leaves out on a branch that doesn't change the test tooling and runs on `main` (#1753).
     Since #524, each Red attempt's prompt holds the red brief from `redBrief(...)` in `src/cell/red-brief.ts`,
     a `## The red brief` section with four parts:
     the item's scenarios by path and name, a `@local` one among them,

@@ -9,6 +9,8 @@
 //
 // With `--shard <machine>/<machines>`, as CI runs it, the run holds one machine's share of the scenarios, shared out by
 // the time each was measured to take (#1379, src/bdd/shares.ts).
+// In GitHub Actions it first leaves out the suite's own checks on a branch that doesn't change the test tooling (#1753,
+// src/bdd/suite-checks.ts).
 //
 // Every local Postgres server the run starts is stopped by the time the run ends, however it ends (PBI 486). The run
 // names a registry of its own in REGISTRY_ENV, where startTestDb records each server, and stops what is left there once

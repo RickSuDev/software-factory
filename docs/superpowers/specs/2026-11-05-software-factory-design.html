@@ -2708,7 +2708,9 @@ stateDiagram-v2
 
       its <code>@regression</code> ones among them.
 
-      CI's run of the full suite at Green checks every other scenario.</td>
+      CI's run at Green checks every other scenario, except that on a branch that doesn't change the test tooling it leaves out the scenarios that test only the suite itself.
+
+      CI runs those on <code>main</code>.</td>
       
       <td>Retry up to 2 times,
 
@@ -5059,7 +5061,9 @@ Feature: Export invoices to CSV
 
     and doesn't hold a WIP slot while it runs.
 
-    CI runs the full suite on the pushed commit.
+    CI runs the suite on the pushed commit.
+
+    On a branch that doesn't change the test tooling it leaves out the scenarios that test only the suite itself, and it never leaves out the item's own.
 
     The red brief gives Red's agent the same command (#524).
 
@@ -5802,6 +5806,32 @@ Feature: Export invoices to CSV
     The times it holds now come from CI's run 53055341531, on <code>main</code> at 839f5d8 on 2026-12-31.
 
     A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.
+
+    On <code>main</code> CI runs every scenario but the <code>@local</code> ones.
+
+    On any other branch it first leaves out the scenarios whose only subject is the test suite itself (#1753):
+
+    how it runs, its step code, or whether another scenario is steady.
+
+    A list in the code, <code>src/bdd/suite-checks-list.ts</code>, names them, and a scenario that checks anything the factory itself does never goes on it.
+
+    Where this spec says CI runs a scenario that is on the list, it runs there on <code>main</code> and on the branches below that keep it.
+
+    CI leaves out nothing when the branch, compared with its merge base with <code>origin/main</code>, changes the test tooling:
+
+    <code>src/bdd/</code>, <code>features/support/</code>, the scripts that run the suite, <code>package.json</code>, <code>package-lock.json</code>, cucumber-js's configuration or <code>.github/workflows/ci.yml</code>.
+
+    When the branch changes a listed scenario's feature file or its step file, CI keeps every scenario of that feature file.
+
+    When CI can't read what the branch changes, it leaves out nothing.
+
+    Each machine's output says how many scenarios the list left out, or why it left out none.
+
+    A branch can still break a listed scenario without changing the tooling, and that turns <code>main</code> red after the merge.
+
+    A run in a cell or on a person's machine leaves out nothing because of the list.
+
+    The unit tests fail on a name on the list that matches no scenario, and give the name.
 
     On a machine with more than 6 GiB of memory, up to 4 of the runs that scenarios start themselves go at once, and on any other machine 1.
 

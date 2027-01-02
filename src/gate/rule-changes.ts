@@ -402,9 +402,11 @@ function htmlText(html: string): string {
   return squash(decode(untagged(html, " ")));
 }
 
+const straightQuotes = (s: string) => s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+
 /** Text as it's compared: straight quotes, no Markdown emphasis or code marks, one space between words. */
 function comparable(s: string): string {
-  return squash(s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\*\*|__|`/g, ""));
+  return squash(straightQuotes(s).replace(/\*\*|__|`/g, ""));
 }
 
 /**
@@ -443,12 +445,26 @@ export function placeSource(source: string, place: RulePlace): string | null {
 /** Where one sentence ends and the next starts. "e.g." and the like end none. */
 const SENTENCE_GAP = /(?<=[.!?]["')\]]*)(?<!\b(?:e\.g|i\.e|vs|cf)\.)\s+/i;
 
-/** The sentences of each block, as they're compared: as `comparable` reads them, without single-`*` emphasis, and none without a letter or digit. */
-function blockSentences(blocks: string[]): string[] {
-  return blocks.flatMap((b) => comparable(b).split(SENTENCE_GAP)).map((s) => squash(plainEmphasis(s))).filter((s) => /[\p{L}\p{N}]/u.test(s));
+/**
+ * Markdown without its emphasis marks, for text that's quoted as well as compared: a `*` or `_` that is text stays, as in
+ * a code span or a glob such as src/*.ts or features/**\/*.feature. A mark beside the "/" of a path, or a `*` before a
+ * file's extension, is read as a glob's even outside a code span.
+ */
+function withoutEmphasis(s: string): string {
+  // A code span's own marks are set aside first, since emphasis may run across the span.
+  return s.replace(/(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, (span) => span.replace(/\*/g, "\uE000").replace(/_/g, "\uE001"))
+    .replace(/\*\*(?![\s/*])((?:[^*]|\*(?!\*))*?)(?<![\s/])\*\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])__(?![\s_])(.*?)(?<!\s)__(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/(?<![\p{L}\p{N}*])\*(?![\s/*])([^*]*)(?<![\s/])\*(?![\p{L}\p{N}*/]|\.[\p{L}\p{N}])/gu, "$1")
+    .replace(/\uE000/g, "*").replace(/\uE001/g, "_");
 }
 
-/** #1713: the sentences of a part of the spec's HTML, read as prose. A block, such as a paragraph or list item, ends its last one. */
+/** The sentences of each block of prose, its emphasis already taken out: straight quotes, no code marks, one space between words, and none without a letter or digit. */
+function blockSentences(blocks: string[]): string[] {
+  return blocks.flatMap((b) => squash(straightQuotes(b).replace(/`/g, "")).split(SENTENCE_GAP)).filter((s) => /[\p{L}\p{N}]/u.test(s));
+}
+
+/** #1713: the sentences of a part of the spec's HTML, read as prose, where a `*` is always text. A block, such as a paragraph or list item, ends its last one. */
 export function htmlSentences(html: string): string[] {
   return blockSentences(untagged(html, "\0").split("\0").map(decode));
 }
@@ -463,7 +479,7 @@ export function markdownSentences(text: string): string[] {
     blocks[blocks.length - 1] += ` ${starts ? line.replace(BLOCK_START, "").replace(/^\s*\[[ xX]\]\s/, "") : line}`;
     open = line.trim() !== "" && !/^\s*#{1,6}\s/.test(line);
   }
-  return blockSentences(blocks);
+  return blockSentences(blocks.map(withoutEmphasis));
 }
 
 const wordChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);

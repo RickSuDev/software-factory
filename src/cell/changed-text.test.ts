@@ -196,10 +196,36 @@ test("a sentence main now holds only inside a longer one has changed, however it
   }
 });
 
-test("a part of a sentence main never held whole, or words main only laid out anew, haven't changed", async () => {
+test("a part of a sentence main never held whole and still holds, or words main only laid out anew, haven't changed", async () => {
   const long = "Unless the owner stopped it, CI runs the scenarios again.";
   assert.deepEqual(await changedIn([`<p>Start. ${long} End.</p>`, `<p>Start. ${long} Ends.</p>`], "CI runs the scenarios again.", "CI runs the scenarios twice."), []);
   assert.deepEqual(await changedIn(["<p>CI runs: one, two.</p>", "<p>CI runs:</p><ul><li>one,</li><li>two.</li></ul>"], "CI runs: one, two.", "CI runs: one."), []);
+});
+
+test("a part of a sentence main never held whole has changed once main reworded the sentence around it", async () => {
+  assert.deepEqual(await changedIn(["<p>Start. When main is red, CI waits. End.</p>", "<p>Start. When main is red, CI stops. End.</p>"], "CI waits.", "CI waits for the owner."),
+    [["CI waits.", "When main is red, CI stops."]]);
+});
+
+test("a glob keeps its stars in both quotes, in the spec and in a policy file, with or without code marks", async () => {
+  const globs: [string, string][] = [["src/*.ts", "test/*.ts"], ["features/**/*.feature", "src/**/*.ts"], ["'*.md'", "'*.html'"], ["/v1/blobs/*", "/v1/*"], ["src/**", "test/**"], ["__tests__/*.ts", "a__b__c"]];
+  for (const [a, b] of globs) {
+    const [old, now] = [`The gate reads ${a} and ${b}, once.`, `The gate reads ${a} and ${b}, twice.`];
+    const coded = `The **gate** reads \`${a}\` *and \`${b}\`*, once.`;
+    const html = (s: string) => `<p>${s.replace(a, `<code>${a}</code>`).replace(b, `<code>${b}</code>`)}</p>`;
+    assert.deepEqual(await changedIn([html(old), html(now)], "A one.", coded), [[old, now]]);
+    const inPolicy = (s: string) => `- ${s.replace(a, `\`${a}\``).replace(b, `\`${b}\``)}\n`;
+    const got = await changedApprovedText(body(["policy/dor.md", "- A one.", `- ${coded}`]), async function* () { yield inPolicy(now); yield inPolicy(old); });
+    assert.deepEqual(got.map((c) => c.sentences), [[{ approved: old, current: now }]]);
+    if (!a.startsWith("__")) assert.deepEqual(await changedIn([html(old), html(now)], "A one.", old), [[old, now]]);
+  }
+});
+
+test("emphasis in approved text doesn't count, wherever it stands", async () => {
+  for (const s of ["**A**/**B** *wait* for __main__.", "*A/B wait for main.*", "**A/B *wait* for** `main`.", "A/B (*wait*) for main."]) {
+    const plain = s.includes("(") ? "A/B (wait) for main." : "A/B wait for main.";
+    assert.deepEqual(await changedIn([`<p>${plain}</p>`, "<p>A/B wait for a day.</p>"], "A one.", s), [[plain, "A/B wait for a day."]]);
+  }
 });
 
 test("a sentence main dropped isn't given another's wording that held its words all along", async () => {

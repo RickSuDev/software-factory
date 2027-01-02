@@ -6072,7 +6072,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A sentence `main` held earlier and no longer does has changed, unless the Before quotes the wording that stands in its place now.
     A sentence `main` now holds only inside a longer one, as when it put a condition in front, has changed too when an earlier version held it whole, whatever it opens or ends with.
     A new longer sentence that holds it is its current wording, wherever it stands.
-    A part of a sentence that `main` never held whole isn't reported.
+    A part of a sentence that `main` never held whole isn't reported while `main` still holds its words.
+    It's reported once `main` has reworded the sentence around it, so a Before that quotes part of a sentence is compared too.
+    Markdown emphasis and code marks don't count, but a `*` that is text stays in the quotes, as in the globs `src/*.ts` and `features/**/*.feature`.
     The newest version that held the sentence, lined up with what `main` holds now, gives that wording.
     A sentence `main` merged into the one beside it, however short, has that merged sentence in its place and isn't removed.
     It counts as merged only when that sentence says more than half of what it adds to its neighbour, function words left out, and says more of it than the sentence that stands in its own place.

@@ -75,6 +75,9 @@ export const RETRO_OWN_FILINGS_LINE = "worker: the Retro's filing weighs the ret
 /** The label every retro PBI carries, and that makes a closed issue count when the factory looks for one covering a problem. */
 export const RETRO_LABEL = "retro";
 
+/** #1735: the label every data collection PBI carries, and that makes an issue count when the factory looks for one covering a missing fact. */
+export const DATA_COLLECTION_LABEL = "data-collection";
+
 /** The `retro` label the factory creates in a repo that lacks one. */
 export const RETRO_LABEL_DEF: RepoLabel = { name: RETRO_LABEL, color: "c5def5", description: "A problem a Retro found, filed by the software factory" };
 
@@ -86,6 +89,15 @@ export type RetroAbout = RetroImprovement["about"];
  * issue's `closedAs` is why it was closed, absent when the repo records no reason.
  */
 export type RetroIssue = { repo: string; number: number; title: string; body: string; open: boolean; labels: string[]; closedAs?: CloseReason };
+
+/** An issue in a repo, by its number. */
+export type IssueRef = { repo: string; number: number };
+
+/**
+ * #1735: a fact a fix depends on that no record holds, as the writer's reply gives it under "missingFact": what to
+ * record, where to record it, and the decision that needs it.
+ */
+export type MissingFact = { fact: string; where: string; decision: string };
 
 /** A label in a repo. */
 export type RepoLabel = { name: string; color: string; description: string };
@@ -103,6 +115,10 @@ export interface RetroTracker {
   /** The label `name` in `repo`, or null when the repo has none by that name. */
   label(repo: string, name: string): Promise<RepoLabel | null>;
   createLabel(repo: string, label: RepoLabel): Promise<void>;
+  /** #1735: the issues that block issue `number` of `repo`. */
+  blockedBy(repo: string, number: number): Promise<IssueRef[]>;
+  /** #1735: marks issue `number` of `repo` blocked by issue `blocker` of the same repo. Throws when the repo refuses it. */
+  addBlockedBy(repo: string, number: number, blocker: number): Promise<void>;
   /** A file at the head of `repo`'s default branch, or null when there is none. */
   readFile(repo: string, path: string): Promise<string | null>;
 }
@@ -146,6 +162,8 @@ export type RetroFilingDeps = {
   model: string;
   /** Of `candidates`, the numbers of the issues that cover the improvement's problem. */
   covering: (improvement: RetroImprovement, candidates: RetroIssue[]) => Promise<number[]>;
+  /** #1735: of `candidates`, data collection issues of one repo, the numbers of those that collect `fact`, in whatever words. */
+  coveringFact: (fact: MissingFact, candidates: RetroIssue[]) => Promise<number[]>;
   /** The factory's default policies, read from `main` in the worker. Without them, the policy directory's. */
   defaults?: DefaultPolicies;
   /**
@@ -544,6 +562,13 @@ export function agentCovering(agent: (a: AgentArgs) => Promise<AgentResult>, mod
     const numbers = r.ok ? parseCovering(r.text, candidates) : null;
     if (!numbers) throw new Error(`the coverage check ${r.ok ? "replied with something that isn't a list of issues" : `failed: ${r.text}`}`);
     return numbers;
+  };
+}
+
+/** #1735: the check of a missing fact against the data collection issues, as one agent call. Not built yet. */
+export function agentCoveringFact(_agent: (a: AgentArgs) => Promise<AgentResult>, _model: string, _pool: pg.Pool): RetroFilingDeps["coveringFact"] {
+  return async () => {
+    throw new Error("not implemented: the check of a missing fact against the data collection issues (#1735)");
   };
 }
 

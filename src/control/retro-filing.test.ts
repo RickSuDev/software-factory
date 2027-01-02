@@ -290,6 +290,12 @@ describe("filing a Retro", dbTest, () => {
       async createLabel(repo, l) {
         t.labels.set(`${repo}:${l.name}`, l);
       },
+      async blockedBy() {
+        return [];
+      },
+      async addBlockedBy() {
+        assert.fail("a blocker was added");
+      },
       async readFile(repo, path) {
         return t.files.get(`${repo}:${path}`) ?? null;
       },
@@ -305,6 +311,7 @@ describe("filing a Retro", dbTest, () => {
       pool: db.pool, now: () => now, factoryRepo: "acme/factory", optInLabel: "factory", tracker, model: "m", writes,
       boardFor: async (repo) => boards[repo] ?? null,
       covering: async (_i, candidates) => candidates.map((c) => c.number).filter((n) => covers.includes(n)),
+      coveringFact: async () => [],
       writer: async (a): Promise<AgentResult> => {
         writes.push(a);
         const text = JSON.stringify({ title: "Stop it", body, acceptanceCriteria: ["It stops"] });

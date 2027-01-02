@@ -77,6 +77,12 @@ export function githubRetroTracker(raw: () => Promise<Pick<GitHubClient, "reques
         throw e;
       }
     },
+    async blockedBy() {
+      throw new Error("not implemented: reading an issue's blockers (#1735)");
+    },
+    async addBlockedBy() {
+      throw new Error("not implemented: adding an issue's blocker (#1735)");
+    },
     async readFile(repo, path) {
       try {
         // With no ref, GitHub reads the default branch's head.

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
-import { gitNetworkFault, shellGit, type GitExec } from "./git.ts";
+import { gitNetworkFault, refFromFiles, shellGit, type GitExec } from "./git.ts";
 import { NetworkError, RateLimitedCall, rateLimitedLine } from "./retry.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -519,4 +519,25 @@ describe("head without a git process (PBI 1136)", () => {
     assert.equal(await g.head(), sha);
     assert.deepEqual(ran, [["rev-parse", "HEAD"]]);
   });
+});
+
+test("#787: a ref's commit is read from its own file, then from packed-refs, and is null when neither holds it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ref-files-"));
+  const sh = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" }).trim();
+  const ref = "refs/remotes/origin/main";
+  try {
+    sh("init", "-q");
+    sh("commit", "-q", "--allow-empty", "-m", "one");
+    sh("update-ref", ref, "HEAD");
+    const one = sh("rev-parse", "HEAD");
+    assert.equal(refFromFiles(dir, ref), one);
+    sh("pack-refs", "--all");
+    assert.equal(refFromFiles(dir, ref), one);
+    sh("commit", "-q", "--allow-empty", "-m", "two");
+    sh("update-ref", ref, "HEAD");
+    assert.equal(refFromFiles(dir, ref), sh("rev-parse", "HEAD"));
+    assert.equal(refFromFiles(dir, "refs/remotes/origin/other"), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

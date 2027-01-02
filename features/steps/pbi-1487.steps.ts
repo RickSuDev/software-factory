@@ -222,6 +222,11 @@ Then("exactly one line it prints as it starts says that a log line counts as Liv
   m.saying = saying[0]!;
 });
 
+/** Keeps the startup line another item's step found, as #1699's does, for "that line ends with {string}" below. */
+export function keepLine(world: object, line: string): void {
+  mine(world).saying = line;
+}
+
 Then("that line ends with {string}", function (ending: string) {
   const { saying } = mine(this);
   assert.ok(saying?.endsWith(ending), `the line doesn't end with ${ending}: ${saying}`);

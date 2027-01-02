@@ -22,6 +22,9 @@ export const APPROVED_TEXT_HEADING = "## Owner-approved text";
 /** The line that opens the block naming each After text the branch lacks. */
 export const MISSING_TEXT_HEADING = "## Owner-approved text the branch lacks";
 
+/** #1713: the line that opens the block naming each approved sentence that has changed on `main` since. No brief holds it yet. */
+export const CHANGED_TEXT_HEADING = "## Owner-approved text `main` has changed since";
+
 /** The heading the word-for-word instruction sits under. */
 export const WORD_FOR_WORD_HEADING = "## Using approved wording";
 

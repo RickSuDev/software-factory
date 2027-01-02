@@ -102,7 +102,8 @@ Feature: The factory records why an item waits for its next stage, and Run detai
       And item "A" is ready for "green" from 10:00
       And item "B" is ready for "green" from 10:00 and comes before item "A" in the claim order
       When the scheduler's clock reads 10:00 and it ticks
-      Then the scheduler has claimed item "B" and not item "A"
+      Then item "B" is "InProgress"
+      And item "A" is "Queued"
       And item "A"'s record says it waits on "items ahead in the claim order" before "green" since 10:00
       And item "B"'s record holds no wait
 
@@ -151,7 +152,7 @@ Feature: The factory records why an item waits for its next stage, and Run detai
       When the scheduler's clock reads 10:00 and it ticks
       And the other item's cell gives up its WIP slot
       And the scheduler's clock reads 14:22 and it ticks
-      Then the scheduler has claimed item "A"
+      Then item "A" is "InProgress"
       When the operator views item "A"'s Run detail at 15:00
       Then its waits before "self-review" total "4h 22m"
       And its waits before "self-review" list "the WIP limit" from 10:00 to 14:22, lasting "4h 22m"
@@ -166,7 +167,7 @@ Feature: The factory records why an item waits for its next stage, and Run detai
       And item "A"'s hold is lifted
       And the other item's cell gives up its WIP slot
       And the scheduler's clock reads 13:30 and it ticks
-      Then the scheduler has claimed item "A"
+      Then item "A" is "InProgress"
       When the operator views item "A"'s Run detail at 15:00
       Then its waits before "open-pr" total "3h 30m"
       And its waits before "open-pr" list "the WIP limit" from 10:00 to 11:00, lasting "1h 0m"
@@ -207,6 +208,6 @@ Feature: The factory records why an item waits for its next stage, and Run detai
       Given the only WIP slot is free
       And item "A" is ready for "self-review" from 10:00
       When the scheduler's clock reads 10:00 and it ticks
-      Then the scheduler has claimed item "A"
+      Then item "A" is "InProgress"
       When the operator views item "A"'s Run detail at 11:00
-      Then Run detail says "No wait between stages is recorded."
+      Then item "A"'s Run detail says no wait between stages is recorded

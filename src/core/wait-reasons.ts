@@ -23,7 +23,7 @@ export const WAIT_REASONS = {
   review_capacity: "the review capacity",
   /** The item's PR merged or closed, and the poller hasn't moved the item on yet. */
   pr_gone: "its merged or closed PR",
-  /** A cell failed to start, which ends the tick's claims. */
+  /** The item's cell failed to start, or another's did and that ended the claims that could have taken the item. */
   failed_start: "a cell that failed to start",
   /** The tick threw, such as on a failed read of GitHub, before it found anything else that holds the item. */
   failed_tick: "a scheduler tick that failed",

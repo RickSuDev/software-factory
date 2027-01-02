@@ -103,7 +103,7 @@ const system: Actor = { actor: "system", actorId: "scheduler" };
 /**
  * #603: what a tick found that keeps ready items from being claimed, noted as it finds it. It decides no claim. `each` is
  * what holds one item alone, `rest` what holds every other, and `halted` why the tick's claims stopped early, if they
- * did. `bugs` is the standing breaks' bug items, which a red main doesn't hold, and `overLimit` the Start now items, which
+ * did: a claim that stopped only some items' claims is noted for those alone, by `haltedOnly`. `bugs` is the standing breaks' bug items, which a red main doesn't hold, and `overLimit` the Start now items, which
  * the WIP limit doesn't hold: none while a break's bug item stands, as nothing goes over the limit then. `capped` is set at review_capacity, when
  * that keeps work outside `prWork` from a slot: all of it, or only the items that resume at open-pr.
  */
@@ -111,6 +111,16 @@ type Left = { each: Map<string, WaitReason>; rest: WaitReason; halted?: WaitReas
 
 /** A tick's deps, with what it noted so far. */
 type Tick = TickDeps & { left: Left };
+
+/**
+ * #603: the last claim may have halted in a loop that only ever claims `ids`, and the tick's claims for every other item
+ * went on, or were already done. So what halted it holds `ids` alone, each without a reason of its own, and no other item.
+ */
+function haltedOnly(left: Left, ids: Iterable<string>) {
+  if (!left.halted) return;
+  for (const id of ids) if (!left.each.has(id)) left.each.set(id, left.halted);
+  left.halted = undefined;
+}
 
 /** #603: why the tick left `i` unclaimed. Its own hold or blocker comes first, since it's held back with or without a free slot. */
 function whyLeft(left: Left, i: ReadyItem): WaitReason {
@@ -1129,6 +1139,7 @@ async function claimFree(
   // it, even one a failed start sent back to Queued.
   const bugs = await standingBugs(d.pool);
   if (bugs.length > 0) while (free > 0 && (await startOne(d, { bugOnly: true, skip: passedOver }, result)) === "started") free--;
+  haltedOnly(d.left, bugs);
   const tried = new Set([...passedOver, ...bugs]);
   // PBI 897: each lender whose borrower handed back its recalled loan is claimed into the slot handed back, ahead of the
   // kept slots and the rest. For a loan lent while the lender waited on a reviewer, a Start now cell over the limit may
@@ -1175,7 +1186,11 @@ async function claimFree(
     }
   }
   // A kept slot whose item can't be claimed now, one held by a running dependency say, stays empty. Each item is tried once.
-  for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
+  // One whose cell fails to start ends no other claim.
+  for (const id of share.kept) {
+    await startOne(d, { only: [id], skip: tried }, result);
+    haltedOnly(d.left, [id]);
+  }
   const others = new Set([...tried, ...work.map((w) => w.id)]);
   for (let free = share.others; free > 0; free--) {
     const outcome = await startOne(d, { skip: others }, result);
@@ -1201,6 +1216,8 @@ async function claimFree(
   if (counts.start_now.length === 0 || counts.broken) return;
   const once = new Set([...tried, ...share.kept]);
   while ((await startOne(d, { startNowOnly: true, skip: once }, result)) === "started");
+  // Every other claim was done by now, so a start that failed here holds only the Start now items it left.
+  haltedOnly(d.left, counts.start_now.filter((id) => !once.has(id)));
 }
 
 /**
@@ -1262,7 +1279,8 @@ type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?:
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
  * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started. #603: what halted it
- * is noted for the items left unclaimed, until a later start in the tick shows the claims went on.
+ * is noted for the items left unclaimed. A caller whose halt doesn't end the tick's claims for every item narrows that
+ * with `haltedOnly`.
  */
 async function startOne(d: Tick, opts: ClaimOpts, result: Tally, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
   const outcome = await tryOne(d, opts, result, claimed);
@@ -1303,7 +1321,6 @@ async function tryOne(d: Tick, opts: ClaimOpts, result: Tally, claimed: { id?: s
     if (claimed.id) d.left.each.set(claimed.id, "failed_start");
     return "halt";
   }
-  d.left.halted = undefined;
   result.started.push(started);
   return "started";
 }

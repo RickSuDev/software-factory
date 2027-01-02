@@ -9264,6 +9264,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     For an item the WIP limit doesn't hold, and for every item when a slot was free, the reason is GitHub's rate limit if it stopped the claims partway, a cell that failed to start, a tick that failed, the review capacity, or else the items ahead in the claim order.
 
+    A rate limit or a failed start is the reason only for the items whose claims it stopped.
+
+    When it stops the claim of a PR item into its kept slot, the other claims go on, so it holds that PR item alone.
+
+    In the same way, one that stops a claim for a standing break's bug item holds only the bug items, and one that stops a Start now claim over the limit holds only the Start now items left.
+
     A tick that fails partway, such as on a read of GitHub, records the reasons too: those it had already found, and the failed tick for every other item.
 
     With every slot taken, no Start now item to claim and no slot handed back on a loan, the scheduler reads CI and PRs only to decide whether to recall a loan and to report a CI wait that has ended, so an item that also waits on CI is recorded as waiting on the WIP limit.

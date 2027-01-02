@@ -50,6 +50,7 @@ import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFil
 import { githubCheckCode } from "../adapters/github/repo-code.ts";
 import { githubFlakyTracker, githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import type { FlakyTracker } from "../control/flaky-filing.ts";
+import { BACKUP_JOB, backUpIfDue, type BackupDeps } from "../backup/backup.ts";
 import { takeoverWatch } from "./takeover.ts";
 import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
@@ -143,6 +144,11 @@ export type WorkerDeps = {
    * each cell of a repo with a filled cache starts with it mounted read-only. Without it, no cell has a cache mount.
    */
   setupCache?: SetupCacheKeeper;
+  /**
+   * #1732: the blob account the daily backup copies beside the database. With it, the worker checks whether a backup is
+   * due on a loop of its own. Without it, no backup is written.
+   */
+  backup?: Pick<BackupDeps, "blob" | "createFile">;
 };
 
 export type Worker = {
@@ -737,6 +743,12 @@ function jobs(
     const keeper = d.setupCache;
     loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for package caches", () => keeper.poll(), runs, log));
   }
+  // #1732: apart from the tick, so a backup under way holds up no claim.
+  if (d.backup) {
+    const backup = d.backup;
+    const now = () => (d.now ? d.now() : clock.now());
+    loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, BACKUP_JOB, () => backUpIfDue({ ...backup, pool: d.pool, now }), runs, log));
+  }
   if (d.cellImage) {
     const cellImage = { ...d.cellImage, pool: d.pool, log };
     loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
@@ -858,6 +870,7 @@ export async function main(env: NodeJS.ProcessEnv, egress?: Egress): Promise<Wor
     ...(retroFiling ? { retroFiling } : {}),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
     ...(setupCache ? { setupCache } : {}),
+    backup: { blob },
     // PBI 519: the worker logs each item whose cell hit its memory cap or its process cap.
     cellEvents: (signal) => dockerCellEvents(signal),
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.

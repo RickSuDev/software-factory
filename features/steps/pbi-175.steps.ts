@@ -67,6 +67,8 @@ const RUNTIME: Record<string, { column: string; key: string; kind: "text" | "num
   effort: { column: "effort", key: "effort", kind: "text" },
   // #1404: the coding model every coding call names, null while the SOP's is the one in use.
   "coding model": { column: "coding_model", key: "coding_model", kind: "text" },
+  // #1732: the folder the daily backup is written to, null while none is set.
+  "backup folder": { column: "backup_folder", key: "backup_folder", kind: "text" },
 };
 
 /** A setting's name as a step says it, "the coding model" read as "coding model". */
@@ -413,9 +415,12 @@ Then("the page shows no setting", long, async function () {
 Then("the runtime settings list {string} with the value {string}", long, async function (name: string, value: string) {
   // PBI 319: after a change that was turned down or refused, the response on hand isn't the page, so the setting is
   // read from the Configuration page as an operator opens it now.
-  if ((this as { pbi319?: unknown }).pbi319 && !settingsPage(ctx(this))) await reopen(this);
+  if (readsAgain(this) && !settingsPage(ctx(this))) await reopen(this);
   listsWith(ctx(this), "runtime", name, value);
 });
+
+/** Whether the scenario reads the settings again after a change that was turned down: PBI 319's and #1732's do. */
+const readsAgain = (world: object) => Boolean((world as { pbi319?: unknown }).pbi319 ?? (world as { pbi1732?: unknown }).pbi1732);
 
 /** True when the response on hand is the Configuration page, answered 200. */
 function settingsPage(c: Ctx): boolean {
@@ -429,7 +434,8 @@ async function reopen(world: object): Promise<void> {
   await get(world, "/configuration", login);
 }
 
-Then("the runtime settings list {string} as {string}", function (name: string, value: string) {
+Then("the runtime settings list {string} as {string}", long, async function (name: string, value: string) {
+  if (readsAgain(this) && !settingsPage(ctx(this))) await reopen(this);
   listsWith(ctx(this), "runtime", name, value);
 });
 

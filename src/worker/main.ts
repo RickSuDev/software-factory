@@ -46,7 +46,7 @@ import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { retroSources, runDueRetros, stageRecords, type RecordSources, type RetroDeps } from "../control/retro.ts";
-import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
+import { agentCovering, agentCoveringFact, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
 import { githubCheckCode } from "../adapters/github/repo-code.ts";
 import { githubFlakyTracker, githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import type { FlakyTracker } from "../control/flaky-filing.ts";
@@ -811,6 +811,7 @@ export async function main(env: NodeJS.ProcessEnv, egress?: Egress): Promise<Wor
       factoryRepo, optInLabel: "factory", model: sop.models.coding, writer: (a) => runAgent(a),
       tracker: githubRetroTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
       covering: agentCovering(runAgent, sop.models.coding, pool),
+      coveringFact: agentCoveringFact(runAgent, sop.models.coding, pool),
       // #1346: each claim no issue covers is checked before it's filed, its lookups answered from the default branch.
       check: (a) => runAgent(a),
       code: githubCheckCode(repoHost.defaultBranchSha.bind(repoHost), () => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),

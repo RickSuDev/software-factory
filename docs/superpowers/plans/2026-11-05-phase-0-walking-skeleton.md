@@ -8995,7 +8995,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   The next try settles one that was cut off:
   good when its file already had the finished name,
   failed otherwise.
-  Stopping the worker ends a backup under way.
+  Stopping the worker ends a backup under way,
+  and so does `STALL_MS`, 10 minutes, with nothing read or written.
+  `unlessAborted` gives up each of the backup's queries, and a write that never ends, as soon as either happens.
+  `withAnswers` ends each other query of the check after `STALL_MS` and closes its connection.
   `npm run restore` runs `src/backup/restore-cli.ts`,
   whose `restoreBackup` reads the whole file first,
   refuses a database with items or blob storage with files,

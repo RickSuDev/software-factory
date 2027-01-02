@@ -6,6 +6,7 @@ import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Writable } from "node:stream";
 import { after, before, beforeEach, describe, test, type TestContext } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type pg from "pg";
@@ -371,15 +372,108 @@ describe("backing up and restoring", dbTest, () => {
     const running = backUp(T0, { startTimer });
     await hung;
     assert.deepEqual([...timers].map((t) => t.ms), [600_000], "one timer runs, and what was read restarted it");
-    // Whatever still arrives of the blob's first half restarts the timer, so the newest one is ended until the backup is.
-    const ending = setInterval(() => [...timers].forEach((t) => t.end()), 20);
-    await running.finally(() => clearInterval(ending));
+    for (const t of timers) t.end();
+    await running;
     assert.deepEqual((await backupTries(db.pool)).map((t) => [t.outcome, t.reason]), [["failed", "Nothing could be read or written for 10 minutes."]]);
     assert.deepEqual(readdirSync(dir), []);
     assert.equal(timers.size, 0, "no timer outlives the backup");
     blob.blobs.delete(path);
     await backUp(later(1));
     assert.deepEqual((await backupTries(db.pool)).map((t) => t.outcome), ["failed", "good"]);
+  });
+
+  /** The database's pool, on which the first query that holds `text` is never answered, nor is any later one on its connection. */
+  function deadAt(text: string, reached: () => void): pg.Pool {
+    let dead: pg.PoolClient | undefined;
+    const connect = async () => {
+      const c = await db.pool.connect();
+      const proxy: pg.PoolClient = new Proxy(c, { get: (_, key) => {
+        if (key === "query") return (sql: string, values?: unknown[]) => {
+          if (!dead && sql.includes(text)) {
+            dead = c;
+            setImmediate(reached);
+          }
+          return dead === c ? new Promise(() => {}) : c.query(sql, values);
+        };
+        const v = Reflect.get(c, key) as unknown;
+        return typeof v === "function" ? v.bind(c) : v;
+      } });
+      return proxy;
+    };
+    const query = async (sql: string, values?: unknown[]) => {
+      const c = await connect();
+      try {
+        return await c.query(sql, values);
+      } finally {
+        c.release();
+      }
+    };
+    return { connect, query } as unknown as pg.Pool;
+  }
+  function handTimers() {
+    const timers = new Set<() => void>();
+    const startTimer = (end: () => void, ms: number) => {
+      assert.equal(ms, 600_000);
+      const t = () => end();
+      timers.add(t);
+      return () => void timers.delete(t);
+    };
+    return { timers, startTimer, fire: () => [...timers].forEach((t) => t()) };
+  }
+  const outcomes = async () => (await backupTries(db.pool)).map((t) => [t.outcome, t.reason]);
+  const STALLED = "Nothing could be read or written for 10 minutes.";
+
+  for (const [what, text] of [["its first query", "set statement_timeout"], ["a read of rows", "fetch "], ["the snapshot's end", "commit"]] as const) {
+    test(`a backup whose database session never answers ${what} fails after 10 minutes, and the next one isn't held up`, { timeout: 60_000 }, async () => {
+      const { timers, startTimer, fire } = handTimers();
+      await backUp(T0, { startTimer, pool: deadAt(text, fire) });
+      assert.deepEqual(await outcomes(), [["failed", STALLED]]);
+      assert.deepEqual(readdirSync(dir), []);
+      assert.equal(timers.size, 0, "no timer outlives the backup");
+      await backUp(later(0.5));
+      assert.equal((await outcomes()).length, 1, "it isn't tried again within the hour");
+      await backUp(later(1));
+      assert.deepEqual((await outcomes()).map(([o]) => o), ["failed", "good"]);
+    });
+  }
+
+  test("a backup whose database session stopped answering still ends as the worker stops", { timeout: 60_000 }, async () => {
+    const stopping = new AbortController();
+    await backUp(T0, { signal: stopping.signal, pool: deadAt("fetch ", () => stopping.abort(new Error("The factory stopped."))) });
+    assert.deepEqual(await outcomes(), [["failed", "The factory stopped."]]);
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  test("a backup whose write never ends fails after 10 minutes, and the next one isn't held up", { timeout: 60_000 }, async () => {
+    const { timers, startTimer, fire } = handTimers();
+    // As a file's stream does, it waits for the write under way before it closes.
+    await backUp(T0, { startTimer, createFile: () => new Writable({ write: () => void setImmediate(fire), destroy: () => {} }) });
+    assert.deepEqual(await outcomes(), [["failed", STALLED]]);
+    assert.deepEqual(readdirSync(dir), []);
+    assert.equal(timers.size, 0);
+    await backUp(later(1));
+    assert.deepEqual((await outcomes()).map(([o]) => o), ["failed", "good"]);
+  });
+
+  for (const [what, text] of [["for the folder", "select backup_folder"], ["for the backup lock", "pg_try_advisory_lock"], ["to add a try", "insert into backup_try"]] as const) {
+    test(`a check whose database never answers when asked ${what} ends after 10 minutes, and a later one writes the backup`, { timeout: 60_000 }, async () => {
+      const { timers, startTimer, fire } = handTimers();
+      await assert.rejects(backUp(T0, { startTimer, pool: deadAt(text, fire) }), { message: "The database didn't answer for 10 minutes." });
+      assert.deepEqual(readdirSync(dir), []);
+      assert.equal(timers.size, 0);
+      await backUp(later(1));
+      assert.deepEqual((await outcomes()).map(([o]) => o), ["good"]);
+    });
+  }
+
+  test("a good backup whose record the database never answers is recorded at a later check", { timeout: 60_000 }, async () => {
+    const { timers, startTimer, fire } = handTimers();
+    await backUp(T0, { startTimer, pool: deadAt("set outcome = 'good'", fire) });
+    assert.deepEqual(await outcomes(), [[null, null]]);
+    assert.equal(timers.size, 0);
+    await backUp(later(1));
+    assert.deepEqual(await outcomes(), [["good", null]]);
+    assert.deepEqual(readdirSync(dir), [NAME]);
   });
 
   test("an 8th backup that is recorded as good only at a later check still replaces the oldest", async () => {

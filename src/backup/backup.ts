@@ -24,12 +24,14 @@ const BACKUP_LOCK_KEY = 7402;
 /** Tables whose rows a backup leaves out: sign-in sessions. */
 const LEFT_OUT = ["session"];
 /**
- * A backup that writes nothing for this long fails, so one stuck on a dead disk or connection is tried again. The restore
- * waits as long for each answer of the blob storage.
+ * A backup that writes nothing for this long fails, so one stuck on a dead connection or a write that never ends is tried
+ * again. Each answer of the database outside the backup's own reads, and each of the blob storage's to a restore, is waited
+ * for as long.
  */
 export const STALL_MS = 10 * 60_000;
 const ROWS_AT_ONCE = 200;
-const UNLOCK_WAIT_MS = 5_000;
+/** How long what is being ended is waited for, before the backup goes on without it. */
+const END_WAIT_MS = 5_000;
 /** How often, and how far apart, a partial file that another program holds is tried again. */
 const LOCKED_TRIES = 60;
 const LOCKED_WAIT_MS = 1_000;
@@ -65,19 +67,69 @@ export const realTimer: StartTimer = (end, ms) => {
 type Left = { id: string; folder: string; file: string; outcome: string | null; size: string | null };
 
 const isFolder = async (path: string) => !!(await stat(path).catch(() => null))?.isDirectory();
+/** Waits for `work` to end, however it does, but no longer than END_WAIT_MS. */
+const briefly = (work: Promise<unknown>) => Promise.race([work.catch(() => {}), sleep(END_WAIT_MS, undefined, { ref: false })]);
 const codeOf = (e: unknown) => (e as { code?: string } | null)?.code ?? "";
+
+/** What `work` gives, or a rejection as soon as `signal` is aborted, since not all work can be ended, such as a query. */
+function unlessAborted<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const end = () => reject(signal.reason);
+    if (signal.aborted) end();
+    else signal.addEventListener("abort", end, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", end));
+  });
+}
+
+/** What the database answers to `asked`, or a rejection after STALL_MS. */
+function answered<T>(d: BackupDeps, asked: Promise<T>): Promise<T> {
+  const stalled = new AbortController();
+  const stopTimer = (d.startTimer ?? realTimer)(() => stalled.abort(new Error("The database didn't answer for 10 minutes.")), STALL_MS);
+  return unlessAborted(stalled.signal, asked).finally(stopTimer);
+}
+
+async function connected(d: BackupDeps): Promise<pg.PoolClient> {
+  const connecting = d.pool.connect();
+  try {
+    return await answered(d, connecting);
+  } catch (e) {
+    // One that comes after all goes back.
+    connecting.then((c) => c.release(), () => {});
+    throw e;
+  }
+}
+
+/**
+ * `d` with a pool whose queries end after STALL_MS. Without that, one dead connection would hold up this check, and with it
+ * every later one. The connection of a query that failed is closed, so the next query gets another.
+ */
+function withAnswers(d: BackupDeps): BackupDeps {
+  const query = async (text: string, values?: unknown[]) => {
+    const c = await connected(d);
+    let failed = true;
+    try {
+      const r = await answered(d, c.query(text, values));
+      failed = false;
+      return r;
+    } finally {
+      c.release(failed);
+    }
+  };
+  return { ...d, pool: { query, connect: () => connected(d) } as unknown as pg.Pool };
+}
 
 /**
  * Writes a backup when one is due, and returns once it's finished, has failed or isn't due. A failed backup is recorded
  * (src/store/backups.ts) and doesn't throw. Due or not, it deletes the good backups past the newest 7, since the factory
  * may have stopped after it recorded one as good and before it deleted the oldest.
  */
-export async function backUpIfDue(d: BackupDeps): Promise<void> {
+export async function backUpIfDue(given: BackupDeps): Promise<void> {
+  const d = withAnswers(given);
   const folder = await backupFolder(d.pool);
   if (!folder || !((await backupDue(d.pool, d.now())) || (await pastNewest(d)).length)) return;
   const c = await d.pool.connect();
   try {
-    if (!(await c.query<{ got: boolean }>("select pg_try_advisory_lock($1) as got", [BACKUP_LOCK_KEY])).rows[0]!.got) return;
+    if (!(await answered(d, c.query<{ got: boolean }>("select pg_try_advisory_lock($1) as got", [BACKUP_LOCK_KEY]))).rows[0]!.got) return;
     await clearLeftovers(d);
     // A backup that was complete when the factory stopped may have just been recorded as good, so there may be one too many
     // now, and none due.
@@ -85,7 +137,7 @@ export async function backUpIfDue(d: BackupDeps): Promise<void> {
     if ((await backupDue(d.pool, d.now())) && (await writeOne(d, c, folder))) await deleteOlder(d);
     // Given back by name: Postgres frees a closed session's lock only a moment later, and the next check could come first.
     // A connection that stopped answering isn't waited for longer than that.
-    await Promise.race([c.query("rollback; select pg_advisory_unlock_all()").catch(() => {}), sleep(UNLOCK_WAIT_MS, undefined, { ref: false })]);
+    await briefly(c.query("rollback; select pg_advisory_unlock_all()"));
   } finally {
     // Ends the session too, and with it the settings below, and the lock when it couldn't be given back.
     c.release(true);
@@ -216,6 +268,17 @@ async function onceFree<T>(d: BackupDeps, signal: AbortSignal, use: () => Promis
   }
 }
 
+/** Has the disk hold all of the partial file, and gives its size. */
+async function synced(d: BackupDeps, signal: AbortSignal, partial: string): Promise<number> {
+  const h = await onceFree(d, signal, () => open(partial, "r+"));
+  try {
+    await h.sync();
+    return (await h.stat()).size;
+  } finally {
+    await h.close();
+  }
+}
+
 /** Writes one backup and records how it went. True when it's good. */
 async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promise<boolean> {
   const startedAt = d.now();
@@ -256,19 +319,22 @@ async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promis
     moving();
     const contents = async function* () {
       for await (const chunk of backupOf(d, c, id, signal)) {
+        // What comes after the backup was ended starts no timer again.
+        signal.throwIfAborted();
         moving();
         yield chunk;
       }
     };
     if (d.createFile) await handle.close();
-    await pipeline(contents, createGzip(), d.createFile ? d.createFile(partial) : handle.createWriteStream(), { signal });
-    const h = await onceFree(d, signal, () => open(partial, "r+"));
+    const writing = pipeline(contents, createGzip(), d.createFile ? d.createFile(partial) : handle.createWriteStream(), { signal });
     try {
-      await h.sync();
-    } finally {
-      await h.close();
+      await unlessAborted(signal, writing);
+    } catch (e) {
+      // The pipeline closes the file as it ends, but it waits for a write under way, which may never end.
+      await briefly(writing);
+      throw e;
     }
-    const { size } = await stat(partial);
+    const size = await unlessAborted(signal, synced(d, signal, partial));
     const done = join(folder, file);
     await onceFree(d, signal, async () => {
       if (existsSync(done)) throw new Error(`Another file took the backup's name, ${file}.`);
@@ -281,7 +347,7 @@ async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promis
     const reason = why(signal.aborted ? signal.reason : e);
     d.log?.error(`backup: failed: ${shortReason(withoutFolder(reason, folder))}`);
     // Windows deletes no file that is still open here.
-    await handle.close().catch(() => {});
+    await briefly(handle.close());
     try {
       // Only while it has no outcome: a backup that got its finished name stays for the next check to record as good.
       if (!existsSync(join(folder, file)) || existsSync(partial)) {
@@ -313,39 +379,43 @@ const jsonLine = (v: unknown) => Buffer.from(`${JSON.stringify(v)}\n`);
 async function* backupOf(d: BackupDeps, c: pg.PoolClient, id: string, signal: AbortSignal): AsyncGenerator<Buffer> {
   const takenAt = d.now().toISOString();
   const n = { rows: 0, blobs: 0 };
-  yield* databaseOf(c, { takenAt, id }, n);
+  yield* databaseOf(c, { takenAt, id }, n, signal);
   yield* blobsOf(d.blob, n, signal);
   yield jsonLine({ end: true, at: d.now().toISOString(), rows: n.rows, blobs: n.blobs });
 }
 
-/** Every table's rows, as one snapshot holds them, which blocks no one's reads or writes. */
-async function* databaseOf(c: pg.PoolClient, t: { takenAt: string; id: string }, n: { rows: number }): AsyncGenerator<Buffer> {
-  await c.query(`set statement_timeout = ${STALL_MS}`);
+/**
+ * Every table's rows, as one snapshot holds them, which blocks no one's reads or writes. Each query is given up once
+ * `signal` is aborted, since the pipeline ends only once this generator does, and a dead connection never answers.
+ */
+async function* databaseOf(c: pg.PoolClient, t: { takenAt: string; id: string }, n: { rows: number }, signal: AbortSignal): AsyncGenerator<Buffer> {
+  const ask = <R extends pg.QueryResultRow>(text: string, values?: unknown[]) => unlessAborted(signal, c.query<R>(text, values));
+  await ask(`set statement_timeout = ${STALL_MS}`);
   // So each value's text reads back as the same value, whatever the server's or the database's own settings.
-  await c.query("set timezone = 'UTC'; set datestyle = 'ISO'; set intervalstyle = 'postgres'; set extra_float_digits = 1");
-  await c.query("begin isolation level repeatable read read only");
-  const migrations = (await c.query<{ name: string }>("select name from schema_migrations order by name")).rows.map((r) => r.name);
+  await ask("set timezone = 'UTC'; set datestyle = 'ISO'; set intervalstyle = 'postgres'; set extra_float_digits = 1");
+  await ask("begin isolation level repeatable read read only");
+  const migrations = (await ask<{ name: string }>("select name from schema_migrations order by name")).rows.map((r) => r.name);
   yield jsonLine({ format: FORMAT, version: VERSION, takenAt: t.takenAt, try: t.id, migrations });
-  const tables = (await c.query<{ name: string; columns: string[]; list: string }>(
+  const tables = (await ask<{ name: string; columns: string[]; list: string }>(
     `select r.relname as name, array_agg(a.attname::text order by a.attnum) as columns, string_agg(format('%I::text', a.attname), ', ' order by a.attnum) as list
      from pg_class r join pg_attribute a on a.attrelid = r.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
      where r.relnamespace = 'public'::regnamespace and r.relkind = 'r' and not r.relname = any($1) group by r.relname order by r.relname`, [LEFT_OUT])).rows;
   for (const { name, columns, list } of tables) {
     yield jsonLine({ table: name, columns });
-    await c.query(`declare rows_of no scroll cursor for select to_json(array[${list}]::text[])::text as r from public."${name.replaceAll('"', '""')}"`);
+    await ask(`declare rows_of no scroll cursor for select to_json(array[${list}]::text[])::text as r from public."${name.replaceAll('"', '""')}"`);
     for (;;) {
-      const rows = (await c.query<{ r: string }>(`fetch ${ROWS_AT_ONCE} from rows_of`)).rows;
+      const rows = (await ask<{ r: string }>(`fetch ${ROWS_AT_ONCE} from rows_of`)).rows;
       if (rows.length === 0) break;
       n.rows += rows.length;
       yield Buffer.from(rows.map((r) => `${r.r}\n`).join(""));
     }
-    await c.query("close rows_of");
+    await ask("close rows_of");
   }
-  const sequences = (await c.query<{ name: string; value: string }>(
+  const sequences = (await ask<{ name: string; value: string }>(
     "select sequencename as name, last_value::text as value from pg_sequences where schemaname = 'public' and last_value is not null order by 1")).rows;
   yield jsonLine({ sequences: Object.fromEntries(sequences.map((s) => [s.name, s.value])) });
   // The snapshot ends here, so the blobs, which take longer, hold no old rows back from vacuum.
-  await c.query("commit");
+  await ask("commit");
 }
 
 async function* blobsOf(connection: string, n: { blobs: number }, abortSignal: AbortSignal): AsyncGenerator<Buffer> {

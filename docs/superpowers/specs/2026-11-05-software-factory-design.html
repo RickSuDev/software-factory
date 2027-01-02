@@ -12691,7 +12691,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A backup that fails deletes no older one and is tried again an hour after it started,
     and so is one cut off when the factory stops.
 
-    One that reads and writes nothing for 10 minutes fails.
+    One that reads and writes nothing for 10 minutes fails,
+    also when its database session no longer answers or a write never ends.
+
+    The worker waits 10 minutes at most for each other answer it needs from the database for a backup,
+    so a dead connection doesn't hold up the later ones.
 
     The factory can't tell whether OneDrive has uploaded a file.
 

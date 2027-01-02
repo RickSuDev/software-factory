@@ -8078,7 +8078,11 @@ Feature: Export invoices to CSV
 
     A change to the judge's prompt or the split prompt counts by itself.
 
-    A change to the engine rules counts when it raises the readiness version in the code (PBI 149).</li>
+    A change to the engine rules counts when it raises the readiness version in the code (PBI 149).
+
+    An item that passed and waits only for the owner's approval meets the gate again too,
+
+    but the judge is asked only when something it reads has changed (§7, #526).</li>
 
     <li><b>Changing the factory's own rules.</b>
 
@@ -9255,6 +9259,34 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The scheduler claims data collection items after the bug items and before every other item,
 
     as "Claim order" above says (#1734).</li>
+
+    <li><b>Repeat readiness checks.</b>
+
+    The factory doesn't send an item to the readiness judge again while nothing the judge reads has changed since the item's last check passed (#526).
+
+    When a check passes, the poller keeps the judge's reply on that check's record, with a fingerprint of what the judge read:
+
+    the item's title, body, acceptance criteria and readiness fields,
+
+    the text of the Definition of Ready on <code>main</code>, the repo's own or the factory's default,
+
+    and the factory's own judge prompt and readiness version.
+
+    A check counts as passed when every line and engine rule held, or when only the owner's approval of the item's rule changes was missing.
+
+    When the item meets the gate again with the same fingerprint, the gate reads the kept reply in place of a new one.
+
+    The engine's own rules, the wait for the owner's approval and a split still owed apply as after any check,
+
+    and the worker's log names the item and says nothing has changed since its last passing check.
+
+    A skipped check costs nothing and adds no check to the item's record.
+
+    The judge is asked when the fingerprint differs, when the item's last check failed or didn't finish,
+
+    when the item has no passing check that says what was judged, and when the factory can't tell whether anything changed.
+
+    <span class="tag call">My call</span></li>
 
   </ul>
 
@@ -13717,7 +13749,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       child,
 
-      split.
+      split,
+
+      judged_sha,
+
+      reply.
 
       One row per readiness gate AI call,
 
@@ -13757,7 +13793,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       on a call that rewrote a body,
 
-      and on a split check recorded before #597.</td></tr>
+      and on a split check recorded before #597.
+
+      <code>judged_sha</code> is the fingerprint of what a check that passed had judged, and <code>reply</code> is the judge's answer,
+
+      so an unchanged item isn't judged again (§7).
+
+      Both are null on any other check and on one recorded before #526.</td></tr>
 
       <tr><td>retro</td>
 

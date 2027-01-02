@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { readinessChecks, readinessSpend, recordReadinessCheck } from "./readiness-checks.ts";
+import { keepPassedCheck, lastPassedCheck, readinessChecks, readinessSpend, recordReadinessCheck } from "./readiness-checks.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 describe("readiness checks", dbTest, () => {
@@ -70,6 +70,27 @@ describe("readiness checks", dbTest, () => {
     const check = { kind: "split" as const, model: "claude-opus-5-5", effort: "low" as const, tokensIn: 1, tokensOut: 1, costUsd: 0.001, ranAt: new Date("2026-11-09T10:00:00Z") };
     await recordReadinessCheck(db.pool, id, { ...check, split: { outcome: "proposed", children: ["Card\0payments", "Bank \ud800transfers"] } });
     assert.deepEqual((await readinessChecks(db.pool, id)).map((c) => c.split), [{ outcome: "proposed", children: ["Card\uFFFDpayments", "Bank \uFFFDtransfers"] }]);
+  });
+
+  test("the last passed check is the item's newest own judge check, once what it judged is kept (#526)", async () => {
+    const id = await item("NotReady");
+    const base = { kind: "judge" as const, model: "claude-haiku-4-5", effort: "low" as const, tokensIn: 1, tokensOut: 1, costUsd: 0.001, verdict: { outcome: "passed" as const } };
+    const at = (minute: number) => new Date(Date.UTC(2026, 10, 9, 10, minute));
+    assert.equal(await lastPassedCheck(db.pool, id), null, "no check");
+    const passed = await recordReadinessCheck(db.pool, id, { ...base, ranAt: at(0) });
+    assert.equal(await lastPassedCheck(db.pool, id), null, "a pass that doesn't say what was judged");
+    await keepPassedCheck(db.pool, passed, { judgedSha: "abc", reply: "all\0 good" });
+    assert.deepEqual(await lastPassedCheck(db.pool, id), { judgedSha: "abc", reply: "all\uFFFD good" });
+    await recordReadinessCheck(db.pool, id, { ...base, ranAt: at(1), child: "A" });
+    await recordReadinessCheck(db.pool, id, { ...base, kind: "split", verdict: undefined, ranAt: at(2) });
+    assert.equal((await lastPassedCheck(db.pool, id))?.judgedSha, "abc", "a child's check and a split check aren't the item's own");
+    await recordReadinessCheck(db.pool, id, { ...base, ranAt: at(3), verdict: { outcome: "error" } });
+    assert.equal(await lastPassedCheck(db.pool, id), null, "a newer check that didn't finish");
+  });
+
+  test("the app's role may update what a check judged and its reply, and nothing else of it (#526)", async () => {
+    const may = async (column: string) => (await db.pool.query<{ ok: boolean }>("select has_column_privilege('factory_app', 'readiness_check', $1, 'update') as ok", [column])).rows[0].ok;
+    assert.deepEqual([await may("judged_sha"), await may("reply"), await may("verdict"), await may("cost_usd")], [true, true, false, false]);
   });
 
   test("a check missing its model or its effort, or naming either blank, is turned down and nothing is stored (PBI 319)", async () => {

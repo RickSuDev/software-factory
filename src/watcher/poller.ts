@@ -32,7 +32,7 @@ import { readCloseDetail } from "./close-detail.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { labelClock, takeInLabels } from "../store/control-labels.ts";
-import { recordReadinessCheck } from "../store/readiness-checks.ts";
+import { keepPassedCheck, lastPassedCheck, recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
 import { approvedRulesHash, ruleChangesChecked } from "../store/rule-changes.ts";
 import { acceptanceUnfinished, keepRewrite, rewriteAsked, withdrawRewrites } from "../store/rewrites.ts";
@@ -131,6 +131,57 @@ export function criteriaHash(criteria: string[]): string {
 export function readinessItemHash(fi: FactoryItem): string {
   // A field that only orders the claims, such as Priority when the repo doesn't judge it (PBI 320), doesn't re-gate.
   return sha256({ title: fi.title, body: fi.body, criteria: fi.acceptanceCriteria, fields: judgedFields(fi), repo: fi.repo });
+}
+
+/**
+ * #526: SHA-256 of everything the judge reads for an item: its title, body, criteria and judged fields, the text of the
+ * Definition of Ready on main, and the factory's own prompt and readiness version, which says how its reply is read.
+ */
+export function judgedSha(fi: FactoryItem, dor: Policy, logic: ReadinessLogic): string {
+  return sha256({
+    title: fi.title, body: fi.body, criteria: fi.acceptanceCriteria, fields: judgedFields(fi), dor: dor.text,
+    prompt: logic.judgePrompt, version: logic.version,
+  });
+}
+
+/**
+ * #526: the gate's judge and record of checks for the item `itemId`. While what the judge would read is what the item's
+ * last check passed on, the judge isn't asked: the gate gets the reply that check got, so the engine's own rules, the
+ * owner's approval and a split still owed apply as after any check. That costs nothing, so no check is recorded. When
+ * the last check can't be read or compared, the judge is asked.
+ */
+function oncePerPass(pool: pg.Pool, itemId: string, judge: GateContext["judge"], logic: ReadinessLogic): Required<Pick<GateContext, "judge" | "recordCheck" | "keepPass">> {
+  let asked: { sha: string; checkId?: string } | null = null;
+  return {
+    judge: async (fi, dor, spent) => {
+      asked = null;
+      try {
+        const sha = judgedSha(fi, dor, logic);
+        const passed = await lastPassedCheck(pool, itemId);
+        if (passed?.judgedSha === sha) {
+          console.log(`readiness: skipped the readiness check of item ${fi.externalId}: nothing it reads has changed since its last passing check`);
+          return passed.reply;
+        }
+        asked = { sha };
+      } catch (e) {
+        console.error(`readiness: couldn't tell whether item ${fi.externalId} changed since its last passing check, so the judge is asked:`, e);
+      }
+      return judge(fi, dor, spent);
+    },
+    // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
+    recordCheck: async (_fi, check) => {
+      const checkId = await recordReadinessCheck(pool, itemId, check);
+      if (asked && check.kind === "judge") asked.checkId = checkId;
+    },
+    keepPass: async (fi, reply) => {
+      if (!asked?.checkId) return;
+      try {
+        await keepPassedCheck(pool, asked.checkId, { judgedSha: asked.sha, reply });
+      } catch (e) {
+        console.error(`readiness: couldn't keep what item ${fi.externalId}'s passing check judged, so its next check asks the judge:`, e);
+      }
+    },
+  };
 }
 
 /** The board field an item's priority is read from (PBI 320). */
@@ -710,11 +761,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     if (!fi || !eligible(fi)) return;
     const r = await readinessOf(fi);
     const out = await gate(fi, {
-      readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, configError: r.configError, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
+      readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, configError: r.configError, repoKnown: r.repoKnown, adapter, policyErrors: r.policyErrors, split,
       missingPermissions: r.missingPermissions, filedForRedMain: await filedForRedMain(pool, sourceId, fi),
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
-      // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
-      recordCheck: (_fi, check) => recordReadinessCheck(pool, row.id, check),
+      ...oncePerPass(pool, row.id, judge, logic),
       // The split being filed, kept in the database so a restart finishes the filing it started (PBI 144).
       splits: { get: (i) => keptSplit(pool, row.id, itemTextHash(i)), keep: (i, children) => keepSplit(pool, row.id, itemTextHash(i), children) },
       // The rewrite proposed for the item's text, one per version of it, asked for when the check first judges it (PBI 439).

@@ -562,6 +562,30 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual(checks, [{ model: "claude-haiku-4-5", effort: "xhigh", tokens_in: 900, tokens_out: 0, cost: 0.0012 }]);
   });
 
+  test("an item back at the gate with everything the judge reads unchanged keeps its pass, and a change to any of it asks again (#526)", async () => {
+    const spent = { model: "claude-haiku-4-5", effort: "low" as const, tokensIn: 1, tokensOut: 1, costUsd: 0.001 };
+    const metered = async (item: FactoryItem, dor: Policy, report?: (s: typeof spent) => void) => {
+      report?.(spent);
+      return judge(item, dor);
+    };
+    const logic = { judgePrompt: "Judge it.", version: 1, splitPrompt: "Split it." };
+    const ext = await seed();
+    const again = async (l = logic) => {
+      await db.pool.query("update item set state = 'Eligible' where external_id = $1", [ext]);
+      await pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: metered, sourceId, logic: l });
+      assert.equal((await row(ext)).state, "Queued");
+      return judged.length;
+    };
+    assert.equal(await again(), 1);
+    assert.equal(await again(), 1, "nothing changed");
+    assert.equal(await again({ ...logic, splitPrompt: "Split it well." }), 1, "the judge never reads the split prompt");
+    assert.equal(await again({ ...logic, version: 2 }), 2, "a raised readiness version");
+    assert.equal(await again({ ...logic, version: 2, judgePrompt: "Judge it well." }), 3, "a new judge prompt");
+    assert.equal(await again({ ...logic, version: 2, judgePrompt: "Judge it well." }), 3, "nothing changed since the newest pass");
+    const checks = (await db.pool.query("select 1 from readiness_check where item_id = $1", [(await row(ext)).id])).rowCount;
+    assert.equal(checks, 3, "a skipped check is no check on record");
+  });
+
   test("an oversized item whose split got no answer stays Eligible, and the next poll asks again and posts it", async () => {
     const big = async (item: FactoryItem, dor: Policy) =>
       [...dor.criteria.map((c) => JSON.stringify({ index: c.index, status: "failed", reason: "because" })), JSON.stringify({ flags: [], oversized: true })].join("\n");

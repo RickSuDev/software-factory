@@ -26,6 +26,11 @@ export type GateContext = {
   judge: (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void) => Promise<string>;
   /** Records each judge or split call's spend for the item, even when the call failed (PBI 132). */
   recordCheck?: (item: FactoryItem, check: ReadinessCheck) => Promise<void>;
+  /**
+   * #526: keeps the judge's `reply` on `item` once the check has passed: every line and engine rule held, or only the
+   * owner's approval of its rule changes is missing. Called after the judge's call is recorded, never for a proposed child.
+   */
+  keepPass?: (item: FactoryItem, reply: string) => Promise<void>;
   /** When a judge or split call runs. Defaults to the wall clock. */
   now?: () => Date;
   adapter: BacklogAdapter;
@@ -220,10 +225,13 @@ function readJudgement(reply: string, dor: Policy): Judgement {
  * `judge` check against `owner`, the item whose row pays for it: the subject itself, or the parent of a proposed child,
  * whose check then names the child (PBI 348).
  */
-async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: JudgedRule[]; outside: boolean; readable: boolean }> {
-  const { results, oversized, rules, outside, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(await ctx.judge(subject, dor, spent), dor),
+async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: JudgedRule[]; outside: boolean; readable: boolean; reply: string }> {
+  const { results, oversized, rules, outside, verdict, reply } = await recorded(owner, ctx, "judge", async (spent) => {
+    const reply = await ctx.judge(subject, dor, spent);
+    return { ...readJudgement(reply, dor), reply };
+  },
     { verdict: (j) => j.verdict, child: subject === owner ? undefined : subject.title });
-  return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable" };
+  return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable", reply };
 }
 
 export { RULES_LINE };
@@ -493,6 +501,9 @@ export function gate(item: FactoryItem, ctx: GateContext): Promise<GateResult> {
   return gateOnce(item, ctx, true);
 }
 
+/** True for the verdict that says the item waits for the owner to approve its rule changes, which no check failed (PBI 395). */
+const waitsForOwner = (v: Verdict) => v.index === 0 && v.criterion === APPROVAL_CRITERION;
+
 async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean): Promise<GateResult> {
   let results = engineRules(item, ctx);
   let oversized = false;
@@ -504,8 +515,10 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
     let found: JudgedRule[];
     let outside: boolean;
     let readable: boolean;
-    ({ results, oversized, rules: found, outside, readable } = await judgement(item, item, ctx.dor, ctx));
+    let reply: string;
+    ({ results, oversized, rules: found, outside, readable, reply } = await judgement(item, item, ctx.dor, ctx));
     ({ results, changes: ruleChanges, approved: rulesApproved } = await ruleVerdicts(item, ctx, results, found, outside, readable));
+    if (results.every((r) => r.status === "passed" || waitsForOwner(r))) await ctx.keepPass?.(item, reply);
   } else ruleChanges = await checkRuleChanges(parseRuleChanges(item.body), ctx.factoryRules);
   // PBI 143: an oversized item gets a proposed split, posted as its own comment, once per item text and split prompt.
   // PBI 144: when splits are filed, a split already kept for this text is the one filed, so the coding model isn't
@@ -557,7 +570,7 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
     const lines = failedLines(failed);
     const noSplit = split && !split.proposed ? `\nThe judge found the item too big for one Sprint, but a split couldn't be proposed because ${split.reason}.\n` : "";
     // An item that waits only for the owner's approval of its rule changes passed every check (PBI 395).
-    const waitsOnly = failed.every((r) => r.criterion === APPROVAL_CRITERION);
+    const waitsOnly = failed.every(waitsForOwner);
     const body = waitsOnly
       ? `The factory can't start this item yet. It passed every readiness check, and it changes the factory's own rules:\n\n${lines}\n${noSplit}`
       : `The factory can't start this item yet. It failed these readiness checks:\n\n${lines}\n${noSplit}${proposed ? `\n${PROPOSED_NOTE}\n` : ""}`;

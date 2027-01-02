@@ -44,19 +44,41 @@ function splitJson(split: SplitCheckOutcome): string {
   return JSON.stringify(split, (_key, v: unknown) => (typeof v === "string" ? withoutNul(v.toWellFormed()) : v));
 }
 
-/** Records one readiness check against the item's row. One missing its model or its effort is turned down (PBI 319). */
-export async function recordReadinessCheck(c: pg.Pool | pg.PoolClient, itemId: string, check: ReadinessCheck): Promise<void> {
+/** Records one readiness check against the item's row, and gives the check's id. One missing its model or its effort is turned down (PBI 319). */
+export async function recordReadinessCheck(c: pg.Pool | pg.PoolClient, itemId: string, check: ReadinessCheck): Promise<string> {
   try {
     assertNamed(check);
   } catch (e) {
     throw new Error(`A ${check.kind ?? "judge"} call's check isn't stored: ${e instanceof Error ? e.message : e}`);
   }
-  await c.query(
-    "insert into readiness_check (item_id, kind, model, effort, tokens_in, tokens_out, cost_usd, ran_at, verdict, child, split) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+  const r = await c.query<{ id: string }>(
+    "insert into readiness_check (item_id, kind, model, effort, tokens_in, tokens_out, cost_usd, ran_at, verdict, child, split) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id",
     [itemId, check.kind ?? "judge", check.model, check.effort, check.tokensIn, check.tokensOut, check.costUsd, check.ranAt,
       check.verdict ? JSON.stringify(check.verdict) : null, check.child ?? null,
       check.split ? splitJson(check.split) : null],
   );
+  return r.rows[0].id;
+}
+
+/** What a passing check judged, as its fingerprint, and the judge's reply to it (#526). */
+export type PassedCheck = { judgedSha: string; reply: string };
+
+/** Keeps on the check `checkId`, which passed, what it judged and the judge's reply (#526). */
+export async function keepPassedCheck(c: pg.Pool | pg.PoolClient, checkId: string, passed: PassedCheck): Promise<void> {
+  await c.query("update readiness_check set judged_sha = $2, reply = $3 where id = $1", [checkId, passed.judgedSha, withoutNul(passed.reply)]);
+}
+
+/**
+ * What the item's last readiness check judged, when that check passed (#526). Null when the item has no check, when its
+ * last one failed or didn't finish, and when it passed before the factory kept what was judged. A split check, and a
+ * check of a proposed split child, isn't the item's own.
+ */
+export async function lastPassedCheck(c: pg.Pool | pg.PoolClient, itemId: string): Promise<PassedCheck | null> {
+  const last = (await c.query<{ judgedSha: string | null; reply: string | null }>(
+    `select judged_sha as "judgedSha", reply from readiness_check
+     where item_id = $1 and kind = 'judge' and child is null order by ran_at desc, id desc limit 1`, [itemId],
+  )).rows[0];
+  return last && last.judgedSha !== null && last.reply !== null ? { judgedSha: last.judgedSha, reply: last.reply } : null;
 }
 
 /** The item's readiness checks, oldest first. A check with no verdict, child or split outcome has no such key. */

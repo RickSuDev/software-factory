@@ -5098,7 +5098,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     SignOff and NeedsInput item,
     so `claimNext` skips an item while any dependency is open,
     a reopened one included (Task 5);
-  - runs `gate` on every Eligible item;
+  - runs `gate` on every Eligible item, without asking the judge again while nothing it reads has changed since the item's last passing check (#526);
   - moves each Split parent whose filed children are all Done to Done (PBI 226),
     counting a child whose issue was closed as completed as Done, whatever state the factory holds it in (PBI 426),
     and keeps the children it finds for a Split parent with none kept in `split_child`,
@@ -6476,6 +6476,23 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     each NUL or unpaired surrogate in a title is stored as U+FFFD,
     and `readinessChecks` leaves a null one off the check it returns.
     The worker prints the line in `src/worker/start-lines/597.ts` as it starts, as #597's live evidence.
+  - **Repeat readiness checks (#526).**
+    `judgedSha(item, dor, logic)` in `src/watcher/poller.ts` is the SHA-256 of what the judge reads:
+    the item's title, body, criteria and `judgedFields`, the text of the `dor.md` in use, the judge's prompt and `READINESS_VERSION`.
+    The split prompt isn't in it, since the judge never reads it.
+    Once every verdict passed, or only the `rule change approval` verdict failed, the gate hands the judge's reply to `ctx.keepPass`,
+    and the poller keeps it with the sha on that check's row through `keepPassedCheck`.
+    `oncePerPass` wraps the judge the poller gives the gate.
+    When `lastPassedCheck`, which reads the item's newest `judge` row with no `child`, gives the same sha,
+    it returns the kept reply and logs "skipped the readiness check of item N: nothing it reads has changed since its last passing check".
+    The gate then runs as usual on that reply, so the engine rules, the rule changes' Before, the owner's approval and an unanswered split still apply.
+    A skip reports no spend, so it records no check.
+    A newest row with no sha, as for a check that failed, threw or ran before #526, has the judge asked.
+    So does a sha or a row that can't be worked out or read, which is logged.
+    A pass that can't be kept is logged and changes nothing else.
+    Migration `047_readiness_check_judged.sql` adds the nullable `judged_sha text` and `reply text` columns,
+    and lets `factory_app` update those two alone.
+    The worker prints the line in `src/worker/start-lines/526.ts` as it starts, as #526's live evidence.
   - **Validate everything at readiness.**
     The caller also runs `loadPolicy` on `scenarios`,
     `pr-review` and `risk`.

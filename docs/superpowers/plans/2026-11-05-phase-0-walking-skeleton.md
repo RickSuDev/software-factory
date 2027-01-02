@@ -9741,7 +9741,10 @@ from spec §6 rows 1 to 7:
   Before the push, `leaveFixes` puts back with `restoreOutsideEdit` any locked feature file that a commit of the `DEADLOCK` round edited,
   since no `keepLock` ran after that round.
   The restore's commit takes in whatever that round left uncommitted, which may be an edit to another locked feature file,
-  so `restoreOutsideEdit` repeats the restore until every locked file at `HEAD` matches the lock commit.
+  so `restoreOutsideEdit` restores and commits a second time when a locked file at `HEAD` still differs from the lock commit.
+  It stops after that second pass, since the first left nothing uncommitted.
+  Without that limit, a file that can never match, as when a later line-ending rule rewrites it, would hang the cell.
+  For the same reason, `push` restores again only after a push that took in a commit from GitHub.
   When the push fails before the fixes reach the branch,
   the question says the fixes aren't on the branch and gives the push's error.
   When the fixes reached the branch and only the follow-up push that restores a locked feature file failed,

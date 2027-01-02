@@ -5323,6 +5323,61 @@ describe("runCell", () => {
     assert.match(asked(), /^Self-review deadlocked:\n/);
   });
 
+  /**
+   * Locks the feature file with CRLF line endings, which a later `eol=lf` rule keeps git from ever storing again, and
+   * fails the 21st restore, so a restore that never ends fails its test. Returns how many restores ran.
+   */
+  const unmatchableLock = (h: ReturnType<typeof harness>) => {
+    writeFileSync(join(h.dir, FEATURE), "@pbi-482\r\nFeature: Item 482\r\n");
+    git(h.dir, "commit", "-q", "-am", "lock with CRLF");
+    git(h.dir, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+    git(h.dir, "fetch", "-q", "origin");
+    h.deps.ctx.lockSha = git(h.dir, "rev-parse", "HEAD");
+    const own = h.deps.git;
+    let restores = 0;
+    h.deps.git = { ...own, commitAll: async (msg) => {
+      if (/restore the locked feature files/.test(msg) && ++restores > 20) throw new Error("the restore didn't end in 20 tries");
+      return own.commitAll(msg);
+    } };
+    return () => restores;
+  };
+  const lineEndingRule = (dir: string) => {
+    writeFileSync(join(dir, ".gitattributes"), "*.feature text eol=lf\n");
+    git(dir, "add", "--renormalize", ".");
+  };
+
+  test("a DEADLOCK round's line-ending rule that keeps a locked feature file from matching its lock doesn't keep the question from the owner (#1699)", async () => {
+    const { h, asked } = deadlockCommit(lineEndingRule);
+    const restores = unmatchableLock(h);
+    assert.equal(await h.run(), "waiting");
+    assert.ok(restores() > 0 && restores() <= 2, `the restore ran ${restores()} times`);
+    assert.match(asked(), /^Self-review deadlocked\. The fixes it made are on the item's branch/);
+  });
+
+  test("a push that takes in a line-ending rule that keeps a locked feature file from matching its lock ends (#1699)", async () => {
+    const { h, asked } = unapproved(2);
+    const restores = unmatchableLock(h);
+    const agent = h.deps.agent;
+    let landed = false;
+    h.deps.agent = async (a) => {
+      if (a.agent === "factory-self-reviewer" && !landed) {
+        landed = true;
+        const other = join(h.root, "ruler");
+        git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+        git(other, "config", "user.email", "o@example.com");
+        git(other, "config", "user.name", "o");
+        lineEndingRule(other);
+        git(other, "add", "-A");
+        git(other, "commit", "-q", "-m", "Store scenarios with LF");
+        git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+      }
+      return agent(a);
+    };
+    assert.equal(await h.run(), "waiting");
+    assert.ok(restores() > 0 && restores() <= 2, `the restore ran ${restores()} times`);
+    assert.match(asked(), /^Self-review didn't approve in 5 rounds\. The fixes it made are on the item's branch/);
+  });
+
   /** Lands someone else's commit on the branch as the reviewer starts its first round, and returns how to read its SHA. */
   const landDuringReview = (h: ReturnType<typeof harness>, file: string, text: string) => {
     let landed = "";

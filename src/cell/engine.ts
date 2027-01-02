@@ -2121,11 +2121,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #713: puts back a locked feature file that a commit from outside the cell edited, in a commit of its own, as keepLock
   // does. It commits nothing when the lock held. True when it restored one.
   // #1699: restoreLock sees only committed edits, and commitAll also commits whatever was left uncommitted, such as an
-  // edit to another locked file. So it's repeated until the lock holds at HEAD.
+  // edit to another locked file. So a second pass puts that back, and it's the last: the first left nothing uncommitted,
+  // so a third could find no more. A file git can't store as the lock commit holds it, as when a later line-ending rule
+  // rewrites it, still differs then, so waiting for the lock to hold might never end.
   const restoreOutsideEdit = async (): Promise<boolean> => {
     if (!ctx.lockSha || !ctx.lockedFiles.length) return false;
     const all = new Set<string>();
-    for (let restored; (restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles)).length;) {
+    for (let pass = 0; pass < 2; pass++) {
+      const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
+      if (!restored.length) break;
       await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
       for (const path of restored) all.add(path);
     }
@@ -2156,8 +2160,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     pushedTip = tip;
     // #713: a commit the push step took in may have edited a locked feature file, and no keepLock ran since. The file is
     // put back in a commit of its own, as keepLock does, and pushed, so no push leaves such an edit at the branch's head.
-    while (tip !== head && await restoreOutsideEdit()) {
+    // Only a push that took a commit in is followed by another restore, so a file that never matches its lock ends it too.
+    let sent = head;
+    while (tip !== sent && await restoreOutsideEdit()) {
       await guard();
+      sent = await git.head();
       await afterReset(once);
       pushedTip = tip;
     }

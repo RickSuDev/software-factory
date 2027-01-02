@@ -19,7 +19,7 @@ async function setup(dorText: string, item: Partial<FactoryItem> = {}) {
   const judged: string[] = [];
   // A proposed child, judged before it's filed (PBI 264), carries a split marker and passes every line.
   const ctx = (judgeReply: string, extra: Partial<GateContext> = {}): GateContext => ({
-    readinessSha: "sha", dor, dodExists: true, configValid: true, repoKnown: true, adapter: fake.adapter,
+    readinessSha: "sha", dor, dodExists: true, configValid: true, repoKnown: true, adapter: fake.adapter, saveRecord: async () => {},
     judge: async (i: FactoryItem, d: Policy) => {
       judged.push(i.externalId);
       return i.body.includes("factory-split-") ? passAll(d.criteria.length) : judgeReply;
@@ -101,6 +101,15 @@ describe("gate", () => {
     assert.deepEqual(saved.map((r) => [r.checkedAt, r.verdict, r.criteria.length]), [[at, "passed", 1]]);
     assert.deepEqual(ranAt, [at]);
     await assert.rejects(gate(s.item, { ...ctx, saveRecord: async () => { throw new Error("database unavailable"); } }), /database unavailable/);
+  });
+
+  test("a gate given no way to save the record never passes the item, whether the judge was asked or not (#528)", async () => {
+    for (const filedForRedMain of [false, true]) {
+      const s = await setup("- [ ] Has a title\n");
+      const { saveRecord: _left, ...without } = s.ctx(passAll(1), { filedForRedMain });
+      // @ts-expect-error saveRecord is required, so a caller that leaves it out doesn't compile
+      await assert.rejects(gate(s.item, without), /saveRecord/);
+    }
   });
 
   test("every flags line counts, so an early empty one can't cancel a later flag", async () => {

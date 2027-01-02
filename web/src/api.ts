@@ -220,8 +220,10 @@ export type ItemData = {
   policies: { file: string; source: string; criterion: string; status: string; reason: string | null }[];
   stages: Stage[];
   readiness: ReadinessCheck[];
-  /** #528: what each readiness check of the item judged, oldest first. */
+  /** #528: what each of the newest readiness checks of the item judged, oldest first. */
   judged?: JudgedCheck[];
+  /** #528: how many older readiness checks `judged` leaves out. */
+  judgedOlder?: number;
   /** The open question: kind "sign_off" shows the Sign off form, and "needs_input" the Answer form. */
   question: { kind: string; body: string } | null;
   criteria: { criterion: string; scenarios: { name: string; regression: boolean }[] }[] | null;

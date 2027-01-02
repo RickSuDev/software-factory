@@ -2041,7 +2041,7 @@ stateDiagram-v2
 
     and one record counts the checks older still, by verdict.
 
-    Every record stays stored and on the item page.
+    Every record stays stored, and the item page shows the newest 50 checks.
 
     An agent's commands can hold a credential, and the Retro files what it finds in a repo that may be public,
 
@@ -10081,6 +10081,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and the open questions, or that there are none.
 
       A check from before records were kept says that what it judged wasn't recorded.
+
+      An item can be checked on every poll, so only the newest 50 checks show this way,
+
+      and the page says how many older ones aren't shown.
 
       Tokens show in thousands or millions to 1 decimal place,
 

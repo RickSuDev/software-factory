@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { StoredReadinessCheck } from "./readiness-checks.ts";
-import { judgedChecks, readinessEntries, readinessRecords, saveReadinessRecord, type ReadinessRecord } from "./readiness-records.ts";
+import { judgedChecks, JUDGED_SHOWN, readinessEntries, readinessRecords, saveReadinessRecord, type ReadinessRecord } from "./readiness-records.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const at = (h: number) => new Date(Date.UTC(2026, 11, 20, h));
@@ -10,10 +10,10 @@ const record = (h: number, over: Partial<ReadinessRecord> = {}): ReadinessRecord
   acceptanceCriteria: [{ text: "It lists", canBeScenario: true, reason: "A test can read it." }], openQuestions: [], ...over,
 });
 
-describe("readinessEntries and judgedChecks (#528)", () => {
-  const call = (h: number, over: Partial<StoredReadinessCheck> = {}): StoredReadinessCheck =>
-    ({ kind: "judge", model: "m", effort: "medium", tokensIn: 1, tokensOut: 1, costUsd: 0, ranAt: at(h), verdict: { outcome: "passed" }, ...over });
+const call = (h: number, over: Partial<StoredReadinessCheck> = {}): StoredReadinessCheck =>
+  ({ kind: "judge", model: "m", effort: "medium", tokensIn: 1, tokensOut: 1, costUsd: 0, ranAt: at(h), verdict: { outcome: "passed" }, ...over });
 
+describe("readinessEntries (#528)", () => {
   test("a record joins the judge call of its check, and a check with only one of the two stands alone, in order", () => {
     const [old, split, judged, alone] = [call(1), call(3, { kind: "split" }), call(3), record(2)];
     const both = record(3);
@@ -25,10 +25,6 @@ describe("readinessEntries and judgedChecks (#528)", () => {
   test("two checks at the same moment keep a record each", () => {
     const [a, b] = [record(1), record(1, { verdict: "failed" })];
     assert.deepEqual(readinessEntries([call(1), call(1)], [a, b]).map((e) => e.record), [a, b]);
-  });
-
-  test("the item's own checks leave out splits and proposed children, and one with no record keeps its verdict", () => {
-    assert.deepEqual(judgedChecks([call(1), call(2, { kind: "split" }), call(3, { child: "Export" })], []), [{ at: at(1), record: null, verdict: { outcome: "passed" } }]);
   });
 });
 
@@ -82,6 +78,27 @@ describe("readiness records (#528)", dbTest, () => {
     assert.deepEqual(await hours(), [1, 3, 4, 5, 6, 7, 8, 9], "one that was true before, but not last, is saved again");
     await saveReadinessRecord(db.pool, id, failed(10));
     assert.deepEqual(await hours(), [1, 3, 4, 5, 6, 7, 8, 9, 10], "without skipRepeat a repeat is saved");
+  });
+
+  test("the item's own checks leave out splits and proposed children, and one with no record keeps its verdict", async () => {
+    assert.deepEqual(await judgedChecks(db.pool, await item(), [call(1), call(2, { kind: "split" }), call(3, { child: "Export" })]),
+      { judged: [{ at: at(1), record: null, verdict: { outcome: "passed" } }], judgedOlder: 0 });
+  });
+
+  test("an item with more checks than the page shows gives the newest ones, oldest first, and counts the rest", async () => {
+    const id = await item();
+    for (let h = 1; h <= JUDGED_SHOWN; h++) await saveReadinessRecord(db.pool, id, record(h));
+    const hours = (r: Awaited<ReturnType<typeof judgedChecks>>) => r.judged.map((j) => (j.at.getTime() - at(0).getTime()) / 3_600_000);
+    const upTo = (last: number) => Array.from({ length: JUDGED_SHOWN }, (_, i) => last - JUDGED_SHOWN + 1 + i);
+    const atLimit = await judgedChecks(db.pool, id, [call(1)]);
+    assert.deepEqual([hours(atLimit), atLimit.judgedOlder], [upTo(JUDGED_SHOWN), 0]);
+    assert.ok(atLimit.judged.every((j) => j.record), "each has its record");
+    // Older calls with no record count too, a call and its record count once, and newer calls with none push records out.
+    const calls = [call(-1), call(0), call(1), call(2), call(JUDGED_SHOWN), call(JUDGED_SHOWN + 1, { verdict: { outcome: "error" } })];
+    const over = await judgedChecks(db.pool, id, calls);
+    assert.deepEqual([hours(over), over.judgedOlder], [upTo(JUDGED_SHOWN + 1), 3]);
+    assert.deepEqual(over.judged[0], { at: at(2), record: record(2), verdict: { outcome: "passed" } });
+    assert.deepEqual(over.judged.at(-1), { at: at(JUDGED_SHOWN + 1), record: null, verdict: { outcome: "error" } });
   });
 
   test("text Postgres refuses in jsonb is stored with U+FFFD in its place", async () => {

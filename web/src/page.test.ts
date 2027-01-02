@@ -345,3 +345,19 @@ test("Run detail says why a check failed besides its dor.md lines, and that a fa
   assert.doesNotMatch(errored, /wasn&#x27;t recorded/);
   assert.match(check({ record: null }), /What this check judged wasn&#x27;t recorded\./);
 });
+
+test("Run detail says how many older readiness checks it leaves out, and nothing when it shows them all (#528)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const at = "2026-11-20T12:00:00Z";
+  const page = (judgedOlder?: number) => renderToString(createElement(RunDetail, {
+    data: {
+      item: { id: "i", external_id: "1", repo: null, title: "t", state: "NotReady" }, run: null, policies: [], stages: [], readiness: [],
+      question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+      judged: [{ at, record: null }, { at, record: null }], judgedOlder,
+    }, zone: "UTC", now: new Date(at),
+  }));
+  assert.match(page(238), /What the newest 2 checks judged shows below\. 238 older checks aren&#x27;t shown\./);
+  assert.match(page(1), /1 older check isn&#x27;t shown\./);
+  for (const none of [0, undefined]) assert.doesNotMatch(page(none), /older check/);
+});

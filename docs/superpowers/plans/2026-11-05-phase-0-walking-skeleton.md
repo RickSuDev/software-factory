@@ -6463,7 +6463,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A check that asked no judge has `[]`, and its other entries say why nothing was judged.
     `otherFailures` holds each engine rule and flag that failed, so a failed record whose lines all passed says why.
     The verdict is `passed` when every verdict passed, so an oversized item that's split can have a passed record and still not be queued.
-    `gateOnce` hands the record to `ctx.saveRecord` before any split or rewrite, so a later failure doesn't lose it,
+    `gateOnce` hands the record to `ctx.saveRecord`, which every caller must give, before any split or rewrite, so a later failure doesn't lose it,
     and a child that's rewritten and gated again has a record for each.
     A proposed split child's check writes none, since it isn't an item yet.
     The poller's `saveRecord` is `saveReadinessRecord`,
@@ -11755,7 +11755,9 @@ from spec §6 rows 1 to 7:
       a table of the `dor.md` lines, a table of the acceptance criteria, and the open questions or "No open questions".
       A check with no record shows its judge call's verdict and says that what it judged wasn't recorded,
       or that nothing was judged when the call failed.
-      `GET /v1/items/{id}` answers them as `judged`, from `judgedChecks`;
+      `GET /v1/items/{id}` answers the newest 50 (`JUDGED_SHOWN`), calls without a record included, as `judged`, and the number of older ones as `judgedOlder`, both from `judgedChecks`.
+      It lists the checks from `recordHeads`, which holds only each record's id, time and verdict, and reads whole only the records it answers.
+      When there are older ones, a line above the records says how many aren't shown;
     - **Readable numbers and local times (PBI 189).**
       Both tables show tokens as is under 1,000,
       else in thousands or millions to 1 decimal place,
@@ -12367,6 +12369,7 @@ from spec §6 rows 1 to 7:
   The check given whole and the newest one with a readiness record are always in full, and their sizes come out of `RETRO_READINESS_LIMIT` (60,000 characters) first.
   The others are in full, newest first, until one doesn't fit.
   That one and each older one give only their time and outcome, up to `RETRO_READINESS_LIST_LIMIT` (20,000) between them, and one record, `EARLIER_CHECKS` ("Earlier readiness checks"), counts the rest by outcome.
+  `stageRecords` lists the checks from `recordHeads` and reads whole only the newest `RETRO_READINESS_READ` (400) records and the one given whole, since more never fit the limit.
   Each text of a readiness check, in its record, its verdict, its split outcome or its child's title, goes through `removeCredentials` before it's quoted or cut.
   #597: a split check's record gives its `split` outcome in place of a verdict: the proposed titles, the rejection's reason, no split or no answer.
   A split call with no outcome says it rewrote a body or ran before outcomes were kept, since its row doesn't say which.

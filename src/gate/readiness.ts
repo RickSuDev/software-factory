@@ -32,9 +32,10 @@ export type GateContext = {
    * #528: saves what each check of the item judged and why, as soon as the check has decided, so a later step that
    * fails doesn't lose it. A save that throws fails the gate, so the item is never ready on a record that isn't saved.
    * `judged` is true when the judge answered. A check that asked no judge can repeat on every poll, as when its comment
-   * can't be posted, so the caller may leave out one that says the same as the record before it.
+   * can't be posted, so the caller may leave out one that says the same as the record before it. It's required, since a
+   * gate that saved nothing could pass an item that has no record.
    */
-  saveRecord?: (item: FactoryItem, record: ReadinessRecord, judged: boolean) => Promise<void>;
+  saveRecord: (item: FactoryItem, record: ReadinessRecord, judged: boolean) => Promise<void>;
   /** When a judge or split call runs. Defaults to the wall clock. */
   now?: () => Date;
   adapter: BacklogAdapter;
@@ -529,7 +530,7 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
   // #528: a dor.md with no line judges nothing, and a passed record has to hold what was judged. This engine rule comes
   // after the judge, unlike engineRules, so an oversized item still gets its split proposed (#202).
   if (ctx.dor && ctx.dor.criteria.length === 0) results = [...results, engine("dor.md has no \"- [ ]\" line to judge the item against")];
-  await ctx.saveRecord?.(item, readinessRecord(item, ctx.dor, results, basis, checkedAt ?? nowOf(ctx)), basis !== null && "reply" in basis);
+  await ctx.saveRecord(item, readinessRecord(item, ctx.dor, results, basis, checkedAt ?? nowOf(ctx)), basis !== null && "reply" in basis);
   // PBI 143: an oversized item gets a proposed split, posted as its own comment, once per item text and split prompt.
   // PBI 144: when splits are filed, a split already kept for this text is the one filed, so the coding model isn't
   // asked again and a filing that stopped partway is finished with the same children, after a restart too. A kept

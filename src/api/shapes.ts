@@ -52,8 +52,10 @@ export type RunDetail = {
     message?: string | null }[];
   /** Every readiness judge and split call on the item, oldest first, a failed one's included (PBI 132). */
   readiness: (Omit<StoredReadinessCheck, "effort"> & { effort?: string | null })[];
-  /** #528: each readiness check of the item itself, oldest first, with its record of what it judged, or null when none was kept. */
+  /** #528: the newest JUDGED_SHOWN readiness checks of the item itself, oldest first, each with its record of what it judged, or null when none was kept. */
   judged?: JudgedCheck[];
+  /** #528: how many readiness checks of the item are older than those in `judged`. */
+  judgedOlder?: number;
   question: { kind: string; body: string } | null;
   criteria: { criterion: string; scenarios: Scenario[] }[] | null;
   /** The issue's body as written on GitHub, shown at sign-off, or null when it's blank or no form shows. */

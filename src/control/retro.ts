@@ -46,7 +46,7 @@ import { tmpdir } from "node:os";
 import type pg from "pg";
 import { botKey, loginKey } from "../adapters/types.ts";
 import { readinessChecks, type SplitCheckOutcome } from "../store/readiness-checks.ts";
-import { judgedItem, readinessEntries, readinessRecords, type ReadinessEntry, type ReadinessRecord } from "../store/readiness-records.ts";
+import { judgedItem, readinessEntries, recordHeads, recordsOf, type ReadinessEntry, type ReadinessRecord } from "../store/readiness-records.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { withTx } from "../store/db.ts";
@@ -119,6 +119,9 @@ export const RETRO_DIGESTS_LIMIT = 160_000;
  * window. The newest readiness record is given in full whatever its size, which comes out of this first.
  */
 export const RETRO_READINESS_LIMIT = 60_000;
+
+/** #528: the most readiness records read whole. One takes over 150 characters in the prompt, so more never fit RETRO_READINESS_LIMIT. */
+export const RETRO_READINESS_READ = 400;
 
 /** #528: the most characters the checks past RETRO_READINESS_LIMIT take, each listed with only its time and verdict. */
 export const RETRO_READINESS_LIST_LIMIT = 20_000;
@@ -436,7 +439,10 @@ export async function stageRecords(
   /** The record `name`, its detail written with the cut that name gets. */
   const recordOf = (stage: string, record: string, detail: (cut: Cut) => string): RetroRecord =>
     ({ stage, record, detail: detail(cutFor(record)), ...(isWhole(record) ? { whole: true as const } : {}) });
-  out.push(...readinessInputs(readinessEntries(await readinessChecks(c, itemId), await readinessRecords(c, itemId)), isWhole, recordOf));
+  const heads = await recordHeads(c, itemId);
+  const checks = readinessEntries(await readinessChecks(c, itemId), heads);
+  const wholeCheck = checks.flatMap((e, i) => (e.record && isWhole(readinessName(i)) ? [e.record] : []));
+  out.push(...readinessInputs(checks, await recordsOf(c, [...heads.slice(-RETRO_READINESS_READ), ...wholeCheck]), isWhole, recordOf));
 
   const rows = (await c.query<{
     run_number: number; stage_id: string; attempt: number; status: string; tokens_in: number | null; tokens_out: number | null;
@@ -731,17 +737,23 @@ function commitsRecord(stage: string, record: string, branch: string, before: st
   };
 }
 
+/** #528: the name of the item's readiness check at `i`, oldest first. */
+const readinessName = (i: number) => `Readiness check ${i + 1}`;
+
 /**
- * #528: the item's readiness checks as records, oldest first. The record given whole and the newest check that has a
+ * #528: the item's readiness checks as records, oldest first. `records` holds the newest RETRO_READINESS_READ records and
+ * the one given whole, by id. The record given whole and the newest check that has a
  * readiness record are always in full. The others are too, newest first, while all of them fit RETRO_READINESS_LIMIT.
  * From the first that doesn't fit, each older one gives only its time and verdict, up to RETRO_READINESS_LIST_LIMIT,
  * and EARLIER_CHECKS counts the rest by verdict, so no number of checks can outgrow the prompt.
  */
 function readinessInputs(
-  entries: ReadinessEntry[], isWhole: (name: string) => boolean, recordOf: (stage: string, record: string, detail: (cut: Cut) => string) => RetroRecord,
+  entries: ReadinessEntry[], records: Map<string, ReadinessRecord>, isWhole: (name: string) => boolean,
+  recordOf: (stage: string, record: string, detail: (cut: Cut) => string) => RetroRecord,
 ): RetroRecord[] {
-  const name = (i: number) => `Readiness check ${i + 1}`;
-  const full = (i: number) => recordOf("Readiness", name(i), (cut) => readinessText(entries[i], cut));
+  const name = readinessName;
+  const recordAt = (i: number) => records.get(entries[i].record?.id ?? "");
+  const full = (i: number) => recordOf("Readiness", name(i), (cut) => readinessText(entries[i], recordAt(i), cut));
   const size = (r: RetroRecord) => recordLine(r).length + 1;
   const newest = entries.findLastIndex((e) => e.record);
   const shown = new Map<number, RetroRecord>();
@@ -750,17 +762,18 @@ function readinessInputs(
   });
   const left = RETRO_READINESS_LIMIT - [...shown.values()].reduce((n, r) => n + size(r), 0);
   let i = entries.length - 1;
-  /** Shows each check from `i` back as `as` gives it, until one takes more than `room`. */
-  const showWhile = (room: number, as: (i: number) => RetroRecord) => {
+  /** Shows each check from `i` back as `as` gives it, until one takes more than `room` or `as` gives none. */
+  const showWhile = (room: number, as: (i: number) => RetroRecord | null) => {
     for (; i >= 0; i--) {
       if (shown.has(i)) continue;
       const r = as(i);
+      if (!r) return;
       room -= size(r);
       if (room < 0) return;
       shown.set(i, r);
     }
   };
-  showWhile(left, full);
+  showWhile(left, (k) => (entries[k].record && !recordAt(k) ? null : full(k)));
   showWhile(RETRO_READINESS_LIST_LIMIT, (k) => recordOf("Readiness", name(k), () =>
     `at ${iso(entries[k].at)}: ${readinessOutcome(entries[k])}. The rest of this check was left out to keep these records within their size`));
   const rest = entries.filter((_e, k) => k <= i && !shown.has(k));
@@ -774,7 +787,7 @@ function readinessInputs(
 }
 
 /** #528: one readiness check in full: when it ran and its whole record, or its verdict when it has none. */
-function readinessText({ at, call, record }: ReadinessEntry, cut: Cut): string {
+function readinessText({ at, call }: ReadinessEntry, record: ReadinessRecord | undefined, cut: Cut): string {
   if (call?.kind === "split") return `asked the coding model at ${iso(at)}: ${splitText(call.split ?? null, cut)}`;
   const what = call?.child ? `the split child ${quoted(call.child)}` : "the item";
   const judged = record ? readinessRecordText(record)

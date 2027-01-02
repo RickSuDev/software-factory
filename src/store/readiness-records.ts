@@ -44,18 +44,33 @@ export async function saveReadinessRecord(c: pg.Pool | pg.PoolClient, itemId: st
   );
 }
 
-/** The item's readiness records, oldest first. */
+const COLUMNS = `id, checked_at as "checkedAt", verdict, criteria, acceptance_criteria as "acceptanceCriteria", open_questions as "openQuestions",
+  other_failures as "otherFailures"`;
+type RecordRow = ReadinessRecord & { id: string; otherFailures: string[] };
+const fromRow = ({ id: _id, otherFailures, ...r }: RecordRow): ReadinessRecord => ({ ...r, ...(otherFailures.length ? { otherFailures } : {}) });
+
+/** All the item's readiness records, oldest first. An item can have any number, so a reader takes `recordHeads` and the few it shows. */
 export async function readinessRecords(c: pg.Pool | pg.PoolClient, itemId: string): Promise<ReadinessRecord[]> {
-  const rows = (await c.query<ReadinessRecord & { otherFailures: string[] }>(
-    `select checked_at as "checkedAt", verdict, criteria, acceptance_criteria as "acceptanceCriteria", open_questions as "openQuestions",
-       other_failures as "otherFailures"
-     from readiness_record where item_id = $1 order by checked_at, id`, [itemId],
-  )).rows;
-  return rows.map(({ otherFailures, ...r }) => ({ ...r, ...(otherFailures.length ? { otherFailures } : {}) }));
+  return (await c.query<RecordRow>(`select ${COLUMNS} from readiness_record where item_id = $1 order by checked_at, id`, [itemId])).rows.map(fromRow);
 }
 
-/** A readiness check as a reader lists it: the AI call it made, when it made one, and its record, when it has one. */
-export type ReadinessEntry = { at: Date; call?: StoredReadinessCheck; record?: ReadinessRecord };
+/** A readiness record without what it judged: enough to list, count and number the checks of an item that has very many. */
+export type RecordHead = Pick<ReadinessRecord, "checkedAt" | "verdict"> & { id: string };
+
+/** The head of each of the item's readiness records, oldest first. */
+export async function recordHeads(c: pg.Pool | pg.PoolClient, itemId: string): Promise<RecordHead[]> {
+  return (await c.query<RecordHead>(
+    `select id, checked_at as "checkedAt", verdict from readiness_record where item_id = $1 order by checked_at, id`, [itemId])).rows;
+}
+
+/** The whole record of each head, by its id. */
+export async function recordsOf(c: pg.Pool | pg.PoolClient, heads: RecordHead[]): Promise<Map<string, ReadinessRecord>> {
+  const rows = (await c.query<RecordRow>(`select ${COLUMNS} from readiness_record where id = any($1::uuid[])`, [heads.map((h) => h.id)])).rows;
+  return new Map(rows.map((r) => [r.id, fromRow(r)]));
+}
+
+/** A readiness check as a reader lists it: the AI call it made, when it made one, and its record or its head, when it has one. */
+export type ReadinessEntry<R = RecordHead> = { at: Date; call?: StoredReadinessCheck; record?: R };
 
 /** Whether `call` judged the item itself, so it's a readiness check of the item, and not a split or a proposed child's. */
 export const judgedItem = (call: StoredReadinessCheck) => call.kind !== "split" && call.child === undefined;
@@ -65,9 +80,9 @@ export const judgedItem = (call: StoredReadinessCheck) => call.kind !== "split" 
  * its judge call ran, so the two make one entry. A record whose check asked no judge stands alone, and so does a call
  * with no record, as one from before the factory kept what a check judged.
  */
-export function readinessEntries(calls: StoredReadinessCheck[], records: ReadinessRecord[]): ReadinessEntry[] {
+export function readinessEntries<R extends { checkedAt: Date }>(calls: StoredReadinessCheck[], records: R[]): ReadinessEntry<R>[] {
   const left = [...records];
-  const entries = calls.map((call): ReadinessEntry => {
+  const entries = calls.map((call): ReadinessEntry<R> => {
     const i = judgedItem(call) ? left.findIndex((r) => r.checkedAt.getTime() === call.ranAt.getTime()) : -1;
     return { at: call.ranAt, call, ...(i >= 0 ? { record: left.splice(i, 1)[0] } : {}) };
   });
@@ -77,8 +92,19 @@ export function readinessEntries(calls: StoredReadinessCheck[], records: Readine
 /** One readiness check of the item for its page: its record, or null and the verdict its judge call kept, if any. */
 export type JudgedCheck = { at: Date; record: ReadinessRecord | null; verdict?: CheckVerdict };
 
-/** The readiness checks of the item itself, each with its record when it has one, for the item page. */
-export function judgedChecks(calls: StoredReadinessCheck[], records: ReadinessRecord[]): JudgedCheck[] {
-  return readinessEntries(calls.filter(judgedItem), records)
-    .map(({ at, call, record }) => ({ at, record: record ?? null, ...(call?.verdict ? { verdict: call.verdict } : {}) }));
+/** The most readiness checks the item page shows. An item can be checked on every poll, so it can have far more. */
+export const JUDGED_SHOWN = 50;
+
+/**
+ * The newest JUDGED_SHOWN readiness checks of the item itself, oldest first, each with its record when it has one, and
+ * how many older ones were left out. `calls` are the item's AI calls, and only the records shown are read whole.
+ */
+export async function judgedChecks(c: pg.Pool | pg.PoolClient, itemId: string, calls: StoredReadinessCheck[]): Promise<{ judged: JudgedCheck[]; judgedOlder: number }> {
+  const all = readinessEntries(calls.filter(judgedItem), await recordHeads(c, itemId));
+  const shown = all.slice(-JUDGED_SHOWN);
+  const records = await recordsOf(c, shown.flatMap((e) => e.record ?? []));
+  return {
+    judged: shown.map(({ at, call, record }) => ({ at, record: (record && records.get(record.id)) ?? null, ...(call?.verdict ? { verdict: call.verdict } : {}) })),
+    judgedOlder: all.length - shown.length,
+  };
 }

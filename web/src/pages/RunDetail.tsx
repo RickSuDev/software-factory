@@ -558,6 +558,11 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
           </TableBody>
         </Table>
       ) : !d.judged?.length && <Empty>No readiness check has run yet.</Empty>}
+      {!!d.judgedOlder && (
+        <p className="mt-4 text-muted-foreground">
+          {`What the newest ${d.judged?.length ?? 0} checks judged shows below. ${d.judgedOlder === 1 ? "1 older check isn't" : `${d.judgedOlder} older checks aren't`} shown.`}
+        </p>
+      )}
       {d.judged?.map((c, i) => <Judged key={i} c={c} zone={zone} />)}
       {d.features.length > 0 && <><H2>Signed-off scenarios</H2><Files files={d.features} /></>}
     </div>

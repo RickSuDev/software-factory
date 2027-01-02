@@ -10,7 +10,7 @@ import { saveReadinessRecord, type ReadinessRecord } from "../store/readiness-re
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import {
   closeRecord, finalOfMove, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
-  retroSources, runDueRetros, stageRecords, EARLIER_CHECKS, RETRO_READINESS_LIMIT, RETRO_READINESS_LIST_LIMIT, MAX_TRIES, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps, type RetroRecord,
+  retroSources, runDueRetros, stageRecords, EARLIER_CHECKS, RETRO_READINESS_LIMIT, RETRO_READINESS_LIST_LIMIT, RETRO_READINESS_READ, MAX_TRIES, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps, type RetroRecord,
 } from "./retro.ts";
 
 const readable = JSON.stringify({
@@ -443,6 +443,16 @@ describe("the Retro queue", dbTest, () => {
     assert.ok(withOld.filter(inFull).length <= full.length);
     // A Retro that cited the count finds it again under the same name.
     assert.equal((await readinessOf(id, EARLIER_CHECKS))[0].whole, true);
+  });
+
+  test("records as short as can be still fill the limit before the records read whole run out (#528)", async () => {
+    const id = await item("Done", false);
+    const checks = RETRO_READINESS_READ + 5;
+    for (let i = 0; i < checks; i++) await saveReadinessRecord(db.pool, id, judgedAt(i, { criteria: [], acceptanceCriteria: [] }));
+    const full = (await readinessOf(id)).filter(inFull);
+    assert.ok(full.length > 1 && full.length < RETRO_READINESS_READ, `${full.length} in full`);
+    const first = (await readinessOf(id, "Readiness check 1")).find((r) => r.record === "Readiness check 1");
+    assert.ok(first?.whole && inFull(first), "one older than those read is still read when asked for whole");
   });
 
   test("the newest readiness record is in full however long it is, and whatever calls came after it (#528)", async () => {

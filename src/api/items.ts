@@ -20,7 +20,7 @@ import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
-import { judgedChecks, readinessRecords } from "../store/readiness-records.ts";
+import { judgedChecks } from "../store/readiness-records.ts";
 import { itemPolicies } from "../store/policy-results.ts";
 import { proposedRewrites } from "../store/rewrites.ts";
 
@@ -107,8 +107,9 @@ export async function itemDetail(
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null },
     run, stages, files, policies, question,
     readiness,
-    // #528: what each readiness check of the item judged and why, or null for one from before that was kept.
-    judged: judgedChecks(readiness, await readinessRecords(pool, id)),
+    // #528: what each of the newest readiness checks of the item judged and why, or null for one from before that was
+    // kept, and how many older checks were left out.
+    ...(await judgedChecks(pool, id, readiness)),
     durations: await itemTime(pool, id, item.state, now),
     canOperate,
     criteria: signing && run?.acceptance_criteria ? criteriaWithScenarios(run.acceptance_criteria, pending) : null,

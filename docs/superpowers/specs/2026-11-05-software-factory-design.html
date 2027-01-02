@@ -9368,7 +9368,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       measured against the API's time that comes with each read and not the viewer's clock,
       or the worker hasn't ticked yet,
       a banner says "Scheduler not ticking" (PBI 280,
-      2026-11-07 redesign step 8c).</td></tr>
+      2026-11-07 redesign step 8c).
+
+      Under it a line says when the last good backup finished and its size,
+      or that no backup has been made yet,
+      or that backups are off while no backup folder is set (#1732).
+
+      A banner warns when the last good backup is more than 2 days old,
+      and one warns when the last try at a backup failed,
+      with the reason.
+
+      With backups off there's neither.</td></tr>
 
       <tr><td>Inbox</td>
 
@@ -9502,7 +9512,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       the usage pause,
 
-      the daily budget and the effort.
+      the daily budget,
+
+      the effort,
+
+      the coding model and the backup folder.
 
       An operator can change the WIP minimum,
 
@@ -9512,7 +9526,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       the usage reserve,
 
-      the daily budget and the effort there.
+      the daily budget,
+
+      the effort,
+
+      the coding model and the backup folder there.
 
       Each change needs a reason,
 
@@ -9621,6 +9639,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       The split, the rewrite and the Retro read it each time they run,
 
       and the readiness judge keeps the SOP's <code>models.triage</code>.
+
+      The backup folder is the folder the daily backup is written to (#1732).
+
+      It has no default,
+      and while it's not set no backup runs.
+
+      It must be a full path,
+      or the change is turned down with "Give the backup folder's full path."
+
+      An operator can also clear it with a reason,
+      which turns backups off.
 
       A new minimum or maximum that leaves the current WIP outside the range moves the current WIP to the nearest end.
 
@@ -11887,6 +11916,28 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so each browser reconnects and listens again on a fresh connection.</li>
 
+    <li><b>Lost disk or data volume.</b>
+
+    The database and the blob storage each live in one Docker volume,
+    so once a day the worker writes a backup of both to the folder the owner set (§11).
+
+    One command restores a named backup:
+    <code>npm run restore -- &lt;backup's file name&gt; --folder &lt;backup folder&gt;</code>,
+    with the database in <code>FACTORY_DB_URI</code> and the blob storage in <code>FACTORY_BLOB</code>.
+
+    It restores only into a database with no items and blob storage with no files.
+
+    It reads the whole backup before it writes anything,
+    changes the database in one transaction,
+    and takes back the files it stored when it stops partway,
+    so a restore that stops with an error changes nothing.
+
+    The restored factory holds what the factory held when the backup was taken,
+    and everyone signs in again.
+
+    The Phase 0 runbook gives the steps,
+    and lists what a backup doesn't hold (#1732).</li>
+
     <li><b>Stuck transaction.</b>
 
     A database transaction that never ends,
@@ -12149,6 +12200,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     run and event.
 
+    The volumes are on one machine,
+    so a daily backup copies what they hold to a folder that OneDrive uploads (Backups, below).
+
     A one-shot <code>migrate</code> resource applies the schema and upserts the board and the dev owner.
 
     The control plane runs as a Node process and starts only after <code>migrate</code> exits,
@@ -12172,6 +12226,39 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     which arrives as the path to its <code>.pem</code>,
 
     because the dashboard's one-line form drops a pasted key's line breaks (issue #207).</li>
+
+    <li><b>Backups.</b>
+
+    With a backup folder set on the Configuration page,
+    the worker writes a backup there once the last good one is more than 24 hours old (#1732).
+
+    A backup is one gzipped file,
+    such as <code>factory-backup-20270302T030000Z.gz</code>,
+    with the database and every file in the blob storage.
+
+    The worker reads the database in one snapshot and the blob storage after it,
+    so each transcript a stage run points to is there.
+
+    It runs on a loop of its own,
+    so claims go on and no cell stops.
+
+    The rows of the <code>session</code> table are left out.
+
+    The file's name ends in <code>.partial</code> until the backup is complete.
+
+    The folder keeps the newest 7 good backups,
+    and the factory deletes only files that <code>backup_try</code> says it wrote.
+
+    A backup that fails deletes no older one and is tried again an hour after it started,
+    and so is one cut off when the factory stops.
+
+    One that reads and writes nothing for 10 minutes fails.
+
+    The factory can't tell whether OneDrive has uploaded a file.
+
+    Keycloak's data and the secrets Aspire holds aren't in a backup.
+
+    Backups to Azure wait for the phase that moves the factory there.</li>
 
     <li><b>Start checks.</b>
 
@@ -13771,11 +13858,39 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       effort,
 
+      coding_model,
+
+      backup_folder,
+
       current_wip,
 
       computed_at,
 
       inputs</td></tr>
+
+      <tr><td>backup_try</td>
+
+      <td>id,
+
+      started_at,
+
+      finished_at,
+
+      outcome (good or failed,
+
+      null while it runs),
+
+      reason,
+
+      folder,
+
+      file,
+
+      size,
+
+      removed_at.
+
+      One row per try at a backup (#1732)</td></tr>
 
       <tr><td>override</td>
 

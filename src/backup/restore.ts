@@ -1,0 +1,183 @@
+// #1732: restores a backup into an empty database and empty blob storage. The whole file is read once before anything is
+// written, the database changes in one transaction that commits last, and a restore that stops deletes each blob and
+// container it made. So a restore that stops changes nothing.
+import { BlobServiceClient, type ContainerClient } from "@azure/storage-blob";
+import { readdirSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { Readable } from "node:stream";
+import type pg from "pg";
+import { applyMigrations, PROBE_RUNS_TABLE } from "../store/db.ts";
+import { NotWhole, readBackup, type Header } from "./format.ts";
+
+export type RestoreDeps = {
+  pool: pg.Pool;
+  /** The connection string of the blob account that is restored into. */
+  blob: string;
+  /** The backup folder, as a full path, and the backup's file name in it. */
+  folder: string;
+  name: string;
+  log: (line: string) => void;
+};
+
+export type Restored = { takenAt: string; rows: number; blobs: number };
+
+/** A row batch's most bytes, unless one row alone is larger. */
+const BATCH_BYTES = 1_000_000;
+/** A blob up to this size is read whole. A larger one is sent in blocks of this size. */
+const BLOCK_BYTES = 8_000_000;
+
+const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+export async function restoreBackup(d: RestoreDeps): Promise<Restored> {
+  const path = join(d.folder, d.name);
+  const file = d.name && basename(d.name) === d.name ? await stat(path).catch(() => null) : null;
+  if (!file?.isFile()) throw new Error(`There is no such backup: ${d.folder} holds no file named "${d.name}".`);
+  const { end } = await readBackup(path).catch((e: unknown) => {
+    throw e instanceof NotWhole ? new Error(`The backup isn't whole: ${e.message}. Nothing was restored.`) : e;
+  });
+  const blobs = blobWriter(d.blob);
+  if (await blobs.holdsFiles()) throw new Error("The blob storage already holds files, so nothing was restored. A backup is restored only into empty blob storage.");
+  const c = await d.pool.connect();
+  try {
+    // A service that still runs holds its tables only for moments, so a longer wait means something else uses them.
+    await c.query("set lock_timeout = '30s'");
+    await c.query("set timezone = 'UTC'; set datestyle = 'ISO'; set intervalstyle = 'postgres'");
+    await c.query("begin");
+    await emptied(c);
+    const db = databaseWriter(c, d.log);
+    const { header } = await readBackup(path, { ...db.reader, blob: blobs.write }, db.begin);
+    await db.finish();
+    await recordRestored(c, d, header, end.at, file.size);
+    await c.query("commit");
+    return { takenAt: header.takenAt, rows: end.rows, blobs: end.blobs };
+  } catch (e) {
+    await c.query("rollback").catch(() => {});
+    await blobs.undo(d.log);
+    throw e;
+  } finally {
+    c.release(true);
+  }
+}
+
+/** Clears a database that holds no item, such as a new install's, of its tables. One that holds items is refused. */
+async function emptied(c: pg.PoolClient): Promise<void> {
+  const tables = (await c.query<{ name: string }>("select tablename as name from pg_tables where schemaname = 'public'")).rows.map((r) => r.name);
+  if (tables.length === 0) return;
+  if (!tables.includes("schema_migrations") || !tables.includes("item")) throw new Error("The database holds tables that aren't a factory's, so nothing was restored.");
+  // Locked before it's read, so no item can be added between the check and the restore.
+  await c.query("lock table item in access exclusive mode");
+  if ((await c.query("select 1 from item limit 1")).rowCount) throw new Error("The database already holds items, so nothing was restored. A backup is restored only into a database with no items.");
+  await c.query(`drop table ${tables.map((t) => `public.${quoted(t)}`).join(", ")} cascade`);
+}
+
+/**
+ * Puts the backup's rows into the tables its own migrations make, so a backup from an older version fits. The next
+ * start's migrate brings the schema up to date, as it does for any older database.
+ */
+function databaseWriter(c: pg.PoolClient, log: (line: string) => void) {
+  let foreignKeys: { on: string; name: string; def: string }[] = [];
+  let insert: string | null = null;
+  let batch: string[] = [];
+  let bytes = 0;
+  const flush = async () => {
+    if (insert && batch.length) await c.query(insert, [`[${batch.join(",")}]`]);
+    batch = [];
+    bytes = 0;
+  };
+  return {
+    begin: async (h: Header) => {
+      await applyMigrations(c, h.migrations);
+      // The tables come in name order, so a row may point to one not there yet. Each key is checked as it's added again.
+      foreignKeys = (await c.query<{ on: string; name: string; def: string }>(
+        `select conrelid::regclass::text as "on", quote_ident(conname) as name, pg_get_constraintdef(oid) as def
+         from pg_constraint where contype = 'f' and connamespace = 'public'::regnamespace`)).rows;
+      for (const k of foreignKeys) await c.query(`alter table ${k.on} drop constraint ${k.name}`);
+      // The rows the migrations themselves added, such as the WIP policy's, come from the backup instead.
+      const tables = (await c.query<{ name: string }>("select tablename as name from pg_tables where schemaname = 'public'")).rows;
+      await c.query(`truncate ${tables.map((t) => `public.${quoted(t.name)}`).join(", ")}`);
+    },
+    reader: {
+      async table(name: string, columns: string[]) {
+        await flush();
+        if (name === "probe_runs") await c.query(PROBE_RUNS_TABLE);
+        const types = new Map((await c.query<{ name: string; type: string }>(
+          `select attname as name, format_type(atttypid, atttypmod) as type from pg_attribute
+           where attrelid = to_regclass($1) and attnum > 0 and not attisdropped`, [`public.${quoted(name)}`])).rows.map((r) => [r.name, r.type]));
+        insert = null;
+        if (types.size === 0) return log(`The backup's table "${name}" isn't one of the factory's, so it was left out.`);
+        const strange = columns.find((x) => !types.has(x));
+        if (strange) throw new Error(`The backup's table "${name}" has a column "${strange}" that this factory doesn't know.`);
+        insert = `insert into public.${quoted(name)} (${columns.map(quoted).join(", ")})
+          select ${columns.map((x, i) => `(r->>${i})::${types.get(x)}`).join(", ")} from json_array_elements($1::json) r`;
+      },
+      async row(json: string) {
+        batch.push(json);
+        bytes += json.length;
+        if (bytes >= BATCH_BYTES) await flush();
+      },
+      async sequences(values: Record<string, string>) {
+        await flush();
+        for (const [name, value] of Object.entries(values)) {
+          await c.query("select setval(to_regclass($1), $2::bigint) where to_regclass($1) is not null", [`public.${quoted(name)}`, value]);
+        }
+      },
+    },
+    async finish() {
+      await flush();
+      for (const k of foreignKeys) await c.query(`alter table ${k.on} add constraint ${k.name} ${k.def}`);
+    },
+  };
+}
+
+/**
+ * The backup holds its own try as one still under way, since it was. Records it as the good backup it became, and the
+ * folder each good backup is in now, so the next backups still delete the older ones.
+ */
+async function recordRestored(c: pg.PoolClient, d: RestoreDeps, h: Header, at: string, size: number): Promise<void> {
+  await c.query("update backup_try set outcome = 'good', finished_at = $2, file = $3, size = $4, folder = $5 where id = $1", [h.try, at, d.name, size, d.folder]);
+  await c.query("update backup_try set folder = $1 where outcome = 'good' and removed_at is null and file = any($2)", [d.folder, readdirSync(d.folder)]);
+}
+
+function blobWriter(connection: string) {
+  const service = BlobServiceClient.fromConnectionString(connection, { retryOptions: { maxTries: 3, retryDelayInMs: 1000, maxRetryDelayInMs: 5000 } });
+  const containers = new Map<string, ContainerClient>();
+  const made: ContainerClient[] = [];
+  const written: { container: ContainerClient; name: string }[] = [];
+  return {
+    async holdsFiles(): Promise<boolean> {
+      for await (const { name } of service.listContainers()) {
+        for await (const _ of service.getContainerClient(name).listBlobsFlat()) return true;
+      }
+      return false;
+    },
+    async write(path: string, size: number, bytes: AsyncGenerator<Buffer>): Promise<void> {
+      const cut = path.indexOf("/");
+      const name = path.slice(cut + 1);
+      let container = containers.get(path.slice(0, cut));
+      if (!container) {
+        container = service.getContainerClient(path.slice(0, cut));
+        if ((await container.createIfNotExists()).succeeded) made.push(container);
+        containers.set(path.slice(0, cut), container);
+      }
+      const blob = container.getBlockBlobClient(name);
+      // Noted first, since an upload that failed may still have stored it.
+      written.push({ container, name });
+      if (size > BLOCK_BYTES) await blob.uploadStream(Readable.from(bytes), BLOCK_BYTES, 2);
+      else {
+        const parts: Buffer[] = [];
+        for await (const b of bytes) parts.push(b);
+        await blob.uploadData(Buffer.concat(parts));
+      }
+    },
+    /** Deletes what this restore stored. */
+    async undo(log: (line: string) => void): Promise<void> {
+      try {
+        for (const w of written) await w.container.getBlobClient(w.name).deleteIfExists();
+        for (const m of made) await m.deleteIfExists();
+      } catch (e) {
+        log(`The blob storage still holds files that this restore stored, since they couldn't be deleted: ${(e as Error).message}`);
+      }
+    },
+  };
+}

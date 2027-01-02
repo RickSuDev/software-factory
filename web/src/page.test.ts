@@ -72,6 +72,22 @@ test("Floor's waiting line ends after its counts, with no link (#722)", async ()
   assert.match(html, /<p>3 waiting\. 2 of 5 open factory PRs\.<\/p>/);
 });
 
+test("Floor says how the backups stand, and nothing when the API is older than #1732", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2027-03-02T12:00:00Z");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, waitingCount: 0, capacity: 1, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null, at: at.toISOString(),
+  };
+  const render = (backups?: object) => renderToString(createElement(Floor, { data: { ...data, backups }, zone: "Australia/Sydney", now: at })).replace(/<!-- -->/g, "");
+  assert.doesNotMatch(render(), /backup/i);
+  const good = { on: true, lastGood: { finishedAt: "2027-03-02T03:10:00Z", size: 12_345_678 }, old: false, failed: null };
+  assert.match(render(good), /Last good backup: 2027-03-02 14:10, 12\.3 MB/, "in the viewer's zone");
+  assert.doesNotMatch(render(good), /role="alert"/);
+  assert.match(render({ ...good, old: true, failed: "the disk is full" }), /role="alert"[\s\S]*more than 2 days old[\s\S]*role="alert"[\s\S]*The last backup failed[\s\S]*the disk is full/);
+});
+
 test("Floor ages the worker's heartbeat against the API's time, not the viewer's clock", async () => {
   const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
   const { createElement } = await import("react");

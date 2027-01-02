@@ -1,16 +1,17 @@
 // The Configuration page's settings (PBI 175). Runtime settings are the one wip_policy row, read fresh on every request,
-// and an operator can change eight of them, the effort every agent call names (PBI 319) and the coding model (#1404) included, each change with a reason that the logged event keeps (PBI 176). An operator can
+// and an operator can change nine of them, the effort every agent call names (PBI 319), the coding model (#1404) and the backup folder (#1732) included, each change with a reason that the logged event keeps (PBI 176). An operator can
 // also clear an active usage pause, with a reason, but never set one: only a usage report sets it (PBI 178). The scheduler picks up the current WIP and review capacity on its next tick, and a
 // cell reads the usage reserve. The WIP minimum and maximum only bound the current WIP, and the daily budget is stored but
 // not enforced yet. Env-backed settings are the
 // values the control plane read from its environment at start, shown read-only. Only the names in ENV_SETTINGS ever
 // reach the page, so a secret such as GITHUB_APP_KEY or FACTORY_DB_URI can't show by being added to the environment.
+import { isAbsolute } from "node:path";
 import type pg from "pg";
 import { codingModelInUse, isModelId, MODEL_ID_RULE } from "../store/coding-model.ts";
 import { EFFORT_RULE, isEffort } from "../store/effort.ts";
 import { appendEvent } from "../store/events.ts";
 
-export type RuntimeKey = "mode" | "wip_min" | "wip_max" | "current_wip" | "review_capacity" | "usage_reserve" | "daily_budget" | "usage_pause" | "effort" | "coding_model";
+export type RuntimeKey = "mode" | "wip_min" | "wip_max" | "current_wip" | "review_capacity" | "usage_reserve" | "daily_budget" | "usage_pause" | "effort" | "coding_model" | "backup_folder";
 
 /**
  * Each runtime setting in the order the page lists it: its label, its wip_policy column, whether an operator can change
@@ -33,6 +34,9 @@ export const RUNTIME_SETTINGS: { key: RuntimeKey; label: string; column: string;
   // use. A cell reads it once as it starts, and a split, rewrite or Retro call each time it runs.
   { key: "coding_model", label: "coding model", column: "coding_model", editable: true,
     note: "Check the ID: a mistyped one is saved, and each new cell's calls then fail. Applies to cells that start after the change, and to the next split, rewrite or Retro call. Leave it empty to use the SOP's." },
+  // #1732: the folder the daily backup is written to. It has no default, and while it's empty no backup runs.
+  { key: "backup_folder", label: "backup folder", column: "backup_folder", editable: true,
+    note: "The full path of a folder on the machine the factory runs on, such as one OneDrive uploads. It must be there already. Leave it empty to turn backups off." },
 ];
 
 /** #1404: the SOP whose `models.coding` is the coding model in use while none is set. */
@@ -181,6 +185,10 @@ function checkValue(now: RuntimeValues, key: string, value: string, at: Date, so
       // The page fills the field with the SOP's model while none is set, so saving it unchanged writes nothing.
       if (now.coding_model === null && sop && raw === sop.models.coding) return [];
       return one(raw);
+    case "backup_folder":
+      // #1732: a path that isn't full would be read from wherever the worker runs, the checkout of a public repo.
+      if (raw === "") return now.backup_folder === null ? turnDown("There's no backup folder set to clear.") : one(null);
+      return isAbsolute(raw) ? one(raw) : turnDown("Give the backup folder's full path.");
     default:
       return turnDown("That setting can't be changed from the page.");
   }

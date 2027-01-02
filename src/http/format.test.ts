@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { cost, failedLine, featuresMissingLine, localTime, timeSpent, tokens, zoneFrom } from "./format.ts";
+import { fileSize, cost, failedLine, featuresMissingLine, localTime, timeSpent, tokens, zoneFrom } from "./format.ts";
 
 describe("tokens (PBI 189)", () => {
   test("a count under 1,000 shows as is", () => {
@@ -95,4 +95,9 @@ describe("failedLine (PBI 337)", () => {
     assert.equal(failedLine("moved", at, "UTC"), "Failed at 2026-11-26 09:00 after the event moved.");
     assert.equal(failedLine(null, null, "UTC"), "Failed.");
   });
+});
+
+test("fileSize shows bytes whole and larger sizes to 1 decimal place, moving up a unit when the number rounds to 1,000 (#1732)", () => {
+  assert.deepEqual([0, 999, 1000, 12_345, 999_949, 999_950, 12_345_678, 999_950_000, 2_500_000_000].map(fileSize),
+    ["0 B", "999 B", "1.0 KB", "12.3 KB", "999.9 KB", "1.0 MB", "12.3 MB", "1.0 GB", "2.5 GB"]);
 });

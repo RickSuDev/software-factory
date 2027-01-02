@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { CiFailure, ClaimKey, FloorData, FloorProps, MainBreak, PartOf, ProductionLineRow, WaitingOnYouRow } from "../api.ts";
-import { failedLine, localTime } from "../../../src/http/format.ts";
+import { failedLine, fileSize, localTime } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { drainDone } from "../drain-done.ts";
 import { FLOOR_KINDS } from "../forms.ts";
@@ -187,6 +187,8 @@ function Banners({ f, now, zone }: { f: FloorData; now: Date; zone: string }) {
         </Banner>
       )}
       {f.claudeToken?.banner && <Banner>{f.claudeToken.banner}</Banner>}
+      {f.backups?.old && <Banner>The last good backup is more than 2 days old.</Banner>}
+      {f.backups?.failed && <Banner>The last backup failed. It's tried again within an hour. The reason: {f.backups.failed}</Banner>}
     </>
   );
 }
@@ -202,6 +204,18 @@ function WorkerLine({ f, now }: { f: FloorData; now: Date }) {
   );
 }
 
+/** #1732: when the last good backup finished and its size, or that there's none, or that backups are off. */
+function BackupLine({ b, zone }: { b: FloorData["backups"]; zone: string }) {
+  if (!b) return null;
+  return (
+    <p className="text-muted-foreground">
+      {!b.on ? "Backups are off. Set the backup folder on the Configuration page to turn them on."
+        : b.lastGood ? `Last good backup: ${localTime(new Date(b.lastGood.finishedAt), zone)}, ${fileSize(b.lastGood.size)}`
+          : "No backup has been made yet."}
+    </p>
+  );
+}
+
 export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, controlsKey }: FloorProps) {
   const st = (id: string) => <Standing k={f.keys[id]} />;
   return (
@@ -210,6 +224,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <Message text={message} />
       <Banners f={f} now={now} zone={zone} />
       <WorkerLine f={f} now={now} />
+      <BackupLine b={f.backups} zone={zone} />
       <p>
         {f.waitingCount} waiting. {f.openPrs ?? 0} of {f.capacity} open factory PRs.
       </p>

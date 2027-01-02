@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { checkChange, codingModelShown, envSettings, type RuntimeValues } from "./configuration.ts";
 
 const policy: RuntimeValues = {
-  mode: "fixed", wip_min: "1", wip_max: "3", current_wip: "1", review_capacity: "3", usage_reserve: "0.7", daily_budget: "25", usage_pause: null, effort: "medium", coding_model: null,
+  mode: "fixed", wip_min: "1", wip_max: "3", current_wip: "1", review_capacity: "3", usage_reserve: "0.7", daily_budget: "25", usage_pause: null, effort: "medium", coding_model: null, backup_folder: null,
 };
 
 const why = "Two more reviewers are in.";
@@ -49,6 +49,13 @@ describe("checkChange", () => {
     assert.deepEqual(codingModelShown(null, sop), { value: "claude-opus-5-5", fromSop: true });
     assert.deepEqual(codingModelShown("claude-opus-5-6", sop), { value: "claude-opus-5-6", fromSop: false });
     assert.deepEqual(codingModelShown(null), { value: null, fromSop: false });
+  });
+
+  test("takes a backup folder's full path, clears a set one, and turns down any other path or a clear with none set (#1732)", () => {
+    assert.deepEqual(checkChange(policy, "backup_folder", " /data/onedrive ", why), { ok: true, reason: why, updates: [{ key: "backup_folder", column: "backup_folder", value: "/data/onedrive" }] });
+    for (const v of ["onedrive/backups", "./backups", "~/backups"]) assert.deepEqual(checkChange(policy, "backup_folder", v, why), { ok: false, status: 400, message: "Give the backup folder's full path." }, v);
+    assert.deepEqual(checkChange({ ...policy, backup_folder: "/data/onedrive" }, "backup_folder", "", why), { ok: true, reason: why, updates: [{ key: "backup_folder", column: "backup_folder", value: null }] });
+    assert.deepEqual(checkChange(policy, "backup_folder", "", why), { ok: false, status: 400, message: "There's no backup folder set to clear." });
   });
 
   test("takes a change that keeps every rule, with its reason trimmed", () => {

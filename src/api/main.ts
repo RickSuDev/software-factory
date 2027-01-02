@@ -22,6 +22,7 @@ import { changePriority } from "../control/priority.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
+import { backupsShown } from "../store/backups.ts";
 import { changeSetting, codingModelShown, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
 import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./reads.ts";
 import { blobReader, githubSources, missing, pacedApps, sop } from "../sources.ts";
@@ -246,6 +247,8 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const f = await floor(d.pool, { repoHost: d.repoHost, now: at });
     return c.json({
       ...f, keys: Object.fromEntries(f.keys), canOperate: requireRole(c.get("user"), "operator"),
+      // #1732: whether backups are on, the last good one, and what there is to warn about.
+      backups: await backupsShown(d.pool, at),
       claudeToken, workerHeartbeat: beat ? beat.ticked_at.toISOString() : null, outboxSetAside: setAside,
       // The API's own time, so Floor measures the heartbeat's age against a server clock and not the viewer's.
       at: at.toISOString(),
@@ -304,7 +307,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     // #1404: the SOP's own coding model, submitted while none is set, writes nothing.
     if (outcome.updates.length === 0) return c.json({ ok: true, changed: str(b.setting), notice: "Nothing changed: that's the SOP's coding model, already in use." });
     const changed = RUNTIME_SETTINGS.find((s) => s.key === outcome.updates[0].key)!;
-    const cleared = changed.clearable || (changed.key === "coding_model" && outcome.updates[0].value === null);
+    const cleared = changed.clearable || ((changed.key === "coding_model" || changed.key === "backup_folder") && outcome.updates[0].value === null);
     return c.json({ ok: true, changed: changed.key, notice: `Setting saved: ${changed.label} ${cleared ? "cleared" : "changed"}.` });
   });
 

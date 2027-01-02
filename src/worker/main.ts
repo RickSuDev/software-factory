@@ -747,7 +747,13 @@ function jobs(
   if (d.backup) {
     const backup = d.backup;
     const now = () => (d.now ? d.now() : clock.now());
-    loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, BACKUP_JOB, () => backUpIfDue({ ...backup, pool: d.pool, now }), runs, log));
+    // A backup under way ends as the worker stops, rather than hold the stop up. It's tried again within an hour.
+    const stopping = new AbortController();
+    const stop = timedLoop(clock, d.tickMs ?? TICK_MS, BACKUP_JOB, () => backUpIfDue({ ...backup, pool: d.pool, now, signal: stopping.signal, log }), runs, log);
+    loops.push(() => {
+      stopping.abort(new Error("The factory stopped before the backup was complete."));
+      return stop();
+    });
   }
   if (d.cellImage) {
     const cellImage = { ...d.cellImage, pool: d.pool, log };

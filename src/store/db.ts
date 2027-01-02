@@ -4,6 +4,9 @@ import { join } from "node:path";
 import pg from "pg";
 
 const migrationsDir = join(import.meta.dirname, "..", "..", "db", "migrations");
+const SCHEMA_MIGRATIONS_TABLE = "create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())";
+/** The one table no migration makes: a local migrate adds a row to it on each start, for PBI 2's restart scenario. */
+export const PROBE_RUNS_TABLE = "create table if not exists probe_runs (id serial primary key, at timestamptz not null default now())";
 
 /**
  * Locally the caller passes FACTORY_DB_URI. In Azure, with no URL, it signs in as the managed identity through Entra.
@@ -65,7 +68,7 @@ export async function migrate(pool: pg.Pool, settings: Record<string, string> = 
   const c = await pool.connect();
   try {
     await c.query("select pg_advisory_lock(7400)");
-    await c.query("create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())");
+    await c.query(SCHEMA_MIGRATIONS_TABLE);
     const done = new Set((await c.query<{ name: string }>("select name from schema_migrations")).rows.map((r) => r.name));
     for (const name of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
       if (before !== undefined && name >= before) break;
@@ -84,6 +87,18 @@ export async function migrate(pool: pg.Pool, settings: Record<string, string> = 
   } finally {
     c.release(true);
   }
+}
+
+/**
+ * #1732: applies the migrations named `names`, in name order, to a database with no tables, inside the caller's
+ * transaction, so a restore can give a backup's rows the tables they came from.
+ */
+export async function applyMigrations(c: pg.ClientBase, names: string[]): Promise<void> {
+  const known = new Set(readdirSync(migrationsDir));
+  const unknown = names.filter((n) => !known.has(n));
+  if (unknown.length) throw new Error(`The backup is from a newer factory than this one, which has no migration ${unknown.join(", ")}. Update this checkout first.`);
+  await c.query(SCHEMA_MIGRATIONS_TABLE);
+  for (const name of [...names].sort()) await c.query(readFileSync(join(migrationsDir, name), "utf8"));
 }
 
 const afterCommit = new WeakMap<pg.PoolClient, (() => Promise<void>)[]>();

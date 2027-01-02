@@ -23,6 +23,7 @@ import { readinessChecks } from "../store/readiness-checks.ts";
 import { judgedChecks } from "../store/readiness-records.ts";
 import { itemPolicies } from "../store/policy-results.ts";
 import { proposedRewrites } from "../store/rewrites.ts";
+import { waitsWithTotals } from "../store/waits.ts";
 
 type File = { path: string; sha: string; text: string };
 
@@ -103,6 +104,7 @@ export async function itemDetail(
       .map((path) => stored.find((f) => f.path === path) ?? { path, text: MISSING })
     : stored;
   const readiness = await readinessChecks(pool, id);
+  const { waits, totals: waitTotals } = await waitsWithTotals(pool, id);
   return {
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null },
     run, stages, files, policies, question,
@@ -111,6 +113,8 @@ export async function itemDetail(
     // kept, and how many older checks were left out.
     ...(await judgedChecks(pool, id, readiness)),
     durations: await itemTime(pool, id, item.state, now),
+    // #603: the newest reasons that held the item before each stage, oldest first, and what all of them add up to.
+    waits, waitTotals,
     canOperate,
     criteria: signing && run?.acceptance_criteria ? criteriaWithScenarios(run.acceptance_criteria, pending) : null,
     scope: signing && run.issue_body?.trim() ? run.issue_body : null,

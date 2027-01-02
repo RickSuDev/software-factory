@@ -25,8 +25,8 @@
 //   host. A product owner gets the decision as a form next to the Feature change request section. Its buttons read
 //   "Approve the change" and "Ask for changes", and it has a <textarea> named "note". Pressing a button sends that
 //   form as the SPA does, through web/src/forms.ts: the form's label names its handler, which posts the button's
-//   decision and the note to /bff/v1/items/<id>/feature-change, which goes to the API's /v1 path as the BFF forwards
-//   it. A decision sent from any other login goes to the API's POST /v1/items/<id>/feature-change, with `decision`
+//   decision as `kind` and the note as `text` to /bff/v1/items/<id>/decisions (#411), which goes to the API's /v1
+//   path as the BFF forwards it. A decision sent from any other login goes to the API's POST /v1/items/<id>/feature-change, with `decision`
 //   "approve" or "changes" and the note as `note`, and gets 403.
 // - "The cell runs the green stage again" runs PBI 18's engine from the context GET context gave, in a checkout reset
 //   to the origin's branch, with PBI 152's scripted agent.

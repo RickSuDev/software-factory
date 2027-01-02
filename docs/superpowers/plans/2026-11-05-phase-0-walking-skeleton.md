@@ -10465,6 +10465,7 @@ from spec §6 rows 1 to 7:
   and for a priority change its actor and its old and new priority (#755).
   No other field of a payload reaches the response.
   `POST /v1/items/{id}/decisions` takes `{kind, text}` and runs `decide`,
+  or `decideFeatureChange` for an approve or changes on an item in FeatureChangeRequest (#411),
   answering 403 when it's forbidden and 409 when it's ignored.
   `POST /v1/overrides` is for operators and `POST /v1/users` for owners,
   who name a user by an http or https issuer and a subject.
@@ -10711,7 +10712,8 @@ from spec §6 rows 1 to 7:
   `readPhase0` and `readActivity` in `web/src/api.ts`.
   Their sentences are in `web/src/lines.ts`,
   and their submit handlers in `web/src/forms.ts`:
-  an override goes to `/bff/v1/overrides` and a sign-off or answer to `/bff/v1/items/{id}/decisions`,
+  an override goes to `/bff/v1/overrides`,
+  and a sign-off, an answer or a decision on a feature change request (#411) to `/bff/v1/items/{id}/decisions`,
   a reason or an answer left empty or holding only spaces is refused and nothing is sent,
   an accepted form reads the page again,
   and if that read fails the page says the factory accepted it and asks for a reload before sending it again,
@@ -10833,7 +10835,8 @@ from spec §6 rows 1 to 7:
   The API and the SPA now serve PBI 365's feature-change decision and PBI 395's rule-change approval:
   `GET /v1/items/{id}` carries `ruleChanges`,
   `canDecideFeatureChange` and `featureChangeDecision`,
-  `POST /v1/items/{id}/rule-approval` and `POST /v1/items/{id}/feature-change` take the decisions,
+  `POST /v1/items/{id}/rule-approval` and `POST /v1/items/{id}/decisions` take the decisions Run detail sends (#411),
+  `POST /v1/items/{id}/feature-change` still takes a feature-change decision as `{decision, note}`,
   and Run detail in `web/src/pages/RunDetail.tsx` shows the Rule changes section and both forms,
   which `web/src/forms.ts` sends,
   so those steps drive the API.
@@ -11413,7 +11416,7 @@ from spec §6 rows 1 to 7:
       Run detail gives a product owner Approve the change and Ask for changes,
       with a note box,
       after the request's files,
-      posting to `POST /items/:id/feature-change`,
+      posting `{kind, text}` to `POST /v1/items/{id}/decisions` through the BFF (#411),
       which answers 403 to anyone else.
       Once no request is open,
       the page says who approved or turned down the last one and when.

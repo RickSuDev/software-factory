@@ -111,13 +111,13 @@ test("an override the factory accepts whose re-read fails says it was accepted, 
   assert.deepEqual(sent, ["POST /bff/v1/overrides", "GET /bff/v1/items/i-1"]);
 });
 
-test("a feature change decision sends the button's decision with the note, then reads the item again (PBI 365)", async () => {
+test("a feature change decision sends the button's decision with the note, then reads the item again (PBI 365, #411)", async () => {
   const { call, sent } = stub({ post: [200, { outcome: "applied" }] });
   assert.equal((await submitFeatureChange(call, item, "Approve the change", "")).outcome, "accepted");
-  assert.deepEqual(sent.map((s) => [s.method, s.path]), [["POST", "/bff/v1/items/i-1/feature-change"], ["GET", "/bff/v1/items/i-1"]]);
-  assert.deepEqual(sent[0].body, { decision: "approve", note: "" });
+  assert.deepEqual(sent.map((s) => [s.method, s.path]), [["POST", "/bff/v1/items/i-1/decisions"], ["GET", "/bff/v1/items/i-1"]]);
+  assert.deepEqual(sent[0].body, { kind: "approve", text: "" });
   await submitFeatureChange(call, item, "Ask for changes", "Keep it\nas it was ");
-  assert.deepEqual(sent[2].body, { decision: "changes", note: "Keep it\nas it was" });
+  assert.deepEqual(sent[2].body, { kind: "changes", text: "Keep it\nas it was" });
   await assert.rejects(submitFeatureChange(call, item, "Approve the scenarios", ""), /no "Approve the scenarios" button/);
 });
 

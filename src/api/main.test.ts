@@ -502,6 +502,46 @@ describe("the API", dbTest, () => {
     assert.equal(po.featureChangeDecision, null);
   });
 
+  test("the decisions endpoint answers a feature change request, for a product owner alone (#411)", async () => {
+    await db.pool.query(`insert into "user" (issuer, subject, role, github_login, product_owner) values ($1, 'paz', 'viewer', 'paz', true)`, [issuer]);
+    const waiting = "00000000-0000-4000-8000-000000000411";
+    await db.pool.query(
+      "insert into item (id, source_id, external_id, title, state) select $1, source_id, '411', 'asks', 'FeatureChangeRequest' from item where id = $2", [waiting, itemId]);
+    const files = [{ path: "features/a.feature", reason: "Held", before: "a\n", after: "b\n" }];
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, run_number, next_stage, scenarios_sha, features_lock_sha, feature_change) values ($1, 1, 'green', 'lock1', 'lock1', $2) returning id",
+      [waiting, JSON.stringify(files)])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, ended_at) values ($1, 'green', 1, 'failed', now())", [run]);
+    const standing = async () => (await db.pool.query(
+      `select i.state, r.next_stage, r.features_lock_sha, s.retry_carry->'findings'->>0 as finding
+       from item i join run r on r.item_id = i.id join stage_run s on s.run_id = r.id where i.id = $1`, [waiting])).rows[0];
+    const post = (sub: string, b: unknown) => as(sub, `/v1/items/${waiting}/decisions`, { method: "POST", body: JSON.stringify(b) });
+    try {
+      for (const sub of ["olga", "otto", "vera"]) {
+        for (const kind of ["approve", "changes"]) {
+          const r = await post(sub, { kind, text: "no" });
+          assert.equal(r.status, 403);
+          assert.match((await r.json()).error, /only a product owner can approve or turn down a feature change request/);
+        }
+      }
+      assert.equal((await post("paz", { kind: "answer", text: "x" })).status, 409, "an answer doesn't decide the request");
+      assert.deepEqual(await standing(), { state: "FeatureChangeRequest", next_stage: "green", features_lock_sha: "lock1", finding: null });
+      const r = await post("paz", { kind: "changes", text: "keep the four checks" });
+      assert.equal(r.status, 200);
+      assert.deepEqual(await r.json(), { outcome: "applied" });
+      const { finding, ...rest } = await standing();
+      assert.deepEqual(rest, { state: "Queued", next_stage: "green", features_lock_sha: "lock1" });
+      assert.match(finding, /keep the four checks$/);
+      assert.equal((await post("paz", { kind: "changes", text: "again" })).status, 409, "the request is answered by now");
+    } finally {
+      await db.pool.query("delete from outbox where item_id = $1", [waiting]);
+      await db.pool.query("delete from event where item_id = $1", [waiting]);
+      await db.pool.query("delete from stage_run where run_id = $1", [run]);
+      await db.pool.query("delete from run where id = $1", [run]);
+      await db.pool.query("delete from item where id = $1", [waiting]);
+    }
+  });
+
   test("an owner can't add a user without an http issuer, or with a login someone has", async () => {
     const post = (b: unknown) => as("olga", "/v1/users", { method: "POST", body: JSON.stringify(b) });
     assert.equal((await post({ issuer: "ftp://x", subject: "n", role: "viewer" })).status, 400);

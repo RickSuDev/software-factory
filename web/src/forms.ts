@@ -1,12 +1,12 @@
 // What the SPA's forms send (redesign step 8b), kept free of React so Node's tests call it directly. Each handler takes
-// the button pressed, by its text, and the form's field as typed. An override goes to /bff/v1/overrides, sign-off
-// and answers to /bff/v1/items/{id}/decisions, the Product Owner's decision on a feature change request to
-// /bff/v1/items/{id}/feature-change (PBI 365) and the owner's approval of a rule change to
+// the button pressed, by its text, and the form's field as typed. An override goes to /bff/v1/overrides, sign-off,
+// answers and the Product Owner's decision on a feature change request (PBI 365, #411) to
+// /bff/v1/items/{id}/decisions, the owner's approval of a rule change to
 // /bff/v1/items/{id}/rule-approval (PBI 395), and the priority the owner picks to /bff/v1/items/{id}/priority (#755). Once the factory accepts it, the handler reads the page's data again.
 // An override needs a reason and an answer needs text, so a field left empty or holding only spaces sends nothing, as
 // the field's `required` stops the browser sending an empty one.
 import {
-  readFloor, readItem, type Call, type DecisionSent, type FeatureChangeSent, type FloorData, type ItemData, type OverrideSent, type PrioritySent, type RewriteAcceptanceSent, type RuleApprovalSent,
+  readFloor, readItem, type Call, type DecisionSent, type FloorData, type ItemData, type OverrideSent, type PrioritySent, type RewriteAcceptanceSent, type RuleApprovalSent,
   type Submitted,
 } from "./api.ts";
 import { readConfiguration, type ConfigurationData, type SettingSent } from "./api.ts";
@@ -21,7 +21,7 @@ export const ITEM_KINDS: Record<string, string> = {
 };
 
 const DECISIONS: Record<string, DecisionSent["kind"]> = { "Approve the scenarios": "approve", "Ask for changes": "changes" };
-const FEATURE_CHANGE: Record<string, FeatureChangeSent["decision"]> = { "Approve the change": "approve", "Ask for changes": "changes" };
+const FEATURE_CHANGE: Record<string, DecisionSent["kind"]> = { "Approve the change": "approve", "Ask for changes": "changes" };
 
 /** The override buttons that fit an item, in the order today's Run detail offers them. */
 export function buttonsFor(c: NonNullable<ItemData["controls"]>): string[] {
@@ -96,10 +96,9 @@ export async function submitPriority(call: Call, item: ItemData, priority: strin
   return send(call, itemPath(item, "priority"), body, () => readItem(call, item.item.id));
 }
 
-/** Sends the Product Owner's decision on the item's feature change request with their note, which may be empty (PBI 365). */
+/** Sends the Product Owner's decision on the item's feature change request with their note, which may be empty (PBI 365, #411). */
 export async function submitFeatureChange(call: Call, item: ItemData, button: string, note: string): Promise<Submitted<ItemData>> {
-  const body: FeatureChangeSent = { decision: kindOf(FEATURE_CHANGE, button), note: note.trim() };
-  return send(call, itemPath(item, "feature-change"), body, () => readItem(call, item.item.id));
+  return decide(call, item, { kind: kindOf(FEATURE_CHANGE, button), text: note.trim() });
 }
 
 /** Sends the owner's approval of the rule changes the page shows, by their hash, so a change since isn't approved (PBI 395). */

@@ -10,7 +10,6 @@
 //   POST /bff/v1/configuration         SettingSent, answered 200 { ok, changed, notice }, or 4xx { error }
 //   POST /bff/v1/overrides             OverrideSent, answered 201 { ok: true }, or 4xx { error }
 //   POST /bff/v1/items/{id}/decisions  DecisionSent, answered 200 { outcome }, or 4xx { error }
-//   POST /bff/v1/items/{id}/feature-change  FeatureChangeSent, answered 200 { outcome }, or 4xx { error }
 //   POST /bff/v1/items/{id}/rule-approval   RuleApprovalSent, answered 200 { outcome }, or 4xx { error }
 //   POST /bff/v1/items/{id}/rewrite-acceptance  RewriteAcceptanceSent, answered 200 { outcome }, or 4xx or 503 { error }
 // The shapes follow src/api/shapes.ts, with each time as an ISO string and each Map as an object.
@@ -317,10 +316,8 @@ export type SettingSent = { setting: string; value: string; reason: string };
 
 /** What POST /bff/v1/overrides takes: a factory-wide override has no itemId. */
 export type OverrideSent = { kind: string; reason: string; itemId?: string };
-/** What POST /bff/v1/items/{id}/decisions takes: the sign-off note or the answer is its text. */
+/** What POST /bff/v1/items/{id}/decisions takes: its text is the sign-off note, the answer, or the note on a feature change request (#411). */
 export type DecisionSent = { kind: "approve" | "changes" | "answer"; text: string };
-/** What POST /bff/v1/items/{id}/feature-change takes: the Product Owner's decision and their note, which may be empty. */
-export type FeatureChangeSent = { decision: "approve" | "changes"; note: string };
 /** What POST /bff/v1/items/{id}/rule-approval takes: the hash of the rule changes the page showed. */
 export type RuleApprovalSent = { ruleChangesHash: string };
 /** What POST /bff/v1/items/{id}/rewrite-acceptance takes: the id of the proposed rewrite the page showed (PBI 439). */

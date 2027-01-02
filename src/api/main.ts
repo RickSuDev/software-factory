@@ -325,14 +325,26 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     });
   });
 
+  // PBI 365: the Product Owner's decision on a feature change request, with the same effect as the comment. Approve
+  // commits the proposed files through the repo host.
+  const answerFeatureChange = async (itemId: string, user: User, kind: "approve" | "changes", note: string) => {
+    const outcome = await decideFeatureChange({ pool: d.pool, repoHost: d.repoHost }, { itemId, userId: user.id, kind, text: note, via: "dashboard" });
+    if (outcome === "forbidden") throw new Refused(403, "only a product owner can approve or turn down a feature change request");
+    if (outcome === "ignored") throw new Refused(409, "that item isn't waiting on a feature change request");
+    return { outcome };
+  };
+
   // Today's rules in src/control/decisions.ts decide who may sign off or answer (design §05). The worker posts the
-  // board comment from the decision's outbox row.
+  // board comment from the decision's outbox row. #411: while the item waits in FeatureChangeRequest, approve and
+  // changes answer its request, as the /approve and /changes comments do.
   app.post("/v1/items/:id/decisions", async (c) => {
     const id = c.req.param("id");
     const b = await body(c);
     const kind = b.kind as DecisionKind;
     if (!["approve", "changes", "answer"].includes(kind)) throw new Refused(400, "a decision's kind is approve, changes or answer");
-    if (!UUID.test(id) || !(await d.pool.query("select 1 from item where id = $1", [id])).rowCount) throw new Refused(404, "no such item");
+    const item = UUID.test(id) ? (await d.pool.query<{ state: string }>("select state from item where id = $1", [id])).rows[0] : undefined;
+    if (!item) throw new Refused(404, "no such item");
+    if (item.state === "FeatureChangeRequest" && kind !== "answer") return c.json(await answerFeatureChange(id, c.get("user"), kind, text(b.text)));
     const outcome = await withTx(d.pool, (tx) => decide(tx, { itemId: id, userId: c.get("user").id, kind, text: text(b.text), via: "dashboard" }));
     if (outcome === "forbidden") throw new Refused(403, "you can't make that decision");
     if (outcome === "ignored") throw new Refused(409, "that item isn't waiting for this decision");
@@ -390,8 +402,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     return c.json({ ok: true });
   });
 
-  // PBI 365: a product owner approves or turns down a feature change request, with the same effect as the comment.
-  // Approve commits the proposed files through the repo host.
+  // PBI 365: the same decision as `{ decision, note }`. Run detail sends it to /v1/items/{id}/decisions since #411.
   app.post("/v1/items/:id/feature-change", async (c) => {
     const id = c.req.param("id");
     const b = await body(c);
@@ -400,11 +411,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const user = c.get("user");
     if (!user.product_owner) throw new Refused(403, "only a product owner can approve or turn down a feature change request");
     if (!UUID.test(id) || !(await d.pool.query("select 1 from item where id = $1", [id])).rowCount) throw new Refused(404, "no such item");
-    const outcome = await decideFeatureChange({ pool: d.pool, repoHost: d.repoHost },
-      { itemId: id, userId: user.id, kind, text: typeof b.note === "string" ? b.note : "", via: "dashboard" });
-    if (outcome === "forbidden") throw new Refused(403, "only a product owner can approve or turn down a feature change request");
-    if (outcome === "ignored") throw new Refused(409, "that item isn't waiting on a feature change request");
-    return c.json({ outcome });
+    return c.json(await answerFeatureChange(id, user, kind, typeof b.note === "string" ? b.note : ""));
   });
 
   app.post("/v1/overrides", async (c) => {

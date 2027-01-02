@@ -23,6 +23,9 @@
 //   whatever their labels or state, and (PBI 666) each issue whose body holds the text of a problem a scenario says is
 //   the same problem; it records each question it is asked. deps.writer replies with one JSON object, {"title", "body", "acceptanceCriteria"},
 //   whatever it is asked, and records each request with the repo it is for.
+// - (#1735) The fake issue host keeps which issues block which. addBlockedBy throws for an issue the repo doesn't hold, and
+//   for a blocker already there, as GitHub refuses both. The board keeps each issue added to it. deps.coveringFact
+//   answers as a scenario's own steps say, and that no issue covers the fact when they say nothing.
 // - (#1346) deps.check answers every claim that it holds and deps.code holds no file, unless a scenario sets its own.
 // - A retro PBI or a comment "describes" an improvement when its body holds the improvement's text, says its kind and
 //   stage when asked, and names its record. It "links back" or "links to" issue N in a repo when its body holds that
@@ -46,7 +49,7 @@ import { long, need } from "./pbi-8.steps.ts";
 const DAY_MS = 24 * 3600 * 1000;
 const DEFAULT_LABEL: RepoLabel = { name: "retro", color: "ededed", description: "" };
 
-type Issue = RetroIssue & { comments: string[]; filed: boolean; seq: number };
+export type Issue = RetroIssue & { comments: string[]; filed: boolean; seq: number };
 type Repo = {
   issues: Map<number, Issue>; labels: Map<string, RepoLabel>; created: RepoLabel[]; dor: string[] | null; refuse: number;
   /** PBI 752: a file's text on main as a scenario sets it, or null when the scenario says main holds none. */
@@ -86,13 +89,25 @@ type Ctx = {
   weighed: { text: string; candidates: RetroIssue[] }[];
   /** PBI 666: the repo whose next filed issue the worker stops after, before it records the filing. */
   stopAfterFiling?: string;
+  /** #1735: whether the repo refuses the issue about to be filed there. */
+  refuseFiling?: (i: { body: string; labels: string[] }) => boolean;
+  /** #1735: whether the worker stops once this issue is on the repo, before its next call. */
+  stopAfterIssue?: (name: string, i: Issue) => boolean;
+  /** #1735: whether the repo refuses the blocker about to be added to this issue. */
+  refuseBlocker?: (i: Issue) => boolean;
+  /** #1735: "repo#number" to the numbers of the issues of that repo that block it. */
+  blockers: Map<string, number[]>;
+  /** #1735: each issue on the backlog board, as "repo#number". */
+  onBoard: Set<string>;
+  /** #1735: which data collection issues cover a missing fact, when a scenario says. */
+  coveringFact?: RetroFilingDeps["coveringFact"];
   /** PBI 666: the worker stopped, so every call it makes fails until the next sweep. */
   stopped?: boolean;
 };
 
 export function ctx(world: object): Ctx {
   const w = world as { pbi452?: Ctx };
-  w.pbi452 ??= { factoryRepo: "", optInLabel: "", repos: new Map(), covers: new Map(), writes: [], seq: 0, same: new Map(), weighed: [] };
+  w.pbi452 ??= { factoryRepo: "", optInLabel: "", repos: new Map(), covers: new Map(), writes: [], seq: 0, same: new Map(), weighed: [], blockers: new Map(), onBoard: new Set() };
   return w.pbi452;
 }
 
@@ -131,8 +146,14 @@ export function tracker(world: object): RetroTracker {
         r.refuse--;
         throw new Error(`${name} refused the issue: 502 Bad Gateway`);
       }
+      if (c.refuseFiling?.({ body, labels })) throw new Error(`${name} refused the issue: 502 Bad Gateway`);
       const number = 1000 + r.issues.size;
-      r.issues.set(number, { repo: name, number, title, body, open: true, labels: [...labels], comments: [], filed: true, seq: ++c.seq });
+      const made: Issue = { repo: name, number, title, body, open: true, labels: [...labels], comments: [], filed: true, seq: ++c.seq };
+      r.issues.set(number, made);
+      if (c.stopAfterIssue?.(name, made)) {
+        c.stopped = true;
+        throw new Error("the worker stopped after filing the issue");
+      }
       // PBI 666: the worker stops once the issue is on the repo, before the filing is recorded.
       if (c.stopAfterFiling === name) {
         c.stopAfterFiling = undefined;
@@ -158,6 +179,20 @@ export function tracker(world: object): RetroTracker {
       if (r.labels.has(label.name)) throw new Error(`${name} already has the label ${label.name}`);
       r.labels.set(label.name, { ...label });
       r.created.push({ ...label });
+    },
+    async blockedBy(name, number) {
+      stoppedGuard();
+      issue(world, name, number);
+      return (c.blockers.get(`${name}#${number}`) ?? []).map((n) => ({ repo: name, number: n }));
+    },
+    async addBlockedBy(name, number, blocker) {
+      stoppedGuard();
+      const i = issue(world, name, number);
+      issue(world, name, blocker);
+      if (c.refuseBlocker?.(i)) throw new Error(`${name} refused the blocker: 502 Bad Gateway`);
+      const there = c.blockers.get(`${name}#${number}`) ?? [];
+      if (there.includes(blocker)) throw new Error(`${name}#${number} is already blocked by #${blocker}: 422 Unprocessable Entity`);
+      c.blockers.set(`${name}#${number}`, [...there, blocker]);
     },
     async readFile(name, path) {
       stoppedGuard();
@@ -206,9 +241,13 @@ export function deps(world: object): RetroFilingDeps {
   return {
     pool: need().pool, now: () => now(world), factoryRepo: c.factoryRepo, optInLabel: c.optInLabel,
     // One board maps both repos and picks work up by the factory's opt-in label, as the factory's own board does.
-    boardFor: async () => ({ optInLabel: c.optInLabel, add: async () => {} }),
+    boardFor: async () => ({ optInLabel: c.optInLabel, add: async (name, number) => {
+      if (c.stopped) throw new Error("the worker stopped");
+      c.onBoard.add(`${name}#${number}`);
+    } }),
     tracker: tracker(world), writer: writer(world), model: "claude-opus-5-5", mergedDiff: c.mergedDiff,
     check: c.check ?? holds, code: c.code ?? { newestCommit: async () => "0".repeat(40), files: async () => [] },
+    coveringFact: async (fact, candidates) => (c.coveringFact ? c.coveringFact(fact, candidates) : []),
     covering: async (imp: RetroImprovement, candidates: RetroIssue[]) => {
       c.weighed.push({ text: imp.text, candidates: candidates.map((i) => ({ ...i })) });
       // PBI 666: an issue whose body describes a problem a scenario says is the same as this one covers it too.
@@ -228,7 +267,7 @@ onSweep.push(async (world) => {
   await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666 or @pbi-879 or @pbi-1346 or @pbi-938 or (@pbi-1167 and @ac-3)" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-1735 or @pbi-666 or @pbi-879 or @pbi-1346 or @pbi-938 or (@pbi-1167 and @ac-3)" }, function () {
   ctx(this);
 });
 
@@ -394,7 +433,7 @@ function allFiled(world: object): Issue[] {
   return [...ctx(world).repos.keys()].flatMap((n) => filedIn(world, n)).sort((a, b) => a.seq - b.seq);
 }
 
-function summary(world: object): string {
+export function summary(world: object): string {
   const all = allFiled(world).map((i) => `${i.repo}#${i.number} ${JSON.stringify(i.title)}`);
   return all.length ? `filed: ${all.join(", ")}` : "nothing was filed";
 }
@@ -416,13 +455,13 @@ export function that(world: object): Issue {
 
 const linkTo = (name: string, n: number) => [issueUrl(name, String(n))!, `${name}#${n}`];
 
-function assertLinks(body: string, name: string, n: number, what: string): void {
+export function assertLinks(body: string, name: string, n: number, what: string): void {
   const links = linkTo(name, n);
   assert.ok(links.some((l) => new RegExp(`${l.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?!\\d)`).test(body)),
     `${what} doesn't link to issue ${n} in ${name}:\n${body}`);
 }
 
-function assertLabels(i: Issue, labels: string[]): void {
+export function assertLabels(i: Issue, labels: string[]): void {
   for (const l of labels) assert.ok(i.labels.includes(l), `${i.repo}#${i.number} carries ${JSON.stringify(i.labels)}, not "${l}"`);
 }
 

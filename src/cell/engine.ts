@@ -55,13 +55,14 @@ import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, no
 import { commitRulesNote } from "./commit-rules.ts";
 import { docsToCompareBrief } from "./docs-to-compare.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
-import { headFromFiles, refFromFiles, type Git } from "./git.ts";
+import { headFromFiles, mergeMessage, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 import { approvedTextBlock, missingApprovedText, missingTextBlock, wordForWordNote } from "./approved-text.ts";
 import { isRulesFile } from "../gate/rule-changes.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
+import { STEP_TYPE, stepName, type StepKind, type StepLine } from "../core/factory-steps.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { issueBrief, itemData, SPECIFY_POINTS_ASK, UNDERSTAND_POINTS_ASK, uncoveredPoints, type RedMainCheck } from "./item-data.ts";
 
@@ -120,6 +121,11 @@ export type CellContext = {
    * item was re-queued. So no address attempt in `stageAttempts` worked on this PR. Absent otherwise.
    */
   prSinceAddress?: boolean;
+  /**
+   * #1703: address worked, or works in this claim, on the run's PR before it was ever In review, since a claim at PR
+   * review went to address first for a person's open thread. So it's handed over as a first PR is. Absent otherwise.
+   */
+  notHandedOver?: boolean;
   /**
    * PBI 315: each head CI failed on in an earlier claim of this run, with its failed checks, oldest first, as the
    * run's attempts reported them with `ciFailure`: Green's on the failure it fixes, and those of open-pr, address
@@ -1138,8 +1144,9 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * Charges every agent call a cell makes to the stage open at the time (PBI 132). A call made while no stage is open
  * is an error, and the model is never asked, so no call can go unrecorded.
  *
- * PBI 209: with `uploads`, while an attempt is open its transcript so far, every message its agent calls have written,
- * is uploaded on a setInterval of TRANSCRIPT_UPLOAD_MS, when messages have arrived since the last upload that worked.
+ * PBI 209: with `uploads`, while an attempt is open its transcript so far, every message its agent calls have written
+ * and every entry step() has, is uploaded on a setInterval of TRANSCRIPT_UPLOAD_MS, when a message or an entry is new
+ * since the last upload that worked.
  * A failed upload is logged and skipped, and never fails the call. close() stops the uploads, and settled() resolves
  * once none is in flight, so the complete transcript the caller uploads after it lands last.
  *
@@ -1170,6 +1177,12 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * for a build isn't failed as stalled. `now`, the cell's clock, spaces those reports; every other report is spaced by
  * Date.now(), so a CI wait on a fast clock doesn't report on each poll.
  *
+ * #1575: step() runs a step of the cell's own, and writes its start and its end to the open attempt's transcript as
+ * src/core/factory-steps.ts gives them, timed by `now`. It does so only after one of the attempt's agent calls has
+ * ended and while none runs, so a command or request a running agent asked for, which its own messages show, gets no
+ * entry. A start entry counts as new to the uploads, so a cell that dies in a step leaves it behind. `passed` reads the
+ * answer, for a step that fails without throwing. What the step answers or throws comes back as it was.
+ *
  * #1217: a result's cost and tokens are its session's running totals, so a call that resumes a session can give again
  * what the session's earlier calls were charged for, whether those gave a result or were cut off. The meter keeps each
  * session's totals and charges a resumed call's result only for what it adds to them, as `addedTo` works out. A result
@@ -1182,6 +1195,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
   working<T>(step: () => Promise<T>): Promise<T>;
+  step<T>(kind: StepKind, name: string, run: () => Promise<T>, passed?: (r: T) => boolean): Promise<T>;
   settled(): Promise<void>;
 } {
   let open: MeteredStage | null = null;
@@ -1192,6 +1206,9 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<void> = Promise.resolve();
   let busy = false;
+  // #1575: whether one of the open attempt's agent calls has ended, and how many steps it has recorded.
+  let asked = false;
+  let steps = 0;
   // #1525: what each of the open attempt's calls has used so far, the sum its last report gave, or null before the first
   // and after one that failed, and the report in flight, or null.
   let spends: (() => Spent)[] = [];
@@ -1280,6 +1297,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       open = stage;
       running = calls;
       fresh = false;
+      asked = false;
+      steps = 0;
       spends = used;
       told = null;
       reportedAt = null;
@@ -1333,6 +1352,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       } }).finally(() => {
         clearInterval(t);
         calls.delete(lines);
+        if (open === stage) asked = true;
       });
       const session = r.sessionId ?? a.resume;
       if (session) sessions.set(session, tally.session());
@@ -1356,12 +1376,78 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       t.unref?.();
       return step().finally(() => clearInterval(t));
     },
+    async step(kind, name, run, passed = () => true) {
+      const stage = open;
+      if (!stage || !asked || running.size > 0) return run();
+      // A step that ends after its attempt closed writes nothing: the attempt's transcript has gone out by then.
+      const write = (line: StepLine) => {
+        if (open !== stage) return;
+        stage.transcript += `${JSON.stringify(line)}\n`;
+        fresh = true;
+      };
+      const head = { type: STEP_TYPE, id: `step-${++steps}`, kind, name: stepName(name) } as const;
+      const from = now();
+      write({ ...head, event: "start", startedAt: new Date(from).toISOString() });
+      let result: "passed" | "failed" = "failed";
+      try {
+        const r = await run();
+        if (passed(r)) result = "passed";
+        return r;
+      } finally {
+        const to = now();
+        write({ ...head, event: "end", endedAt: new Date(to).toISOString(), durationMs: Math.max(0, to - from), result });
+      }
+    },
     async settled() {
       await inflight;
       await telling;
       await reporting;
     },
   };
+}
+
+/**
+ * #1575: the cell API requests that are steps, by the name their entries give them. The lease, the uploads and the
+ * reports of the usage so far run in the background. `stage` is an attempt's own report: its start and its end stand
+ * outside the record, and one sent between them only reports progress, but for the one that holds a merge's feature
+ * change request, which askMergedLock records as a step itself. The issue reads are an agent's, made while its call runs.
+ */
+const REQUEST_STEPS: Record<Exclude<keyof CellApi, "lease" | "upload" | "usage" | "stage" | "readIssue" | "searchIssues">, string> = {
+  transition: "POST /transition", policyResults: "POST /policy-results", pr: "POST /pr", checks: "GET /checks",
+  pendingChecks: "GET /pending-checks", ciChecks: "GET /ci-checks", rerunFailedChecks: "POST /rerun-checks",
+  fileFlaky: "POST /flaky", itemNote: "POST /item-note", release: "POST /release", prText: "GET /pr-text",
+};
+
+/**
+ * #1575: the name of the step one of the repo host's calls is. The cell's GitHub client (src/adapters/github/rate-limit.ts)
+ * asks the cell API about a rate-limit hold before each request, every minute while a write waits one out, reports a
+ * refusal and gets its token there. None of these go through runCell's `api`, so the call's one pair of entries names
+ * and covers them: an entry for each would fill the transcript while a hold lasts.
+ */
+const hostStep = (method: string) => `GitHub ${method}, with any GET /rate-limit, POST /rate-limit and POST /github-token it makes`;
+
+/**
+ * #1575: the git calls that read from GitHub, by the name of their step. Git's credential helper, a process of its own,
+ * asks the cell API for a token on each. A push asks for one too, inside its own step.
+ */
+const FETCH_STEPS: Partial<Record<keyof Git, (args: unknown[]) => string>> = {
+  fetchBase: ([base]) => `git fetch origin ${base}, with any POST /github-token it makes`,
+  fetchRef: ([ref]) => `git fetch origin ${ref}, with any POST /github-token it makes`,
+  branchHead: () => "git ls-remote origin, with any POST /github-token it makes",
+};
+
+/** #1575: `target` with each method `wrap` gives a runner for run through it. Methods are looked up when called. */
+function stepping<T extends object>(target: T, wrap: (method: string, args: unknown[]) => ((run: () => Promise<unknown>) => Promise<unknown>) | null): T {
+  return new Proxy(target, {
+    get(t, key, receiver) {
+      const v = Reflect.get(t, key, receiver);
+      if (typeof v !== "function" || typeof key !== "string") return v;
+      return (...args: unknown[]) => {
+        const through = wrap(key, args);
+        return through ? through(async () => v.apply(t, args)) : v.apply(t, args);
+      };
+    },
+  });
 }
 
 export type { CiCheck };
@@ -1907,7 +1993,19 @@ const ciShaOf = (finding: string): string | undefined => /^CI failed on ([0-9a-f
 const plainCi = (f: CiFailure): CiFailure => ({ sha: f.sha, checks: f.checks, ...(f.rerunNotes ? { rerunNotes: f.rerunNotes } : {}) });
 
 export async function runCell(d: CellDeps): Promise<Outcome> {
-  const { api, ctx, git, dir, config, policies } = d;
+  const { ctx, dir, config, policies } = d;
+  // #1575: each commit, fetch and cell API request and, below, each command, push and call to GitHub goes through the meter's step(), which
+  // records it in the attempt's transcript once the stage's agent has finished.
+  const api = stepping(d.api, (method) => Object.hasOwn(REQUEST_STEPS, method)
+    ? (run) => meter.step("request", REQUEST_STEPS[method as keyof typeof REQUEST_STEPS], run) : null);
+  // A merge commits too, unless it leaves paths in conflict, which it answers with. One a push makes to take in a branch
+  // that moved stands inside that push's step, as do the git reads the push makes.
+  const git = stepping(d.git, (method, args) => {
+    if (method === "commitAll") return (run) => meter.step("commit", String(args[0]), run);
+    if (method === "mergeAt") return (run) => meter.step("commit", mergeMessage(String(args[0]), String(args[1])), run, (left) => (left as string[]).length === 0);
+    const fetches = FETCH_STEPS[method as keyof Git];
+    return fetches ? (run) => meter.step("github", fetches(args), run) : null;
+  });
   // #1404: the coding model the cell read with its context, as it started, stands in for the SOP's `models.coding` on
   // every call of every stage until the cell ends, whatever the setting says meanwhile. None set, it's the SOP's.
   const sop = withCodingModel(d.sop, ctx.codingModel);
@@ -1919,7 +2017,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const ciCapMs = ciCapMinutes * 60_000;
   // PBI 739: a command the engine runs inside an attempt, its gate's, Red's bdd run or a Definition of Done line's, is
   // the attempt's progress while it runs, so a long one under the repo's limit isn't failed as stalled.
-  const shell: Shell = (command, cwd, limitMs, signal, onOutput) => meter.working(() => (d.shell ?? sh)(command, cwd, limitMs, signal, onOutput));
+  const shell: Shell = (command, cwd, limitMs, signal, onOutput) => meter.step("command", command,
+    () => meter.working(() => (d.shell ?? sh)(command, cwd, limitMs, signal, onOutput)), (r) => r.code === 0 && !r.stopped);
   const exec = (command: string, cwd = dir, signal?: AbortSignal, onOutput?: OnOutput) => shell(command, cwd, limitMinutes * 60_000, signal, onOutput);
   // PBI 636: the record of the background runs this cell's agents start, which an attempt reads its own runs' output from.
   const backgroundRuns = new BackgroundRuns();
@@ -2013,13 +2112,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #1166: a GitHub call the cell makes may wait out a rate-limit hold, a write however long it lasts, so each one is the
   // attempt's progress while it runs, as a wait for CI is: the stall check never fails an attempt whose write is held.
   // Each method is looked up when it's called, so one the deps add or replace later is still metered.
+  // #1575: each is a step too, so the transcript says what a held call waited on.
   const hostOf = d.repoHost;
   d = {
     ...d,
     repoHost: new Proxy(hostOf, {
       get(target, key, receiver) {
         const v = Reflect.get(target, key, receiver);
-        return typeof v === "function" ? (...args: unknown[]) => meter.working(() => Promise.resolve(v.apply(target, args))) : v;
+        return typeof v === "function" ? (...args: unknown[]) => meter.step("github", hostStep(String(key)),
+          () => meter.working(() => Promise.resolve(v.apply(target, args)))) : v;
       },
     }),
   };
@@ -2189,6 +2290,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
   });
+  // #1575: a push to the branch is one step, from its first try to its last, with any wait for a rate limit between them.
+  const pushStep = (run: () => Promise<void>) => meter.step("branch-push", `push to ${ctx.branch}`, run);
   // #1132: takes any skip-CI marker, and (#1560) the @ of any tag such as `@ac-1`, out of the messages of the commits a
   // push would add, and returns HEAD, whose SHA then differs from the one before. It runs before every push, and right
   // after each stage's commit, so the SHAs the stage's checks and review record are the ones GitHub gets.
@@ -2265,15 +2368,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
   // #1320: makes a push, and when it's still refused for GitHub's rate limit after its tries, waits for the reset, checks
   // the lease and makes it once more. `onWait` runs as the wait begins, so a caller can tell an error from after the wait
-  // from one before it.
-  const afterReset = (once: () => Promise<void>, onWait?: () => void): Promise<void> => once().catch(async (e: unknown) => {
+  // from one before it. The wait is part of the push's step, so the transcript shows what the time went on (#1575).
+  const afterReset = (once: () => Promise<void>, onWait?: () => void): Promise<void> => pushStep(() => once().catch(async (e: unknown) => {
     if (!(e instanceof RateLimitedCall)) throw e;
     onWait?.();
     await waitForReset(e);
     // A stop the guard finds once the wait is over pushes nothing either: it ends the attempt as a stop during it does.
     await guard().catch((x: unknown) => { throw x instanceof Stop ? new StoppedWaiting(PUSH_WAIT_STOPPED) : x; });
     await once();
-  });
+  }));
   // #1320: waits on the cell's clock until the reset `e` names, or RESET_WAIT_CAP_MS from now if that comes first. Each
   // minute it renews the lease and reports the attempt's progress, so the lease never runs out and the stall check
   // doesn't fail the attempt. It asks for no token meanwhile. A stop ends the wait at once with StoppedWaiting, and a
@@ -3513,7 +3616,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       changed.push(path);
     }
     // Only the feature files are committed: a report bdd.parse left in a repo that doesn't ignore it stays out.
-    if (changed.length) await run("git", ["commit", "-q", "-m", `specify(${tag}): tag each scenario by how it ran on the unchanged code`, "--", ...changed], { cwd: dir });
+    const msg = `specify(${tag}): tag each scenario by how it ran on the unchanged code`;
+    if (changed.length) await meter.step("commit", msg, () => run("git", ["commit", "-q", "-m", msg, "--", ...changed], { cwd: dir }));
     if (current) current.notes = [...(current.notes ?? []), [
       `Specify ran the item's scenarios against the unchanged code${seen.sha ? `, ${seen.sha.slice(0, 7)}` : ""}.${notes.length ? "" : " Each one fails on a Then."}`,
       ...notes.map((n) => `- ${n}`)].join("\n")];
@@ -3979,7 +4083,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (keep) {
       if (pushedTip) review.tip = pushedTip;
       review.ref = await guard()
-        .then(() => keepReviewed({ git, branch: ctx.branch, attempt: review.attempt, sha: review.sha, fence: { signal: fence.signal, beforeRetry: guard } }))
+        .then(() => meter.step("branch-push", "push the reviewed commit to its side ref", () =>
+          keepReviewed({ git, branch: ctx.branch, attempt: review.attempt, sha: review.sha, fence: { signal: fence.signal, beforeRetry: guard } })))
         .catch((again: unknown) => { console.error("keeping self-review's reviewed commit for its retry failed, so the retry reviews again:", again); return undefined; });
     }
     if (!review.ref && current) delete current.passedReview;
@@ -4850,6 +4955,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     && (ctx.nextStage === "address" || ((ctx.stageAttempts.address ?? 0) > 0 && !ctx.prSinceAddress));
   const askPeople = async (prNumber: number) => {
     if (!addressed(prNumber)) { await d.repoHost.requestReviewers(ctx.repo, prNumber, config.reviewers); return; }
+    // #1703: address worked on this PR before people were ever asked to look, so the first ask is still due, and whoever
+    // asked for changes meanwhile is asked again below.
+    if (ctx.notHandedOver) await d.repoHost.requestReviewers(ctx.repo, prNumber, config.reviewers);
     if (!d.repoHost.prReviews || !d.repoHost.requestReviewFrom) return;
     const trusted = new Set((ctx.trustedLogins ?? []).map(loginKey));
     for (const { author, state } of latestReviews(await d.repoHost.prReviews(ctx.repo, prNumber))) {
@@ -5626,6 +5734,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (!reviews) { await back(); return null; }
     // PBI 301: pr-review is a further stage. The run stays at address, so a restarted cell runs address again.
     await atBoundary();
+    // #1703, #1075: an earlier claim's PR review or Open PR held findings on the PR's body, so Open PR writes it again
+    // before the PR review, as in a claim that starts at PR review.
+    if (heldBodyFindings.length) {
+      bodyBack = true;
+      return [];
+    }
+    // #1703: a PR nobody was asked to look at yet is handed over as after open-pr, with its tier and its review rounds.
+    if (ctx.notHandedOver) {
+      if (lastWritten) takeResults(lastWritten);
+      opened = { ...prOf(ctx.prNumber!), ...(lastWritten ? { summary: lastWritten.summary, risk: { tier: lastWritten.tier, reasons: lastWritten.reasons } } : {}) };
+      return prReview(opened, handOverOpened);
+    }
     return prReview({ number: ctx.prNumber!, url: `https://github.com/${ctx.repo}/pull/${ctx.prNumber}` }, async () => { await askPeople(ctx.prNumber!); await end("passed"); await back(); });
   };
 
@@ -5730,7 +5850,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (asked.length) {
       // The push rewords the commits it adds (#1132, #1560), so that goes first: the record names the pushed commit.
       const head = await rewordNew();
-      await sendStage({ ...startedReport!, mergeRequest: { head, files: asked } });
+      // #1575: this report stores the request and the push waits for it, so unlike a progress report it's a step.
+      await meter.step("request", "POST /stage", () => sendStage({ ...startedReport!, mergeRequest: { head, files: asked } }));
     }
     if (asked.length) {
       mergeAsk = { files: asked, note };
@@ -5918,8 +6039,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await atBoundary();
     }
     // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
-    // The PR is open already. One that address worked on before was handed to people then, so a clean review only hands
-    // it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
+    // The PR is open already. One that address worked on after people were asked to look is with them, so a clean review
+    // only hands it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
     // #1075: an earlier claim's PR review went back to Open PR on a stale PR body, and that claim ended before Open PR
     // wrote a body that passed: Open PR's retry was spent and the item went to Needs input, or a usage limit or a restart
     // cut the rewrite short. The run's next stage is still pr-review, since only a passed attempt moves it. A clean review
@@ -5937,7 +6058,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
       const handBack = async () => { await askPeople(ctx.prNumber!); await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
-      const back = await prReview(opened, addressed(ctx.prNumber) ? handBack : handOverOpened);
+      const back = await prReview(opened, addressed(ctx.prNumber) && !ctx.notHandedOver ? handBack : handOverOpened);
       if (!back) return "done";
       carried = back;
       await atBoundary();
@@ -6062,7 +6183,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let tip: string | null = null;
     const once = () => sharedPush({ signal: fence.signal, beforeRetry: leased }).then((t) => { tip = t; });
     let waited = false;
-    const pushed = await (waits ? afterReset(once, () => { waited = true; }) : once()).then(() => true, (e: unknown) => {
+    const pushed = await (waits ? afterReset(once, () => { waited = true; }) : pushStep(once)).then(() => true, (e: unknown) => {
       if (waited && (e instanceof Stop || e instanceof LeaseLost || e instanceof RateLimitedCall || fence.signal.aborted)) throw e;
       console.error("pushing the work in progress failed:", e);
       return false;

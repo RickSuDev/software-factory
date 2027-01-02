@@ -155,6 +155,25 @@ export function withoutFactoryThreads<T extends { threadId: string; author: stri
 }
 
 /**
+ * #1703: whether `comments`, a PR's open review comments, hold a thread a trusted person opened that address hasn't
+ * answered, which sends a claim at PR review to address first. A thread whose newest comment is the trusted bot's, which
+ * is address's own reply, waits for the person. A comment by anyone else counts for nothing, here as in address's brief,
+ * so a stranger's comment after that reply changes nothing. A review's summary has no path and is no thread.
+ */
+export function personThreadWaits(comments: ReviewComment[], trustedLogins: string[], trustedBot: string | null | undefined): boolean {
+  const people = new Set(trustedLogins.map(loginKey));
+  const threads = new Map<string, { opener: string; waits: boolean }>();
+  for (const c of comments) {
+    if (c.path === null) continue;
+    const t = threads.get(c.threadId) ?? { opener: c.author, waits: false };
+    if (factoryThread(c.author, trustedBot)) t.waits = false;
+    else if (people.has(loginKey(c.author))) t.waits = true;
+    threads.set(c.threadId, t);
+  }
+  return [...threads.values()].some((t) => t.waits && people.has(loginKey(t.opener)) && !factoryThread(t.opener, trustedBot));
+}
+
+/**
  * Why an item went back to address, as its `changes_requested` event names it (PBI 258): a trusted review's summary, a
  * trusted comment in a thread that was unresolved when it was read, GitHub reporting the PR not mergeable, or CI failing
  * on the PR's head (PBI 235).

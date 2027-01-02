@@ -8,12 +8,15 @@
 //                    shell's, a monitor's or a workflow's
 //   subagent-finish  a task_notification for a subagent's task, named by its task's start
 //   result           a call's final result: how it ended, its cost, tokens and message
+//   factory-step     a step the cell ran itself after an agent call (#1575, src/core/factory-steps.ts): its start line,
+//                    with its duration and result from its end line, both null when its cell never wrote one
 //   unreadable       a line that isn't a JSON object, kept as its text
 // A tool's result comes in a later user message of tool_result blocks, and is set on the call with its tool_use_id.
 // No other message is part of the conversation: not the system init, a rate limit event, a task progress update nor
 // a user message. Everything is kept as text: the page draws it as text, never as HTML.
 // Kept free of React, and under src, so Node's tests, the SPA (web/src/transcript.ts) and the 7400 dashboard read it.
 import { BRIEF_TYPE } from "../agent/brief.ts";
+import { stepReader, type Step } from "./factory-steps.ts";
 
 export type ToolResult = { text: string; error: boolean };
 export type Field = { key: string; value: string };
@@ -29,6 +32,7 @@ export type Entry =
   | { kind: "subagent-start"; name: string; description: string }
   | { kind: "subagent-finish"; name: string; status: string; summary: string }
   | { kind: "result"; ended: string; ok: boolean; costUsd: number; tokensIn: number; tokensOut: number; message: string }
+  | { kind: "factory-step"; step: Step }
   | { kind: "unreadable"; line: string };
 
 type Obj = Record<string, unknown>;
@@ -112,6 +116,7 @@ export function readConversation(jsonl: string, o: { running: boolean }): Entry[
   const turns = new Map<string, Extract<Entry, { kind: "turn" }>>();
   const calls = new Map<string, Extract<Part, { kind: "tool" }>>();
   const tasks = new Map<string, string>();
+  const readStep = stepReader();
   let anon = 0;
   for (const line of lines) {
     if (line.trim() === "") continue;
@@ -164,6 +169,10 @@ export function readConversation(jsonl: string, o: { running: boolean }): Entry[
       const name = tasks.get(str(m.task_id));
       if (name !== undefined) out.push({ kind: "subagent-finish", name, status: str(m.status), summary: str(m.summary) });
     } else if (m.type === "result") out.push(finalResult(m));
+    else {
+      const step = readStep(m);
+      if (step) out.push({ kind: "factory-step", step });
+    }
   }
   return out;
 }

@@ -8,15 +8,16 @@ import { removeCredentials, REMOVED } from "./credentials.ts";
 export const STEP_TYPE = "factory_step";
 
 /**
- * What a step is: a command of the repo's, a commit or a merge, a push, or a request to the cell API. A push is
+ * What a step is: a command of the repo's, a commit or a merge, a push, a request to the cell API, or a call to GitHub,
+ * which makes cell API requests of its own (src/cell/engine.ts's hostStep and FETCH_STEPS). A push is
  * `branch-push`, since the push-path guard (src/cell/push-path.ts) reads the bare word in quotes as a push of its own.
  */
-export type StepKind = "command" | "commit" | "branch-push" | "request";
+export type StepKind = "command" | "commit" | "branch-push" | "request" | "github";
 
 /**
  * A step's start entry. `id` tells the attempt's steps apart, since a command may run twice. `name` is the command as
  * the repo's config gives it, with any flag the cell adds, for a request its method and route, such as `GET /ci-checks`,
- * for a commit its message, and for a push where it goes. It holds no credential (stepName). Times are ISO strings.
+ * for a commit its message, for a push where it goes, and for a call to GitHub the call and the cell API requests it covers. It holds no credential (stepName). Times are ISO strings.
  */
 export type StepStart = { type: typeof STEP_TYPE; event: "start"; id: string; kind: StepKind; name: string; startedAt: string };
 

@@ -9625,10 +9625,13 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `src/core/factory-steps.ts` gives the lines' shape: type `factory_step`, the step's `id`, `kind` and `name`, then `startedAt`, or `endedAt`, `durationMs` and `result`.
   It records a step only once one of the attempt's agent calls has ended and while none is running, on the cell's clock `d.now`, and hands back what the step answers or throws unchanged.
   A line written counts as new to the next upload, so a cell that dies in a step leaves the step's start in the stored transcript.
-  `runCell` puts through it its `shell`, which runs every gate, bdd, setup and Definition of Done command, each `git.commitAll` and `git.mergeAt` and the commit of Specify's `@regression` tags, each shared push and side-ref push, and each cell API request in `REQUEST_STEPS`.
+  `runCell` puts through it its `shell`, which runs every gate, bdd, setup and Definition of Done command, each `git.commitAll` and `git.mergeAt` and the commit of Specify's `@regression` tags, each shared push and side-ref push, each cell API request in `REQUEST_STEPS`, each call of `repoHost`, and the git reads in `FETCH_STEPS`: `fetchBase`, `fetchRef` and `branchHead`.
+  A `repoHost` call and a git read are steps of kind `github`.
+  The GitHub client and git's credential helper send cell API requests that don't go through `runCell`'s `api`, so the step's name says which it covers, from `hostStep` or `FETCH_STEPS`: `GET /rate-limit`, `POST /rate-limit` and `POST /github-token` for a `repoHost` call, and `POST /github-token` for a git read.
+  One pair of lines spans the call and its wait for a rate-limit hold, however many times it asks about the hold.
   A `git.mergeAt` step is named by its commit's message, from `mergeMessage`, and passes when it leaves no path in conflict.
   A shared push's one pair of lines spans its retries and its wait for GitHub's rate limit to reset.
-  When the push takes in a branch that moved on GitHub, that merge's own lines stand between the push's two.
+  The lines of the git reads a push makes, and of the merge that takes in a branch that moved on GitHub, stand between the push's two.
   That list leaves out `lease`, `upload`, `usage` and `stage`, which are the background renewals, uploads and usage reports, the progress reports and the attempt's own start and end.
   The one `stage` report it does record is `askMergedLock`'s, which stores a merge's feature change request and which the push waits for, as `POST /stage`.
   A command passes when it exits 0 and the cell didn't stop it at its limit, and any other step when it doesn't throw.

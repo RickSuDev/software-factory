@@ -14150,7 +14150,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   a push,
 
-  or a request to the cell API for the stage.
+  a request to the cell API for the stage,
+
+  or a call to GitHub, such as a reply to a review thread or a fetch.
 
   A start entry holds the step's name and start time.
 
@@ -14160,6 +14162,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and a request's is its method and route, such as <code>GET /ci-checks</code>.
 
+  A call to GitHub asks the cell API for its token and, other than a fetch, about the rate limit.
+
+  Its name is the call and those requests, such as <code>GitHub replyToThread, with any GET /rate-limit, POST /rate-limit and POST /github-token it makes</code>.
+
+  Its one pair of entries covers them all, and any wait for the rate limit to reset.
+
   A commit's or merge's name is its commit message,
 
   and a merge that leaves conflicts reads as failed.
@@ -14168,9 +14176,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   so its time includes any wait for GitHub's rate limit to reset.
 
-  When the branch moved on GitHub and the push merges its new commits in,
+  The push first reads where the branch stands on GitHub,
 
-  that merge's entries stand between the push's own.
+  and when the branch moved it fetches and merges the new commits in,
+
+  so the entries of those reads and of that merge stand between the push's own.
 
   A command passes when it exits 0 within its time limit,
 

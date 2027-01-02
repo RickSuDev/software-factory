@@ -1403,10 +1403,13 @@ describe("runCell", () => {
     const steps = keepSteps(h);
     assert.equal(await h.run(), "waiting");
     // #1575: the report that stores the request is a step of its own, between the restore commit and the push.
-    assert.deepEqual(steps("merge").slice(-6).map((l) => [l.event, l.kind, l.name, l.result]), [
+    const read = "git ls-remote origin, with any POST /github-token it makes";
+    assert.deepEqual(steps("merge").slice(-8).map((l) => [l.event, l.kind, l.name, l.result]), [
       ["start", "commit", "merge(@pbi-482): restore the locked feature files", undefined], ["end", "commit", "merge(@pbi-482): restore the locked feature files", "passed"],
       ["start", "request", "POST /stage", undefined], ["end", "request", "POST /stage", "passed"],
-      ["start", "branch-push", `push to ${BRANCH}`, undefined], ["end", "branch-push", `push to ${BRANCH}`, "passed"]]);
+      ["start", "branch-push", `push to ${BRANCH}`, undefined],
+      ["start", "github", read, undefined], ["end", "github", read, "passed"],
+      ["end", "branch-push", `push to ${BRANCH}`, "passed"]]);
     const t = h.transitions().at(-1)!;
     assert.equal(t.event, "feature_change_requested");
     assert.equal(t.featureChange.length, 1);
@@ -5285,6 +5288,23 @@ describe("runCell", () => {
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body), [{ threadId: "t1", body: "kept, it matches the spec" }]);
   });
 
+  for (const fails of [false, true]) test(`a git read and a reply on GitHub after the addresser are steps, and the reply reads as ${fails ? "failed when GitHub refuses it" : "passed"} (#1575)`, async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment], prNumber: 7 }, script: (a) => {
+      const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
+      if (!file) return;
+      writeFileSync(join(a.cwd, "app.txt"), "bar\n");
+      writeFileSync(file, '{"threadId":"t1","body":"kept, it matches the spec"}\n');
+    } });
+    if (fails) h.deps.repoHost.replyToThread = () => { throw new Error("GitHub answered 502"); };
+    const steps = keepSteps(h);
+    if (fails) await assert.rejects(h.run(), { message: "GitHub answered 502" });
+    else assert.equal(await h.run(), "done");
+    const github = steps("address").filter((l) => l.kind === "github").map((l) => [l.event, l.name, l.result]);
+    const read = "git ls-remote origin, with any POST /github-token it makes";
+    const reply = "GitHub replyToThread, with any GET /rate-limit, POST /rate-limit and POST /github-token it makes";
+    assert.deepEqual(github.slice(0, 4), [["start", read, undefined], ["end", read, "passed"], ["start", reply, undefined], ["end", reply, fails ? "failed" : "passed"]]);
+  });
+
   test("an address run with no trusted review text and a clean merge passes without a question, and the PR review hands the PR back (PBI 258)", async () => {
     const h = harness({ nextStage: "address", ctx: { prNumber: 7 } });
     assert.equal(await h.run(), "done");
@@ -7046,9 +7066,13 @@ describe("runCell", () => {
     const steps = keepSteps(h);
     assert.equal(await h.run(), "stopped");
     const commit = "work in progress, stopped";
+    // The push reads where the branch stands on GitHub, inside its own two entries.
+    const read = "git ls-remote origin, with any POST /github-token it makes";
     assert.deepEqual(steps("green").map((l) => [l.event, l.kind, l.name, l.result]), [
       ["start", "commit", commit, undefined], ["end", "commit", commit, "passed"],
-      ["start", "branch-push", `push to ${BRANCH}`, undefined], ["end", "branch-push", `push to ${BRANCH}`, "passed"]]);
+      ["start", "branch-push", `push to ${BRANCH}`, undefined],
+      ["start", "github", read, undefined], ["end", "github", read, "passed"],
+      ["end", "branch-push", `push to ${BRANCH}`, "passed"]]);
   });
 
   // A stopped report during a restart ends the claim, so the stopped attempt's uploads go first, while its token holds.
@@ -10625,7 +10649,13 @@ test("#1166: a review held for 20 minutes by GitHub's rate limit reports the att
     }) as typeof fetch,
   });
   h.deps.repoHost.postReview = async (p) => { held = true; const r = await host.postReview!(p); held = false; return r; };
+  const steps = keepSteps(h);
   assert.equal(await h.run(), "done");
+  // #1575: one pair of entries spans the whole wait and names the cell API requests the GitHub client made in it.
+  const review = steps("pr-review").filter((l) => String(l.name).startsWith("GitHub postReview"));
+  assert.deepEqual(review.map((l) => [l.event, l.kind, l.startedAt ?? l.endedAt, l.durationMs, l.result]), [
+    ["start", "github", "2026-12-24T14:10:00.000Z", undefined, undefined], ["end", "github", "2026-12-24T14:30:00.000Z", 20 * 60_000, "passed"]]);
+  for (const l of review) for (const route of ["GET /rate-limit", "POST /rate-limit", "POST /github-token"]) assert.ok(String(l.name).includes(route), `${l.name} names no ${route}`);
   assert.deepEqual(sent, ["POST /repos/acme/app/pulls/7/reviews 2026-12-24T14:30:00.000Z"]);
   assert.ok(beats.length >= 2, `a 20-minute hold, past the 10-minute stall timeout, reported progress ${beats.length} times`);
 });

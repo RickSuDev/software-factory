@@ -1401,6 +1401,24 @@ const REQUEST_STEPS: Record<Exclude<keyof CellApi, "lease" | "upload" | "usage" 
   fileFlaky: "POST /flaky", itemNote: "POST /item-note", release: "POST /release", prText: "GET /pr-text",
 };
 
+/**
+ * #1575: the name of the step one of the repo host's calls is. The cell's GitHub client (src/adapters/github/rate-limit.ts)
+ * asks the cell API about a rate-limit hold before each request, every minute while a write waits one out, reports a
+ * refusal and gets its token there. None of these go through runCell's `api`, so the call's one pair of entries names
+ * and covers them: an entry for each would fill the transcript while a hold lasts.
+ */
+const hostStep = (method: string) => `GitHub ${method}, with any GET /rate-limit, POST /rate-limit and POST /github-token it makes`;
+
+/**
+ * #1575: the git calls that read from GitHub, by the name of their step. Git's credential helper, a process of its own,
+ * asks the cell API for a token on each. A push asks for one too, inside its own step.
+ */
+const FETCH_STEPS: Partial<Record<keyof Git, (args: unknown[]) => string>> = {
+  fetchBase: ([base]) => `git fetch origin ${base}, with any POST /github-token it makes`,
+  fetchRef: ([ref]) => `git fetch origin ${ref}, with any POST /github-token it makes`,
+  branchHead: () => "git ls-remote origin, with any POST /github-token it makes",
+};
+
 /** #1575: `target` with each method `wrap` gives a runner for run through it. Methods are looked up when called. */
 function stepping<T extends object>(target: T, wrap: (method: string, args: unknown[]) => ((run: () => Promise<unknown>) => Promise<unknown>) | null): T {
   return new Proxy(target, {
@@ -1959,16 +1977,17 @@ const plainCi = (f: CiFailure): CiFailure => ({ sha: f.sha, checks: f.checks, ..
 
 export async function runCell(d: CellDeps): Promise<Outcome> {
   const { ctx, dir, config, policies } = d;
-  // #1575: each commit, each cell API request and, below, each command and push goes through the meter's step(), which
+  // #1575: each commit, fetch and cell API request and, below, each command, push and call to GitHub goes through the meter's step(), which
   // records it in the attempt's transcript once the stage's agent has finished.
   const api = stepping(d.api, (method) => Object.hasOwn(REQUEST_STEPS, method)
     ? (run) => meter.step("request", REQUEST_STEPS[method as keyof typeof REQUEST_STEPS], run) : null);
   // A merge commits too, unless it leaves paths in conflict, which it answers with. One a push makes to take in a branch
-  // that moved stands inside that push's step.
+  // that moved stands inside that push's step, as do the git reads the push makes.
   const git = stepping(d.git, (method, args) => {
     if (method === "commitAll") return (run) => meter.step("commit", String(args[0]), run);
     if (method === "mergeAt") return (run) => meter.step("commit", mergeMessage(String(args[0]), String(args[1])), run, (left) => (left as string[]).length === 0);
-    return null;
+    const fetches = FETCH_STEPS[method as keyof Git];
+    return fetches ? (run) => meter.step("github", fetches(args), run) : null;
   });
   // #1404: the coding model the cell read with its context, as it started, stands in for the SOP's `models.coding` on
   // every call of every stage until the cell ends, whatever the setting says meanwhile. None set, it's the SOP's.
@@ -2076,13 +2095,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #1166: a GitHub call the cell makes may wait out a rate-limit hold, a write however long it lasts, so each one is the
   // attempt's progress while it runs, as a wait for CI is: the stall check never fails an attempt whose write is held.
   // Each method is looked up when it's called, so one the deps add or replace later is still metered.
+  // #1575: each is a step too, so the transcript says what a held call waited on.
   const hostOf = d.repoHost;
   d = {
     ...d,
     repoHost: new Proxy(hostOf, {
       get(target, key, receiver) {
         const v = Reflect.get(target, key, receiver);
-        return typeof v === "function" ? (...args: unknown[]) => meter.working(() => Promise.resolve(v.apply(target, args))) : v;
+        return typeof v === "function" ? (...args: unknown[]) => meter.step("github", hostStep(String(key)),
+          () => meter.working(() => Promise.resolve(v.apply(target, args)))) : v;
       },
     }),
   };

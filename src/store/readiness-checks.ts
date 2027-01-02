@@ -17,12 +17,22 @@ export type CheckVerdict =
   | { outcome: "error" };
 
 /**
+ * What came of a split check (#597): the title of each proposed child in the split's order, the reason the proposal was
+ * rejected, that the coding model proposed no split, or that it gave no answer. Nothing records or reads it back yet.
+ */
+export type SplitCheckOutcome =
+  | { outcome: "proposed"; children: string[] }
+  | { outcome: "rejected"; reason: string }
+  | { outcome: "no split" }
+  | { outcome: "no answer" };
+
+/**
  * One readiness gate AI call: which call, what it spent and when it ran. A failed call records what it spent before
  * failing. `kind` defaults to judge. A judge call recorded since PBI 348 has its `verdict`, and `child` is the title of
  * the proposed split child it judged, when the call is recorded against that child's parent. A split call has neither,
- * and neither does a check recorded before PBI 348.
+ * and neither does a check recorded before PBI 348. `split` is for a split check's outcome (#597).
  */
-export type ReadinessCheck = JudgeSpend & { kind?: ReadinessCheckKind; ranAt: Date; verdict?: CheckVerdict; child?: string };
+export type ReadinessCheck = JudgeSpend & { kind?: ReadinessCheckKind; ranAt: Date; verdict?: CheckVerdict; child?: string; split?: SplitCheckOutcome };
 
 /** A readiness check as read back: one recorded before PBI 319 has no effort, and ran at medium. */
 export type StoredReadinessCheck = Omit<ReadinessCheck, "effort"> & { effort: Effort | null };

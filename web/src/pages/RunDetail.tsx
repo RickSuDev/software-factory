@@ -15,7 +15,7 @@ import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-chang
 import { WAIT_REASONS } from "../../../src/core/wait-reasons.ts";
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
-  runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type OpenDependency, type ReadinessCheck,
+  runningAttempt, type CheckVerdict, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type JudgedCheck, type OnSubmit, type OpenDependency, type ReadinessCheck,
   type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type SplitCheckOutcome, type Stage,
 } from "../api.ts";
 import { transcriptPath } from "../routes.ts";
@@ -60,21 +60,67 @@ function FixingCi({ f }: { f: CiFailure }) {
   );
 }
 
+const verdictSaid = (v: CheckVerdict | undefined) => !v ? "No verdict was recorded"
+  : v.outcome === "passed" ? "Passed"
+  : v.outcome === "unreadable" ? "No verdict: the judge's output was unreadable"
+  : v.outcome === "error" ? "The call failed with no verdict"
+  : "Failed";
+
 /** A readiness check's Verdict (PBI 348): what its judge call decided, each failed line and flag, or why it has none. */
 function Verdict({ c }: { c: ReadinessCheck }) {
   if (c.kind === "split") return null;
   const v = c.verdict;
-  const said = !v ? "No verdict was recorded"
-    : v.outcome === "passed" ? "Passed"
-    : v.outcome === "unreadable" ? "No verdict: the judge's output was unreadable"
-    : v.outcome === "error" ? "The call failed with no verdict"
-    : "Failed";
+  const said = verdictSaid(v);
   const lines = v?.outcome === "failed" ? [...v.lines.map((l) => `${l.criterion}: ${l.reason}`), ...v.flags.map((f) => `Flag: ${f}`)] : [];
   return (
     <>
       {c.child === undefined ? said : `On the proposed child “${c.child}”: ${said}`}
       {lines.length > 0 && <ul className="ml-6 list-disc">{lines.map((l, i) => <li key={i}>{l}</li>)}</ul>}
     </>
+  );
+}
+
+/** One table of a readiness record: what was judged, what came of it, and why. */
+function JudgedTable({ columns, rows }: { columns: string[]; rows: string[][] }) {
+  return (
+    <Table>
+      <Head columns={columns} />
+      <TableBody>
+        {rows.map((r, i) => <TableRow key={i}>{r.map((cell, j) => <TableCell key={j} className="whitespace-normal">{cell}</TableCell>)}</TableRow>)}
+      </TableBody>
+    </Table>
+  );
+}
+
+/** #528: what one readiness check judged and why, or that it wasn't recorded. */
+function Judged({ c, zone }: { c: JudgedCheck; zone: string }) {
+  const r = c.record;
+  const verdict = r ? (r.verdict === "passed" ? "Passed" : "Failed") : verdictSaid(c.verdict);
+  return (
+    <article className="mt-4 border-t pt-2">
+      <p className="font-medium"><Time at={c.at} zone={zone} /> {`Verdict: ${verdict}`}</p>
+      {!r ? (
+        <p className="text-muted-foreground">{c.verdict?.outcome === "error" ? "The judge gave no answer, so nothing was judged." : "What this check judged wasn't recorded."}</p>
+      ) : (
+        <>
+          {r.otherFailures && r.otherFailures.length > 0 && (
+            <>
+              <p>Failed besides the lines below:</p>
+              <ul className="ml-6 list-disc">{r.otherFailures.map((f, i) => <li key={i}>{f}</li>)}</ul>
+            </>
+          )}
+          <JudgedTable columns={["Line", "Result", "Reason"]} rows={r.criteria.map((e) => [e.line, e.result, e.reason])} />
+          <JudgedTable columns={["Acceptance criterion", "Can become a scenario", "Reason"]}
+            rows={r.acceptanceCriteria.map((a) => [a.text, a.canBeScenario ? "yes" : "no", a.reason])} />
+          {r.openQuestions.length > 0 ? (
+            <>
+              <p>Open questions:</p>
+              <ul className="ml-6 list-disc">{r.openQuestions.map((q, i) => <li key={i}>{q}</li>)}</ul>
+            </>
+          ) : <p>No open questions</p>}
+        </>
+      )}
+    </article>
   );
 }
 
@@ -548,7 +594,13 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
             ))}
           </TableBody>
         </Table>
-      ) : <Empty>No readiness check has run yet.</Empty>}
+      ) : !d.judged?.length && <Empty>No readiness check has run yet.</Empty>}
+      {!!d.judgedOlder && (
+        <p className="mt-4 text-muted-foreground">
+          {`What the newest ${d.judged?.length ?? 0} checks judged shows below. ${d.judgedOlder === 1 ? "1 older check isn't" : `${d.judgedOlder} older checks aren't`} shown.`}
+        </p>
+      )}
+      {d.judged?.map((c, i) => <Judged key={i} c={c} zone={zone} />)}
       {d.features.length > 0 && <><H2>Signed-off scenarios</H2><Files files={d.features} /></>}
     </div>
   );

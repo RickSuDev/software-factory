@@ -8253,6 +8253,37 @@ describe("the PR review stage", () => {
     });
   }
 
+  // #1703: a claim at PR review went to address first, so address worked on a PR nobody was asked to look at.
+  for (const nextStage of ["address", "pr-review"] as const) {
+    test(`from ${nextStage}, a PR address worked on before it was ever In review is handed over as a first PR is (#1703)`, async () => {
+      const { h, asked } = lookAgain({ nextStage, stageAttempts: { address: 1 } });
+      h.deps.ctx.notHandedOver = true;
+      assert.equal(await h.run(), "done");
+      assert.equal(h.routes().filter((r) => r === "/repo/requestReviewers").length, 1);
+      assert.deepEqual(asked, ["octo"]);
+      const [moved, ...more] = h.transitions();
+      assert.deepEqual(more, []);
+      assert.equal(moved.event, "pr_opened");
+      assert.ok(moved.tier, "the PR's risk tier goes with its first hand-over");
+    });
+  }
+
+  test("after a CI wait that carries nothing Open PR wrote, a PR nobody was asked to look at is still handed over with its tier (#1703, #1763)", async () => {
+    const { h, asked } = lookAgain({ nextStage: "pr-review", stageAttempts: { address: 1 } });
+    h.deps.ctx.ciWait = { stageId: "pr-review", sha: git(h.dir, "rev-parse", "HEAD"), since: new Date().toISOString() };
+    h.deps.ctx.notHandedOver = true;
+    assert.equal(await h.run(), "done");
+    assert.equal(h.routes().filter((r) => r === "/repo/requestReviewers").length, 1);
+    assert.deepEqual(asked, ["octo"]);
+    assert.ok(h.transitions().at(-1).tier);
+  });
+
+  test("address goes to Open PR before the PR review while the PR's body still has to be written again (#1703)", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment], prNumber: 7, heldBodyFindings: ["The body names no log line."] }, script: reviewer([]) });
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.started(), ["address", "open-pr", "pr-review"]);
+  });
+
   // A person closed the PR address worked on, so the run opens, or has opened, another that nobody has reviewed.
   for (const [when, nextStage, ctx] of [
     ["the claim that opens it", "open-pr", { prNumber: null }],

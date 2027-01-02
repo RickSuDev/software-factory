@@ -116,6 +116,8 @@ function cell(world: object): CellCtx {
 
 Before({ tags: "@pbi-1763 and not @db" }, function () {
   Object.assign(this, {
+    // #1703's "the item's next claim runs".
+    nextClaimRuns: () => runClaims(this, 2),
     // PBI 140's "the factory is preparing to restart".
     preparingRestart: () => { p301(this).restarting = true; },
     // PBI 809's "main has since gained the commit", PBI 515's "CI has passed on" and PBI 928's "CI passes on every commit".
@@ -595,10 +597,6 @@ async function runClaims(world: object, n: number): Promise<void> {
     await runClaim(world);
   }
 }
-
-When("the item's next claim runs", long, async function () {
-  await runClaims(this, 2);
-});
 
 When("the claim after that runs", long, async function () {
   await runClaims(this, 3);

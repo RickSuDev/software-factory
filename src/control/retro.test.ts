@@ -5,10 +5,12 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { withTx } from "../store/db.ts";
 const system = { actor: "system" as const, actorId: "unit" };
 import { overrideItem, transitionItem } from "../store/items.ts";
+import { recordReadinessCheck } from "../store/readiness-checks.ts";
+import { saveReadinessRecord, type ReadinessRecord } from "../store/readiness-records.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import {
   closeRecord, finalOfMove, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
-  retroSources, runDueRetros, stageRecords, MAX_TRIES, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps, type RetroRecord,
+  retroSources, runDueRetros, stageRecords, EARLIER_CHECKS, RETRO_READINESS_LIMIT, RETRO_READINESS_LIST_LIMIT, RETRO_READINESS_READ, MAX_TRIES, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps, type RetroRecord,
 } from "./retro.ts";
 
 const readable = JSON.stringify({
@@ -371,7 +373,7 @@ describe("the Retro queue", dbTest, () => {
     );
     await db.pool.query("insert into ci_rerun (run_id, sha, checks, requested_at) values ($1, 'abcdef123456', '{ci}', '2026-12-05T11:30:00Z')", [run]);
     assert.deepEqual(await stageRecords(db.pool, id), [
-      { stage: "Readiness", record: "Readiness check 1", detail: "judged the item at 2026-12-05T09:00:00.000Z: failed. @ac-1: vague" },
+      { stage: "Readiness", record: "Readiness check 1", detail: "judged the item at 2026-12-05T09:00:00.000Z: failed. @ac-1: vague. What this check judged wasn't recorded" },
       {
         stage: "green", record: "green attempt 1 transcript",
         detail: "failed, started 2026-12-05T10:00:00.000Z, ended 2026-12-05T10:30:00.000Z, 10 tokens in, 2 out, $0.5000. No transcript was stored. Its last message: Lint failed",
@@ -384,6 +386,121 @@ describe("the Retro queue", dbTest, () => {
       },
       { stage: "CI", record: "CI re-run of abcdef1", detail: "re-ran ci at 2026-12-05T11:30:00.000Z" },
     ]);
+  });
+
+  test("stageRecords says why a check failed besides its dor.md lines, and adds nothing to a judge call that failed (#528)", async () => {
+    const id = await item("Done", false);
+    await saveReadinessRecord(db.pool, id, {
+      checkedAt: new Date("2026-12-05T09:00:00Z"), verdict: "failed",
+      criteria: [{ line: "Has a Size", result: "passed", reason: "Size is 3" }],
+      acceptanceCriteria: [{ text: "The total shows", canBeScenario: true, reason: "A test can read it" }],
+      openQuestions: [], otherFailures: ["Flag: needs a real credential", "The item is closed"],
+    });
+    await recordReadinessCheck(db.pool, id, {
+      model: "haiku", effort: "medium", tokensIn: 1, tokensOut: 0, costUsd: 0, ranAt: new Date("2026-12-05T10:00:00Z"), verdict: { outcome: "error" },
+    });
+    assert.deepEqual((await stageRecords(db.pool, id)).filter((r) => r.stage === "Readiness").map((r) => r.detail), [
+      'judged the item at 2026-12-05T09:00:00.000Z: verdict: failed. Failed besides its dor.md lines: 1) "Flag: needs a real credential"; 2) "The item is closed". '
+        + 'Definition of Ready lines judged: 1) "Has a Size": passed, because "Size is 3". '
+        + 'Acceptance criteria judged, with whether each can become a scenario: 1) "The total shows": yes, because "A test can read it". No open questions',
+      "judged the item at 2026-12-05T10:00:00.000Z: error",
+    ]);
+  });
+
+  /** A record as a judge gives one: 4 dor.md lines and 7 acceptance criteria, each with a reason of 95 characters. */
+  const judgedAt = (minute: number, over: Partial<ReadinessRecord> = {}): ReadinessRecord => ({
+    checkedAt: new Date(Date.UTC(2026, 11, 1, 0, minute)), verdict: "failed",
+    criteria: Array.from({ length: 4 }, (_, i) => ({ line: `Line ${i + 1}`, result: "failed", reason: "r".repeat(95) })),
+    acceptanceCriteria: Array.from({ length: 7 }, (_, i) => ({ text: `Criterion ${i + 1}`, canBeScenario: true, reason: "r".repeat(95) })),
+    openQuestions: [], ...over,
+  });
+  const readinessOf = async (id: string, whole?: string) => (await stageRecords(db.pool, id, {}, whole)).filter((r) => r.stage === "Readiness");
+  const inFull = (r: RetroRecord) => r.detail!.includes("Definition of Ready lines judged");
+
+  test("an item judged on many polls keeps its readiness checks within their limits, newest in full (#528)", async () => {
+    const id = await item("Done", false);
+    for (let i = 0; i < 400; i++) await saveReadinessRecord(db.pool, id, judgedAt(i * 5));
+    const records = await readinessOf(id);
+    const size = records.reduce((n, r) => n + retroPrompt("T", [r]).length - retroPrompt("T", [{ stage: "", record: "" }]).length, 0);
+    assert.ok(size <= RETRO_READINESS_LIMIT + RETRO_READINESS_LIST_LIMIT + 1000, `the readiness checks take ${size} characters`);
+
+    assert.equal(records[0].record, EARLIER_CHECKS);
+    const short = records.slice(1).filter((r) => !inFull(r));
+    const full = records.slice(1).filter(inFull);
+    assert.ok(short.length > 0 && full.length > 1, `${short.length} short and ${full.length} in full`);
+    const counted = 400 - short.length - full.length;
+    const last = new Date(Date.UTC(2026, 11, 1, 0, (counted - 1) * 5)).toISOString();
+    assert.equal(records[0].detail, `${counted} older checks from 2026-12-01T00:00:00.000Z to ${last}, only counted here to keep these records within their size: ${counted} x judged the item, failed`);
+    // Every other check is listed by its number, oldest first, and only the newest ones are in full.
+    assert.deepEqual(records.slice(1), [...short, ...full]);
+    assert.deepEqual(records.slice(1).map((r) => r.record), Array.from({ length: 400 - counted }, (_, i) => `Readiness check ${counted + i + 1}`));
+    assert.match(short[0].detail!, /^at 2026-12-.*Z: judged the item, failed\. The rest of this check was left out/);
+
+    // The record asked for whole is in full, even one that's only counted otherwise, and the rest stay bounded.
+    const withOld = await readinessOf(id, "Readiness check 3");
+    const third = withOld.find((r) => r.record === "Readiness check 3");
+    assert.ok(third?.whole && inFull(third));
+    assert.ok(withOld.filter(inFull).length <= full.length);
+    // A Retro that cited the count finds it again under the same name.
+    assert.equal((await readinessOf(id, EARLIER_CHECKS))[0].whole, true);
+  });
+
+  test("records as short as can be still fill the limit before the records read whole run out (#528)", async () => {
+    const id = await item("Done", false);
+    const checks = RETRO_READINESS_READ + 5;
+    for (let i = 0; i < checks; i++) await saveReadinessRecord(db.pool, id, judgedAt(i, { criteria: [], acceptanceCriteria: [] }));
+    const full = (await readinessOf(id)).filter(inFull);
+    assert.ok(full.length > 1 && full.length < RETRO_READINESS_READ, `${full.length} in full`);
+    const first = (await readinessOf(id, "Readiness check 1")).find((r) => r.record === "Readiness check 1");
+    assert.ok(first?.whole && inFull(first), "one older than those read is still read when asked for whole");
+  });
+
+  test("the newest readiness record is in full however long it is, and whatever calls came after it (#528)", async () => {
+    const id = await item("Done", false);
+    await saveReadinessRecord(db.pool, id, judgedAt(0));
+    const long = "x".repeat(RETRO_READINESS_LIMIT);
+    await saveReadinessRecord(db.pool, id, judgedAt(5, { verdict: "passed", openQuestions: [long] }));
+    // Calls that left no record: failed judge calls, and splits that got no answer.
+    for (const kind of ["judge", "split"]) {
+      await db.pool.query(
+        `insert into readiness_check (item_id, kind, model, tokens_in, tokens_out, cost_usd, ran_at, verdict, split)
+         select $1, $2, 'haiku', 1, 0, 0, '2026-12-02T00:00:00Z'::timestamptz + n * interval '5 minutes', $3, $4 from generate_series(1, 300) n`,
+        [id, kind, kind === "judge" ? { outcome: "error" } : null, kind === "split" ? { outcome: "no answer" } : null],
+      );
+    }
+    const records = await readinessOf(id);
+    const full = records.filter(inFull);
+    assert.deepEqual(full.map((r) => r.record), ["Readiness check 2"]);
+    assert.ok(full[0].detail!.includes(long));
+    assert.ok(records.length < 300, `${records.length} records`);
+    assert.match(records[0].detail!, /1 x judged the item, failed; \d+ x judged the item, error; \d+ x a split check, no answer$|1 x judged the item, failed; \d+ x a split check, no answer; \d+ x judged the item, error$/);
+  });
+
+  test("no text of a readiness check brings a credential into the Retro's prompt (#528)", async () => {
+    const id = await item("Done", false);
+    const token = `ghp_${"A1b2".repeat(9)}`;
+    const held = `see:\n${token}`;
+    await saveReadinessRecord(db.pool, id, judgedAt(0, {
+      criteria: [{ line: `Line ${held}`, result: "failed", reason: `Why ${held}` }],
+      acceptanceCriteria: [{ text: `Criterion ${held}`, canBeScenario: false, reason: `Because ${held}` }],
+      openQuestions: [`Doubt ${held}`], otherFailures: [`Flag ${held}`],
+    }));
+    const spend = { model: "haiku", effort: "medium" as const, tokensIn: 1, tokensOut: 0, costUsd: 0 };
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 2, 0, minute));
+    // A clip that fell inside a token would leave half of it, so one reason puts the token across the cut.
+    const split = `${"y".repeat(540)} ${token}`;
+    await recordReadinessCheck(db.pool, id, { ...spend, ranAt: at(1), verdict: { outcome: "failed", lines: [{ criterion: held, reason: held }], flags: [held] } });
+    await recordReadinessCheck(db.pool, id, { ...spend, ranAt: at(2), verdict: { outcome: "failed", lines: [{ criterion: "L", reason: split }], flags: [] } });
+    await recordReadinessCheck(db.pool, id, { ...spend, ranAt: at(3), verdict: { outcome: "passed" }, child: held });
+    await recordReadinessCheck(db.pool, id, { ...spend, ranAt: at(4), kind: "split", split: { outcome: "proposed", children: [held] } });
+    await recordReadinessCheck(db.pool, id, { ...spend, ranAt: at(5), kind: "split", split: { outcome: "rejected", reason: held } });
+    for (const whole of [undefined, "Readiness check 3"]) {
+      const records = await readinessOf(id, whole);
+      assert.equal(records.length, 6);
+      const prompt = retroPrompt("T", records);
+      assert.ok(!prompt.includes("ghp_"), prompt.split("\n").find((l) => l.includes("ghp_")) ?? "");
+      for (const kept of ["Line", "Why", "Criterion", "Because", "Doubt", "Flag"]) assert.ok(prompt.includes(`"${kept} see:\\n[removed]"`), kept);
+    }
   });
 
   test("a split check's record gives what came of it, and a split call with no outcome isn't a lost verdict (#597)", async () => {

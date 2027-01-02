@@ -26,6 +26,7 @@ import {
 } from "../support/pbi-538-drafts.ts";
 import { ctx as retroCtx } from "./pbi-451.steps.ts";
 import { allIssues, ctx as filingCtx, filedIn, repo, that, tracker } from "./pbi-452.steps.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 type Draft = { problem: string; prompt: string; body: string };
 type Round = { body: string; result: GateResult };
@@ -217,7 +218,7 @@ When("the readiness judge checks the filed retro PBI", async function () {
     assert.ok(item);
     const judged: string[] = [];
     const result = await gate(item, {
-      readinessSha: "policy-1", dor, dodExists: true, configValid: true, repoKnown: true, adapter: fake.adapter,
+      readinessSha: "policy-1", dor, dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord, adapter: fake.adapter,
       factoryRules: (path) => t.readFile(name, path),
       judge: async (fi: FactoryItem, d, spent) => {
         spent?.({ model: "judge-model", effort: "medium", tokensIn: 1, tokensOut: 1, costUsd: 0 });

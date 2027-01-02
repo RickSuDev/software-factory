@@ -16,6 +16,7 @@ import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts"
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { RULE_CHANGE_APPROVED } from "../store/rule-changes.ts";
+import { readinessRecords } from "../store/readiness-records.ts";
 import { criteriaHash, pollOnce, readinessFingerprint, REQUEUED_FOR_ADDRESS, REQUEUED_FOR_GREEN } from "./poller.ts";
 
 const REPO = "octo/repo";
@@ -952,6 +953,29 @@ describe("pollOnce", dbTest, () => {
     assert.equal(host.prs.find((p) => p.number === pr)?.merged ?? false, false);
     assert.deepEqual((await db.pool.query("select outcome from run where item_id = $1", [id])).rows, [{ outcome: "rules_edited" }]);
     assert.equal((await db.pool.query("select count(*)::int as n from question where item_id = $1 and closed_at is null", [id])).rows[0].n, 0);
+  });
+
+  test("polls that can't post the readiness comment keep one record of a check that asked no judge, and one per check that did (#528)", async () => {
+    const real = fake.adapter.comment;
+    const outcomes = async (ext: string) => {
+      const { id, state } = await row(ext);
+      return [state, (await readinessRecords(db.pool, id)).map((r) => r.otherFailures ?? r.criteria.map((c) => c.reason))];
+    };
+    fake.adapter.comment = async () => { throw new Error("403 Resource not accessible by integration"); };
+    try {
+      host.permissionsMissing.set(REPO, ["issues: write"]);
+      const ext = await seed();
+      for (let i = 0; i < 3; i++) await poll();
+      const lacks = ['The factory\'s App lacks the "issues: write" permission on this repo'];
+      assert.deepEqual(judged, []);
+      assert.deepEqual(await outcomes(ext), ["Eligible", [lacks]]);
+      host.permissionsMissing.clear();
+      verdict = "failed";
+      for (let i = 0; i < 2; i++) await poll();
+      assert.deepEqual(await outcomes(ext), ["Eligible", [lacks, ["because"], ["because"]]]);
+    } finally {
+      fake.adapter.comment = real;
+    }
   });
 
   test("an item that fails the gate is NotReady with a reasons comment", async () => {

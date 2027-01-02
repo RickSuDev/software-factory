@@ -769,6 +769,141 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(body.trustedLogins, ["RickSu978"]);
   });
 
+  describe("a claim at PR review and a person's open thread (#1703)", () => {
+    const thread = (threadId: string, author: string, body: string, path: string | null = "src/a.ts") => ({ threadId, path, line: path === null ? null : 3, author, body });
+    const atPrReview = async (...comments: ReturnType<typeof thread>[]) => {
+      const cell = await claimed("pr-review");
+      await db.pool.query("update run set pr_number = 9 where id = $1", [cell.runId]);
+      await db.pool.query(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', 'owner', 'ricksu978', 'owner')`);
+      host.reviewComments.set(`${repo}#9`, comments);
+      return cell;
+    };
+    const context = async (cell: { runId: string; token: string }) => {
+      const r = await send(cell.runId, cell.token, "GET", "/context");
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return r.body;
+    };
+    const attempt = (runId: string, stage: string, n: number, status: string, carry: object | null = null) => db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at, ended_at) values ($1, $2, $3, $4, $5, clock_timestamp(), clock_timestamp())`,
+      [runId, stage, n, status, carry && JSON.stringify(carry)]);
+
+    test("the run moves to address, with its reviews marked seen, and a second read answers the same", async () => {
+      const cell = await atPrReview(thread("pt", "RickSu978", "Round it."));
+      for (let i = 0; i < 2; i++) {
+        const body = await context(cell);
+        assert.equal(body.nextStage, "address");
+        assert.deepEqual(body.trustedComments.map((x: { body: string }) => x.body), ["Round it."]);
+        assert.deepEqual(body.threadCommentCounts, { pt: 1 });
+        assert.equal(body.notHandedOver, true, "nobody has been asked to look at the PR");
+      }
+      const run = await runRow(cell.runId);
+      assert.equal(run.next_stage, "address");
+      assert.deepEqual(run.reviews_seen_at, clock);
+      assert.equal((await item(cell.itemId)).state, "InProgress");
+    });
+
+    test("with no such thread the run stays at PR review, and its review mark is left alone", async () => {
+      const cell = await atPrReview(thread("ft", "factory[bot]", "Misses the VAT."), thread("ft", "ricksu978", "Not fixed."), thread("s1", "ricksu978", "Simplify.", null));
+      const before = (await runRow(cell.runId)).reviews_seen_at;
+      const body = await context(cell);
+      assert.equal(body.nextStage, "pr-review");
+      assert.deepEqual(body.trustedComments, []);
+      assert.equal(body.notHandedOver, undefined);
+      const run = await runRow(cell.runId);
+      assert.equal(run.next_stage, "pr-review");
+      assert.deepEqual(run.reviews_seen_at, before);
+    });
+
+    for (const status of ["failed", "stopped"]) {
+      test(`address gets the findings a ${status} PR review attempt carried, with no try spent, and nothing of an old address attempt`, async () => {
+        const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+        await attempt(cell.runId, "address", 1, "failed", { tried: 2, findings: ["old"] });
+        await attempt(cell.runId, "pr-review", 1, status, { tried: 1, findings: ["the owner's note"] });
+        assert.deepEqual((await context(cell)).retry, { stageId: "address", tried: 0, findings: ["the owner's note"] });
+      });
+    }
+
+    const post = async (cell: { runId: string; token: string }, stageId: string, status: string, n: number) =>
+      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId, attempt: n, status })).status, 200);
+    const noted = { stageId: "address", tried: 0, findings: ["the owner's note"] };
+
+    for (const status of ["failed", "stopped"]) for (const old of [false, true]) {
+      test(`every read until address starts gives the findings a ${status} PR review attempt carried${old ? ", and nothing of an old address attempt" : ""}`, async () => {
+        const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+        if (old) await attempt(cell.runId, "address", 1, "failed", { tried: 2, findings: ["old"] });
+        await attempt(cell.runId, "pr-review", 1, status, { tried: 1, findings: ["the owner's note"] });
+        const first = await context(cell);
+        assert.deepEqual(first.retry, noted);
+        assert.deepEqual(await context(cell), first, "a retry of a lost answer");
+        // The base merge runs before address does, and the claim may end there.
+        await post(cell, "merge", "started", 1);
+        await post(cell, "merge", "passed", 1);
+        assert.deepEqual((await context(cell)).retry, noted, "after the base merge");
+        await withTx(db.pool, (c) => expireLeases(c, new Date(at.getTime() + 3_600_000)));
+        const claim = await withTx(db.pool, (c) => claimNext(c, "cell-a", new Date(at.getTime() + 3_600_000)));
+        assert.ok(claim);
+        const next = { runId: claim.runId, token: runToken(secret, claim.runId, claim.generation) };
+        host.reviewComments.set(`${repo}#9`, []);
+        assert.deepEqual((await context(next)).retry, noted, "in the next claim, its thread resolved meanwhile");
+      });
+    }
+
+    test("once address starts, its own attempts carry its findings", async () => {
+      const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+      await attempt(cell.runId, "pr-review", 1, "stopped", { tried: 0, findings: ["the owner's note"] });
+      await context(cell);
+      await post(cell, "address", "started", 1);
+      await db.pool.query("update stage_run set status = 'failed', retry_carry = $2 where run_id = $1 and stage_id = 'address'",
+        [cell.runId, JSON.stringify({ tried: 1, findings: ["a later one"] })]);
+      assert.deepEqual((await context(cell)).retry, { stageId: "address", tried: 1, findings: ["a later one"] });
+    });
+
+    test("a pass back to Green before address doesn't bring an old address attempt's findings back", async () => {
+      const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+      await attempt(cell.runId, "address", 1, "failed", { tried: 2, findings: ["old"] });
+      await attempt(cell.runId, "pr-review", 1, "passed");
+      await context(cell);
+      await post(cell, "green", "started", 1);
+      await db.pool.query("update stage_run set status = 'passed' where run_id = $1 and stage_id = 'green'", [cell.runId]);
+      assert.equal((await context(cell)).retry, null);
+    });
+
+    for (const stage of ["address", "open-pr", "pr-review"]) {
+      test(`a PR review that fails after ${stage} started keeps its own findings, though the run is at address`, async () => {
+        const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+        await context(cell);
+        await post(cell, stage, "started", 1);
+        await attempt(cell.runId, "pr-review", 2, "failed", { tried: 0, findings: ["the owner's note"] });
+        assert.deepEqual((await context(cell)).retry, { ...noted, stageId: "pr-review" });
+      });
+    }
+
+    test("once Open PR passed, address gets nothing an older PR review attempt carried (#1763)", async () => {
+      const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+      await attempt(cell.runId, "pr-review", 1, "failed", { tried: 0, findings: ["an older note"] });
+      await attempt(cell.runId, "open-pr", 1, "passed");
+      const body = await context(cell);
+      assert.equal(body.nextStage, "address");
+      assert.equal(body.retry, null);
+    });
+
+    test("Green's carried findings stay Green's", async () => {
+      const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+      await attempt(cell.runId, "pr-review", 1, "failed", { tried: 0, findings: ["read by Green"] });
+      await attempt(cell.runId, "green", 1, "failed", { tried: 1, findings: ["a test fails"] });
+      assert.deepEqual((await context(cell)).retry, { stageId: "green", tried: 1, findings: ["a test fails"] });
+    });
+
+    test("a PR that was In review since the run recorded it has been handed over", async () => {
+      const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+      await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('system', 'test', $1, 'transition', $2)",
+        [cell.itemId, JSON.stringify({ event: "pr_opened", from: "InProgress", to: "InReview" })]);
+      assert.equal((await context(cell)).notHandedOver, undefined);
+      await db.pool.query("update run set pr_recorded_at = clock_timestamp() where id = $1", [cell.runId]);
+      assert.equal((await context(cell)).notHandedOver, true, "the run has opened another PR since");
+    });
+  });
+
   test("an address run's context holds none of a thread the factory's own review opened, a person's reply included (PBI 130)", async () => {
     const cell = await claimed("address");
     await db.pool.query("update run set pr_number = 9 where id = $1", [cell.runId]);

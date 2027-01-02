@@ -106,6 +106,15 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     assert.deepEqual([i.state, i.lease_owner], ["InProgress", "cell-a"]);
   });
 
+  test("records that the test files a stalled Red or Green attempt changed aren't known, and nothing on another stage's (#536)", async () => {
+    for (const [stage, unknown] of [["green", true], ["red", true], ["address", null]] as const) {
+      const a = await running(stage);
+      await check(at(10));
+      const s = (await db.pool.query("select status, test_changes_unknown as u from stage_run where run_id = $1", [a.run])).rows[0];
+      assert.deepEqual([s.status, s.u], ["failed", unknown], stage);
+    }
+  });
+
   test("fails an attempt whose cell exited at once, without waiting out the timeout", async () => {
     const a = await running("green");
     assert.equal((await check(at(1), true))[0]?.reason, "exited");

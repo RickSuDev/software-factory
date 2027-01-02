@@ -10120,7 +10120,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       When an ended Red attempt has no record of the test files it changed,
       as one from before they were kept or one whose cell died,
       a Green attempt that changed a test file no other Red attempt added or modified says so in its notes instead.
-      When the cell couldn't read which test files an attempt changed, that attempt's message says so.
+      When a Green attempt ended without the test files it changed being known,
+      as when its cell couldn't read them or died before it reported, perhaps after it pushed,
+      its notes say the factory has no record of them.
+      A Green attempt from before these were kept says nothing.
 
       Each readiness check with when it ran,
 
@@ -13797,7 +13800,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       red_evidence,
 
       understand_notes,
-      test_changes.
+      test_changes,
+      test_changes_unknown.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -13838,7 +13842,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       as <code>{ path, change }</code> with <code>change</code> one of added, modified and deleted,
       and on a Green attempt <code>explained</code>, whether its final message holds the file's whole path.
       It is empty when it changed none,
-      and null for any other stage's attempt and for one whose cell never reported it (#536).</td></tr>
+      and null for any other stage's attempt and for one whose cell never reported it (#536).
+      Its <code>test_changes_unknown</code> is true when it ended without those files being known,
+      because its cell couldn't read them or the factory closed the attempt for a cell that never reported,
+      and false when the cell reported them.
+      It is null for any other attempt, and for one that ended before the column existed (#536).</td></tr>
 
       <tr><td>readiness_check</td>
 

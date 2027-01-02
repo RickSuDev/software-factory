@@ -173,6 +173,8 @@ export type Stage = {
   out_of_scope_tests?: OutOfScopeTest[];
   /** #536: true when a Green attempt changed test files and which are the item's own isn't recorded. */
   test_scope_unknown?: true;
+  /** #536: true when a Green attempt ended without the test files it changed being known. */
+  test_changes_unknown?: true;
 };
 
 export type CheckVerdict =

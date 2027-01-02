@@ -439,6 +439,7 @@ function Stages({ d, zone, now }: { d: ItemData; zone: string; now: Date }) {
   const notes = (s: Stage) => [
     ...(s.message ? [s.message] : []),
     ...(s.restates ?? []).map((x) => `Needed a second ask of the PR reviewer in round ${x.round}: ${x.reason}`),
+    ...(s.test_changes_unknown ? ["The factory has no record of which test files this attempt changed, so the page can't tell whether it changed any outside the item's own tests."] : []),
     ...(s.test_scope_unknown ? ["Changed test files, but a Red attempt has no record of the test files it changed, so the page can't tell which are outside the item's own tests."] : []),
   ];
   if (!d.stages.length) return <Empty>No stage has run yet.</Empty>;

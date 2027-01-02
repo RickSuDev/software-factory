@@ -694,6 +694,16 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(await kept("green", 2), []);
     await stage({ stageId: "address", attempt: 1, status: "failed", testChanges: [changed] });
     assert.equal(await kept("address", 1), null);
+    // A null list is a cell that couldn't read them, and a report without one, as from an older cell, says nothing.
+    await stage({ stageId: "green", attempt: 4, status: "started", testChanges: null });
+    await stage({ stageId: "green", attempt: 4, status: "failed", testChanges: null });
+    await stage({ stageId: "green", attempt: 5, status: "failed" });
+    await stage({ stageId: "address", attempt: 2, status: "failed", testChanges: null });
+    const unknown = async (stageId: string) =>
+      (await db.pool.query("select attempt, test_changes_unknown as u from stage_run where run_id = $1 and stage_id = $2 order by attempt", [cell.runId, stageId])).rows.map((r) => [r.attempt, r.u]);
+    assert.deepEqual(await unknown("green"), [[1, false], [2, false], [4, true], [5, null]]);
+    assert.deepEqual(await unknown("address"), [[1, null], [2, null]]);
+    assert.equal(await kept("green", 4), null);
     for (const bad of ["x", [null], [{ path: 1, change: "added" }], [{ path: "a", change: "renamed" }], [{ ...changed, explained: "no" }]]) {
       assert.equal((await stage({ stageId: "green", attempt: 3, status: "failed", testChanges: bad })).status, 400, JSON.stringify(bad));
     }

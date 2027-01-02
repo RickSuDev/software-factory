@@ -55,7 +55,9 @@ export type RunDetail = {
     /** #536: the test files a Green attempt changed that no Red attempt of the item added or modified. Absent with none. */
     out_of_scope_tests?: OutOfScopeTest[];
     /** #536: true on a Green attempt that changed test files no Red attempt is known to have changed, when an ended Red attempt has no record of its own. */
-    test_scope_unknown?: true }[];
+    test_scope_unknown?: true;
+    /** #536: true on a Green attempt that ended without the test files it changed being known, as when its cell died. */
+    test_changes_unknown?: true }[];
   /** Every readiness judge and split call on the item, oldest first, a failed one's included (PBI 132). */
   readiness: (Omit<StoredReadinessCheck, "effort"> & { effort?: string | null })[];
   /** #528: the newest JUDGED_SHOWN readiness checks of the item itself, oldest first, each with its record of what it judged, or null when none was kept. */

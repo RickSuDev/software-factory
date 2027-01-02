@@ -256,6 +256,19 @@ describe("leases", dbTest, () => {
     assert.ok(LEFT_IN_PROGRESS_SAID.includes(`${ITEM_WITHDRAWN} ${COST_PARTIAL}`));
   });
 
+  test("closeStartedAttempts records that the test files a Red or Green attempt changed aren't known (#536)", async () => {
+    const id = await item("InProgress");
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id) values ($1) returning id", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, test_changes, test_changes_unknown) values
+         ($1, 'address', 1, 'started', null, null), ($1, 'green', 1, 'failed', '[]', false), ($1, 'green', 2, 'started', null, null), ($1, 'red', 1, 'started', null, null)`,
+      [run],
+    );
+    await withTx(db.pool, (c) => closeStartedAttempts(c, id, t0));
+    const rows = (await db.pool.query("select stage_id, attempt, test_changes_unknown as u from stage_run where run_id = $1 order by stage_id, attempt", [run])).rows;
+    assert.deepEqual(rows.map((r) => [r.stage_id, r.attempt, r.u]), [["address", 1, null], ["green", 1, false], ["green", 2, true], ["red", 1, true]]);
+  });
+
   test("withdrawing an InProgress item closes its run's started attempts as stopped, saying it was withdrawn (PBI 574)", async () => {
     const id = await item("InProgress", "lease_owner = 'cell-a', lease_expires = now() + interval '1 hour'");
     const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'pr-review') returning id", [id])).rows[0].id;

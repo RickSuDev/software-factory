@@ -797,6 +797,9 @@ export function cellExitDetail(exit: CellExit): string {
  * #1525: each attempt records the usage so far its cell last reported as its tokens and cost. One whose cell reported
  * none keeps what it holds, and its message says so with NO_USAGE_REPORTED.
  * One whose cost so far leaves tokens out says so with COST_PARTIAL.
+ *
+ * #536: its cell never reported the test files a Red or Green attempt changed, and it may have pushed some, so they're
+ * recorded as unknown.
  */
 export async function closeStartedAttempts(
   c: pg.PoolClient, itemId: string, now: Date | null, exit?: CellExit | null, message: string = LEASE_RAN_OUT,
@@ -805,7 +808,8 @@ export async function closeStartedAttempts(
     `update stage_run s set status = 'stopped', ended_at = coalesce($2, clock_timestamp()),
        message = case when s.cost_usd_so_far is null then $4 when s.cost_partial_so_far then $5 else $3 end,
        tokens_in = coalesce(s.tokens_in_so_far, s.tokens_in), tokens_out = coalesce(s.tokens_out_so_far, s.tokens_out),
-       cost_usd = coalesce(s.cost_usd_so_far, s.cost_usd)
+       cost_usd = coalesce(s.cost_usd_so_far, s.cost_usd),
+       test_changes_unknown = case when s.stage_id in ('red', 'green') then true end
      from run r where r.id = s.run_id and r.item_id = $1 and r.ended_at is null and s.status = 'started'`,
     [itemId, now, ...[undefined, NO_USAGE_REPORTED, COST_PARTIAL].map((note) => (exit ? deadCellMessage(exit, note) : note ? `${message} ${note}` : message))],
   );

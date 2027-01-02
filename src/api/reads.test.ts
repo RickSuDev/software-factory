@@ -67,19 +67,23 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
     await red(second, 2, "started", null);
     const change = (path: string) => ({ path, change: "modified" as const, explained: false });
     const stages = [
-      { stage_id: "red", attempt: 1, test_changes: [change("b.test.ts")] },
-      { stage_id: "green", attempt: 1, test_changes: [change("a.test.ts"), change("b.test.ts")] },
-      { stage_id: "green", attempt: 2, test_changes: [change("a.test.ts"), change("steps/pbi-7.ts")] },
-      { stage_id: "green", attempt: 3, test_changes: null },
+      { stage_id: "red", attempt: 1, test_changes: [change("b.test.ts")], test_changes_unknown: false },
+      { stage_id: "green", attempt: 1, test_changes: [change("a.test.ts"), change("b.test.ts")], test_changes_unknown: false },
+      { stage_id: "green", attempt: 2, test_changes: [change("a.test.ts"), change("steps/pbi-7.ts")], test_changes_unknown: false },
+      // One from before the changes were kept says nothing, and one that ended without reporting them says so.
+      { stage_id: "green", attempt: 3, test_changes: null, test_changes_unknown: null },
+      { stage_id: "green", attempt: 4, test_changes: null, test_changes_unknown: true },
+      { stage_id: "red", attempt: 2, test_changes: null, test_changes_unknown: true },
     ];
     const plain = stages.map(({ stage_id, attempt }) => ({ stage_id, attempt }));
+    const rest = [plain[3], { ...plain[4], test_changes_unknown: true }, plain[5]];
     assert.deepEqual(await withOutOfScopeTests(db.pool, item, "536", stages),
-      [plain[0], plain[1], { ...plain[2], out_of_scope_tests: [{ ...change("steps/pbi-7.ts"), pbi: "7" }] }, plain[3]]);
+      [plain[0], plain[1], { ...plain[2], out_of_scope_tests: [{ ...change("steps/pbi-7.ts"), pbi: "7" }] }, ...rest]);
     // Red pushes before it reports, so one that ended with no record may have put the item's own files on the branch.
     for (const status of ["passed", "failed", "stopped"]) {
       await red(first, 2, status, null);
       assert.deepEqual(await withOutOfScopeTests(db.pool, item, "536", stages),
-        [plain[0], plain[1], { ...plain[2], test_scope_unknown: true }, plain[3]], status);
+        [plain[0], plain[1], { ...plain[2], test_scope_unknown: true }, ...rest], status);
       await db.pool.query("delete from stage_run where run_id = $1 and attempt = 2", [first]);
     }
     await db.pool.query("delete from stage_run where run_id = any($1)", [[first, second]]);

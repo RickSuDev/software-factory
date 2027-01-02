@@ -405,4 +405,8 @@ test("Run detail flags a Green attempt's out-of-scope test files under its row, 
   const unknown = render({ test_scope_unknown: true });
   assert.match(unknown, /a Red attempt has no record of the test files it changed/);
   assert.doesNotMatch(unknown, /out-of-scope/i);
+  const unreported = render({ test_changes_unknown: true });
+  assert.match(unreported, /no record of which test files this attempt changed/);
+  assert.doesNotMatch(unreported, /out-of-scope/i);
+  assert.doesNotMatch(render({}), /no record of which test files/);
 });

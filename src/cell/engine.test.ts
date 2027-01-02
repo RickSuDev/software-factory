@@ -5919,16 +5919,15 @@ describe("runCell", () => {
       assert.deepEqual(ended(h, "green").map((b) => [b.status, b.testChanges]), [["passed", [own]], ["failed", [own]]]);
     });
 
-    test("are left out with a message that says so when git can't read them as the attempt ends", async () => {
+    test("are reported as not known when git can't read them as the attempt ends", async () => {
       const h = harness({ nextStage: "green", script: onGreen((dir) => commitWork(dir, "own.test.ts", "mine\n")) });
       gateOnCi(h, () => git(h.dir, "update-ref", "-d", "refs/remotes/origin/main"));
       await h.run().catch(() => {});
       const [green] = ended(h, "green");
-      assert.equal(green.testChanges, undefined);
-      assert.match(green.message, /^The factory couldn't read which test files this attempt changed/);
+      assert.equal(green.testChanges, null);
     });
 
-    test("are left out with a message that says so when git can't read the checkout as the attempt begins", async () => {
+    test("are reported as not known when git can't read the checkout as the attempt begins", async () => {
       const h = harness();
       const { uncommitted } = h.deps.git;
       let failed = false;
@@ -5942,8 +5941,7 @@ describe("runCell", () => {
       assert.deepEqual(ended(h, "red")[0].testChanges, []);
       const [green] = ended(h, "green");
       assert.equal(green.status, "passed");
-      assert.equal(green.testChanges, undefined);
-      assert.match(green.message, /^The factory couldn't read which test files this attempt changed/);
+      assert.equal(green.testChanges, null);
     });
   });
 
@@ -10391,11 +10389,11 @@ describe("a call refused for GitHub's rate limit", () => {
 describe("a stage's push refused for GitHub's rate limit", () => {
   const t0 = Date.parse("2026-12-25T14:26:30Z");
   // A clock that moves only when the cell sleeps, and a push refused until `okFrom` with a refusal naming `reset`.
-  const rig = (o: { reset: string; okFrom?: string; lease?: (at: number) => { stop: boolean } | Error }) => {
+  const rig = (o: { reset: string; okFrom?: string; lease?: (at: number) => { stop: boolean } | Error; script?: Script }) => {
     let t = t0;
     const pushes: number[] = [];
     const leases: number[] = [];
-    const h = harness({ nextStage: "green", ctx: { prNumber: null },
+    const h = harness({ nextStage: "green", ctx: { prNumber: null }, ...(o.script ? { script: o.script } : {}),
       deps: { now: () => new Date(t), sleep: async (ms) => { t += ms; } },
       lease: async () => {
         leases.push(t);
@@ -10454,6 +10452,20 @@ describe("a stage's push refused for GitHub's rate limit", () => {
     const stopAt = Date.parse("2026-12-25T14:30:00Z");
     const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z", lease: (at) => ({ stop: at >= stopAt }) });
     assert.equal(await x.h.run(), "stopped");
+    assert.ok((x.greenEnd()?.message as string).startsWith(PUSH_WAIT_STOPPED));
+  });
+
+  test("a stop during the wait keeps its message first when git can't read the test files the attempt changed (#536)", async () => {
+    const stopAt = Date.parse("2026-12-25T14:30:00Z");
+    const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z", lease: (at) => ({ stop: at >= stopAt }),
+      script: (a, stage) => { if (stage === "green" && a.mode === "cell") commitWork(a.cwd, "own.test.ts", "mine\n"); } });
+    const { push } = x.h.deps.git;
+    x.h.deps.git = { ...x.h.deps.git, push: async (f) => {
+      git(x.h.dir, "update-ref", "-d", "refs/remotes/origin/main");
+      return push(f);
+    } };
+    assert.equal(await x.h.run(), "stopped");
+    assert.equal(x.greenEnd()?.testChanges, null);
     assert.ok((x.greenEnd()?.message as string).startsWith(PUSH_WAIT_STOPPED));
   });
 

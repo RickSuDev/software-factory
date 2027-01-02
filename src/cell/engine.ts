@@ -2317,7 +2317,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     try {
       return await checkoutState(dir, head, clean ? [] : await git.uncommitted());
     } catch (e) {
-      console.error(`reading the checkout as ${stageId} attempt ${attempt} began failed, so its report will leave out the test files it changed:`, e);
+      console.error(`reading the checkout as ${stageId} attempt ${attempt} began failed, so its report will say the test files it changed aren't known:`, e);
       return null;
     }
   };
@@ -2358,19 +2358,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return attempt;
   };
   // #536: the test files the attempt changed, in its commits or in what its agent left uncommitted, for Run detail, each
-  // of Green's with whether its final message names it. When git can't tell, the report leaves them out, since the
-  // attempt's end must still go out, and the attempt's message says so, or the page would read as if it had changed none.
-  const changedTests = async (c: NonNullable<typeof current>): Promise<{ testChanges?: TestChange[]; unread?: string }> => {
+  // of Green's with whether its final message names it. When git can't tell, the report gives null, since the
+  // attempt's end must still go out, and the page says they aren't known, or it would read as if it had changed none.
+  // The attempt's message doesn't say it: the cell API cuts a long one, and reads how some begin (PUSH_WAIT_STOPPED).
+  const changedTests = async (c: NonNullable<typeof current>): Promise<{ testChanges?: TestChange[] | null }> => {
     if (c.startState === undefined) return {};
-    const unread = "The factory couldn't read which test files this attempt changed, so this page can't show whether it changed any outside the item's own tests.";
-    if (c.startState === null) return { unread };
+    if (c.startState === null) return { testChanges: null };
     try {
       const now = await checkoutState(dir, await git.head(), c.agentWork ? await git.uncommitted() : []);
       const changes = await testChanges(dir, c.startState, now, `refs/remotes/origin/${ctx.base}`, takenIn);
       return { testChanges: c.stageId === "green" ? changes.map((x) => ({ ...x, explained: namesPath(c.finalMessage ?? "", x.path, dir) })) : changes };
     } catch (e) {
-      console.error(`reading the test files ${c.stageId} attempt ${c.attempt} changed failed, so its report leaves them out:`, e);
-      return { unread };
+      console.error(`reading the test files ${c.stageId} attempt ${c.attempt} changed failed, so its report says they aren't known:`, e);
+      return { testChanges: null };
     }
   };
   // Run contract 9: /stage, then every upload. The caller sends /pr and the transition after. A stopped attempt is
@@ -2414,10 +2414,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const notes = c.answeredAt ? [answeredNote(c.answeredAt), ...(c.notes ?? [])] : c.notes;
     if (status === "passed" && answered && (sameTime(c.answeredAt, answered.at) || (waitBriefed?.stageId === c.stageId && sameTime(waitBriefed.at, answered.at)))) answered = null;
     const tests = await changedTests(c);
-    // First of all, since the cell API cuts a long message.
-    const said = [tests.unread, ...(c.messageFirst ? [c.message, ...(notes ?? [])] : [...(notes ?? []), c.message])].filter(Boolean);
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
-      costUsd: m.costUsd, ...(c.message === undefined && !said.length ? {} : { message: said.join("\n\n") }),
+      costUsd: m.costUsd, ...(c.message === undefined && !notes?.length ? {} : { message: (c.messageFirst ? [c.message, ...(notes ?? [])] : [...(notes ?? []), c.message]).filter(Boolean).join("\n\n") }),
       ...(c.answeredAt ? { answeredAt: c.answeredAt } : {}),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(status === "passed" && c.understandNotes !== undefined ? { understandNotes: c.understandNotes } : {}),
@@ -2438,7 +2436,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
-      ...(tests.testChanges ? { testChanges: tests.testChanges } : {}),
+      ...tests,
       // #524: what a Red attempt cost beside its tokens, so a later Retro can tell whether the red brief helped.
       ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, { bdd: config.bdd.run, test: config.commands.test }),
         ...(c.startedAt === undefined ? {} : { wallMs: Math.max(0, d.now().getTime() - c.startedAt) }) } : {}),

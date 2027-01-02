@@ -179,8 +179,10 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
   // The attempt's progress was read before the lock, and the cell API moves progress_at under this same item lock, so
   // a stall is decided again here: an attempt that showed progress since the read is no longer silent and isn't failed.
   const silentSince = reason === "stalled" ? new Date(d.now.getTime() - d.stallTimeoutMs) : null;
+  // #536: the cell never reported the test files a Red or Green attempt changed, so they're recorded as unknown.
   const updated = await c.query(
-    `update stage_run set status = 'failed', ended_at = $4, message = $5, failure_reason = $5, retry_carry = $6::jsonb
+    `update stage_run set status = 'failed', ended_at = $4, message = $5, failure_reason = $5, retry_carry = $6::jsonb,
+       test_changes_unknown = case when stage_id in ('red', 'green') then true end
      where run_id = $1 and stage_id = $2 and attempt = $3 and status = 'started'
        and ($7::timestamptz is null or progress_at <= $7::timestamptz)`,
     [a.run_id, a.stage_id, a.attempt, d.now, message, carry, silentSince],

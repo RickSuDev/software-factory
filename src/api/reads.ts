@@ -353,18 +353,21 @@ export async function ruleChangesOf(pool: pg.Pool, id: string, isOwner: boolean)
  * in place of the changes stored with each attempt. An attempt with none gets neither field. A Red attempt that
  * ended with no stored changes, as before they were kept or when its cell died, may have pushed test files of the item's
  * own, whatever its status, since Red pushes before it reports. So a Green attempt with a file the other Red attempts
- * don't account for says the page can't tell, instead of listing it.
+ * don't account for says the page can't tell, instead of listing it. A Green attempt that ended without its own changes
+ * being known, as one whose cell died after it pushed, says that.
  */
-export async function withOutOfScopeTests<T extends { stage_id: string; test_changes: TestChange[] | null }>(
+export async function withOutOfScopeTests<T extends { stage_id: string; test_changes: TestChange[] | null; test_changes_unknown: boolean | null }>(
   pool: pg.Pool, id: string, item: string, stages: T[],
-): Promise<(Omit<T, "test_changes"> & { out_of_scope_tests?: OutOfScopeTest[]; test_scope_unknown?: true })[]> {
+): Promise<(Omit<T, "test_changes" | "test_changes_unknown"> & { out_of_scope_tests?: OutOfScopeTest[]; test_scope_unknown?: true; test_changes_unknown?: true })[]> {
   const red = (await pool.query<{ status: string; test_changes: TestChange[] | null }>(
     "select s.status, s.test_changes from stage_run s join run r on r.id = s.run_id where r.item_id = $1 and s.stage_id = 'red'", [id],
   )).rows;
   const unknown = red.some((r) => r.status !== "started" && r.test_changes === null);
   const own = red.flatMap((r) => r.test_changes ?? []);
-  return stages.map(({ test_changes, ...s }) => {
-    if (s.stage_id !== "green" || !test_changes?.length) return s;
+  return stages.map(({ test_changes, test_changes_unknown, ...s }) => {
+    if (s.stage_id !== "green") return s;
+    if (test_changes_unknown) return { ...s, test_changes_unknown: true as const };
+    if (!test_changes?.length) return s;
     const out = outOfScopeTests(test_changes, own, item);
     if (!out.length) return s;
     return unknown ? { ...s, test_scope_unknown: true as const } : { ...s, out_of_scope_tests: out };

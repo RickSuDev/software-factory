@@ -4057,8 +4057,16 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `namesPath` in `src/core/test-changes.ts` sets `explained` from the agent's whole final message,
     which the cell reads since `message` is cut,
     and a call that failed or was stopped has none.
-    When git can't tell, the cell logs why, the report leaves `testChanges` out and the attempt's message says so first.
+    When git can't tell, the cell logs why and the report gives `testChanges` as null.
     When the cell API turns an attempt's report down, the failed report sent in its place carries `testChanges` too.
+  - `stage_run.test_changes_unknown boolean`,
+    added by the same migration (#536),
+    true on a Red or Green attempt that ended without the test files it changed being known:
+    `POST /stage` sets it for a null `testChanges`,
+    and `closeStartedAttempts` in `src/store/items.ts` and the stall check's `fail` in `src/scheduler/stall.ts` set it,
+    since the attempt may have pushed before its cell died.
+    It is false once the cell reported a list,
+    and null on any other stage's attempt, a started one and one whose report says nothing of them, as from before the column.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
@@ -11941,6 +11949,8 @@ from spec §6 rows 1 to 7:
       each with its path, its change, "explained" or "not explained",
       and a `PBI #N` link to the item its `pbi-<number>` path segment names, unless that is the item itself.
       An attempt with none shows neither.
+      A Green attempt whose `test_changes_unknown` is true carries `test_changes_unknown` instead,
+      and its notes say the factory has no record of which test files it changed.
       When a Red attempt ended, in any status, with no `test_changes`,
       as one from before the column or one whose cell died, its work may still be on the branch,
       so a Green attempt with a file no other Red attempt added or modified carries `test_scope_unknown` instead,

@@ -22,12 +22,12 @@
 // that names the run by the feature files and tags it was started with. A run whose workers are still running isn't
 // killed for it, and a coordinator that ends within the time limit isn't killed. The run's test servers go in a
 // registry of its own, and those its scenarios left running are stopped once it has ended.
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { inNestedSlot } from "../../features/support/nested-runs.ts";
+import { linesOf } from "./lines-of.ts";
 import { startNestedRun } from "./nested-runs.ts";
 import { running } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
@@ -197,6 +197,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "A @local step that runs `npm run bdd` over the whole suite inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
   },
   {
+    file: "features/steps/pbi-524.steps.ts",
+    reason: "It checks that the test command Red's brief gives runs only the item's scenarios, so it runs that command, `npm run bdd` with its tags, as the agent would, in a scratch repo whose `npm run bdd` is cucumber-js over small step files of its own, nothing from features/steps.",
+  },
+  {
     file: "features/steps/pbi-548.steps.ts",
     reason: "A @local step that runs `npm run bdd` over the whole suite inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
   },
@@ -323,26 +327,6 @@ async function startRun(options: NestedRunOptions, stepFiles: string[]): Promise
   } finally {
     await stopRegistered(registry);
     rmSync(registry, { recursive: true, force: true });
-  }
-}
-
-/** The lines of the file at `path`, reading it a piece at a time. */
-export function* linesOf(path: string): Generator<string> {
-  const fd = openSync(path, "r");
-  try {
-    const piece = Buffer.alloc(1 << 20);
-    // A character can lie across two pieces.
-    const decoder = new StringDecoder("utf8");
-    let rest = "";
-    for (let n = readSync(fd, piece); n > 0; n = readSync(fd, piece)) {
-      const lines = (rest + decoder.write(piece.subarray(0, n))).split("\n");
-      rest = lines.pop()!;
-      yield* lines;
-    }
-    rest += decoder.end();
-    if (rest) yield rest;
-  } finally {
-    closeSync(fd);
   }
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, issueTools, isTestRun, ITEM_NOTE_TOOL, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, issueTools, executesTests, isTestRun, ITEM_NOTE_TOOL, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 import { READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL } from "../cell/issue-tool.ts";
@@ -490,6 +490,8 @@ test("the readiness logic holds the split prompt's own words, with no item in it
   const { splitPrompt } = readinessLogic();
   assert.match(splitPrompt, /Propose splitting it into 2 to 4 smaller child items\./);
   assert.ok(splitPrompt.includes('{"index":1,"criterion":""}'), "the per-criterion line's template is in the logic");
+  assert.match(splitPrompt, /The factory's own rules are the state machine in spec §5/, "the rule list is in the logic (#538)");
+  assert.match(splitPrompt, /For example, #426 asked/, "the worked example is in the logic (#538)");
   assert.ok(!splitPrompt.includes(item.title));
 });
 
@@ -630,6 +632,52 @@ describe("a test run the call starts in the background (PBI 437)", () => {
       assert.ok(isTestRun(c), c);
     for (const c of [`until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, "tail -f /tmp/test.log", "cat /tmp/bdd.log", "npm run dev", "grep -n spec src/a.ts", "sleep 30; cat test.log", "timeout 5 tail -f /tmp/test.log", "npm --prefix test run dev"])
       assert.ok(!isTestRun(c), c);
+  });
+
+  test("a command executes tests unless it's a dry run or only names one in a here-document (#524)", () => {
+    const own = { bdd: "./ci/scenarios.sh --all", test: "true" };
+    for (const c of ["npm test", `npm run bdd -- --tags "not @local" --tags "@pbi-482"`, "npm run bdd -- --dry-run && npm test", "for i in 1 2 3; do npm test; done",
+      "if ! npm test; then echo failed; fi", `bash -c "npm run bdd"`, "cat > a.ts <<'EOF'\nit's text\nEOF\nnpm test", "CI=1 timeout 900 ./ci/scenarios.sh --all --tags '@pbi-482'"])
+      assert.ok(executesTests(c, own), c);
+    for (const c of ["git status", "npm run bdd -- --dry-run", "npm run bdd -- --tags '@pbi-482' --dry-run | tail -5", `bash -c "npm run bdd -- --dry-run"`,
+      "cat > notes.md <<'EOF'\nnpm test\nEOF", "git commit -m \"$(cat <<'EOF'\nit's done\n\nnpm test\nEOF\n)\"", `until grep -q "^exit" /tmp/bdd.log; do sleep 5; done`,
+      "grep x y || true", "cat ./ci/scenarios.sh --all", "./ci/scenarios.sh --all --dry-run", ""])
+      assert.ok(!executesTests(c, own), c);
+  });
+
+  test("each part of the repo's own test command that runs tests counts, and its other parts don't (#524)", () => {
+    const cases: [string, string[], string[]][] = [
+      ["./ci/unit.sh && npm run lint", ["./ci/unit.sh", "./ci/unit.sh && npm run lint", "./ci/unit.sh --only a"], ["npm run lint", "./ci/other.sh"]],
+      ["npm run lint && ./ci/unit.sh", ["./ci/unit.sh"], ["npm run lint"]],
+      ["cd web && npm ci && ./ci/unit.sh && ./ci/api.sh", ["./ci/unit.sh", "cd web && ./ci/api.sh"], ["cd web && ls", "npm ci"]],
+      ["./ci/unit.sh 2>&1 | tee unit.log", ["./ci/unit.sh"], ["tee unit.log"]],
+      ["if [ -d web ]; then ./ci/unit.sh; fi", ["./ci/unit.sh"], ["if [ -d web ]; then ls; fi"]],
+      ["mvn clean test && npm run lint", ["mvn clean test", "mvn clean test -q"], ["npm run lint", "mvn clean"]],
+      ["npm run lint && mvn clean test", ["mvn clean test"], ["npm run lint"]],
+      ["mvn clean test && ./ci/api.sh", ["mvn clean test", "./ci/api.sh"], ["mvn clean"]],
+      ["mvn clean verify && npm run lint", ["mvn clean verify"], ["npm run lint"]],
+      ["gradle clean integrationTest && ./ci/api.sh", ["gradle clean integrationTest", "./ci/api.sh"], ["gradle clean"]],
+      ["gradle clean build -x test && ./ci/unit.sh", ["./ci/unit.sh"], ["gradle clean build -x test"]],
+      ["mvn clean test-compile && ./ci/unit.sh", ["./ci/unit.sh"], ["mvn clean test-compile"]],
+      ["npx eslint src test && ./ci/unit.sh", ["./ci/unit.sh"], ["npx eslint src test"]], // `test` is a folder to lint
+      ["mvn clean install && npm run lint", ["mvn clean install"], ["npm run lint"]], // named for other work, but it can run tests
+      ["docker compose up tests && docker compose down", ["docker compose up tests"], ["docker compose down"]],
+      ["npm run lint", ["npm run lint"], ["npm run build"]],
+      ["./ci/build.sh", ["./ci/build.sh"], ["./ci/unit.sh"]], // its only part, so the repo says it's the test command
+    ];
+    for (const [command, runs, others] of cases) for (const own of [{ test: command }, { bdd: command }]) {
+      for (const c of runs) assert.ok(executesTests(c, own), `${c} with ${command}`);
+      for (const c of others) assert.ok(!executesTests(c, own), `${c} with ${command}`);
+    }
+  });
+
+  test("-d is a dry run for cucumber alone, and only where it reaches cucumber (#524)", () => {
+    const own = { bdd: "npm run scenarios", test: "./ci/unit.sh" };
+    for (const c of [`npm run bdd -- --tags "@pbi-524" -d`, "npx cucumber-js -d", "cucumber-js -bd", "npm --prefix web run bdd -- -d", "yarn bdd -d", "npm exec -- cucumber-js -d",
+      `bash -c "npm run bdd -- -d"`, "npm run scenarios -- -d"])
+      assert.ok(!executesTests(c, own), c);
+    for (const c of ["npm run bdd -d", "npm -d run bdd", "pytest -d", "npx jest bdd -d", "./ci/unit.sh -d", "npm test -- -d", `npm run bdd -- --tags "a -d"`, "npm run scenarios", "npm run bdd -- -d && npm test"])
+      assert.ok(executesTests(c, own), c);
   });
 
   test("a test suite run inside bash -c, sh -c or zsh -c is a test run, by its quoted command's program (PBI 509)", () => {

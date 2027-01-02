@@ -171,6 +171,25 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual(asked, [[queued.ext, first.repo]]);
   });
 
+  test("each poll stores whether the issue carries the data-collection label, whether or not the issue is listed as changed (#1733)", async () => {
+    const queued = await held("Queued");
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const first = (await fake.adapter.getItem(queued.ext))!;
+    const stored = async () => (await db.pool.query<{ data_collection_label: boolean; bug_label: boolean }>(
+      "select data_collection_label, bug_label from item where external_id = $1", [queued.ext])).rows[0];
+    const read = async (labels: string[], changed: boolean) => {
+      const fi = { ...first, labels: [...first.labels, ...labels] };
+      fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: changed ? [fi] : [], board: [fi] });
+      await poll();
+      return stored();
+    };
+    for (const changed of [true, false]) {
+      assert.deepEqual(await read(["Data-Collection"], changed), { data_collection_label: true, bug_label: false });
+      assert.deepEqual(await read(["bug"], changed), { data_collection_label: false, bug_label: true });
+      assert.deepEqual(await read([], changed), { data_collection_label: false, bug_label: false });
+    }
+  });
+
   /** The board as the fake holds it, every item read back, so a test can hand the poll a read that leaves some out. */
   const wholeBoard = async (exts: string[]) => (await Promise.all(exts.map((e) => fake.adapter.getItem(e)))).filter((i) => i !== null);
   /** The poll's next board reads hand back `read()`, and the listing holds only what that read holds. */

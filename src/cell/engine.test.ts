@@ -4963,6 +4963,33 @@ describe("runCell", () => {
     assert.match(withNotes, /For each point of the notes, each file or code path they say must change included, say where the diff covers it/);
   });
 
+  test("a self-review goes on when git can't list the branch's diff, and its brief says the list is missing (#787)", async () => {
+    // The base's ref goes as the stage starts, so git can't diff against it, and is back once the reviewer is asked.
+    let base = "";
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer" && base) git(h.dir, "update-ref", "refs/remotes/origin/main", base);
+    } });
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      await stage(b);
+      if (b.stageId !== "self-review" || b.status !== "started") return;
+      base = git(h.dir, "rev-parse", "origin/main");
+      git(h.dir, "update-ref", "-d", "refs/remotes/origin/main");
+    };
+    const logged = mock.method(console, "error", () => {});
+    try {
+      assert.equal(await h.run(), "done");
+      assert.ok(logged.mock.calls.some((c) => String(c.arguments[0]).startsWith("listing the diff's files for self-review's brief failed")));
+    } finally {
+      logged.mock.restore();
+    }
+    const asked = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!.prompt, /The factory couldn't list the doc files the branch's diff edits, so list them yourself from the diff\./);
+    assert.doesNotMatch(asked[0]!.prompt, /The branch's diff edits no doc file/);
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "passed"));
+  });
+
   test("an open-pr in a later claim writes the scenario notes the run kept from self-review", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { scenarioNotes: ['"Criterion 1 holds" looks wrong.'] } });
     assert.equal(await h.run(), "done");
@@ -5849,6 +5876,46 @@ describe("runCell", () => {
     assert.match(openPr.body.message, new RegExp(`The check "unit" failed on ${reruns[0].sha.slice(0, 7)}, so the factory re-ran it once, and it passed on the re-run\\.`));
     assert.doesNotMatch(openPr.body.message, /CI failed on/);
   });
+
+  // #907: flaky failures have never named 3 or more tests, so such a failure is charged with no re-run.
+  test("CI failing 3 tests at open-pr is charged at once with no re-run, and Green gets every failed check (#907)", async () => {
+    const h = harness({});
+    let asked = 0;
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [
+      { name: "unit", conclusion: "failure", url: "https://ci/unit", failingTests: ["totals", "rounds"] },
+      { name: "e2e", conclusion: "failure", url: "https://ci/e2e", failingTests: ["rounds", "signs in"] },
+      { name: "build", conclusion: "failure", url: "https://ci/build", logUnread: true as const },
+    ];
+    h.deps.api.rerunFailedChecks = async () => { asked++; };
+    await h.run();
+    assert.equal(asked, 0);
+    const openPr = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started")!;
+    assert.equal(openPr.body.status, "failed");
+    assert.match(openPr.body.message, /The failed checks "unit", "e2e", "build" weren't re-run on [0-9a-f]{7}, since 3 tests failed there\./);
+    for (const u of ["unit", "e2e", "build"]) assert.ok(openPr.body.message.includes(`https://ci/${u}`), u);
+    assert.equal(h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started").length, 2);
+  });
+
+  // #907: the watcher re-ran the head, or a cell that died before reporting its re-run did.
+  for (const other of [false, true]) {
+    test(`CI failing 3 tests ${other ? "says its checks weren't re-run when only another commit's were" : "on a commit re-run before this claim says it was already re-run"} (#907)`, async () => {
+      const h = harness({ nextStage: "open-pr" });
+      const head = h.lockSha!;
+      let asked = 0;
+      h.deps.ctx.ciReruns = [{ sha: other ? "0".repeat(40) : head, checks: ["ci"] }];
+      h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+      h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "failure", url: "https://ci/rerun-2", failingTests: ["totals", "rounds", "signs in"] }];
+      h.deps.api.rerunFailedChecks = async () => { asked++; };
+      await h.run();
+      assert.equal(asked, 0);
+      const { message } = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!.body;
+      const already = /The check "ci" was already re-run once on [0-9a-f]{7}, so nothing is re-run there again\. 3 tests failed there\./;
+      const never = /The failed check "ci" wasn't re-run on [0-9a-f]{7}, since 3 tests failed there\./;
+      assert.match(message, other ? never : already);
+      assert.doesNotMatch(message, other ? already : never);
+    });
+  }
 
   // #1065: the first run's failing tests are named in the message and filed as flaky, and filing that fails goes on.
   test("a re-run that passes names the first run's failing tests and files them as flaky through the cell API (#1065)", async () => {

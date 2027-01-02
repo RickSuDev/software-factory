@@ -63,10 +63,12 @@ export type ProductionLineRow = Issue & ItemPr & {
   resumes_at?: string | null;
   /** PBI 329: an answered row's last decision, approve, changes or answer, which words its label. Null for a Queued row. */
   decision?: string | null;
-  /** PBI 491: true on a row from the claim's own list, one the claim can take next. Only such a row is marked first as a bug item. */
+  /** PBI 491: true on a row from the claim's own list, one the claim can take next. Only such a row is marked first as a bug item, or right after the bugs (#1734). */
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
+  /** #1733: whether the item's own issue carries the "data-collection" label, so the row is marked. */
+  data_collection?: boolean;
 };
 
 /** #1623: a Not ready item on hold, which Floor's on-hold line counts and links to in place of a "Waiting on you" row. */

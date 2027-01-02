@@ -13,6 +13,7 @@ import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type A
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
+import { checkoutFiles, dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
 import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
@@ -43,14 +44,15 @@ import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
-import { quoted } from "../core/ci-findings.ts";
+import { quoted, testsToChargeAtOnce } from "../core/ci-findings.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults, type StoredResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
-import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
+import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
+import { docsToCompareBrief } from "./docs-to-compare.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
-import type { Git } from "./git.ts";
+import { headFromFiles, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
@@ -123,6 +125,11 @@ export type CellContext = {
    * after, since its failure was first recorded.
    */
   failedCiHeads?: (CiFailure & { green?: boolean; answeredSince?: boolean })[];
+  /**
+   * #907: each commit of the run whose checks the factory re-ran before this claim, the watcher's re-runs included, with
+   * the checks it re-ran. So a failure charged there doesn't say its checks weren't re-run. Absent when there's none.
+   */
+  ciReruns?: { sha: string; checks: string[] }[];
   /**
    * #996: for a red main's bug item, the failed checks its main_break row records, each with its URL and the failing
    * tests its log names, as the item's body lists them under "Failed checks". Absent for any other item, a bug item a
@@ -1985,6 +1992,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     gate?: GateLine[];
     /** PBI 545: how an address attempt's agent ended: whether it finished, its denied tool calls, and why it failed. */
     addressEnd?: AddressEnd;
+    /** #524: when the attempt began, on the cell's clock, which its wall time is counted from. */
+    startedAt?: number;
     /** #820: a Red attempt's red evidence, the report its real run of bdd.run wrote and each expected scenario's verdict. */
     redEvidence?: RedEvidence;
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
@@ -2231,7 +2240,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #962: a request held at a stage carries to its next attempt, which goes on from the same commits.
     if (heldAt !== stageId) heldAsk = new Map();
     heldAt = stageId;
-    current = { stageId, attempt, report: null, ...(briefed.length ? { briefedWith: { tried, findings: briefed } } : {}) };
+    current = { stageId, attempt, report: null, startedAt: d.now().getTime(), ...(briefed.length ? { briefedWith: { tried, findings: briefed } } : {}) };
     meter.open(stageId, attempt);
     // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
@@ -2313,6 +2322,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
+      // #524: what a Red attempt cost beside its tokens, so a later Retro can tell whether the red brief helped.
+      ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, { bdd: config.bdd.run, test: config.commands.test }),
+        ...(c.startedAt === undefined ? {} : { wallMs: Math.max(0, d.now().getTime() - c.startedAt) }) } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address
       // agent that didn't finish gives its last message, unless the call's own failure detail says more.
@@ -2617,9 +2629,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
   // bdd.run with `--dry-run` added (PBI 185). The report is removed first, so a dry run that writes none isn't read
   // as the report bdd.parse left behind.
-  const dryRun = async () => {
+  const dryRun = async (filter = "") => {
     await rm(join(dir, config.bdd.report), { force: true });
-    const r = await exec(`${config.bdd.run} --dry-run`);
+    const r = await exec(`${config.bdd.run} --dry-run${filter}`);
     const path = join(dir, config.bdd.report);
     return { ...r, report: existsSync(path) ? await readFile(path, "utf8") : null };
   };
@@ -3112,7 +3124,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // so the factory gives up and asks a person instead.
   // PBI 233: before a red CI is charged, its failed checks are re-run once, and CI is read again. A pass on the re-run
   // counts as green. Either way the stage's message says what was re-run and how it ended. A commit's checks are re-run
-  // once at most, and only the ones that failed.
+  // once at most, and only the ones that failed. #907: failed checks that name 3 or more failing tests between them
+  // aren't re-run, and the message says so.
   // PBI 515: CI still running on the head ends the claim (CiRunning), unless `holdClaimOnPendingCi` is set. `since` is
   // when the stage began waiting on it, which an earlier claim's ciWait names.
   // #974: a re-run ends the claim the same way once it's asked for (CiRunning with the re-run), unless
@@ -3231,6 +3244,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     const failed = failedNames(before);
     if (!failed.length) return ci;
+    // #907: flaky failures have never named 3 or more tests, so such a failure is charged as it stands.
+    const tests = testsToChargeAtOnce(before);
+    if (tests) {
+      const earlier = ctx.ciReruns?.find((r) => r.sha === sha);
+      ciNotes([earlier ? alreadyRerunNote(sha, earlier.checks, tests) : notRerunNote(sha, failed, tests)], sha);
+      return ci;
+    }
     let rerun = failed;
     try {
       const answer = await api.rerunFailedChecks(sha, failed);
@@ -3500,9 +3520,26 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await sendTransition({ event: "scenarios_written", question: { kind: "sign_off", body }, scenariosSha: sha, lockedFiles: locked });
   };
 
+  // #524: the red brief, worked out as each Red attempt starts, so a retry's leaves out what the attempt before it
+  // defined. Its dry run is bdd.run's with the item's tag added. One that fails costs the brief its undefined steps only.
+  const redBriefNow = async (): Promise<string> => {
+    const command = `${config.bdd.run} --dry-run --tags "${tag}"`;
+    const r = await dryRun(` --tags "${tag}"`);
+    // The attempt's commit takes whatever git doesn't ignore, and this report is no evidence of Red's.
+    await rm(join(dir, config.bdd.report), { force: true });
+    const real = r.report === null ? null : notDryRun(r.report);
+    const texts = await features(dir);
+    const facts = r.stopped || r.report === null || real ? null
+      : dryRunFacts(r.report, tag, { dir, features: texts, files: await checkoutFiles(dir), report: config.bdd.report });
+    const error = r.stopped ? stoppedFinding("bdd.run with --dry-run added", command, limitMinutes, r.out)
+      : real ? `\`${command}\` didn't do a dry run (${real})`
+      : `\`${command}\` exited ${r.code}: ${r.out.trim() || "it printed nothing"}`;
+    return redBrief({ scenarios: scenariosTagged(texts, tag), dry: facts ?? { error, stepFiles: await stepFilesByText(dir) }, command: itemRun(config.bdd.run, tag) });
+  };
+
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
+      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)));
       const undone = await keepLock("red", `red(${tag}): step definitions`, sessionReport(said));
       // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
       // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
@@ -3906,6 +3943,29 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     );
   };
 
+  // #787: every path the branch changes against the base. Self-review's brief and the risk classifier both need the list,
+  // so it's kept for as long as HEAD and the base stay at the two commits it was read at, and a run starts one git
+  // process for it (PBI 1136). When the checkout's files don't give both commits, git is asked each time.
+  let listedAt: { head: string; base: string; files: string[] } | null = null;
+  const branchFiles = async (): Promise<string[]> => {
+    const head = headFromFiles(dir);
+    const base = refFromFiles(dir, `refs/remotes/origin/${ctx.base}`);
+    if (listedAt && listedAt.head === head && listedAt.base === base) return listedAt.files;
+    const files = await changedFiles(dir, `origin/${ctx.base}...HEAD`);
+    listedAt = head && base ? { head, base, files } : null;
+    return files;
+  };
+
+  // #787: the docs the self-reviewer compares with the code. Each round reads the diff again, since a fix pass may have
+  // edited another doc. A diff git can't list leaves the reviewer to list it, rather than failing the review.
+  const docsNote = async () => {
+    const changed = await branchFiles().catch((e: unknown) => {
+      console.error("listing the diff's files for self-review's brief failed, so it names none:", e);
+      return null;
+    });
+    return docsToCompareBrief(changed, [ctx.title, ...ctx.acceptanceCriteria, ctx.itemBody ?? ""].join("\n\n"));
+  };
+
   // #1699: the newest commit since `from` on the branch's own line that changes a file other than a locked feature file,
   // empty when none does. It goes by the paths, not the message, so an agent's message can't pass for the factory's.
   const lastFix = async (from: string): Promise<string> => {
@@ -4002,7 +4062,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       reviewRounds++;
       // PBI 614: nor for a rewrite of a commit already on GitHub, such as a reworded message, since no fix may make one.
       const pushed = pushedReviewNote("hold open");
-      const r = await say("self-review", brief(await promptOf("self-review"), item(), understandNote(), `The base is \`origin/${ctx.base}\`.`, suiteNote, locked, pushed, await missingNote("reviewer"), rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
+      const r = await say("self-review", brief(await promptOf("self-review"), item(), understandNote(), `The base is \`origin/${ctx.base}\`.`, await docsNote(), suiteNote, locked, pushed, await missingNote("reviewer"), rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
       const verdicts = parseJudgement(r.text, pr);
       await sendPolicyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
@@ -4055,7 +4115,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const shadowTier = async (): Promise<{ tier: Tier; reasons: string[] }> => {
     const range = `origin/${ctx.base}...HEAD`;
     try {
-      const files = await changedFiles(dir, range);
+      const files = await branchFiles();
       const diff = (await run("git", ["diff", "--no-renames", range], { cwd: dir, maxBuffer: 64 * 1024 * 1024 })).stdout;
       return await classifyRisk(diff, files, {
         sop, config, risk: policies.risk, dodVerdicts, signal: abort.signal, effort,
@@ -4319,7 +4379,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (e instanceof CiRunning && current && spent > 0) current.retryCarry = openPrCarry(spent, findings);
       throw e;
     });
-  // #1483: CI that failed there starts no session either. Its failed checks are re-run once, as after the session, and a
+  // #1483: CI that failed there starts no session either. Its failed checks are re-run once, as after the session (and
+  // as there, not when they name 3 or more failing tests, #907), and a
   // re-run still going ends the claim through CI pending. Checks that fail again, or that the repo host won't re-run,
   // are the attempt's CI failure: `failed` is returned, for the pass back to Green, unless the base fails the same tests.
   // Returns `none` when no CI ran on the commit at all, as in a repo whose CI runs only on `pull_request`, before the PR
@@ -4377,7 +4438,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     if (s.status !== "failure") return s.status === "none" ? "none" : "read";
     await stopIfMovedOn();
-    console.log(`open-pr: CI on ${head} failed, so no agent session starts before its failed checks have passed a re-run`);
+    console.log(`open-pr: CI on ${head} failed, so no agent session starts unless its failed checks pass a re-run`);
     const ci = await settleCi(head, s, true, since).catch((e: unknown) => {
       // The summary isn't done, so the claim after the re-run or the question's answer runs the session.
       if (e instanceof CiRunning || e instanceof PendingCi) {
@@ -5946,7 +6007,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     if (r) {
       await failedReport(api.stage({ stageId: r.stageId, attempt: r.attempt, status: "failed", model: r.model, effort: r.effort, tokensIn: r.tokensIn, tokensOut: r.tokensOut,
-        costUsd: r.costUsd, message: e.message, failureReason: failureReason({ error: e.message, message: r.failureReason }), ...(r.usage ? { usage: r.usage } : {}) }),
+        costUsd: r.costUsd, message: e.message, failureReason: failureReason({ error: e.message, message: r.failureReason }), ...(r.usage ? { usage: r.usage } : {}),
+        ...(r.testRuns === undefined ? {} : { testRuns: r.testRuns }), ...(r.wallMs === undefined ? {} : { wallMs: r.wallMs }) }),
       `${r.stageId} attempt ${r.attempt}'s failed report`);
     } else if (current) {
       const what = `${current.stageId} attempt ${current.attempt}'s failed report`;

@@ -7,7 +7,7 @@ import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { ChangeCause, CiCheck, RepoHost } from "../adapters/types.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { firstRuns, type FirstRun } from "../cell/ci-rerun.ts";
-import { ciFailureOf, ciFindings, ciSharedWithBase, type CiFailure } from "../core/ci-findings.ts";
+import { ciFailureOf, ciFindings, ciSharedWithBase, testsToChargeAtOnce, type CiFailure } from "../core/ci-findings.ts";
 import { withTx } from "../store/db.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
 
@@ -21,7 +21,8 @@ import { IllegalTransition, transitionItem } from "../store/items.ts";
  * With `at.fixesBreak`, for the bug item of a break on main that still stands, a failure the base shares counts all the
  * same: the bug item's PR is meant to make main's failing tests pass, so failing them means it hasn't fixed main yet
  * (PBI 618).
- * With `reruns`, the failed checks are re-run once first, and only a check still red after its re-run counts. A
+ * With `reruns`, the failed checks are re-run once first, and only a check still red after its re-run counts. Failed
+ * checks that name 3 or more failing tests between them count at once, with no re-run (#907). A
  * re-run check that GitHub still shows at its old failed run once RERUN_DEADLINE_MS has passed on `clock` counts as it
  * failed, and the failure's `neverRerun` names it (PBI 394).
  */
@@ -133,6 +134,8 @@ async function afterRerun(
     if (checks.some((c) => c.conclusion === "pending")) return WAIT;
     const failed = checks.filter((c) => c.conclusion === "failure").map((c) => c.name);
     if (!failed.length) return asRead(checks);
+    // #907: flaky failures have never named 3 or more tests, so nothing is re-run or recorded and the failure stands.
+    if (testsToChargeAtOnce(checks)) return asRead(checks);
     const finished = Math.max(0, ...checks.filter((c) => failed.includes(c.name) && c.completedAt).map((c) => Date.parse(c.completedAt!) + 1));
     const requestedAt = new Date(Math.max(clock.now().getTime(), finished));
     if (await reruns.claim(sha, failed, requestedAt, firstRuns(failed, checks))) {

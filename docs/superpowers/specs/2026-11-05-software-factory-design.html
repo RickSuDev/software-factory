@@ -1373,6 +1373,8 @@ stateDiagram-v2
 
     read on each poll beside the priority,
 
+    then every data collection item (#1734),
+
     then every other item (PBI 514).
 
     While its Start now holds,
@@ -1387,6 +1389,8 @@ stateDiagram-v2
 
     Among the bug items,
 
+    among the data collection items,
+
     and among the rest,
 
     the final-stage group comes first,
@@ -1395,9 +1399,9 @@ stateDiagram-v2
 
     1 first.
 
-    Within one bug label,
+    Within one of those three,
 
-    group and priority,
+    one group and one priority,
 
     answered items come first,
 
@@ -1424,6 +1428,18 @@ stateDiagram-v2
     is ordered among the bug items all the same,
 
     though neither page marks it as one (PBI 1080).
+
+    An item that carries both labels is claimed among the bug items.
+
+    An item that an unfinished data collection item depends on,
+
+    directly or down a chain of open dependencies, a Failed one included,
+
+    is ordered among the data collection items,
+
+    unless it already comes earlier,
+
+    though neither page marks it as one (#1734).
 
     An item that an item marked Start now depends on,
 
@@ -1469,7 +1485,11 @@ stateDiagram-v2
 
     Floor's "Production Line" lists the items in this order,
 
-    and marks each waiting bug item as coming first as a bug item (PBI 491).
+    and marks each waiting bug item as coming first as a bug item (PBI 491),
+
+    and each waiting data collection item that isn't a bug item as coming right after the bugs,
+
+    unless it's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it (#1734).
 
     A Queued item whose stage ended its claim while CI on the commit it pushed was still running, or while a re-run of that commit's failed checks was still running, is passed over
 
@@ -1943,6 +1963,8 @@ stateDiagram-v2
 
     what it spent and its last message,
 
+    a Red attempt's wall time and number of test runs (#524),
+
     and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
 
     each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
@@ -2232,11 +2254,25 @@ stateDiagram-v2
 
     The worker prints one line as it starts saying it checks each claim before it's filed, which is the change's live evidence.
 
-    Another agent call on the coding model writes a retro PBI's title,
+    A claim that holds is written up as a retro PBI before it is filed.
+
+    Another agent call on the coding model writes its title,
 
     body and acceptance criteria against that repo's Definition of Ready,
 
     its <code>.factory/dor.md</code> or the factory's default from <code>main</code>.
+
+    When the PBI changes any of the factory's own rules, that call adds an entry for each to its <code>## Changes the factory's rules</code> section,
+
+    with the Before read from the file on main.
+
+    Before the PBI is filed, the factory holds each entry to main as the readiness check does,
+
+    and an entry that fails goes back to that call once with the reason.
+
+    A PBI whose entries still fail is filed as written, and its readiness check fails it as before.
+
+    A PBI that names no plan task or spec section it implements goes back the same way, in a repo whose Definition of Ready asks for one (#538).
 
     A retro PBI for the factory's own repo is written with the factory's rules as <code>main</code> holds them when it is filed (PBI 752):
 
@@ -2248,7 +2284,7 @@ stateDiagram-v2
 
     A spec that can't be read from <code>main</code> fails that filing with an error naming the spec's path,
 
-    and a writer reply that still holds a "To be filled in" placeholder isn't filed.
+    and a writer reply that still holds a "To be filled in" placeholder isn't filed, on either draft.
 
     The factory adds the problem's text,
 
@@ -2261,6 +2297,40 @@ stateDiagram-v2
     and a link to each closed <code>retro</code> issue that covered the problem,
 
     which stays closed.
+
+    The writer also says whether the fix depends on a fact that no record holds, and then what to record, where, and which decision needs it (#1735).
+
+    A reply that names a fact and leaves one of those out counts as one that can't be read.
+
+    For the data collection PBI it also gives whatever the repo's Definition of Ready asks an item to name, such as the spec section the recording implements, and that PBI's body says it.
+
+    That body is held to the same check before filing as the retro PBI's, and one that fails sends the writer's reply back once with the reason, before either PBI is filed.
+
+    The second reply is filed as written.
+
+    A data collection PBI an earlier try already filed isn't checked again.
+
+    For a missing fact the factory reads every issue in that repo with the <code>data-collection</code> label, open or closed, whoever filed it, and the ones it is filing for the same Retro,
+
+    and one agent call on the coding model says which of them collect that fact, in whatever words.
+
+    The newest open one that does blocks the retro PBI, whose body links it.
+
+    When only closed ones do, whatever they were closed as, the retro PBI links them and nothing blocks it.
+
+    When none does, the factory first files a data collection PBI in the same repo, with the <code>data-collection</code>, <code>retro</code> and opt-in labels, and puts it on the same board.
+
+    It creates the <code>data-collection</code> label in a repo that lacks one.
+
+    Credentials are taken out of the data collection PBI's title and body as they are for a retro PBI, and out of the title before it's cut (#1052).
+
+    The retro PBI is then filed, blocked by the data collection PBI, and put on the board last, so the factory never takes it in while its blocker is missing.
+
+    It is free to start once the data collection PBI closes, by the rule every blocked item follows.
+
+    The check for issues that cover a problem is told which ones carry the <code>data-collection</code> label, and that one which only collects data about a problem doesn't cover it.
+
+    The worker prints one line as it starts saying the filing blocks such a fix by a data collection PBI, which is the change's live evidence.
 
     A retro PBI or comment about a code problem quotes the part of the item's merged diff it names,
 
@@ -2327,6 +2397,16 @@ stateDiagram-v2
     Each retro PBI holds a hidden marker naming its Retro and improvement,
 
     so one filed but not recorded is found on the next try instead of filed again.
+
+    A data collection PBI holds a marker of its own, naming the Retro and the improvement that first needed the fact,
+
+    so the next try blocks that improvement's retro PBI by it even when the writer then words the fact another way or names none (#1735).
+
+    That try first puts an open one the factory hasn't taken in on the board, even when the problem then only gets a comment.
+
+    A blocked retro PBI's marker names its blocker, so a try that stopped before adding the blocker is finished by the next one, which adds it and then puts the retro PBI on the board.
+
+    Only a blocker named right after the PBI's own marker counts, so one in text the factory didn't write, such as another issue's title, adds none.
 
     A Retro recorded before PBI 452 doesn't say what each improvement is about,
 
@@ -2569,6 +2649,24 @@ stateDiagram-v2
       <td>Step definitions written,
 
       plus stubs for the entry points the When steps call.
+
+      Before the agent starts, the factory puts a red brief in its prompt.
+
+      The brief lists the item's scenarios by feature file path and scenario name,
+
+      the steps in those scenarios that have no matching step definition as a dry run of <code>bdd.run</code> reports them,
+
+      and the path of each existing step-definition file.
+
+      It also gives one command that runs only the item's scenarios,
+
+      and the agent runs tests with that command,
+
+      never the full suite.
+
+      Each Red attempt's record holds its input token count,
+
+      wall time and number of test runs.
 
       A stub returns an empty or default value and holds no behaviour,
 
@@ -3016,6 +3114,10 @@ stateDiagram-v2
 
       so a flaky check doesn't cost an attempt.
 
+      When the failed checks' logs name 3 or more failing tests between them, each counted once, the factory re-runs nothing and records no re-run, since flaky failures have named fewer.
+
+      It charges the attempt at once, sends every failed check back with its findings, and says in the stage's message how many tests failed.
+
       A check run that was cancelled is neither failed nor passed, and it is never charged.
 
       When a later push to the branch cancelled the run a stage waits on, the stage ends its wait without charging the attempt, and the item goes back to Queued at the same stage, so its next claim starts from the branch's newest commit.
@@ -3307,9 +3409,9 @@ stateDiagram-v2
 
       CI that failed on the head starts no agent session.
 
-      Its failed checks are re-run once, unless they were already re-run on that commit, and a re-run still going ends the claim through ci_pending.
+      Its failed checks are re-run once, unless they were already re-run on that commit or name 3 or more failing tests between them, and a re-run still going ends the claim through ci_pending.
 
-      Checks that fail again, or that GitHub won't re-run, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
+      Checks that fail again, that GitHub won't re-run, or that name 3 or more failing tests between them, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
 
       Any other finished CI on the head starts the agent as before.
 
@@ -3411,7 +3513,7 @@ stateDiagram-v2
 
       a pass moves on,
 
-      and a failure has its failed checks re-run once there and is charged on that commit.
+      and a failure has its failed checks re-run once there, unless they name 3 or more failing tests between them, and is charged on that commit.
 
       A person's push that cancelled CI on the waited commit still sends the item back through <code>ci_superseded</code>, from the person's commit.
 
@@ -3921,6 +4023,8 @@ stateDiagram-v2
 
       a flaky check doesn't cost the item a claim, a base merge and a PR review round.
 
+      As at stage 7, when the failed checks name 3 or more failing tests, nothing is re-run, and the same poll or delivery sends the item back with the failure as its findings.
+
       A check that passed on its re-run had a flaky first run, so each test that first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065).
 
       The re-run is recorded by run and sha with the cell's,
@@ -4114,6 +4218,8 @@ stateDiagram-v2
       as at stage 7,
 
       and only a check still red after the re-run is charged (PBI 233).
+
+      As at stage 7, 3 or more failing tests are charged at once with no re-run.
 
       CI failing on the addresser's fix goes back to stage 5,
 
@@ -4453,7 +4559,15 @@ stateDiagram-v2
 
       with the factory's opt-in label and a <code>retro</code> label.
 
-      A problem an open issue already covers, a <code>retro</code> PBI or an ordinary one, gets a comment there instead of a new PBI.</td>
+      A problem an open issue already covers, a <code>retro</code> PBI or an ordinary one, gets a comment there instead of a new PBI.
+
+      When the fix for a problem depends on a fact that no record holds, the Retro also files a data collection PBI, which says what to record and carries a data-collection label beside those two, and files the problem's PBI as blocked by it.
+
+      Before it files one, it checks every existing data collection PBI, open or closed, and files no second one for the same fact.
+
+      When an open one covers the fact, the problem's PBI is blocked by that one.
+
+      When only a closed one covers it, the problem's PBI links it and isn't blocked.</td>
       
       <td>Retry.
 
@@ -4950,6 +5064,24 @@ Feature: Export invoices to CSV
     and doesn't hold a WIP slot while it runs.
 
     CI runs the full suite on the pushed commit.
+
+    The red brief gives Red's agent the same command (#524).
+
+    The dry run behind the brief is <code>bdd.run</code> with <code>--dry-run --tags "&lt;tag&gt;"</code> added,
+
+    run as each attempt starts,
+
+    so a retry's brief leaves out a step the attempt before it defined.
+
+    The brief names each of the item's scenarios <code>bdd.run</code> leaves out,
+
+    since that dry run doesn't read their steps.
+
+    When the dry run fails, the agent still starts:
+
+    the brief then gives the dry run's error in place of the undefined steps,
+
+    and the factory finds the step-definition files by their text.
 
     Red's stage on Run detail names the command it ran.
 
@@ -5768,6 +5900,30 @@ Feature: Export invoices to CSV
     and fails on each program started with <code>detached: true</code>, naming the file and the line,
 
     unless a comment on that line says why.
+
+    A script, the time check, warns when the suite gets slow (#1099).
+
+    <code>node scripts/suite-time.ts &lt;report&gt;</code> reads the scenario report a run leaves, or several machines' reports joined into one,
+
+    and adds up the scenarios' own times, so the total doesn't depend on how many machines or workers ran them.
+
+    A job in <code>ci.yml</code> runs it on each push to <code>main</code> whose tests passed, and it isn't a required check.
+
+    It prints a GitHub warning when the total is over the suite's limit, 480 minutes,
+
+    and one for each scenario that took more than 30 seconds, with its name, feature file and time.
+
+    When the total is over the limit in a run on <code>main</code>, it also opens an issue labelled <code>factory</code>
+
+    that names the limit, the total, the run's URL and the ten slowest scenarios,
+
+    unless the issue an earlier run opened is still open.
+
+    When two runs open one at the same time, the later issue is closed again as a duplicate.
+
+    It always exits 0, since a busy machine makes a scenario slower and that isn't the item's fault:
+
+    a report that's missing or can't be read, a missing token or a refusal from GitHub is only printed.
 
     No step starts a server on, or connects to, a port fixed in its code:
 
@@ -6927,6 +7083,36 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Self-review compares the docs with the code (#787).</b>
+
+    The self-reviewer's brief tells it to compare what the code does with what the docs to compare say,
+
+    and to report a finding for every place where they differ.
+
+    A file, input, config key or source the code reads and those docs don't list is one,
+
+    and so is a behaviour they describe and the code doesn't have.
+
+    The docs to compare are the spec sections, plan tasks and other docs that the change touches or the item names,
+
+    whether or not the diff edits them.
+
+    Every round's brief lists the doc files the branch's diff edits at that round, deleted ones included:
+
+    Markdown files, and HTML files under <code>docs/</code>.
+
+    It also lists each spec section and plan task the item's title, acceptance criteria or issue text names by number,
+
+    in a list as well as alone, and a range such as <code>Tasks 18 to 20</code> as a range.
+
+    Only the numbers are taken from that text, since it's untrusted.
+
+    The brief says so when there are none to list, or when git can't list the diff, and the review goes on.
+
+    Such a finding takes the same fix loop as any other, with no state or route of its own.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>A resumed Green passes on an earlier gate pass at the head (#850).</b>
 
     A drain, a restart, a pause, an operator's stop or a lost lease can cut a Green attempt short after its gate passed.
@@ -7628,9 +7814,15 @@ Feature: Export invoices to CSV
 
     and the next poll gates it and asks again (PBI 143).
 
+    The worker's log gives the run's own reason, so a request that is too long doesn't read as an outage (#538).
+
     Before a new split is saved or filed,
 
-    the readiness judge checks each proposed child,
+    each child is held to <code>main</code> and to what it implements,
+
+    and one that fails goes back to the coding model once before the judge is asked about it (#538).
+
+    Then the readiness judge checks each proposed child,
 
     as the issue it would be filed as,
 
@@ -7647,6 +7839,8 @@ Feature: Export invoices to CSV
     criteria and needs stay as proposed.
 
     A child that still fails,
+
+    either check,
 
     or that the judge flags,
 
@@ -7689,6 +7883,8 @@ Feature: Export invoices to CSV
     edits the issue and gates it again at once,
 
     and that result stands.
+
+    A rewritten body that still fails the check before Readiness after it went back is dropped, the issue isn't edited, and the worker's log says why (#538).
 
     It edits only an issue its own App opened,
 
@@ -7756,7 +7952,11 @@ Feature: Export invoices to CSV
 
     such as a Before that isn't on <code>main</code> word for word
 
-    or a heading that names no spec section or policy file.
+    or a heading that names no spec section or policy file,
+
+    nor one that names nothing it implements where <code>dor.md</code> asks for it,
+
+    once the rewrite has gone back to the coding model with the reason and still fails (#538).
 
     A proposal nobody accepted stays until the text changes.
 
@@ -7843,6 +8043,36 @@ Feature: Export invoices to CSV
     <li><b>Changing the factory's own rules.</b>
 
     An item says it changes the factory's own rules under the heading <code>## Changes the factory's rules</code> (PBI 395).
+
+    When the factory writes an item itself, as a retro PBI, a split's child or a proposed rewrite,
+
+    it decides whether the item changes any of the factory's own rules,
+
+    and for each one it does, it adds an entry to that section with the Before read from the file on main.
+
+    Before the item goes to Readiness, the factory holds the section to main as the readiness check does.
+
+    An entry that fails sends the item back to its writer with the reason and uses no readiness round.
+
+    The same check holds the item to the Definition of Ready's criterion that it names the plan task or spec section it implements,
+
+    and an item that names neither goes back to its writer the same way.
+
+    A section or task the item only says is unchanged doesn't count as one it names (#538).
+
+    One it names beside words that say something else is unchanged does count, and so does one whose wording could mean either.
+
+    So does one it says it implements as it stands.
+
+    The request to write an item lists which changes are changes to the factory's rules, with #426 as its example,
+
+    and holds the rules as <code>main</code> has them (#538).
+
+    A retro PBI's request does so for the factory's own repo, and a split's or a rewrite's for a repo whose <code>dor.md</code> has a line about the factory's rules.
+
+    A heading in the section that isn't a <code>###</code> entry, and a section with no entry, fail the check too.
+
+    An item goes back once each time it is written.
 
     Each rule it changes gets a <code>### Spec §N</code> heading,
 
@@ -8972,6 +9202,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     "Production Line" shows such an item as waiting on CI.</li>
 
+    <li><b>Data collection items.</b>
+
+    An item is a data collection item when its GitHub issue carries the <code>data-collection</code> label, in any letter case (#1733).
+
+    The poller reads the label on every poll, as it reads <code>bug</code>, and records on the item whether it is there.
+
+    Once a poll finds the label gone, the item is an ordinary item again.
+
+    Only the item's own label counts: an item that depends on a data collection item, or that one depends on, isn't one for that.
+
+    The scheduler claims data collection items after the bug items and before every other item,
+
+    as "Claim order" above says (#1734).</li>
+
   </ul>
 
   <p><b>Formula first.</b>
@@ -9159,6 +9403,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       A split child shows "part of #N",
 
       linking to its parent's Run detail.
+
+      A "Production Line" row has a "data collection" badge when the item's own issue carries the <code>data-collection</code> label,
+
+      and no other row has one (#1733).
+
+      While the item can be claimed next, its row also says it comes "right after the bugs",
+
+      unless it's a bug item too, whose row says "first as a bug item" instead (#1734).
+
+      A data collection item that's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it,
+
+      doesn't have those words on its row.
 
       A Split parent shows in neither list,
 
@@ -9599,6 +9855,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       An item Failed after <code>dod_failed</code> shows under its state when it was last re-checked,
 
       or that it hasn't been re-checked yet (PBI 369).
+
+      An item whose own issue carries the <code>data-collection</code> label shows a "data collection" badge under its state,
+
+      and no other item does (#1733).
+
+      Beside the badge, the page says the item is claimed right after the bugs,
+
+      unless it's a bug item too, whose page says where the <code>bug</code> label puts it instead (#1734).
+
+      When it's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it,
+
+      the page says so and why instead: its Start now, or an item that depends on it.
 
       An item whose readiness check read a "Changes the factory's rules" section shows a Rule changes section (PBI 395):
 
@@ -10112,9 +10380,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and move it one place among the items it's ordered with,
 
-      which share its bug label,
+      which share its kind, bug, data collection or ordinary (#1734),
 
-      group and priority (PBI 514).
+      its group and its priority (PBI 514).
 
       A move keeps the issue creation time it lands at,
 
@@ -13338,6 +13606,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
       It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      An ended Red attempt's <code>test_runs</code> is how many commands its agent ran that execute scenarios or unit tests,
+
+      a dry run not counted,
+
+      and its <code>wall_ms</code> is its wall time in milliseconds on the cell's clock.
+
+      Each is null on an attempt whose cell never reported it:
+
+      any other stage's attempt,
+
+      a Red attempt the control plane ended, as when it stalled, its cell's lease ran out or its item left InProgress,
+
+      and one that ended before the columns existed (#524).
 
       A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
 

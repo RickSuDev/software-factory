@@ -10,7 +10,7 @@
 // The run's cost is the sum of its attempts' recorded costs, as Floor and the Phase 0 report add it up.
 //
 // The scenarios of a call in progress run the engine's stageMeter, which every cell agent call goes through, with a
-// scripted agent whose messages are folded by the real foldMessages. The meter reports to a fake `usage` beside its
+// scripted agent whose messages go through the cell's real runAgent, handed a fake Agent SDK stream. The meter reports to a fake `usage` beside its
 // transcript upload. Only setInterval is mocked, and "the cell reports the attempt's usage so far" moves it on by
 // TRANSCRIPT_UPLOAD_MS, the time between two uploads. The model's rates are handed to the meter.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { apiRates, type ApiRates } from "../../src/agent/rates.ts";
-import { foldMessages, type AgentResult } from "../../src/agent/run.ts";
+import { runAgent, type AgentResult } from "../../src/agent/run.ts";
 import { floor } from "../../src/api/reads.ts";
 import { httpCellApi, LeaseLost, type HttpCellApi, type UsageReport } from "../../src/cell/api-client.ts";
 import { stageMeter, TRANSCRIPT_UPLOAD_MS } from "../../src/cell/engine.ts";
@@ -40,11 +40,11 @@ import { cellServer, ctx as itemCtx, mainItem, reopenRequeueClaim } from "./pbi-
 import { keepLine } from "./pbi-1487.steps.ts";
 
 const repo = process.cwd();
-const MODEL = "claude-opus-5-5";
+export const MODEL = "claude-opus-5-5";
 /** The lease generation PBI 574 holds its item at, whose token the item's cell keeps after its lease is lost. */
 const GENERATION = 1;
 
-type Call = { push(m: unknown): void; end(): void; cutOff(): void; done: Promise<AgentResult>; settled: boolean };
+export type Call = { push(m: unknown): void; end(): void; cutOff(): void; done: Promise<AgentResult>; settled: boolean };
 
 type Mine = {
   /** The item's cell: its client, and the status of each answer the cell API gave it. */
@@ -70,13 +70,13 @@ type Mine = {
   started?: string[];
 };
 
-function mine(world: object): Mine {
+export function mine(world: object): Mine {
   const w = world as { pbi1525?: Mine };
   w.pbi1525 ??= { statuses: [], calls: [], ids: 0, reports: [], failNext: false, failed: 0 };
   return w.pbi1525;
 }
 
-After({ tags: "@pbi-1525" }, async function () {
+After({ tags: "@pbi-1525 or @pbi-1792" }, async function () {
   const m = mine(this);
   for (const c of m.calls) c.end();
   await Promise.allSettled(m.calls.map((c) => c.done));
@@ -86,17 +86,17 @@ After({ tags: "@pbi-1525" }, async function () {
 
 // ---- usage, as the steps write it ----
 
-const USAGE = String.raw`(\d+) tokens in, (\d+) tokens out and a cost of \$(\d+\.\d\d)`;
+export const USAGE = String.raw`(\d+) tokens in, (\d+) tokens out and a cost of \$(\d+\.\d\d)`;
 const ATTEMPT = String.raw`(\S+) attempt (\d+)`;
-const re = (text: string) => new RegExp(`^${text}$`);
-const usageOf = (tokensIn: string, tokensOut: string, cost: string): Usage => ({ tokensIn: Number(tokensIn), tokensOut: Number(tokensOut), costUsd: Number(cost) });
+export const re = (text: string) => new RegExp(`^${text}$`);
+export const usageOf = (tokensIn: string, tokensOut: string, cost: string): Usage => ({ tokensIn: Number(tokensIn), tokensOut: Number(tokensOut), costUsd: Number(cost) });
 /** A cost to a hundredth of a cent, so a sum of binary fractions compares as the dollars it stands for. */
 const dollars = (n: number) => Number(n.toFixed(4));
-const pick = (u: Usage): Usage => ({ tokensIn: u.tokensIn, tokensOut: u.tokensOut, costUsd: dollars(u.costUsd) });
+export const pick = (u: Usage): Usage => ({ tokensIn: u.tokensIn, tokensOut: u.tokensOut, costUsd: dollars(u.costUsd) });
 
 // ---- the item's cell and what it reports ----
 
-async function cellOf(world: object): Promise<HttpCellApi> {
+export async function cellOf(world: object): Promise<HttpCellApi> {
   const m = mine(world);
   if (!m.api) {
     const port = ((await cellServer(world)).address() as AddressInfo).port;
@@ -280,7 +280,7 @@ Then(re(`Floor doesn't show ${ATTEMPT}'s message as the item's last agent messag
 
 // ---- an attempt whose agent calls the scenario scripts ----
 
-/** One call's messages, pushed as the scenario goes and folded by the real foldMessages. */
+/** One call's messages, pushed as the scenario goes and folded by the real runAgent. */
 function script(): Omit<Call, "done" | "settled"> & { stream: AsyncIterable<SDKMessage> } {
   const queue: unknown[] = [];
   let over = "no" as "no" | "ended" | "cut off";
@@ -301,7 +301,7 @@ function script(): Omit<Call, "done" | "settled"> & { stream: AsyncIterable<SDKM
 }
 
 /** Lets every pushed message and every report a tick started be taken. All of it is in memory, so no time has to pass. */
-async function settle(): Promise<void> {
+export async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
@@ -314,7 +314,7 @@ function meterOf(world: object): ReturnType<typeof stageMeter> {
       const { next } = m;
       assert.ok(next, "the scripted agent has no call to run");
       m.next = undefined;
-      return foldMessages(next.stream, a.onMessage).then((r) => ({ ...r, model: a.model }));
+      return runAgent(a, () => next.stream);
     }, {
       upload: async () => {},
       usage: async (b) => {
@@ -331,7 +331,7 @@ function meterOf(world: object): ReturnType<typeof stageMeter> {
   return m.meter;
 }
 
-function startCall(world: object): Call {
+export function startCall(world: object): Call {
   const m = mine(world);
   const meter = meterOf(world);
   const { stream, ...ends } = script();
@@ -344,7 +344,7 @@ function startCall(world: object): Call {
   return call;
 }
 
-const lastCall = (world: object): Call => {
+export const lastCall = (world: object): Call => {
   const call = mine(world).calls.at(-1);
   assert.ok(call, "the attempt has no agent call");
   return call;
@@ -370,14 +370,19 @@ async function streams(world: object, call: Call, tokensIn: number, tokensOut: n
   await settle();
 }
 
-async function finishes(call: Call, u: Usage): Promise<void> {
+export async function finishes(call: Call, u: Usage): Promise<void> {
+  givesResult(call, u);
+  call.end();
+  await call.done;
+  await settle();
+}
+
+/** The call's result message. The call goes on until it's ended or cut off. */
+export function givesResult(call: Call, u: Usage): void {
   call.push({
     type: "result", subtype: "success", is_error: false, result: "done", session_id: "scenario-1525", total_cost_usd: u.costUsd, permission_denials: [],
     modelUsage: { [MODEL]: { inputTokens: u.tokensIn, outputTokens: u.tokensOut, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: u.costUsd } },
   });
-  call.end();
-  await call.done;
-  await settle();
 }
 
 Given(/^the model's API rates are \$([\d.]+) per million tokens in and \$([\d.]+) per million tokens out$/, function (tokensIn: string, tokensOut: string) {
@@ -433,7 +438,7 @@ Given(/^an attempt's first agent call streamed messages that used (\d+) tokens i
   });
 
 /** The meter's next report: what the time between two transcript uploads brings. */
-async function reports(world: object): Promise<void> {
+export async function reports(world: object): Promise<void> {
   const m = mine(world);
   const before = m.reports.length;
   await settle();

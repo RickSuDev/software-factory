@@ -347,8 +347,8 @@ export async function decideFeatureChange(
       await dropMergeNotes(c, run.id);
     } else {
       // `/context` reads the note on the attempt that asked as the next claim's retry. For pr-review, which runs while
-      // the run stays at open-pr or address, `/context` hands it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer
-      // gives the stage its tries afresh.
+      // the run is at pr-review, or still at address after an address (#1763), `/context` hands it as pr-review's, and the
+      // engine keeps it for pr-review's addresser. No tries are spent: the owner's answer gives the stage its tries afresh.
       if (asker) {
         await c.query("update stage_run set retry_carry = $2 where id = $1",
           [asker.id, JSON.stringify({ tried: 0, findings: [turnedDownFinding(d.text, byMerge)] })]);

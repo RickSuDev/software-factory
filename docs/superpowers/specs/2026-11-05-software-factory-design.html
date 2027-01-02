@@ -1801,7 +1801,9 @@ stateDiagram-v2
 
     A cell that reaches Open PR,
 
-    or starts an address run,
+    starts an address run,
+
+    or starts at PR review with no CI wait to resume,
 
     on a branch whose PR has already merged opens nothing,
 
@@ -1809,9 +1811,9 @@ stateDiagram-v2
 
     naming the merged PR.
 
-    Address asks before it merges the base,
+    Address, and a claim that starts at PR review, ask before they merge the base,
 
-    so a squash-merged branch never conflicts its way into a question.
+    so a squash-merged branch never conflicts its way into a question (#1763).
 
     A stage that waits for CI on its push,
 
@@ -3654,7 +3656,10 @@ stateDiagram-v2
       When that wait was on a re-run of the commit's failed checks, the question names the re-run too,
       so the claim after the answer reads the re-run without asking for a second one, and what the factory said about it goes with its question or failure (#974).
 
-      It reads CI on that commit instead of merging the base and waiting on a new CI run:
+      The question also carries what the PR body was written from, as a wait on CI does,
+      so a PR review that goes on after the answer still checks the body and hands the PR over with its tier (#1763).
+
+      That claim reads CI on that commit instead of merging the base and waiting on a new CI run:
 
       a failure goes back to stage 5 with that commit's failed checks,
 
@@ -3705,6 +3710,20 @@ stateDiagram-v2
       The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
 
       and records that tier without classifying the change again.
+
+      A claim that starts at PR review because Open PR passed in an earlier one takes them from what the factory last wrote the PR's description from, and hands the PR over the same way (#1763).
+
+      When an earlier claim's PR review sent the item back to Green and that claim ended before Green passed, the next claim never reviews the head that failed:
+
+      it goes back to Green on the failed checks or on Green's own carried findings,
+
+      and it reads CI and checks the Definition of Done before the PR review at any head where the last check failed or never ran (#1763).
+
+      When the run's last Open PR attempt didn't pass, whether a stop, a usage limit, a refused write or a commit with no CI ended it,
+
+      the next claim runs Open PR before the PR review, after address when it starts there,
+
+      so the PR is never handed over with the body that attempt was to replace (#1763).
 
       A claim that ends this way at open-pr having written no PR body carries the self-review rounds and each scenario's results alone, on its wait or its pending-CI question, and the next claim lists them in the body it writes (#701).
 
@@ -5047,7 +5066,7 @@ Feature: Export invoices to CSV
 
     on the dashboard and in the SPA.
 
-    Pr-review runs while the run stays at open-pr or address,
+    Pr-review runs while the run is at pr-review, or still at address after an address,
 
     so a request its addresser raised resumes the run there,
 
@@ -8341,12 +8360,19 @@ Feature: Export invoices to CSV
     Green's brief and the PR addresser's brief carry each After the owner approved, exactly as the item gives it, its quote lines kept, under its heading's label (#638).
 
     Every such brief says owner-approved text is used word for word, not reworded, split or merged, with no sentence added inside it, and is reported when it can't be used as written.
+    The one exception is a sentence that has changed on main since.
+    Before the agent runs, the cell compares each approved Before and After with the same spec section or policy file on main, as the claim fetched it.
+    A sentence has changed when main held it earlier and no longer does, unless the Before quotes the wording main holds in its place now.
+    For each changed sentence, the brief quotes the approved wording beside main's current wording, or says main removed the sentence, and tells the agent to keep main's newer words there and add only what the After adds.
+    The attempt's message names the spec section or policy file of each changed sentence.
 
     The cell reads the item's body from its context, which the control plane fills from the board item as it stands, only while its rules section is the one the owner last approved, so a run's briefs only ever see the section the owner approved.
 
     The self-reviewer's brief and the PR addresser's brief name each After that the spec section, or the policy file its heading names, doesn't hold on the run's branch, read as prose as a Before is read; in a policy file, each line of the After that opens a list item or heading has to open a line too.
 
     They quote it, ask for a finding on it, or a fix from the addresser, and say the branch keeps <code>main</code>'s newer words where <code>main</code> changed the same sentence after the approval, and adds what the After adds.
+
+    Where <code>main</code> removed a sentence of that After since, they quote the sentence and say the branch leaves it out (#1713).
 
     Self-review still passes or fails on the reviewer's own answer.
 
@@ -14483,6 +14509,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   so it counts the tokens its messages have given,
 
   at the API rates of the model that wrote each message.
+
+  Each finished response of the call's own agent counts the real output it ended with,
+
+  not the placeholder count it began with,
+
+  as it does when the cell ends the attempt itself (#1792).
+
+  A response still being written counts what it began with,
+
+  and a subagent's response counts what its own messages give.
 
   A message from a model the factory knows no rates for,
 

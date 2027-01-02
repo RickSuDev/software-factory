@@ -335,6 +335,9 @@ Given("CI has since reported the check {string} passed on {string}", function (c
 });
 
 Given(/^CI passes on every commit the (?:next )?claim pushes$/, function () {
+  // #1763's claims read a CI of their own.
+  const own = (this as { ciPassesOnPushes?: () => void }).ciPassesOnPushes;
+  if (own) return own();
   pbi807.ctx(this).ciDefault = "passed";
 });
 

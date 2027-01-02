@@ -267,6 +267,9 @@ function mainGains(world: object, label: string, conflictsIn: string | null) {
 
 Given(/^"main" has (?:since gained the commit "([^"]+)"|gained the commit "([^"]+)" since the branch last merged it), which doesn't conflict with the branch$/,
   function (a: string | undefined, b: string | undefined) {
+    // #1763's main gains the commit between its claims.
+    const own = (this as { mainHasGained?: (label: string) => void }).mainHasGained;
+    if (own) return own((a ?? b)!);
     // PBI 928's main gains the commit once its run's earlier claims are on origin, just before the claim.
     if (pbi928.active(this)) return pbi928.mainGains(this, (a ?? b)!, null);
     mainGains(this, (a ?? b)!, null);

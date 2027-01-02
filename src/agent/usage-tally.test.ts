@@ -30,6 +30,47 @@ describe("usageTally (#1525)", () => {
     near(t.spent(), 1_000, 200, 0.02);
   });
 
+  /** A response as the pinned CLI streams it, its output a placeholder of 1 until the message_delta that ends it. */
+  const event = (e: object, parent: string | null = null) => ({ type: "stream_event", parent_tool_use_id: parent, event: e });
+  const begins = (id: string, parent: string | null = null) => event({ type: "message_start", message: { id, model: "m", usage: { input_tokens: 1_000, output_tokens: 1 } } }, parent);
+  const ends = (output: number, parent: string | null = null) => event({ type: "message_delta", usage: { output_tokens: output } }, parent);
+
+  test("a finished response counts the output its message_delta gives, whichever of its messages comes last (#1792)", () => {
+    const t = usageTally("m", () => rates);
+    const message = reply("a", { input_tokens: 1_000, output_tokens: 1 });
+    t.take(begins("a"));
+    t.hear(message);
+    near(t.spent(), 1_000, 1, 0.01005);
+    t.take(ends(500));
+    near(t.spent(), 1_000, 500, 0.035);
+    t.hear(message);
+    near(t.spent(), 1_000, 500, 0.035);
+  });
+
+  test("a message_delta goes to its own conversation's response, and one with none begun counts nothing (#1792)", () => {
+    const t = usageTally("m", () => rates);
+    t.take(ends(500));
+    near(t.spent(), 0, 0, 0);
+    t.take(begins("a"));
+    t.take(begins("b", "toolu_1"));
+    t.take(ends(500));
+    near(t.spent(), 2_000, 501, 0.04505);
+  });
+
+  test("a result replaces the output stream events gave, and the session's next call takes off what a cut-off one used (#1792)", () => {
+    const t = usageTally("m", () => rates);
+    t.take(begins("a"));
+    t.take(ends(1_200));
+    t.hear(result(5_000, 800, 0.5));
+    near(t.spent(), 5_000, 800, 0.5);
+    t.take(begins("b"));
+    t.take(ends(500));
+    near(t.spent(), 6_000, 1_300, 0.535);
+    const next = usageTally("m", () => rates, t.session());
+    next.hear(result(7_000, 1_400, 0.6));
+    near(next.spent(), 1_000, 100, 0.065);
+  });
+
   test("a result takes the place of what came before it, and later replies add to it", () => {
     const t = usageTally("m", () => rates);
     t.hear(reply("a", { input_tokens: 1_000, output_tokens: 200 }));

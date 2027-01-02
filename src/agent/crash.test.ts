@@ -25,3 +25,12 @@ test("a call whose process crashes after its first message says what it wrote to
     ({ prompt, options }) => query({ prompt, options: { ...options, pathToClaudeCodeExecutable: cli } }));
   assert.equal(r.text, "Claude Code process exited with code 1. stderr: ENOSPC: no space left on device");
 });
+
+test("the stderr a crash names holds no part of a credential that lies across its cut (#1803)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "crash-"));
+  const cli = join(dir, "cli.mjs");
+  writeFileSync(cli, CLI.replace('"ENOSPC: no space left on device\\n"', '"ghp_" + "Q".repeat(36) + " " + "y".repeat(1980)'));
+  const r = await runAgent({ prompt: "go", model: "claude-opus-5-5", effort: "low", cwd: dir, mode: "cell", signal: new AbortController().signal, interrupt: new AbortController().signal, backgroundRun: () => {} },
+    ({ prompt, options }) => query({ prompt, options: { ...options, pathToClaudeCodeExecutable: cli } }));
+  assert.equal(r.text, `Claude Code process exited with code 1. stderr: [removed] ${"y".repeat(1980)}`);
+});

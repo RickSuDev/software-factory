@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { z } from "zod";
 import { judgedFields, type FactoryItem } from "../adapters/types.ts";
+import { removeCredentials } from "../core/credentials.ts";
 import { exitCodeOf } from "../core/failure-reason.ts";
 import { fenced } from "../core/fence.ts";
 import { GROUPS } from "../core/process-group.ts";
@@ -855,6 +856,8 @@ type Spawned = { child?: ChildProcess; stderrTail: string; mark: string };
  */
 const CALL_MARK = "SOFTWARE_FACTORY_CALL";
 const STDERR_TAIL = 2000;
+/** #1803: how much is kept to cut that tail from, so a token across its start is still whole when credentials go. */
+const STDERR_KEPT = 20_000;
 
 /**
  * #1173: spawns Claude Code as the SDK does, but at the head of a process group of its own, and with `CALL_MARK` in its
@@ -866,7 +869,7 @@ function spawnInOwnGroup(into: Spawned): NonNullable<Options["spawnClaudeCodePro
   return ({ command, args, cwd, env, signal }) => {
     const child = spawn(command, args, { cwd, env: { ...env, [CALL_MARK]: into.mark }, signal, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: GROUPS });
     child.stderr!.setEncoding("utf8");
-    child.stderr!.on("data", (d: string) => { into.stderrTail = (into.stderrTail + d).slice(-STDERR_TAIL); });
+    child.stderr!.on("data", (d: string) => { into.stderrTail = (into.stderrTail + d).slice(-STDERR_KEPT); });
     child.on("error", () => {});
     into.child = child;
     return child;
@@ -1028,7 +1031,8 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   const msgs = input ? watched(waited, (m) => { if (done(m)) close(); }, close) : waited;
   const r = await foldMessages(msgs, a.onMessage, a.model).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
-  if (!r.ok && r.text.startsWith("Claude Code process ") && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;
+  const stderr = removeCredentials(spawned.stderrTail).slice(-STDERR_TAIL).trim();
+  if (!r.ok && r.text.startsWith("Claude Code process ") && stderr && !r.text.includes("stderr:")) r.text += `. stderr: ${stderr}`;
   if (out.cutOff) {
     // The turn was cut off before its result message, so the call didn't finish whatever its last result said.
     r.ok = false;

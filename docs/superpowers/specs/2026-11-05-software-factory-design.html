@@ -2059,6 +2059,8 @@ stateDiagram-v2
 
     The cell API takes them out of a last message before it cuts it to store it too, so no half token is stored.
 
+    The cell does the same before it cuts an agent's answer, or the last of a command's output, to quote it in a question.
+
     The credentials taken out are
 
     GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
@@ -5301,7 +5303,9 @@ Feature: Export invoices to CSV
 
     A passed attempt's message names each scenario that passed before any change, and gives the reason for each one that couldn't be run.
 
-    The cell API keeps that message whole, up to 60,000 characters, so Run detail shows all of it, and Floor shows its first 500.
+    The cell API keeps that message whole, up to 60,000 characters, with its credentials replaced with <code>[removed]</code> (#1803),
+
+    so Run detail shows all the rest of it, and Floor shows its first 500.
 
     The worker prints a line about the check as it starts, as its live evidence.</li>
 

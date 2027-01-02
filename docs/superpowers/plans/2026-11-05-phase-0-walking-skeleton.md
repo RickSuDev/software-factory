@@ -12504,6 +12504,8 @@ from spec §6 rows 1 to 7:
   `transcriptEntries` takes each credential shape (`removeCredentials` in `src/core/credentials.ts`: GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password) out of each entry before cutting it, and the prompt says never to quote a credential.
   #1803: each attempt's last message, the review findings taken from it, each question and its answer, and each feature change request's reason, lines and decision go through `removeCredentials` before they're cut, in a record given whole too.
   The cell API's `/stage` does the same to a last message before it cuts it to store it, so no half token is stored for the Retro to read.
+  The cell does the same before it cuts a text that can reach a question: an agent's answer, what `readReview` and `src/cell/pr-body.ts` quote of one, the last 2,000 characters of a command's output (`sh`'s `out`) and the last of Claude Code's stderr.
+  `sh` and `runAgent` look for credentials in the last 20,000 characters, so a token across the start of the 2,000 they keep is still whole.
   A feature change request's lines lose theirs after the diff, so a line whose only change is its token still shows as changed.
   The worker prints the line in `src/worker/start-lines/1803.ts` once as it starts, as #1803's live evidence.
   The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.

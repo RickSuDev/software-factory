@@ -245,6 +245,12 @@ describe("sh's time limit (PBI 399)", () => {
     assert.deepEqual(r, { code: 3, out: "out\nerr\n", all: "out\nerr\n", stopped: false });
   });
 
+  test("the last of its output holds no part of a credential that lies across the cut (#1803)", async () => {
+    const r = await sh(`printf 'ghp_%036d ' 7; printf '%01990d' 0 | tr 0 y`, cwd, 10_000);
+    assert.equal(r.all.length, 41 + 1990);
+    assert.equal(r.out, `[removed] ${"y".repeat(1990)}`);
+  });
+
   // #1210: these tests check what sh did, not how long it took. The limit runs on node:test's fake setTimeout, which
   // the test moves to the limit, and process.kill is watched, so a stop shows as the kill sh sent. A process a command
   // left running is held open by the test until it has seen sh's result. A wait for something real to happen, a file a
@@ -5370,6 +5376,27 @@ describe("runCell", () => {
     assert.deepEqual(passed.body.usage, { utilization: 0.72, resetsAt: new Date(1762400000 * 1000).toISOString() });
   });
 
+  test("a question that quotes an agent's answer holds no part of a credential that lies across the quote's cut (#1803)", async () => {
+    const token = `ghp_${"Q".repeat(36)}`;
+    const across = (max: number) => `${"x".repeat(max - 12)} ${token} end`;
+    const cases: [string, NonNullable<Parameters<typeof harness>[0]>, RegExp][] = [
+      ["understand", { nextStage: "understand", signedOff: false, script: (_a, stage) => stage === "understand" ? { text: across(1000) } : undefined }, /didn't cover/],
+      ["specify", { nextStage: "specify", signedOff: false, script: (_a, stage) => stage === "specify" ? { ok: false, text: across(500) } : undefined }, /didn't finish/],
+      ["red", { nextStage: "red", script: (_a, stage) => stage === "red" ? { ok: false, text: across(500) } : undefined }, /gave no answer/],
+      // The deadlock quotes the answer's end, so the token lies across the quote's start.
+      ["self-review", { nextStage: "self-review", script: (a) => a.agent === "factory-self-reviewer" ? { text: `${token} ${"y".repeat(1970)}\nDEADLOCK` } : undefined }, /deadlocked/],
+      ["pr-review", { nextStage: "open-pr", script: (a) => a.agent === "factory-pr-reviewer" ? { ok: false, text: `${across(500)}\nAPPROVED` } : undefined }, /couldn't read/],
+    ];
+    for (const [stage, opts, says] of cases) {
+      const h = harness(opts);
+      assert.equal(await h.run(), "waiting", stage);
+      const { body } = h.transitions().at(-1).question;
+      assert.match(body, says, stage);
+      assert.doesNotMatch(body, /ghp_|QQ/, stage);
+      assert.match(body, /\[removed\]/, stage);
+    }
+  });
+
   test("the reviewer sees every earlier round, so it can answer DEADLOCK after two rebuttals", async () => {
     let n = 0;
     const h = harness({ script: (a) => {
@@ -7532,6 +7559,16 @@ describe("readReview", () => {
     assert.deepEqual(r.findings, [{ path: "src/t.ts", line: 12, body: "Misses the VAT." }]);
     assert.deepEqual([...r.verdicts.keys()], ["T1", "T2"]);
     assert.equal(r.verdicts.get("T2")!.reason, "still skips zero");
+  });
+
+  test("what an unreadable answer quotes holds no part of a credential that lies across its cut (#1803)", () => {
+    const across = (start: string) => `${start}${"x".repeat(188 - start.length)} ghp_${"Q".repeat(36)} end`;
+    for (const text of [across("Fine. "), `${across('{"finding": ')}\nOPEN: 1`, `${across("Approval is provisional until the full suite passes ")}\nAPPROVED`]) {
+      const r = readReview(text, []);
+      assert.ok("unreadable" in r, text);
+      assert.doesNotMatch(r.unreadable, /ghp_|QQ/);
+      assert.match(r.unreadable, /x \[removed\]/);
+    }
   });
 
   test("an answer that ends with neither APPROVED nor OPEN is unreadable", () => {

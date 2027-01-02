@@ -3250,6 +3250,14 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(row.rows.map((r) => r.message.length), [500, 600]);
   });
 
+  test("a passed Specify's message, kept whole, loses its credentials too (#1803)", async () => {
+    const cell = await claimed();
+    await send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "specify", attempt: 1, status: "passed", message: `${"x".repeat(600)} ghp_${"A".repeat(36)} end` });
+    const row = await db.pool.query<{ message: string }>("select message from stage_run where run_id = $1", [cell.runId]);
+    assert.equal(row.rows[0].message, `${"x".repeat(600)} [removed] end`);
+  });
+
   test("an upload URL records its blob path on the stage's attempt, as the transcript or the report", async () => {
     const cell = await claimed();
     await send(cell.runId, cell.token, "POST", "/stage", { stageId: "red", attempt: 2, status: "passed" });

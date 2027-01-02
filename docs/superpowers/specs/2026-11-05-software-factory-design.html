@@ -570,6 +570,42 @@ flowchart LR
 
       A change made on the board while a poll runs reaches the item by the end of the next poll.
 
+      Each poll also reads the comments posted on each item that waits on a person since its question was asked (#371).
+
+      A comment command it finds is applied by the rules a webhook's is,
+
+      and once, whether the poll, the webhook or both bring it.
+
+      A comment posted before the question was asked never answers it.
+
+      A comment someone other than its author edited last is passed over,
+
+      since its text may not be its author's.
+
+      A poll reads a comment's text as it is now, so one its author edits into a command counts, if it was posted since the question was asked.
+
+      A webhook brings only new comments, as they were posted, so an edit sends nothing,
+
+      and once it has delivered a comment, the poll passes over that comment, whatever it was edited to.
+
+      A read GitHub fails is tried again by the next poll and holds up no other item.
+
+      The comments on an item the board read leaves out wait until the item is back on the board,
+
+      and the time Floor shows for the last read of comments doesn't cover them.
+
+      A command already taken in, by the poll or a webhook, waits too when the worker's own board read lacks its item:
+
+      the worker logs the wait and tries again every minute, and the item's later commands stay behind it.
+
+      It's dropped once the item no longer waits on a question asked before the comment was posted,
+
+      or once a day has passed since the factory took the comment in with the item still missing, which the worker logs.
+
+      The command then has to be posted again once the item is back.
+
+      A comment on another repo than the one stored for the item is dropped at once.
+
       Being left out of that read withdraws nothing (PBI 520).
 
       An item the factory holds that the read leaves out has its own issue read,
@@ -9694,7 +9730,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       It holds back while the Controls' Reason field has focus or holds text,
       so a reason being typed isn't lost.
 
-      Beside when the worker last ticked it shows the count of outbox rows set aside,
+      Beside when the worker last ticked it shows when the factory last read comments,
+
+      which is the time of the board read longest ago when there are several (#371),
+
+      and the count of outbox rows set aside,
 
       and when that heartbeat is more than a minute old,
       measured against the API's time that comes with each read and not the viewer's clock,
@@ -12869,9 +12909,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     closed PRs included.
 
-    Sign-off and answers happen in the local dashboard,
+    Sign-off and answers happen in the local dashboard or as comments on the item:
 
-    and comment commands wait for Azure's webhooks.</li>
+    each poll reads the comments on the items that wait on a person,
+
+    and applies their <code>/approve</code>, <code>/changes</code> and <code>/answer</code> commands (#371).</li>
 
     <li><b>Sign-in.</b>
 
@@ -13556,7 +13598,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       repo map,
 
-      paused</td></tr>
+      paused,
+
+      comments_read_at (when the latest poll that read every comment it had to began reading them, #371)</td></tr>
 
       <tr><td>repo</td>
 
@@ -14746,11 +14790,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Sign-off and answers work in Run detail,
 
-      behind a local dev sign-in.
+      behind a local dev sign-in,
+
+      and as comments on the item.
 
       With no webhooks,
 
-      the poller does all intake.
+      the poller does all intake,
+
+      those comments included (#371).
 
       The readiness gate,
 
@@ -14866,11 +14914,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Then the same factory deploys to Azure,
 
-      and webhooks,
+      and webhooks and sign-in for Google and Microsoft accounts turn on.
 
-      sign-in for Google and Microsoft accounts,
-
-      and sign-off by item comment turn on.
+      Webhooks bring sign-off and answers by item comment sooner than the next poll does (#371).
 
       §11 and the Bicep files still describe one control app,
 

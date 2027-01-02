@@ -3,13 +3,14 @@
 // command and posts each decision's announcement, and removes a row once every effect of it has succeeded. A row
 // whose effect fails stays in the outbox, is tried again with backoff, and holds back no other item. After its tenth
 // failed attempt it's marked failed and set aside (PBI 221). A row whose call GitHub's rate limit refused keeps its
-// count of attempts and runs again once the reset has passed (#1167).
+// count of attempts and runs again once the reset has passed (#1167). So does a comment command whose item the board read
+// lacks, a minute later, until it has waited a day and is dropped (#371).
 import type pg from "pg";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { FactoryWebhookEvent } from "../adapters/types.ts";
 import { mirror, type BoardDeps } from "../control/board.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
-import { announcement, applyComment, type DecisionKind } from "../control/decisions.ts";
+import { announcement, applyComment, ItemOffBoard, type DecisionKind } from "../control/decisions.ts";
 import { itemNoteComment } from "../core/item-note.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { commentIntakeOpen, CONSUMER, type Consumer } from "../store/outbox.ts";
@@ -34,6 +35,18 @@ export const OUTBOX_MS = 1_000;
 export function backoffMs(attempts: number): number {
   return Math.min(30_000 * 2 ** Math.max(attempts - 1, 0), 30 * 60_000);
 }
+
+/**
+ * #371: how long a comment command waits before it runs again when the board read lacks its item. It's shorter than a
+ * poll's interval, so the command is applied within one poll of the item being back. Each try reads the board once.
+ */
+export const OFF_BOARD_WAIT_MS = 60_000;
+
+/**
+ * #371: how long after the factory took a comment command in it may still wait for its item to be back. An item that
+ * timed out keeps its question open for good, so without an end its command would read the whole board every minute.
+ */
+export const OFF_BOARD_MAX_MS = 24 * 60 * 60_000;
 
 /** The failed attempts after which a row is marked failed and set aside: it stays in the outbox, and isn't tried again. */
 export const MAX_ATTEMPTS = 10;
@@ -100,6 +113,21 @@ async function workRows(deps: OutboxDeps): Promise<boolean> {
             // its count of attempts, so it's never set aside for the hour, and runs again once the reset has passed.
             console.error(`outbox: the ${row.consumer} row ${row.seq} for item ${row.itemId} waits for GitHub's rate limit, and runs again at ${e.hold.until.toISOString()}`);
             await c.query("update outbox set next_attempt_at = greatest(now(), $2) where seq = $1", [row.seq, e.hold.until]);
+          } else if (e instanceof ItemOffBoard) {
+            // #371: nothing failed, so the row is never set aside. It goes once the item is back, no longer waits on
+            // anything the comment could decide, or has been gone for OFF_BOARD_MAX_MS since the comment was taken in.
+            // The item's later commands stay behind it until then.
+            const kept = await c.query(
+              `update outbox o set next_attempt_at = now() + $2 * interval '1 millisecond' from event e
+               where o.seq = $1 and e.id = o.event_id and e.at > now() - $3 * interval '1 millisecond'`,
+              [row.seq, OFF_BOARD_WAIT_MS, OFF_BOARD_MAX_MS],
+            );
+            if (kept.rowCount) {
+              console.error(`outbox: the ${row.consumer} row ${row.seq} for item ${row.itemId} waits, since ${e.message}, and runs again in ${OFF_BOARD_WAIT_MS / 1000} seconds`);
+            } else {
+              console.error(`outbox: the ${row.consumer} row ${row.seq} for item ${row.itemId} is dropped unapplied, since ${e.message} and the comment was taken in over ${OFF_BOARD_MAX_MS / 3_600_000} hours ago. Once the item is back on the board, the command has to be posted again`);
+              await c.query("delete from outbox where seq = $1", [row.seq]);
+            }
           } else if (attempts >= MAX_ATTEMPTS) {
             console.error(`outbox: the ${row.consumer} row ${row.seq} for item ${row.itemId} failed ${attempts} times, and is marked failed and set aside:`, e);
             await c.query("update outbox set attempts = $2, failed_at = now() where seq = $1", [row.seq, attempts]);
@@ -180,8 +208,10 @@ export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"
     const e = p.event as FactoryWebhookEvent;
     if (e?.kind !== "comment") return;
     // Run for the row's own item alone: another board's item with the same number has a row of its own. The event's
-    // time bounds which question it answers, so a retried row never answers one asked after the comment was posted.
-    await applyComment({ pool: deps.pool, adapter: deps.backlogFor(item.source_id), sourceId: item.source_id, repoHost: deps.repoHost }, { ...e, externalId: item.external_id }, event.at);
+    // time bounds which question it answers, so a retried row never answers one asked after the comment was posted. The
+    // comment's own posted time bounds it too, since a poll or a late delivery may bring it long after (#371).
+    const posted = e.postedAt ? new Date(e.postedAt) : event.at;
+    await applyComment({ pool: deps.pool, adapter: deps.backlogFor(item.source_id), sourceId: item.source_id, repoHost: deps.repoHost }, { ...e, externalId: item.external_id }, posted < event.at ? posted : event.at);
   } else {
     throw new Error(`no handler for the outbox consumer ${String(row.consumer)}`);
   }

@@ -205,7 +205,10 @@ function hook(c: Ctx) {
   };
 }
 
-Before({ tags: "@pbi-280" }, function () {
+// PBI 371's Floor scenarios run on this harness too.
+const HERE = "@pbi-280 or (@pbi-371 and not @db)";
+
+Before({ tags: HERE }, function () {
   const w = this as { pbi280?: Ctx; pbi278?: { fake?: unknown } };
   const c: Ctx = {
     clock: fakeClock(new Date()),
@@ -244,7 +247,7 @@ Before({ tags: "@pbi-280" }, function () {
   w.pbi278 = { ...(w.pbi278 ?? {}), fake: { navigations: p.navigations, calls: [], shown: p.shown } };
 });
 
-After({ tags: "@pbi-280", ...long }, async function () {
+After({ tags: HERE, ...long }, async function () {
   const w = this as { pbi280?: Ctx };
   try {
     w.pbi280?.live?.stop();

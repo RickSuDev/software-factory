@@ -7,7 +7,7 @@ import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type Clo
 import { mergeCheckName, parseRepoConfig } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
-import type { Clock } from "../clock.ts";
+import { realClock, type Clock } from "../clock.ts";
 import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, offBoardQuestion, olderCiFailedQuestion, pendingCiAnswer, pendingCiShaOf } from "../core/questions.ts";
 import { withdrawalDetail } from "../core/issue-close.ts";
 import { mergeEvent, type ItemEvent, type ItemState } from "../core/states.ts";
@@ -29,6 +29,7 @@ import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type Merg
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
 import { retryFailedFilings, tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { readCloseDetail } from "./close-detail.ts";
+import { readComments } from "./comments.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { labelClock, takeInLabels } from "../store/control-labels.ts";
@@ -334,7 +335,8 @@ export async function readinessFingerprint(d: {
 }
 
 /**
- * One pass over a backlog source. In order: new and edited items; the PRs of InReview, InProgress and NeedsInput items;
+ * One pass over a backlog source. In order: new and edited items; the comment commands on items waiting on a person
+ * (#371); the PRs of InReview, InProgress and NeedsInput items;
  * withdrawals, criteria changes and dependencies of the other items the factory holds; re-gates after a readiness
  * input changed; the gate on every Eligible item; and Split parents whose children are all Done. Each item's failure is its own, so a judge on a usage limit or
  * one unreachable PR never stops merge or withdrawal detection for the rest, and the cursor is always saved.
@@ -515,6 +517,12 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //     Start now, before any step below merges a PR or moves an item. An item the read left out keeps both.
   w.step("taking in the on-hold and start-now labels");
   await takeInLabels({ pool, adapter, sourceId, began }, (onBoard ?? firsts).values());
+
+  // 1c. #371: a /approve, /changes or /answer comment on an item that waits on a person goes to the outbox, from which the
+  //     worker applies it, as one GitHub's webhook delivers does. It goes before the steps below, so a person's answer
+  //     isn't kept waiting by them.
+  w.step("reading the comments on items waiting on a person");
+  await readComments({ pool, adapter, sourceId, clock: deps.clock ?? realClock, repoOf: async (ext) => (await itemOf(ext))?.repo ?? null });
 
   w.step("reading the PRs of items in review");
   // #1137: a flaky-test filing GitHub failed on an earlier poll goes first, since its item may have merged or gone back.

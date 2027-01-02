@@ -169,9 +169,9 @@ as revised on this plan's branch with the 14 flow-review fixes.
   and the factory closes the item at Done.
 - Sign-off (`/approve`,
   `/changes <note>`) and answers (`/answer <text>`) are accepted in Run detail.
-  In Phase 0b,
-  once webhooks arrive,
-  they are also accepted as item comments from GitHub logins mapped to allowlisted users.
+  They are also accepted as item comments from GitHub logins mapped to allowlisted users,
+  which each poll reads (#371),
+  and which webhooks bring sooner once they arrive in Phase 0b.
 - An override takes effect within 30 seconds.
   The kill switch stops every cell within a minute.
 - Cell GitHub tokens are minted with explicit `permissions`:
@@ -3775,7 +3775,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     an applied `decide` a decision announcement row,
     and webhook intake one comment command row per item,
     on any board,
-    whose `external_id` a comment names.
+    whose `external_id` a comment names,
+    other than an item a poll already took the comment in for.
+    A board poll writes comment command rows too,
+    through `readComments` in `src/watcher/comments.ts` (#371).
     PBI 219's worker handles the rows (see `src/worker/outbox.ts` below).
   - `transitionItem(c, itemId: string, event: ItemEvent, actor: Actor, detail?: Record<string, unknown>): Promise<ItemState>`.
     It throws `IllegalTransition` when `next` returns null.
@@ -3814,7 +3817,20 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     A `board_mirror` row runs `mirror` for its event's `to` and event (`override` for an override).
     A `decision_announcement` row comments `announcement(kind, text)` from the decision event's payload,
     keyed `decision:<event id>`.
-    A `comment_commands` row runs `applyComment` for the row's item alone.
+    A `comment_commands` row runs `applyComment` for the row's item alone,
+    bounded by the earlier of the comment's own posted time and its event's (#371).
+    When the board read lacks the item while it waits on something asked by that time,
+    `applyComment` throws `ItemOffBoard`.
+    The row then keeps its `attempts`,
+    is never set aside,
+    and runs again after `OFF_BOARD_WAIT_MS` (1 minute),
+    with the item's later comment commands behind it.
+    Once the item no longer waits on such a question,
+    the comment is ignored and its row deleted.
+    The wait ends too once the row's event is over `OFF_BOARD_MAX_MS` (24 hours) old:
+    the worker logs that the command is dropped unapplied and deletes the row,
+    so an item that timed out and left the board doesn't cost a board read a minute for good.
+    A comment whose repo isn't the item's stored `repo` is ignored without waiting.
     An `item_note` row comments the note from its event's payload on the item's issue,
     under a line naming its stage and attempt,
     keyed `item-note:<event id>` (#983).
@@ -4198,6 +4214,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.data_collection_label`,
     added by `045_item_data_collection_label.sql`,
     holds whether the item's issue carried the `data-collection` label at the last poll that read it (#1733).
+  - `comment_command(item_id, comment_id, taken_at)`,
+    added by `044_comment_command.sql`,
+    holds each comment a poll or a webhook delivery took in for an item,
+    so it's applied once.
+    The same migration adds `backlog_source.comments_read_at`,
+    when the latest poll that read every comment it had to began reading them (#371).
   - `item_wait(item_id, stage_id, reason, from_at, to_at)`,
     added by `046_item_wait.sql` (#603),
     holds one row per reason that kept a ready item from being claimed, over one unbroken stretch of ticks.
@@ -4572,6 +4594,7 @@ export interface BacklogAdapter {
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null, mentions?: string[]): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583); mentions: the logins the text mentions on purpose (#1560)
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
   labelChanges(externalId: string, repo?: string | null): Promise<{ label: string; change: "added" | "removed"; login: string | null; at: string }[]>; // the issue's label changes, who made each and when, oldest first (#1548)
+  issueComments(externalId: string, repo: string | null, since: string | null): Promise<{ id: string; login: string; body: string; postedAt: string }[]>; // people's comments on the issue, oldest first, without those someone else edited (#371)
   setStatus(externalId: string, status: string): Promise<void>;
   priorityOptions(): Promise<number[]>; setPriority(externalId: string, priority: number, signal?: AbortSignal, repo?: string | null): Promise<void>; // the board's Priority options now, in its order, and setting the field to one; throws when the board doesn't take it, and sends nothing once `signal` aborts; given the repo, no whole board read finds the item first (#755)
   linkPr(externalId: string, prUrl: string): Promise<void>;
@@ -4742,6 +4765,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       With no repo given or known from the last read, it throws rather than read the board again.
       `labelChanges` pages through `GET /repos/{owner}/{repo}/issues/{issue_number}/events`,
       keeping the `labeled` and `unlabeled` ones (#1548).
+      `issueComments` pages through `GET /repos/{owner}/{repo}/issues/{issue_number}/comments` and leaves out bots' comments (#371).
+      It asks GraphQL who last edited each comment changed since it was posted,
+      and leaves out one someone other than its author did,
+      since anyone who can write to the repo can edit another person's comment.
+      A deleted issue has no comments.
       `removeLabel` counts a 404 as done only when GitHub says the label doesn't exist,
       since it answers 404 for an issue the App can't see too.
       A 404 or 410 also counts as done, for `addLabel` as well, when `readIssue`'s check says the issue was deleted.
@@ -5050,7 +5078,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
 **Files:**
 - Create:
   `src/watcher/poller.ts`,
-  `src/watcher/poller.test.ts`
+  `src/watcher/poller.test.ts`,
+  `src/watcher/comments.ts`,
+  `src/watcher/comments.test.ts`
 
 **Interfaces:**
 - Consumes:
@@ -5127,6 +5157,27 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Once both that change and the issue's `updatedAt` are over five minutes older than the poll,
     the label changed with no event, as when it's deleted from the repo's label list,
     so it counts as a change by nobody the factory can name;
+  - reads the comments on each item that waits on a person,
+    through `readComments` in `src/watcher/comments.ts` (#371).
+    Those are the items in SignOff, NeedsInput and FeatureChangeRequest,
+    and the Abandoned ones that timed out waiting for an answer.
+    It reads from when the question was asked,
+    and passes over a comment posted before that.
+    For each new command it logs a `comment_read` event and writes a `comment_commands` outbox row,
+    in the order the comments were posted.
+    `claimComment` in `src/store/outbox.ts` records the comment's id in `comment_command`,
+    for `handleWebhook` too,
+    so only the first of the two to bring a comment writes its row.
+    The poll reads a comment's present text,
+    so one its author edits into a command counts,
+    while a webhook delivery maps only a `created` comment and an edit sends nothing.
+    `handleWebhook` claims every comment by a person,
+    command or not,
+    so the poll passes over an edited comment whose original a delivery brought.
+    An item the read left out isn't read until it's back on the board,
+    and `comments_read_at` moves on without it.
+    A failed read is logged and holds up no other item,
+    and `backlog_source.comments_read_at` moves on only when every read it made succeeded;
   - reads `prState` for every InReview item,
     before any withdrawal,
     so a PR merged just before its item closed still counts as a merge;
@@ -7396,6 +7447,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   the last two of which every tick ends with.
   The poll's steps are `reading the board`,
   `listing new and changed items`,
+  `reading the comments on items waiting on a person` (#371),
   `reading the PRs of items in review`,
   `checking the items the factory holds`,
   `checking readiness` and `saving the cursor` (`features/pbi-134-slow-work-warnings.feature`).
@@ -10856,7 +10908,10 @@ from spec §6 rows 1 to 7:
   Every route answers JSON.
   `GET /v1/floor` is Floor's data plus `canOperate`,
   `claudeToken` (`createdAt`,
-  `ageDays` and the banner) and `workerHeartbeat`.
+  `ageDays` and the banner), `workerHeartbeat` and `commentsReadAt`,
+  the earliest `comments_read_at` of all the boards,
+  or null while one has none (#371).
+  Floor shows it through `commentsReadLine` in `web/src/lines.ts`.
   `GET /v1/phase0` is the Phase 0 runs and the readiness spend.
   `GET /v1/items/{id}` reads Postgres alone,
   with the run's `run_file` snapshots and `acceptance_criteria`,
@@ -10915,6 +10970,7 @@ from spec §6 rows 1 to 7:
   `webhook` event and,
   for a comment,
   one `comment_commands` outbox row per item with that issue number on any board,
+  other than an item a poll already took the comment in for (#371),
   in one transaction,
   and 200 for a redelivery,
   which records nothing.
@@ -11767,7 +11823,7 @@ from spec §6 rows 1 to 7:
       so it's announced once.
       `applyComment(deps, { externalId, login, body, commentId })` maps the login to a user and runs `decide` in its own transaction,
       and a refused command gets one reply keyed on the comment id.
-      The worker passes the webhook event's time as `postedAt`,
+      The worker passes the earlier of the comment's posted time and its event's as `postedAt` (#371),
       which `decide` takes as `askedBy`:
       when the open question was asked after that time,
       as when a retried row runs after the item was asked again,
@@ -11853,6 +11909,7 @@ from spec §6 rows 1 to 7:
       Once no request is open,
       the page says who approved or turned down the last one and when.
     - `handleWebhook` writes one comment command outbox row per item a new `comment` event names,
+      other than an item a poll already took the comment in for (#371),
       and the worker runs `applyComment` from each (PBI 219).
     - `nextUp(c, limit, filter)` in `src/store/items.ts` returns the items `claimNext` would pick,
       in order,
@@ -11883,6 +11940,9 @@ from spec §6 rows 1 to 7:
     - The `comment` webhook event carries the repo,
       and `applyComment` ignores a comment that isn't on the item's own repo,
       since the same issue number exists in every installed repo.
+      An item the board read lacks is compared by its stored `repo`, when it has one,
+      and a comment on that repo waits in the outbox while the item waits on a person,
+      for a day at most (#371).
       The worker runs it from the outbox row,
       so it never holds up the 204.
     - Migration `004` makes `github_login` unique whatever its case,
@@ -12956,7 +13016,8 @@ end to end.
   - Scenarios posted on the PBI,
     and the sign-off question in the local dashboard's Run detail.
     Sign off there,
-    because comment commands need the webhooks that arrive in Task 19.
+    or with an `/approve` comment on the PBI,
+    which the next poll reads (#371).
   - A cell container started from `factory-cell:local`,
     visible in `docker ps`.
   - After your approval,
@@ -13420,8 +13481,13 @@ now on the platform Task 19 built.
      and confirm you get past the no-access page as owner and product owner.
      Expected after that:
      the same flow as Task 18 Step 3,
-     plus sign-off by a `/approve` comment,
-     now that the webhook is on.
+     signed off by an `/approve` comment.
+     A poll would read that comment too (#371),
+     so the sign-off alone doesn't show that the webhook works.
+     Check that the `event` table holds a `webhook` event for the comment and no `comment_read` event,
+     which means the webhook brought it before the next poll.
+     If a poll happened to read it first,
+     check again with the next item's comment.
 - [ ] **Step 3:
   Test the five overrides in Azure.**
   Repeat Task 18 Step 4 against the deployed factory.

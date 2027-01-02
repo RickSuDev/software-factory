@@ -102,6 +102,13 @@ export function boardNamed(world: object, name: string): Board {
   return b;
 }
 
+/** The board that holds item `issue`: "main", unless only another board holds it, as in a PBI 371 scenario. */
+export async function boardHolding(world: object, issue: string): Promise<string> {
+  const rows = (await pool().query<{ source_id: string }>("select source_id from item where external_id = $1", [num(issue)])).rows;
+  const names = p156(world).boards.filter((b) => rows.some((r) => r.source_id === b.id)).map((b) => b.name);
+  return names.length === 1 ? names[0] : MAIN;
+}
+
 export const UPDATES = new Set(["claim", "release", "comment", "setStatus", "linkPr", "close"]);
 
 /** The board as the factory reaches it: PBI 156's recording adapter, refusing what the scenario says it refuses. */
@@ -691,7 +698,7 @@ Then("the scenarios of item {string} are signed off by {string} and its run resu
 });
 
 Then("the scenarios of item {string} are signed off by {string}", long, async function (issue: string, name: string) {
-  await signedOffBy(this, issue, MAIN, name);
+  await signedOffBy(this, issue, await boardHolding(this, issue), name);
 });
 
 Then("the scenarios of item {string} on board {string} are signed off by {string}", long, async function (issue: string, boardName: string, name: string) {

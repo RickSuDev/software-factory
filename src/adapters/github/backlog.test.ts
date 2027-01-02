@@ -121,6 +121,45 @@ describe("githubBacklog", () => {
     assert.equal(calls.length, 2);
   });
 
+  // #371: an issue's comments, as REST lists them, with who last edited each as GraphQL tells it.
+  const rest = (id: number, over: object = {}) => ({ id, node_id: `IC_${id}`, body: `/answer ${id}`, created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z", user: { login: "Pat", type: "User" }, ...over });
+  const commentClient = (request: (route: string, p: Record<string, any>) => unknown, nodes: object[] = []) => {
+    const asked: unknown[] = [];
+    const client = { async request(route: string, p: Record<string, any> = {}) { return { data: request(route, p) }; },
+      async graphql(_q: string, p: { ids: string[] }) { asked.push(p.ids); return { nodes }; } };
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client } as never, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap });
+    return { adapter, asked };
+  };
+
+  test("people's comments are read from every page, and bots' are left out (#371)", async () => {
+    const pages: unknown[] = [];
+    const { adapter, asked } = commentClient((_, p) => {
+      pages.push([p.page, p.since]);
+      return p.page === 1 ? Array.from({ length: 100 }, (_x, i) => rest(i, { user: { login: "factory[bot]", type: "Bot" } })) : [rest(200), rest(201, { user: null })];
+    });
+    assert.deepEqual(await adapter.issueComments("9", "o/r", "2026-12-01T09:00:00Z"), [{ id: "200", login: "Pat", body: "/answer 200", postedAt: "2026-12-01T10:00:00Z" }]);
+    assert.deepEqual(pages, [[1, "2026-12-01T09:00:00Z"], [2, "2026-12-01T09:00:00Z"]]);
+    assert.deepEqual(asked, [], "no comment was edited, so nobody's edits are looked up");
+  });
+
+  test("a comment someone else edited isn't taken for its author's, and one its author edited is (#371)", async () => {
+    const updated_at = "2026-12-01T10:09:00Z";
+    const edit = (id: number, login: string | null) => ({ id: `IC_${id}`, lastEditedAt: updated_at, editor: login && { login } });
+    const { adapter, asked } = commentClient(() => [rest(1), rest(2, { updated_at }), rest(3, { updated_at }), rest(4, { updated_at }), rest(5, { updated_at })],
+      [edit(2, "pat"), edit(3, "mallory"), edit(4, null), { id: "IC_5", lastEditedAt: null, editor: null }]);
+    assert.deepEqual((await adapter.issueComments("9", "o/r", null)).map((c) => c.id), ["1", "2", "5"]);
+    assert.deepEqual(asked, [["IC_2", "IC_3", "IC_4", "IC_5"]]);
+  });
+
+  test("a deleted issue has no comments, and any other refused read throws (#371)", async () => {
+    const refusing = (status: number) => commentClient((route) => {
+      if (route === "GET /repos/{owner}/{repo}") return { has_issues: true };
+      throw Object.assign(new Error("refused"), { status });
+    }).adapter;
+    assert.deepEqual(await refusing(410).issueComments("9", "o/r", null), []);
+    await assert.rejects(refusing(502).issueComments("9", "o/r", null), /refused/);
+  });
+
   test("a failed project lookup isn't cached, so the next call tries again", async () => {
     const { adapter } = orgBoard([], true);
     await assert.rejects(adapter.getItem("7"), /rate limited/);

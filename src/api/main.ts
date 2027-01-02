@@ -240,6 +240,10 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
       banner: tokenBanner(d.env, at.getTime()),
     };
     const beat = (await d.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat limit 1")).rows[0];
+    // #371: of all the boards, the one whose comments were read longest ago, and null while one's never were.
+    const { read } = (await d.pool.query<{ read: Date | null }>(
+      "select case when bool_and(comments_read_at is not null) then min(comments_read_at) end as read from backlog_source",
+    )).rows[0];
     // The outbox rows the worker set aside after their tenth failed attempt (PBI 221), counted beside the heartbeat.
     const setAside = (await d.pool.query<{ n: number }>("select count(*)::int as n from outbox where failed_at is not null")).rows[0].n;
     // The claim keys are a Map in the dashboard's floor, which JSON can't carry, so they go as an object by item id.
@@ -247,6 +251,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     return c.json({
       ...f, keys: Object.fromEntries(f.keys), canOperate: requireRole(c.get("user"), "operator"),
       claudeToken, workerHeartbeat: beat ? beat.ticked_at.toISOString() : null, outboxSetAside: setAside,
+      commentsReadAt: read?.toISOString() ?? null,
       // The API's own time, so Floor measures the heartbeat's age against a server clock and not the viewer's.
       at: at.toISOString(),
     });

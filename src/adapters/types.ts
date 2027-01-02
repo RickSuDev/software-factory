@@ -47,6 +47,9 @@ export type FactoryWebhookEvent =
 /** #1548: one change of one label on an issue, as GitHub's issue events give it, who made it, or null for a deleted account, and when, an ISO time. */
 export type LabelChange = { label: string; change: "added" | "removed"; login: string | null; at: string };
 
+/** #371: a comment a person posted on an issue, as the board poll reads it. `id` is the one a webhook delivery of it carries. */
+export type PersonComment = { id: string; login: string; body: string; /** GitHub's `created_at`, an ISO time in whole seconds. */ postedAt: string };
+
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   /**
@@ -87,6 +90,13 @@ export interface BacklogAdapter {
   removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>;
   /** #1548: every label change on the item's issue, oldest first, the factory's own included. `repo` is as in `addLabel`. */
   labelChanges(externalId: string, repo?: string | null): Promise<LabelChange[]>;
+  /**
+   * #371: every comment people posted on the item's issue, oldest first, however many pages the backlog lists them on.
+   * Bots' comments are left out, the factory's own included, as `parseWebhook` leaves them out. Given `since`, an ISO
+   * time, only those posted or edited at or after it. A comment someone other than its author edited last is left out,
+   * since its text may not be its author's. A deleted issue has none. `repo` is as in `addLabel`.
+   */
+  issueComments(externalId: string, repo: string | null, since: string | null): Promise<PersonComment[]>;
   setStatus(externalId: string, status: string): Promise<void>;
   /** #755: the options the board's Priority field has now, such as [1, 2, 3, 4, 5], in the board's order. */
   priorityOptions(): Promise<number[]>;

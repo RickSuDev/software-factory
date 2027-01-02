@@ -77,6 +77,9 @@ describe("handleWebhook", dbTest, () => {
     assert.deepEqual(await handleWebhook(comment(number), { headers: headers("d-outbox-1", sign("sha256", body)), rawBody: body }), { status: 204 });
     assert.deepEqual((await rows("d-outbox-1")).map((r) => r.item_id).sort(), [...items].sort());
     assert.ok((await rows("d-outbox-1")).every((r) => r.consumer === "comment_commands"));
+    // #371: the same comment in a delivery of its own is logged and writes no second row.
+    assert.deepEqual(await handleWebhook(comment(number), { headers: headers("d-outbox-3", sign("sha256", body)), rawBody: body }), { status: 204 });
+    assert.deepEqual(await rows("d-outbox-3"), []);
     assert.deepEqual(await handleWebhook(comment("no-such-issue"), { headers: headers("d-outbox-2", sign("sha256", body)), rawBody: body }), { status: 204 });
     assert.deepEqual(await rows("d-outbox-2"), []);
   });

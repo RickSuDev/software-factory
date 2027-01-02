@@ -95,7 +95,7 @@ The factory polls the board every 5 minutes and takes open issues labelled `fact
    - no open blocked-by dependency.
 
    A cell can't run `@local` scenarios, so leave out anything that needs your own machine.
-2. If the item isn't ready, the factory comments with each check it failed. Otherwise it posts the scenarios it plans to build. Sign them off in the dashboard's Run detail. Comment commands such as `/approve` need webhooks, which only arrive once it runs in Azure.
+2. If the item isn't ready, the factory comments with each check it failed. Otherwise it posts the scenarios it plans to build. Sign them off in the dashboard's Run detail, or comment `/approve` or `/changes <note>` on the issue. The factory reads comments every 5 minutes, and Floor shows when it last did.
 3. A cell builds the item and opens a PR, with you requested as reviewer (`.github/CODEOWNERS`).
 4. You review and merge it. Once CI on `main` is green for the merge, the item moves to Done and the issue closes.
 

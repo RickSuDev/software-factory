@@ -24,6 +24,12 @@ export function heartbeatLine(beat: string | null, now: Date): string {
   return `The worker last ticked ${ms < 60_000 ? "under a minute" : age(beat, now)} ago.`;
 }
 
+/** #371: when the factory last read the comments on its items, so a person can tell whether one they posted has been read. */
+export function commentsReadLine(read: string | null, now: Date): string {
+  if (!read) return "The factory hasn't read comments yet.";
+  return `The factory last read comments ${now.getTime() - Date.parse(read) < 60_000 ? "under a minute" : age(read, now)} ago.`;
+}
+
 /**
  * Floor's banner when the worker's heartbeat is more than a minute old or missing (PBI 280), so a stopped worker
  * doesn't look like a quiet factory. A floor that carries no heartbeat at all (undefined) gets no banner.

@@ -14041,9 +14041,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   It does so on the same 15-second interval as the transcript,
 
-  and only when the attempt has used more since the last report that worked.
+  and only when those figures have changed since the last report that worked.
 
-  A finished call counts as its result message says.
+  A finished call counts as its result message says,
+
+  unless a crash left that message's usage at zero,
+
+  when the call counts as one cut off before it.
 
   One that resumed an earlier call's session counts only what it added,
 

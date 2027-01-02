@@ -570,6 +570,44 @@ describe("stageMeter's reports of a running attempt's usage so far (#1525)", () 
     assert.equal(sent.length, 1);
   });
 
+  test("messages and calls that add no usage send no report, a failed one goes again, and a changed cost alone is sent", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    t.mock.method(console, "error", () => {});
+    const sent: number[] = [];
+    let fail = true;
+    let say!: (l: string) => void;
+    let finish!: () => void;
+    const meter = stageMeter((a) => new Promise((r) => { say = a.onMessage!; finish = () => r({ ...cutOff, sessionId: "s" }); }),
+      { upload: async () => {}, usage: async (b) => { sent.push(b.costUsd); if (fail) throw new Error("503"); } }, undefined, undefined, rates);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    say(line("a"));
+    await tick();
+    fail = false;
+    await tick();
+    assert.deepEqual(sent, [1, 1], "the failed report goes again");
+    for (const quiet of [JSON.stringify({ type: "user", message: { content: [] } }), JSON.stringify({ type: "system" }), line("a"),
+      JSON.stringify({ type: "result", modelUsage: {} })]) {
+      say(quiet);
+      await tick();
+    }
+    assert.deepEqual(sent, [1, 1], "nothing more was used");
+    say(JSON.stringify({ type: "result", modelUsage: { m: { inputTokens: 100_000, outputTokens: 0, costUSD: 0.5 } } }));
+    await tick();
+    finish();
+    await call;
+    await tick();
+    assert.deepEqual(sent, [1, 1, 0.5]);
+    meter.open("green", 2);
+    void meter.ask(args);
+    say(JSON.stringify({ type: "result", modelUsage: { m: { inputTokens: 100_000, outputTokens: 0, costUSD: 0.5 } } }));
+    await tick();
+    meter.close();
+    assert.deepEqual(sent, [1, 1, 0.5, 0.5], "another attempt with the same sum is still reported");
+  });
+
   test("a call that resumes a session adds only its own usage, and a model with no rates makes the cost partial", async (t) => {
     mock.timers.enable({ apis: ["setInterval"] });
     t.after(() => mock.timers.reset());

@@ -1132,7 +1132,7 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  *
  * #1525: when `uploads` has `usage`, the same interval reports the attempt's usage so far: each finished call's tokens and
  * cost, and for a call in progress, or one cut off before its result message, the tokens its messages gave, costed at
- * `rates`. It goes when that has changed since the last report that worked, whether or not the upload did. A failed
+ * `rates`. It goes when that sum has changed since the last report that worked, whether or not the upload did. A failed
  * report is logged and skipped, and settled() waits for one in flight, so it lands before the attempt's closing report.
  * A call that resumes a session counts only what it used itself, though its result gives the session's whole total. When
  * a model has no known rates, the report says its cost is partial.
@@ -1172,10 +1172,10 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<void> = Promise.resolve();
   let busy = false;
-  // #1525: what each of the open attempt's calls has used so far, whether the sum has changed since the last report of
-  // it that worked, and the report in flight, or null.
+  // #1525: what each of the open attempt's calls has used so far, the sum its last report gave, or null before the first
+  // and after one that failed, and the report in flight, or null.
   let spends: (() => Spent)[] = [];
-  let spentMore = false;
+  let told: Spent | null = null;
   let telling: Promise<void> | null = null;
   // The totals of each session a call ran in, by its id, for a later call that resumes it.
   const sessions = new Map<string, SessionSpent>();
@@ -1219,12 +1219,14 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
     }).finally(() => { busy = false; });
   };
   const tell = (stage: MeteredStage, calls: (() => Spent)[]) => {
-    if (!uploads?.usage || !spentMore || telling) return;
+    if (!uploads?.usage || telling) return;
     const used = sum(calls.map((spent) => spent()));
     if (used.tokensIn + used.tokensOut + used.costUsd === 0) return;
-    spentMore = false;
+    if (told && used.tokensIn === told.tokensIn && used.tokensOut === told.tokensOut && used.costUsd === told.costUsd
+      && used.costPartial === told.costPartial) return;
+    told = used;
     telling = uploads.usage({ stageId: stage.stageId, attempt: stage.attempt, ...used }).catch((e) => {
-      if (open === stage) spentMore = true;
+      if (open === stage) told = null;
       console.error(`usage report for ${stage.stageId}-${stage.attempt} failed, trying again in ${TRANSCRIPT_UPLOAD_MS / 1000}s:`, e);
     }).finally(() => { telling = null; });
   };
@@ -1239,7 +1241,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       running = calls;
       fresh = false;
       spends = used;
-      spentMore = false;
+      told = null;
       reportedAt = null;
       openedAt = Date.now();
       sentAtCell = null;
@@ -1282,7 +1284,6 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
         for (const id of tools.answered) pending.delete(id);
         if (open === stage) {
           fresh = true;
-          spentMore = true;
           report(stage);
         }
         a.onMessage?.(l);
@@ -1295,7 +1296,6 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       });
       const session = r.sessionId ?? a.resume;
       if (session) sessions.set(session, tally.session());
-      if (open === stage) spentMore = true;
       stage.costUsd += r.costUsd;
       stage.tokensIn += r.tokensIn;
       stage.tokensOut += r.tokensOut;

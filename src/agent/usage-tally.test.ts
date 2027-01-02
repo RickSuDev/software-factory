@@ -98,6 +98,30 @@ describe("usageTally (#1525)", () => {
     near(next.spent(), 10_000, 500, 0.25);
   });
 
+  test("a result zeroed by a crash erases nothing the call had counted", () => {
+    const empty = JSON.stringify({ type: "result", subtype: "error_during_execution", modelUsage: {} });
+    for (const zeroed of [empty, result(0, 0, 0)]) {
+      const t = usageTally("m", () => rates);
+      t.hear(reply("a", { input_tokens: 1_000, output_tokens: 200 }));
+      t.hear(zeroed);
+      near(t.spent(), 1_000, 200, 0.02);
+      t.hear(result(5_000, 300, 0.5));
+      t.hear(zeroed);
+      near(t.spent(), 5_000, 300, 0.5);
+      t.hear(reply("b", { input_tokens: 1_000, output_tokens: 200 }));
+      t.hear(zeroed);
+      near(t.spent(), 6_000, 500, 0.52);
+
+      const resumed = usageTally("m", () => rates, t.session());
+      resumed.hear(reply("c", { input_tokens: 2_000, output_tokens: 0 }));
+      resumed.hear(zeroed);
+      near(resumed.spent(), 2_000, 0, 0.02);
+      const next = usageTally("m", () => rates, resumed.session());
+      next.hear(result(9_000, 600, 0.75));
+      near(next.spent(), 1_000, 100, 0.21);
+    }
+  });
+
   test("a prompt over a model's long-prompt limit is charged at its long rates", () => {
     const cost = (tokens: number) => {
       const t = usageTally("claude-haiku-5-5", apiRates);

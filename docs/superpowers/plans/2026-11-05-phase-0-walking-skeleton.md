@@ -9549,9 +9549,11 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and `end` waits for `meter.settled()` before its own uploads,
   so the complete transcript lands last at the same path (PBI 209).
   On the same interval the meter sends the attempt's usage so far through `api.usage`,
-  when it has changed since the last report that worked and none is under way (#1525).
+  when the sum differs from the one in the last report that worked and none is under way (#1525).
+  Messages that carry no new usage send nothing.
   `usageTally` in `src/agent/usage-tally.ts` reads each call's messages:
   a result message's `modelUsage` takes the place of everything before it,
+  unless it's zeroed, as after a crash, when what was counted before it stands,
   and each reply since counts once by its id, costed with `apiRates` from `src/agent/rates.ts`.
   Tokens of a model with no rates there are left out of the cost, and the report carries `costPartial: true`.
   A call that resumes a session gets results that go on from the totals the session saved,

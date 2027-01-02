@@ -49,7 +49,8 @@ const NOTHING: Spent = { tokensIn: 0, tokensOut: 0, costUsd: 0 };
 /**
  * Counts one call to `model`. `hear` takes each transcript line. One reply comes as a message per content block, each
  * with the same id and the reply's usage so far, so each id counts once, at its latest. A result message's modelUsage
- * is the running total with its real cost, so it takes the place of everything before it.
+ * is the running total with its real cost, so it takes the place of everything before it, unless it's zeroed, as after
+ * a crash.
  *
  * `earlier` is the totals of the session the call resumes. A resumed session's results go on from the totals it saved,
  * so those are taken off, or they'd count again with each call. A session that had saved none starts from nothing, so
@@ -83,10 +84,12 @@ export function usageTally(model: string, rates: (model: string) => ApiRates | n
           tokensIn: count(u.inputTokens) + count(u.cacheReadInputTokens) + count(u.cacheCreationInputTokens),
           tokensOut: count(u.outputTokens), costUsd: count(u.costUSD),
         })));
+        // A result after a crash may give zeros, which say nothing of what the call or its session used, so what was
+        // counted before it stands.
+        if (total.tokensIn === 0) return;
         settled = sinceEarlier(total);
         replies.clear();
-        // A result after a crash may give zeros, which say nothing of the session's totals.
-        if (total.tokensIn > 0) reported = used = total;
+        reported = used = total;
       } else if (m?.type === "assistant" && m.message?.usage && typeof m.message.id === "string") {
         // A subagent may run on another model than the call, so each reply is charged at its own model's rates.
         const own = typeof m.message.model === "string" ? rates(m.message.model) : null;

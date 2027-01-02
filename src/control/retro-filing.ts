@@ -554,7 +554,7 @@ function factPart(repo: string, fact: MissingFact | undefined, cover: FactCover 
   return [
     "", "## The data it depends on", "", ...needs,
     ...("blocker" in cover
-      ? [`${link(cover.blocker)} collects the data this needs, and blocks this until it closes.`]
+      ? [`${link(cover.blocker)} collects the data this needs, and blocks this until it closes and any amount of data it asks for is in.`]
       : [
         cover.wait
           ? `These data collection issues covered it and are closed. ${link(Number(cover.wait.externalId))} blocks this until the data it asks for is in, which was ${cover.wait.have} of ${cover.wait.need} ${cover.wait.what} when this was filed:`

@@ -735,6 +735,9 @@ describe("filing a Retro", dbTest, () => {
       assert.ok(!shop.added.includes("acme/shop#1001"));
       await sweep(new Date(at.getTime() + RETRY_BASE_MS));
       assert.deepEqual(t.issues.map((i) => i.number), [blocker, 1001], "no issue is filed twice");
+      // #1731: once the blocker closes, the PBI still waits for the data, and its body says so.
+      const { body } = t.issues[1];
+      assert.ok(body.includes(`/issues/${blocker} collects the data this needs, and blocks this until it closes and any amount of data it asks for is in.`), body);
       assert.deepEqual(t.blocked, [[1001, blocker]]);
       assert.deepEqual(shop.added, [...(existing.length ? [] : ["acme/shop#1000"]), "acme/shop#1001"]);
       const { rows } = await db.pool.query<{ filed_at: Date | null }>("select filed_at from retro where item_id = $1", [id]);

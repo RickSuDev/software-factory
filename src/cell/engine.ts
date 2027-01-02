@@ -737,9 +737,10 @@ const stoppedAt = (what: string, command: string, minutes: number) =>
   `the cell stopped ${what} \`${command}\` at its time limit of ${minutes} minute${minutes === 1 ? "" : "s"}`;
 
 /**
- * The command Red runs (PBI 961), and Green while it makes the item's scenarios pass (#523): the repo's bdd.run with a filter on the item's tag added. cucumber-js ANDs every
- * `--tags` it's given, so bdd.run's own filter, such as `not @local`, still holds, and no scenario without the item's
- * tag runs in the cell. CI runs the rest of the suite on the pushed commit.
+ * The command Red runs (PBI 961), and Green while it makes the item's scenarios pass (#523): the repo's bdd.run with a
+ * filter on the item's tag added. cucumber-js ANDs every `--tags` it's given, so bdd.run's own filter, such as
+ * `not @local`, still holds, and this command runs no scenario without the item's tag. Red leaves the rest of the suite
+ * to CI, on the pushed commit. Green's full run is made in the cell or by CI, as `greenRunOrderNote` describes.
  */
 export function itemRun(bddRun: string, tag: string): string {
   return `${bddRun.trimEnd()} --tags "${tag}"`;

@@ -538,13 +538,17 @@ function factPart(repo: string, fact: MissingFact | undefined, cover: FactCover 
 /** #1735: the most characters of a data collection PBI's title, under GitHub's limit of 256. */
 const DATA_TITLE_CHARS = 200;
 
-/** #1735: the data collection PBI for `fact`. What to record comes first, so a later check of its clipped body reads it. */
+/**
+ * #1735: the data collection PBI for `fact`. What to record comes first, so a later check of its clipped body reads it.
+ * #1052: as for a retro PBI, no credential of a record reaches the repo. The title loses its own before it's cut, since a
+ * token cut in half no longer matches and its first half would be filed.
+ */
 export function dataCollectionPbi(p: { fact: MissingFact; source: RetroSource; marker: string }): { title: string; body: string } {
   const { fact, where, decision } = p.fact;
-  const title = `Record ${fact}`;
+  const title = removeCredentials(`Record ${fact}`);
   return {
     title: title.length > DATA_TITLE_CHARS ? `${title.slice(0, DATA_TITLE_CHARS - 1)}…` : title,
-    body: [
+    body: removeCredentials([
       "No record holds a fact that a decision depends on, so this collects it.",
       "",
       `- What to record: ${fact}`,
@@ -561,7 +565,7 @@ export function dataCollectionPbi(p: { fact: MissingFact; source: RetroSource; m
       `The Retro on ${sourceLink(p.source)} found a problem whose fix depends on this fact. The PBI for that problem is filed as blocked by this one.`,
       "",
       p.marker,
-    ].join("\n"),
+    ].join("\n")),
   };
 }
 
@@ -885,10 +889,7 @@ async function coverFact(
   if (covered.length) return { closed: covered };
   await ensureLabel(d.tracker, repo, DATA_COLLECTION_LABEL_DEF);
   await ensureLabel(d.tracker, repo, RETRO_LABEL_DEF);
-  const pbi = dataCollectionPbi({ fact, source: p.source, marker: p.marker });
-  // #1052: as for a retro PBI, no credential of a record reaches the repo.
-  const title = removeCredentials(pbi.title);
-  const body = removeCredentials(pbi.body);
+  const { title, body } = dataCollectionPbi({ fact, source: p.source, marker: p.marker });
   const labels = [...new Set([DATA_COLLECTION_LABEL, RETRO_LABEL, board?.optInLabel || d.optInLabel])];
   const number = await d.tracker.fileIssue(repo, { title, body, labels });
   p.collecting.push({ repo, number, title, body, open: true, labels });

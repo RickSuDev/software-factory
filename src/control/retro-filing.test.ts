@@ -394,6 +394,18 @@ describe("filing a Retro", dbTest, () => {
     assert.deepEqual(t.blocked, [[1001, 1000], [1002, 1000]]);
   });
 
+  test("the newest of several open data collection issues that cover the fact is the only blocker, whatever order they're listed in (#1735)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    for (const number of [300, 302, 301]) {
+      t.issues.push({ repo: "acme/shop", number, title: "Data", body: "b", open: true, labels: [DATA_COLLECTION_LABEL], comments: [] });
+    }
+    await fileDueRetros({ ...deps(t), writer: writing(fact), coveringFact: async (_f, c) => c.map((i) => i.number) });
+    assert.equal(t.issues.length, 4, "only the original PBI is filed");
+    assert.equal(t.blocked.length, 1);
+    assert.equal(t.blocked[0][1], 302);
+  });
+
   test("the missing fact check asks the agent once, and a reply it can't read throws (#1735)", async () => {
     const asked: AgentArgs[] = [];
     const answers = [reply({ covering: [300, 7] }), reply({ no: 1 }), reply({}, false)];
@@ -505,6 +517,28 @@ describe("filing a Retro", dbTest, () => {
     for (const text of [filed.title, filed.body, comment]) assert.ok(!text.includes(token), text);
     assert.match(filed.body, /\[removed\]/);
     assert.match(comment, /\[removed\]/);
+  });
+
+  for (const part of ["fact", "where", "decision"] as const) {
+    test(`a credential in a missing fact's "${part}" is taken out of the data collection PBI before it's filed (#1052, #1735)`, async () => {
+      const token = `ghs_${"A1b2".repeat(9)}`;
+      await recorded([imp]);
+      const t = fake();
+      await fileDueRetros({ ...deps(t), writer: writing({ ...fact, [part]: `what ${token} did` }) });
+      const filed = t.issues.find((i) => i.labels.includes(DATA_COLLECTION_LABEL))!;
+      for (const text of [filed.title, filed.body]) assert.ok(!text.includes(token), text);
+      assert.match(filed.body, /\[removed\]/);
+      if (part === "fact") assert.match(filed.title, /\[removed\]/);
+    });
+  }
+
+  test("a credential that stands where a data collection PBI's title is cut leaves no part of itself there (#1052, #1735)", () => {
+    for (const token of [`ghs_${"A1b2".repeat(9)}`, "0a1b2c3d".repeat(8)]) {
+      for (let before = 120; before <= 200; before++) {
+        const { title } = dataCollectionPbi({ fact: { ...fact, fact: `${"x".repeat(before)} ${token}` }, source, marker: "m" });
+        assert.ok(!title.includes(token.slice(0, 4)), title);
+      }
+    }
   });
 
   test("the item page's Retro: pending while open or waiting, then both sections with the PBI each improvement went to (PBI 453)", async () => {

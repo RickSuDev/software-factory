@@ -12250,6 +12250,7 @@ The writer's reply gives `missingFact`, `{"fact", "where", "decision"}`, or null
   `agentCoveringFact` asks about all of them in one call on the coding model, with 800 characters of each body, and makes no call when there are none.
   The newest open one named is the blocker, and when only closed ones are named, the retro PBI links them and has no blocker.
   When none is named, it files `dataCollectionPbi` with the `data-collection`, `retro` and opt-in labels, and puts it on the repo's board.
+  `dataCollectionPbi` takes credentials out of its title and body with `removeCredentials`, and out of the title before cutting it to 200 characters, so no part of a token is filed (#1052).
   `DATA_COLLECTION_LABEL_DEF` is created first when the repo lacks the label.
 - The retro PBI is filed next, with the issue it waits for under "The data it depends on".
   `RetroTracker.addBlockedBy` then adds the blocker, and the retro PBI goes on the board last.

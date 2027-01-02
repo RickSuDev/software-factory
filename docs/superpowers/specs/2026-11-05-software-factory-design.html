@@ -2294,6 +2294,8 @@ stateDiagram-v2
 
     It creates the <code>data-collection</code> label in a repo that lacks one.
 
+    Credentials are taken out of the data collection PBI's title and body as they are for a retro PBI, and out of the title before it's cut (#1052).
+
     The retro PBI is then filed, blocked by the data collection PBI, and put on the board last, so the factory never takes it in while its blocker is missing.
 
     It is free to start once the data collection PBI closes, by the rule every blocked item follows.

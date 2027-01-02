@@ -39,6 +39,13 @@ describe("twoLists", () => {
     assert.equal(productionMore, 2);
   });
 
+  test("a row overdue for its CI re-check takes the place of the last row that isn't, when it wouldn't fit (#893)", () => {
+    const queue = [...Array.from({ length: 11 }, (_, i) => line(String(71 + i))), { ...line("90"), ci_overdue: { since: new Date(0), reasons: [] } }];
+    const { productionLine, productionMore } = twoLists({ waiting: [], inProgress: [line("60", "InProgress")], claimable: [], queue });
+    assert.deepEqual(ids(productionLine), ["60", "71", "72", "73", "74", "75", "76", "77", "78", "90"]);
+    assert.equal(productionMore, 3);
+  });
+
   test("shows every InProgress item even past 10, and then no queued one", () => {
     const inProgress = Array.from({ length: 12 }, (_, i) => line(String(i), "InProgress"));
     const { productionLine, productionMore } = twoLists({ waiting: [], inProgress, claimable: [line("q")], queue: [line("q")] });

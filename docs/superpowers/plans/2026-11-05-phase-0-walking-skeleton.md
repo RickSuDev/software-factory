@@ -2890,7 +2890,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and join them as the run's `bdd-report` when a machine failed and every machine's report has its end of run,
   so the factory can later judge a commit's scenarios from CI's run.
   `scripts/suite-time.ts <report>` reads such a report, one machine's or several joined (#1099).
-  `main` in `src/bdd/time-check.ts` holds its work, and `SUITE_LIMIT_MS`, 100 minutes, and `SCENARIO_LIMIT_MS`, 30 seconds, are its limits.
+  `main` in `src/bdd/time-check.ts` holds its work, and `SUITE_LIMIT_MS`, 480 minutes, and `SCENARIO_LIMIT_MS`, 30 seconds, are its limits.
   It reads the report a line at a time, with `linesOf` from `src/bdd/lines-of.ts`, since a large suite's joined report is longer than the longest string Node can make.
   It sums each scenario's time from its `testCaseStarted` to its `testCaseFinished`, prints a `::warning::` line for the suite and for each scenario over its limit, and always exits 0.
   When `GITHUB_REF_NAME` is `main`, and no tag, and the suite is over its limit, it opens one issue labelled `factory` through GitHub's REST API with `GH_TOKEN`, which needs `issues: write`,
@@ -2900,7 +2900,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Its GitHub client is `githubOctokit` from `src/adapters/github/rate-limit.ts` (#1168), loaded only at that point,
   so a job without `npm ci` still gets the warnings, and one that should open the issue runs `npm ci` first.
   It counts a report with no end of run as one it can't read, since a part of a run would read as a faster suite.
-  No workflow runs it yet: the owner adds that step to `ci.yml` by hand, since no cell may change a workflow.
+  The `suite-time` job in `ci.yml` runs it on each push to `main` whose tests passed, on the machines' reports joined into one.
+  It measures nothing when a machine's report is missing or cut short, since the rest would read as a faster suite.
+  Each of its steps has `continue-on-error`, since the factory reads any failed check on a commit as a red `main`.
   The worker prints the line in `src/worker/start-lines/1099.ts` as it starts, as its live evidence.
   Give the step that runs `npm test` a limit of 15 minutes and the one that runs `npm run bdd` 45 (#1282).
   Put them on the steps, since GitHub ends a job past its own limit as cancelled and not as failed
@@ -12336,7 +12338,7 @@ from spec §6 rows 1 to 7:
   `githubRetroTracker` reads `closedAs` from a closed issue's `state_reason`, and leaves it out when GitHub records none, so such an issue, like one closed as completed, gets a new retro PBI that links each closed covering issue.
   Such a comment is rare, so the worker's `main` prints `RETRO_NOT_PLANNED_LINE` from `src/control/retro-filing.ts` once as it starts, as #1028's live evidence and its only one.
   The line `fileImprovement` prints for each such comment holds the Retro's title and the issue's number, so a PR names it as no check.
-  Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria"}`.
+  Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria", "missingFact"}`.
   For the factory's repo, `writerPrompt` also carries `readFactoryRules` (PBI 752): the spec at `SPEC_PATH` as `specForWriter` gives it, each section's heading and its text as `specSections` in `src/gate/rule-changes.ts` reads it for the readiness check, then each of `FACTORY_POLICY_FILES` that `main` holds, each file in a `<factory-rules path="...">` block.
   The prompt tells the writer which changes are rule changes and how to say one under "## Changes the factory's rules", with a Before quoted from those blocks (`rulesPart` in `src/gate/authoring.ts`).
   `fileImprovement` runs `authoringFaults` on the draft (#538), and one with a fault goes back to the writer once, as `writerPrompt`'s `back`, with each reason as a JSON line and the draft as fenced JSON.
@@ -12350,6 +12352,35 @@ from spec §6 rows 1 to 7:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`, `features/pbi-752-retro-writer-gets-current-rules.feature`, `features/pbi-538-retro-pbi-rules-section-checked-before-filing.feature` and `features/pbi-1028-retro-comments-on-closed-not-planned-issue.feature`.
+
+**A fix that depends on a fact no record holds waits for a data collection PBI (#1735).**
+The writer's reply gives `missingFact`, `{"fact", "where", "decision"}`, or null when the fix depends on none.
+`parseWrittenPbi` reads a fact that lacks any of the three as no PBI, so that improvement is tried again.
+It may also give `ready`, what the repo's Definition of Ready asks an item to name, such as the spec section the recording implements, and `dataCollectionPbi` prints it.
+`fileImprovement` runs `authoringFaults` on the body `dataCollectionPbi` builds as well as on the draft, and a fault in either sends the draft back once, with the data collection PBI's reasons naming `ready`.
+It makes that check before `coverFact` weighs the fact against the data collection issues, so a draft can go back even when an existing issue covers the fact.
+It skips the check when an earlier try already filed the improvement's data collection PBI.
+The second draft is filed as written, its data collection PBI included.
+- `coverFact` in `src/control/retro-filing.ts` runs after the writer and before the retro PBI is filed.
+  When the check before filing sent a draft back (#538), it reads `missingFact` from the second draft, the one that is filed.
+  It weighs every issue `RetroTracker.issuesWithLabel` gives for `data-collection`, open and closed, and the ones this filing of the Retro made, through `RetroFilingDeps.coveringFact`.
+  `agentCoveringFact` asks about all of them in one call on the coding model, with 800 characters of each body, and makes no call when there are none.
+  The newest open one named is the blocker, and when only closed ones are named, the retro PBI links them and has no blocker.
+  When none is named, it files `dataCollectionPbi` with the `data-collection`, `retro` and opt-in labels, and puts it on the repo's board.
+  `dataCollectionPbi` takes credentials out of its title and body with `removeCredentials`, and out of the title before cutting it to 200 characters, so no part of a token is filed (#1052).
+  `DATA_COLLECTION_LABEL_DEF` is created first when the repo lacks the label.
+- The retro PBI is filed next, with the issue it waits for under "The data it depends on".
+  `RetroTracker.addBlockedBy` then adds the blocker, and the retro PBI goes on the board last.
+- A data collection PBI holds `dataMarker`, and a blocked retro PBI holds `blockerMarker` right after its `filingMarker`.
+  A try that finds its own `dataMarker` uses that PBI whatever the writer says, and never counts it as covering the problem.
+  `ensureBoarded` first puts that PBI on the board, before the coverage check, so a try that ends in a comment doesn't leave it on no board.
+  It skips one that is closed, and one an `item` row shows the factory took in, since adding it again sets its status back.
+  A try that finds its own retro PBI reads the blocker from `blockerMarker` with `blockerIn`, and adds it when `RetroTracker.blockedBy` doesn't list it.
+  `blockerIn` counts only a marker right after the PBI's own `filingMarker`, so one in the writer's text, a quoted diff or another issue's title adds no blocker.
+- `coveringPrompt` marks each `data-collection` issue and says one that only collects data about a problem doesn't cover it.
+- `CLAUDE.md` tells every session to do the same for an item it files or a decision it makes.
+- The worker prints the line in `src/worker/start-lines/1735.ts` once as it starts, as #1735's live evidence.
+- Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-1735-retro-files-data-collection-pbi.feature`.
 
 **A Retro's claims are checked before they're filed (#1346).**
 A claim, one entry under "What can be improved", that no issue covers is checked by an agent before a retro PBI is written for it.

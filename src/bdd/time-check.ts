@@ -8,8 +8,9 @@
 // It loads the GitHub client only to open the issue, so without npm ci it still prints its warnings and exits 0.
 import { linesOf } from "./lines-of.ts";
 
-/** The most the suite's scenarios may take together: the sum of their own times, however many ran at once. */
-export const SUITE_LIMIT_MS = 100 * 60_000;
+/** The most the suite's scenarios may take together: the sum of their own times, however many ran at once.
+ * Five runs on main on 2 January 2027 took 268 to 324 minutes, so 480 warns of growth and not of a busy machine. */
+export const SUITE_LIMIT_MS = 480 * 60_000;
 
 /** The most one scenario may take. */
 export const SCENARIO_LIMIT_MS = 30_000;

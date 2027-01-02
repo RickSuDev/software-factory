@@ -2685,8 +2685,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
   // #638: the After texts the branch's spec or policy files don't hold, read from the work tree, for the self-reviewer's
   // and the PR addresser's briefs. Only the spec and the factory's policy files are read.
-  const missingNote = async (who: "reviewer" | "addresser") => missingTextBlock(await missingApprovedText(ctx.itemBody,
-    (path) => isRulesFile(path) ? readFile(join(dir, path), "utf8").catch(() => null) : Promise.resolve(null)), who);
+  // #1713: a sentence of them that `main` has removed since is named as one to leave out.
+  const missingNote = async (who: "reviewer" | "addresser") => {
+    const missing = await missingApprovedText(ctx.itemBody,
+      (path) => isRulesFile(path) ? readFile(join(dir, path), "utf8").catch(() => null) : Promise.resolve(null));
+    return missingTextBlock(missing, who, missing.length ? await changedOnBase() : []);
+  };
   const retryNote = (findings: string[]) => findings.length ? `## Your last attempt failed\n\n${findings.map((f) => `- ${f}`).join("\n")}` : "";
   // #850: the findings a stopped Green attempt was briefed with, for the claim that resumes it.
   const owedNote = (findings: string[]) => `## What the earlier attempt still had to fix\n\nThe earlier attempt was given these findings and was stopped before it finished. Check each one against the branch, and fix any that still stands:\n${findings.map((f) => `- ${f}`).join("\n")}`;

@@ -10210,3 +10210,52 @@ test("#1166: a review held for 20 minutes by GitHub's rate limit reports the att
   assert.deepEqual(sent, ["POST /repos/acme/app/pulls/7/reviews 2026-12-24T14:30:00.000Z"]);
   assert.ok(beats.length >= 2, `a 20-minute hold, past the 10-minute stall timeout, reported progress ${beats.length} times`);
 });
+
+describe("approved rule text compared with main (#1713)", () => {
+  const SPEC = "docs/superpowers/specs/2026-11-05-software-factory-design.html";
+  const itemBody = ["## Changes the factory's rules", "", "### Spec §6", "**Before**", "> A retry starts at once.", "", "**After**",
+    "> A retry starts after a minute. The owner is told of each retry.", ""].join("\n");
+  const spec = (text: string) => `<section><h2><span class="n">06</span> S</h2>\n<p>${text}</p>\n</section>\n`;
+  const commitSpec = (cwd: string, text: string) => {
+    mkdirSync(join(cwd, "docs/superpowers/specs"), { recursive: true });
+    commitWork(cwd, SPEC, spec(text));
+  };
+  const messageOf = (h: ReturnType<typeof harness>, stageId: string) =>
+    h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stageId && c.body.status === "passed").map((c) => String(c.body.message ?? ""));
+
+  test("a comparison git fails leaves the block out of Green's brief, and the passed attempt's message says so", async () => {
+    const h = harness({ nextStage: "green", ctx: { itemBody, prNumber: null } });
+    // The checkout has no base to compare with, so the comparison's git command fails.
+    git(h.dir, "update-ref", "-d", "refs/remotes/origin/main");
+    const logged = mock.method(console, "error", () => {});
+    try {
+      await h.run();
+      assert.ok(logged.mock.calls.some((c) => /comparing the approved rule text with the base failed/.test(String(c.arguments[0]))), "the failure isn't logged");
+    } finally {
+      logged.mock.restore();
+    }
+    const brief = h.agentCalls.find((a) => a.stage === "green" && !a.agent && a.mode !== "judge")!.prompt;
+    assert.match(brief, /^## Owner-approved text$/m);
+    assert.doesNotMatch(brief, /^## Owner-approved text `main` has changed since$/m);
+    const messages = messageOf(h, "green");
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0]!.split("couldn't compare the approved rule text with `main`").length, 2, messages[0]);
+  });
+
+  test("the self-reviewer is told to leave out a sentence main removed, and isn't asked to have it put back", async () => {
+    const h = harness({ nextStage: "self-review", ctx: { itemBody, prNumber: null } });
+    const seed = join(h.root, "seed");
+    git(seed, "checkout", "-q", "main");
+    commitSpec(seed, "A retry starts at once. The owner is told of each retry. Then it waits.");
+    commitSpec(seed, "A retry starts at once. Then it waits.");
+    git(seed, "push", "-q", "origin", "main");
+    git(h.dir, "fetch", "-q", "origin", "main");
+    git(h.dir, "merge", "-q", "--no-edit", "origin/main");
+    commitSpec(h.dir, "A retry starts after a minute. Then it waits.");
+    git(h.dir, "push", "-q", "origin", BRANCH);
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!.prompt;
+    assert.match(brief, /^## Owner-approved text the branch lacks$/m);
+    assert.match(brief, /The branch leaves each one below out[^\n]*Give no finding on a text that lacks only such a sentence[^\n]*\n\n> The owner is told of each retry\.\n/);
+  });
+});

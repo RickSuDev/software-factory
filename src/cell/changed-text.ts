@@ -138,7 +138,12 @@ function placesNow(then: string[], now: string[], { same, next }: Line, quote: s
   for (let i = 0, start = 0; i < then.length; start += then[i]!.length + 1, i++) {
     if (start + then[i]!.length <= at || start >= at + quote.length) continue;
     const words = wordsOf(then[i]!);
-    const j = same[i]! >= 0 ? same[i]! : next[i]! >= 0 ? next[i]! : elsewhere(words, now, new Set(same), taken);
+    let j = same[i]!;
+    if (j < 0) {
+      const own = next[i]! >= 0 ? { at: next[i]!, score: alike(words, wordsOf(now[next[i]!]!)) } : elsewhere(words, now, new Set(same), taken);
+      const merged = mergedInto(then, now, { same, next }, i);
+      j = merged.score > own.score ? merged.at : own.at;
+    }
     if (j < 0) continue;
     let [lo, hi] = [j, j + 1];
     if (same[i]! < 0) {
@@ -151,8 +156,38 @@ function placesNow(then: string[], now: string[], { same, next }: Line, quote: s
   return out;
 }
 
-/** The new sentence a sentence with nothing in its place was moved to or merged into, or -1. */
-function elsewhere(words: Set<string>, now: string[], kept: Set<number>, taken: Set<number>): number {
+/** A sentence of what `main` holds now, or -1 for none, and how well it fits, from 0 to 1. */
+type Fit = { at: number; score: number };
+
+/** Words that say nothing about what a sentence is about, so sharing them alone is no sign of a merge. */
+const FUNCTION_WORDS = new Set("a an and are as at be been but by for from has have if in into is it its no not of on or so that the then there they this to was were when which while will with".split(" "));
+/** The words of `a` that `b` doesn't have, without function words. */
+const added = (a: Set<string>, b: Set<string>) => new Set([...a].filter((w) => !b.has(w) && !FUNCTION_WORDS.has(w)));
+
+/**
+ * The sentence that sentence i of `then` was merged into along with a sentence beside it: one that still says at least
+ * half of that neighbour, and whose other words are alike to sentence i's. It reads what the neighbour doesn't account
+ * for, so it finds a merge of sentences of a few words too, and one that reworded them.
+ */
+function mergedInto(then: string[], now: string[], { same, next }: Line, i: number): Fit {
+  let best: Fit = { at: -1, score: 0 };
+  const words = wordsOf(then[i]!);
+  for (const step of [-1, 1]) {
+    let k = i + step;
+    // Over neighbours that have nothing in their place either, as when `main` merged three sentences into one.
+    while (k >= 0 && k < then.length && same[k]! < 0 && next[k]! < 0) k += step;
+    if (k < 0 || k >= then.length || next[k]! < 0) continue;
+    const beside = wordsOf(then[k]!);
+    const merged = wordsOf(now[next[k]!]!);
+    if (shared(beside, merged) < beside.size / 2) continue;
+    const score = alike(added(words, beside), added(merged, beside));
+    if (score >= 0.3 && score > best.score) best = { at: next[k]!, score };
+  }
+  return best;
+}
+
+/** The new sentence a sentence with nothing in its place was moved to or merged into. */
+function elsewhere(words: Set<string>, now: string[], kept: Set<number>, taken: Set<number>): Fit {
   let best = -1;
   let score = 0;
   now.forEach((s, j) => {
@@ -162,7 +197,7 @@ function elsewhere(words: Set<string>, now: string[], kept: Set<number>, taken: 
     const found = Math.max(merged >= 0.8 ? merged : 0, taken.has(j) ? 0 : alike(words, w));
     if (found >= 0.6 && found > score) [best, score] = [j, found];
   });
-  return best;
+  return { at: best, score };
 }
 
 /** How many versions one git process reads, so a long history isn't held in memory at once. */

@@ -12,13 +12,14 @@
 //   MISSING_TEXT_HEADING followed by entries in the same shape, for each After text the branch's design spec section,
 //   or the policy file its heading names, doesn't hold when read as prose. The block asks for a finding on each (or,
 //   for the addresser, a fix), and says the branch keeps `main`'s newer words where `main` changed the same sentence
-//   after the approval, and adds what the After adds. With nothing missing there is no block. The block only informs: self-review still passes or
-//   fails on the reviewer's own answer.
+//   after the approval, and adds what the After adds. #1713: it also quotes each sentence of those texts that `main` has
+//   removed since, and says the branch leaves it out, so neither agent puts it back. With nothing missing there is no
+//   block. The block only informs: self-review still passes or fails on the reviewer's own answer.
 // - #1713: Green's brief and the PR addresser's brief hold a changed-text block, a line that is CHANGED_TEXT_HEADING, for
 //   each approved sentence that has changed on `main` since (src/cell/changed-text.ts), right after the approved-text
 //   block. It has one `### <label>` entry per heading with such a sentence, and a list item for each, which quotes the
 //   approved wording beside `main`'s current wording, or says `main` removed it. With none changed there is no block.
-import { isRulesFile, parseRuleChanges, placeHolds, placeName, ruleChangeTexts, SPEC_PATH } from "../gate/rule-changes.ts";
+import { isRulesFile, markdownSentences, parseRuleChanges, placeHolds, placeName, ruleChangeTexts, SPEC_PATH } from "../gate/rule-changes.ts";
 import type { RulePlace } from "../store/rule-changes.ts";
 
 /** The line that opens the approved-text block in Green's and the PR addresser's briefs. */
@@ -123,9 +124,19 @@ export async function missingApprovedText(body: string | undefined, read: (path:
   return out;
 }
 
-/** The missing-text block for `missing`, or "" when nothing is missing: asking the reviewer for a finding, or the addresser for a fix. */
-export function missingTextBlock(missing: ApprovedText[], who: "reviewer" | "addresser" = "reviewer"): string {
+/**
+ * The missing-text block for `missing`, or "" when nothing is missing: asking the reviewer for a finding, or the
+ * addresser for a fix. #1713: the sentences of those texts that `changed` says `main` removed are its exception.
+ */
+export function missingTextBlock(missing: ApprovedText[], who: "reviewer" | "addresser" = "reviewer", changed: ChangedText[] = []): string {
   if (!missing.length) return "";
+  const removed = [...new Set(missing.flatMap((m) => {
+    const after = markdownSentences(m.text);
+    return changed.filter((c) => c.label === m.label).flatMap((c) => c.sentences).filter((s) => s.current === null && after.includes(s.approved)).map((s) => s.approved);
+  }))];
+  const leaveOut = who === "reviewer"
+    ? "Give no finding on a text that lacks only such a sentence, and give one if the branch puts such a sentence back."
+    : "A text that lacks only such a sentence needs no change.";
   const ask = who === "reviewer"
     ? "Give a finding on each one, quoting its text, so the fix puts it in its place word for word."
     : "Change the branch so each one stands in its place word for word, whether or not a comment asks for it.";
@@ -133,6 +144,10 @@ export function missingTextBlock(missing: ApprovedText[], who: "reviewer" | "add
     MISSING_TEXT_HEADING,
     `The owner approved the After text under each heading below, and the branch doesn't hold it where the heading points: the design spec's section, or the policy file the heading names, read as prose. ${ask}`,
     "Where `main` changed the same sentence after the approval, the branch keeps `main`'s newer words there and adds what the After adds.",
+    ...(removed.length ? [
+      `The other exception is a sentence \`main\` removed after the approval. The branch leaves each one below out, though the approved text holds it. ${leaveOut}`,
+      removed.map((s) => `> ${s}`).join("\n\n"),
+    ] : []),
     entryLines(missing),
   ].join("\n\n");
 }

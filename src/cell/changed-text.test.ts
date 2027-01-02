@@ -50,6 +50,27 @@ test("a sentence main split, merged into another or moved isn't called removed",
     [[s, "A lease lasts nine minutes and the cell renews it."]]);
 });
 
+test("a short sentence main merged into the one beside it isn't called removed, and is replaced on purpose when the Before quotes the merge", async () => {
+  const cases: [string, string, string][] = [
+    ["The owner is told.", "The item waits.", "The owner is told and the item waits."],
+    ["The owner is told by comment.", "The item then waits for an answer.", "The owner is told by comment, and the item waits until someone replies."],
+    ["The item is told.", "The item waits.", "The item is told and waits."],
+  ];
+  for (const [one, two, merged] of cases) {
+    const history = [`<p>Start. ${one} ${two} End.</p>`, `<p>Start. ${merged} End.</p>`];
+    assert.deepEqual(await changedIn(history, merged, `${one} ${two}`), []);
+    assert.deepEqual(await changedIn(history, "Start.", `Go. ${one} ${two}`), [[one, merged], [two, merged]]);
+  }
+  // A new sentence after the merge doesn't take the place of the one merged.
+  assert.deepEqual(await changedIn(["<p>Start. The owner is told. The item waits. End.</p>", "<p>Start. The owner is told and the item waits. Retries stop. End.</p>"],
+    "The owner is told and the item waits.", "The owner is told. The item waits."), []);
+});
+
+test("a short sentence main removed is still called removed when main reworded the one beside it", async () => {
+  const history = ["<p>Start. The owner is told. The item waits. End.</p>", "<p>Start. The owner is told at once and by the cell. End.</p>"];
+  assert.deepEqual(await changedIn(history, "The owner is told at once and by the cell.", "The owner is told. The item waits."), [["The item waits.", null]]);
+});
+
 test("wording the Before quotes from main, whole or in part, is replaced on purpose", async () => {
   const history = ["<p>A. A lease lasts ten minutes. C.</p>", "<p>A. A lease lasts five minutes. C.</p>"];
   assert.deepEqual(await changedIn(history, "A lease lasts five minutes.", "A lease lasts ten minutes."), []);

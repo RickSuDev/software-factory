@@ -8562,7 +8562,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A turn that hasn't ended 20 seconds after the interrupt is cut off: the cell ends the agent's process and every command it started,
 
-    and the call fails, saying so, with no result message's cost, only the tokens its messages reported.
+    and the call fails, saying so, with the tokens its messages reported and the cost those tokens come to, as §12 says (#1217).
 
     A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
 
@@ -14030,6 +14030,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and a cell call made while no stage is open is an error,
 
   so the model is never asked and no call goes unrecorded.
+
+  A call that gives its final result is charged the cost in that result.
+
+  A call that ends before one, because its time limit passed, its process died, the cell cut it off or the factory stopped it,
+
+  is charged for the tokens its messages reported, at the prices of the model that wrote each message,
+
+  with tokens read from or written to the prompt cache at their own prices (#1217).
+
+  So an attempt's cost counts the same way whether it passes, fails or is stopped.
+
+  The factory holds those prices itself, so a model it has no price for adds tokens and no cost.
+
+  When a finished attempt is reported with tokens used and a cost of zero,
+
+  the cell API still records it, and logs a line naming the run, the stage and the attempt.
 
   The readiness gate runs before any run exists,
 

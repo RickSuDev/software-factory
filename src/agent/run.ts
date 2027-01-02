@@ -14,6 +14,7 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
+import { responseCost } from "./prices.ts";
 import { BACKGROUND_OUTPUT_TOOL, MAX_READ_CHARS, type BackgroundRead } from "../cell/background-runs.ts";
 import { READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL, type IssueReader } from "../cell/issue-tool.ts";
 import { pipefailed, quotedBody, SHELL_CALL } from "../core/pipefail.ts";
@@ -635,6 +636,8 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
           seen.add(m.message.id);
           r.tokensIn += (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
           r.tokensOut += u.output_tokens ?? 0;
+          // #1217: and their cost, at the response's own model's prices. A result's cost, when it comes, replaces it.
+          r.costUsd += responseCost(m.message.model, u);
         }
       }
     }

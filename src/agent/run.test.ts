@@ -184,6 +184,23 @@ test("a call aborted before its result still counts its assistant messages' toke
   assert.equal(done.tokensOut, 4);
 });
 
+test("a call that ends before its result costs what its responses' tokens cost at their models' prices (#1217)", async () => {
+  const msg = (id: string, model: string, input: number, output: number) => ({ type: "assistant", parent_tool_use_id: null, ...ids,
+    message: { id, model, usage: { input_tokens: input, output_tokens: output } } });
+  async function* dying() {
+    yield msg("m1", "claude-opus-5-5", 50_000, 1000);
+    yield msg("m1", "claude-opus-5-5", 50_000, 1000);
+    yield msg("m2", "claude-haiku-5-5", 10_000, 2000);
+    throw new Error("Claude Code process exited with code 1");
+  }
+  const r = await foldMessages(dying() as never);
+  assert.equal(r.ok, false);
+  assert.ok(Math.abs(r.costUsd - (0.2 + 0.02 + 0.001 + 0.001)) < 1e-9, String(r.costUsd));
+  // A result's cost replaces it.
+  const done = await fold(msg("m1", "claude-opus-5-5", 50_000, 1000), result("success", false, { "claude-opus-5-5": usage(0.42, 50_000, 1000) }));
+  assert.equal(done.costUsd, 0.42);
+});
+
 const base = { prompt: "p", model: "claude-haiku-5-5", effort: "medium" as const, cwd: ".", signal: new AbortController().signal };
 
 test("a call's interrupt signal interrupts the query, which still ends with its result and cost (PBI 437)", async () => {

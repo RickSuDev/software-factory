@@ -2400,6 +2400,7 @@ policy/dor.md, scenarios.md, pr-review.md, risk.md   the factory's defaults
 src/bdd/messages.ts, lock.ts
 src/risk/shadow.ts
 src/agent/run.ts                   the only file that imports the Agent SDK
+src/agent/prices.ts                what a model response's tokens cost (#1217)
 src/cell/engine.ts, api-client.ts, retry.ts, main.ts
 src/control/cell-api.ts            /internal/cells/* routes
 src/control/model-gateway.ts       the model gateway that keeps the Claude token out of cells (issue #33)
@@ -6897,7 +6898,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A call still going at 5 minutes is aborted on a signal of its own,
     so the run's abort stays for stops and lost leases.
     `foldMessages` counts a result-less call's tokens from its assistant messages' usage, once per message id,
-    though its cost, which only the result carries, stays 0.
+    and since #1217 its cost too: `responseCost` in `src/agent/prices.ts` prices each response's tokens
+    at its own model's input, output, cache read and cache write prices,
+    and gives 0 for a model the table has no price for.
+    A result's cost and tokens, when one comes, replace both.
     Once the call is over and every run it started has ended,
     `ask` makes a next call, resuming the session,
     whose prompt is `backgroundRunResult`'s:
@@ -6938,7 +6942,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and adds it to a "Claude Code process ..." failure whenever the process dies.
     The call returns its result message's cost, tokens and session, and lists the commands it stopped in `stoppedTasks`.
     A turn that hasn't ended 20 s after the interrupt is cut off: the call returns `ok: false`,
-    saying the cell ended its agent, with only the tokens its messages reported and no result message's cost.
+    saying the cell ended its agent, with the tokens its messages reported and their cost by `responseCost` (#1217).
     The next call, which resumes that session, gets `stoppedTasksNote` after `interruptedNote`, naming each command the cell stopped.
     A call the cell didn't interrupt still returns only once its tasks have ended.
     Since #1247 `runAgent` reads such a call's messages through `waitOnBackground`,
@@ -7438,6 +7442,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     or none when it sent none,
     to `run.scenario_notes`,
     replacing what an earlier pass kept (PBI 152).
+    A `passed`, `failed` or `stopped` report with `tokensIn` or `tokensOut` above 0 and a `costUsd` of 0 is stored as sent,
+    and the cell API logs one line naming the run, the stage and the attempt (#1217).
+    The worker prints the line in `src/worker/start-lines/1217.ts` once as it starts, as #1217's live evidence.
     `message` is the stage agent's final text for the attempt,
     and Floor shows it as the item's last agent message (Task 15).
     PBI 15b adds the `stage_run.message` column,

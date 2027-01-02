@@ -991,7 +991,8 @@ stateDiagram-v2
 
     When the cell of an item whose lease ran out has already exited, the attempt's message also gives the cell's exit code
 
-    and holds the last 100 lines the cell printed, stdout and stderr together, oldest first (PBI 719).
+    and holds the last 100 lines the cell printed, stdout and stderr together, oldest first (PBI 719),
+    with any credential in them replaced with <code>[removed]</code> (#1803).
 
     Docker removes a cell's container once it exits, so the factory watches each cell it starts, following its output and waiting for its exit code,
 
@@ -2060,6 +2061,8 @@ stateDiagram-v2
     The cell API takes them out of a last message before it cuts it to store it too, so no half token is stored.
 
     The cell does the same before it cuts an agent's answer, or the last of a command's output, to quote it in a question.
+    The factory does it too before it cuts the output of a cell that exited, a failed check's log, name or URL, or a finding kept for a retry,
+    since each can become a last message or part of a question.
 
     The credentials taken out are
 
@@ -3294,7 +3297,7 @@ stateDiagram-v2
 
       so a run with many failed checks doesn't download logs nobody reads.
 
-      Each log line is cut at 500 characters,
+      Each log line has its credentials replaced with <code>[removed]</code> (#1803) and is then cut at 500 characters,
 
       leaving out whole an emoji the cut would split
 

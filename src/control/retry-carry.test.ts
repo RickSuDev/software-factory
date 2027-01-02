@@ -41,3 +41,8 @@ test("a carried finding is kept whole up to a briefed finding's limit, and a lon
 test("a carried finding's NULs and unpaired surrogates are replaced, since Postgres refuses them (#850)", () => {
   assert.deepEqual(retryCarryOf({ tried: 0, findings: ["a\u0000b", "half \uDE16 an emoji", "\u{1F916}"] }).findings, ["a\uFFFDb", "half \uFFFD an emoji", "\u{1F916}"]);
 });
+
+test("a finding too long to keep whole loses its credentials before the cut (#1803)", () => {
+  const long = `${"x".repeat(3988)} ghp_${"Q".repeat(36)} ${"y".repeat(BRIEFED_FINDING_CHARS)}`;
+  assert.deepEqual(retryCarryOf({ tried: 0, findings: [long] }).findings, [`${"x".repeat(3988)} [removed] y`]);
+});

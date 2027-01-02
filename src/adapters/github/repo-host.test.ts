@@ -1324,6 +1324,11 @@ describe("logTail", () => {
     assert.equal(logTail(`${x(499)}\ud83d${x(20)}`), `${x(499)}\uFFFD…`);
   });
 
+  test("holds no part of a credential that lies across a line's cut (#1803)", () => {
+    const start = "x".repeat(FAILED_LOG_LINE_CHARS - 12);
+    assert.equal(logTail(`ok\n${start} ghp_${"Q".repeat(36)} end`), `ok\n${start} [removed] e…`);
+  });
+
   test("drops the oldest lines when 100 long lines outgrow the whole-tail cap", () => {
     const log = Array.from({ length: 100 }, (_, i) => `${i + 1} ${"y".repeat(1000)}`).join("\n");
     const tail = logTail(log);

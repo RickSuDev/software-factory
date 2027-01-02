@@ -32,6 +32,12 @@ describe("deadCellMessage (PBI 719)", () => {
     assert.ok(message.length < DEAD_CELL_CHARS + 200, `${message.length} characters`);
   });
 
+  test("holds no part of a credential that lies across the cut (#1803)", () => {
+    const message = deadCellMessage({ code: 1, output: `start ghp_${"Q".repeat(36)} ${"x".repeat(DEAD_CELL_CHARS - 20)}\n` });
+    assert.doesNotMatch(message, /ghp_|QQ/);
+    assert.match(message, /\[removed\] x/);
+  });
+
   test("its message still says the lease ran out, as the plain lease message does", () => {
     assert.ok(saysLeaseRanOut(deadCellMessage({ code: 1, output: "boom" })));
     assert.ok(saysLeaseRanOut(LEASE_RAN_OUT));

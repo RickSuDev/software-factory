@@ -32,3 +32,15 @@ const SHAPES: [RegExp, string][] = [
 export function removeCredentials(text: string): string {
   return SHAPES.reduce((t, [shape, as]) => t.replace(shape, as), text);
 }
+
+/**
+ * #1803: removeCredentials for a text still arriving. A credential that reaches the text's very end stays, since the
+ * rest of it may come next, and wouldn't be recognised once its start had gone.
+ */
+export function removeEndedCredentials(text: string): string {
+  return SHAPES.reduce((t, [shape, as]) => t.replace(shape, (match: string, ...rest: unknown[]) => {
+    // `rest` is the shape's group, when it has one, then the match's offset and the whole text.
+    const at = rest.at(-2) as number;
+    return at + match.length === t.length ? match : as.replace("$1", () => String(rest[0]));
+  }), text);
+}

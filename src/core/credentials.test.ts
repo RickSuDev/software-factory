@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { removeCredentials } from "./credentials.ts";
+import { removeCredentials, removeEndedCredentials } from "./credentials.ts";
 
 test("a password in a URL is removed, and its scheme and host stay", () => {
   assert.equal(removeCredentials("psql postgres://me:pw@host/db"), "psql postgres://[removed]@host/db");
@@ -19,4 +19,11 @@ test("a long dotted text comes back unchanged, without a scan of the rest from e
   const text = "a.".repeat(500_000);
   const result = runInNewContext("removeCredentials(text)", { removeCredentials, text }, { timeout: 60_000 });
   assert.ok(result === text);
+});
+
+test("a text still arriving keeps a credential that reaches its end, and loses each one before it (#1803)", () => {
+  const token = `ghp_${"Q".repeat(36)}`;
+  assert.equal(removeEndedCredentials(`${token} Bearer ${token} https://me:pw@host ${token}`), `[removed] Bearer [removed] https://[removed]@host ${token}`);
+  assert.equal(removeEndedCredentials(`Authorization: Bearer ${token}`), `Authorization: Bearer ${token}`);
+  assert.equal(removeEndedCredentials("AccountKey=abc;x"), "AccountKey=[removed];x");
 });

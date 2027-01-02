@@ -664,7 +664,7 @@ A task that touches one of them follows this section and does not restate it.
    read by the control plane,
    so the cell learns why CI failed without GitHub access (PBI 232).
    Later failed checks have a null log.
-   Each log line is cut at 500 characters,
+   Each log line has its credentials removed (#1803) and is then cut at 500 characters,
    ending in "…",
    and the oldest lines go once the tail passes 20,000 characters,
    so a test that dumps a large blob can't swell the finding.
@@ -3998,7 +3998,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     added by `db/migrations/041_stage_run_unread_note.sql` (PBI 840),
     the findings that wait for the PR review after an Open PR attempt, a list of strings, null when none wait.
     `POST /stage` takes it as `unreadNote` on open-pr's `started` report and drops it on any other,
-    keeping at most 50 findings, each whole up to 40,000 characters and a longer one cut to 4,000,
+    keeping at most 50 findings, each with its credentials removed (#1803), whole up to 40,000 characters and a longer one cut to 4,000,
     with each NUL or unpaired surrogate replaced by U+FFFD (#850),
     and gives 400 for one that isn't a list of strings.
     `/context` hands it on as `mergeNote` while the run's last attempt, a merge aside, is that one.
@@ -4054,7 +4054,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on a `stopped` one that has `ciPending` (PBI 550),
     `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
     and drops it on any other report,
-    keeping at most 50 findings, each whole up to 40,000 characters and a longer one cut to 4,000,
+    keeping at most 50 findings, each with its credentials removed (#1803), whole up to 40,000 characters and a longer one cut to 4,000,
     with each NUL or unpaired surrogate replaced by U+FFFD (#850),
     and gives 400 for one of another shape,
     or whose `tried` is negative or not a whole number.
@@ -4309,7 +4309,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `expireLeases` takes how each expired item's cell exited, by item ID, and `closeStartedAttempts` then writes `deadCellMessage`:
     `LEASE_RAN_OUT`,
     the cell's exit code,
-    and the last 100 lines it printed (PBI 719).
+    and the last 100 lines it printed (PBI 719), with their credentials removed before they're cut to their last 32,000 characters (#1803).
     Cell API checks that read the lease message use `saysLeaseRanOut`, which matches either.
     A stopped attempt uses up none of the stage's retries (PBI 239).
     An expired `lease_expires` on an item that isn't InProgress is ignored.
@@ -4407,7 +4407,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     While that's null and the launcher's `watching` says its watch on the cell may still read the exit,
     since Docker can say the cell is gone before the watch has read it,
     the attempt waits for a later tick, and one whose watch never ends is left to the stall timeout.
-    Once `exited` answers, the failed attempt's message adds the exit code and the cell's last 100 lines.
+    Once `exited` answers, the failed attempt's message adds the exit code and the cell's last 100 lines, their credentials removed as `deadCellMessage` does (#1803).
     When the watch ended without an exit, as when the cell exited while the worker was down and `--rm` removed it,
     or `docker wait` failed, or the launcher has no `exited`, the attempt is failed at once without them, as before PBI 719.
     The attempt ends `failed` at `now`, with a message that gives a stall and names the timeout,
@@ -4847,7 +4847,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       Its log is `GET .../actions/jobs/{id}/logs` by the check run's id,
       which for GitHub Actions is its job's id,
       cut to the last 100 lines by `logTail` in `src/adapters/types.ts`.
-      `logTail` cuts a line longer than 500 characters (`FAILED_LOG_LINE_CHARS`) to 500 and ends it in "…".
+      `logTail` takes the credentials out of those lines with `removeCredentials` (#1803), then cuts a line longer than 500 characters (`FAILED_LOG_LINE_CHARS`) to 500 and ends it in "…".
       An emoji the cut would split is left out whole,
       so the line keeps 499 characters and no half of a surrogate pair,
       which Postgres refuses (#1268).
@@ -7407,7 +7407,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     or one whose log the host can't give,
     has a null `log`.
     Otherwise it is empty (PBI 232).
-    Each log line is cut at 500 characters and the tail at 20,000,
+    Each log line has its credentials removed (#1803), then is cut at 500 characters and the tail at 20,000,
     as `failedChecksOnSha` describes.
     The engine's finding for a stage CI failed at,
     open-pr,
@@ -8394,6 +8394,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       because `--rm` leaves nothing to read once the cell exits.
       `watchCell` runs `docker logs --follow --timestamps --tail 100` and `docker wait`,
       keeps the last 100 lines of each stream,
+      each cut to its last 32,000 characters once its credentials are removed (#1803),
       and resolves with `{ code, output }`, the two streams merged by timestamp,
       or null when `docker wait` fails.
       `exited` returns what the watch saw, or null while the cell runs.
@@ -12506,6 +12507,8 @@ from spec §6 rows 1 to 7:
   The cell API's `/stage` does the same to a last message before it cuts it to store it, so no half token is stored for the Retro to read.
   The cell does the same before it cuts a text that can reach a question: an agent's answer, what `readReview` and `src/cell/pr-body.ts` quote of one, the last 2,000 characters of a command's output (`sh`'s `out`) and the last of Claude Code's stderr.
   `sh` and `runAgent` look for credentials in the last 20,000 characters, so a token across the start of the 2,000 they keep is still whole.
+  So do the texts the factory cuts before they become a last message or part of a question: a dead cell's output (`clipLine` in `src/scheduler/launcher.ts` and `cellExitDetail`), a failed check's log (both `logTail`s), its name and URL (`ciLogs`), and a finding kept for a retry (`retryCarryOf`).
+  `clipLine` cuts a line still being printed too, so there a credential that reaches the line's end so far stays until the rest has come (`removeEndedCredentials`).
   A feature change request's lines lose theirs after the diff, so a line whose only change is its token still shows as changed.
   The worker prints the line in `src/worker/start-lines/1803.ts` once as it starts, as #1803's live evidence.
   The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.

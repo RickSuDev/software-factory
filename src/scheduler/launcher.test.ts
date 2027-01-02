@@ -299,6 +299,26 @@ describe("watchCell (PBI 719)", () => {
     assert.equal(lines[2], "last");
   });
 
+  test("a long line's cut leaves no part of a credential, whole in the line or still arriving (#1803)", async () => {
+    const { run } = stub(() => "1\n");
+    const token = `ghp_${"Q".repeat(36)}`;
+    const after = "x".repeat(31_980);
+    const output = async (...chunks: string[]) =>
+      (await watchCell("abc123", run, async (_args, onOut) => { for (const c of chunks) onOut(c); }))!.output;
+    const stamp = "2026-12-11T05:00:00.000000001Z ";
+    for (const chunks of [
+      [`${stamp}start ${token} ${after}\n`],
+      // The line has no end yet, so the unfinished line itself is cut.
+      [`${stamp}start ${token} ${after}`],
+      // The first chunk is over the limit and ends inside the token.
+      [`${stamp}${"y".repeat(33_000)} ${token.slice(0, 30)}`, `${token.slice(30)} ${after}`, "\n"],
+    ]) {
+      const said = await output(...chunks);
+      assert.doesNotMatch(said, /ghp_|QQ/);
+      assert.match(said, /\[removed\] x/);
+    }
+  });
+
   test("mergeLogs keeps a line's text after its timestamp, spaces and all", () => {
     assert.equal(mergeLogs("2026-12-11T05:00:00.000000001Z a  b\n", "2026-12-11T05:00:00.000000000Z \n"), "\na  b\n");
   });

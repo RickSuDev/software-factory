@@ -8428,6 +8428,14 @@ test("logTail never starts a log's tail with half an emoji (#1292)", () => {
   assert.ok(logTail("x\u{1F916}" + "y".repeat(9), 10).isWellFormed());
 });
 
+test("ciLogs holds no part of a credential that lies across a cut of a log, a name or a URL (#1803)", () => {
+  const token = `ghp_${"Q".repeat(36)}`;
+  const check = { name: `${"n".repeat(188)} ${token}`, url: `https://ci/${"u".repeat(478)}?${token}`, log: `start ${token} ${"x".repeat(FAILED_LOG_CHARS / 2 - 20)}` };
+  const finding = ciLogs("CI failed on abc", [check, check])!;
+  assert.doesNotMatch(finding, /ghp_|QQ/);
+  assert.match(finding, /\[removed\] x/);
+});
+
 test("ciLogs fences at most FAILED_LOG_CHARS of a log, from its end", () => {
   const log = `${"a".repeat(FAILED_LOG_CHARS)}END`;
   const finding = ciLogs("CI failed on abc", [{ name: "unit", url: "https://ci/u", log }])!;

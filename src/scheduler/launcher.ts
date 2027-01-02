@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import type { JobExecutionTemplate } from "@azure/arm-appcontainers";
 import { cellModelEnv } from "../control/model-gateway.ts";
+import { removeCredentials, removeEndedCredentials } from "../core/credentials.ts";
 import { SETUP_CACHE_ENV } from "../cell/setup-cache.ts";
 
 /** How a cell's container ended (PBI 719): its exit code, and what it printed, stdout and stderr together, oldest first. */
@@ -239,10 +240,12 @@ const STAMP_CHARS = 64;
 
 /**
  * A line cut to the last TAIL_LINE_CHARS characters of its text, keeping the timestamp prefix before its first space,
- * so mergeLogs still sorts it by its timestamp and keeps all its text's last characters.
+ * so mergeLogs still sorts it by its timestamp and keeps all its text's last characters. #1803: `remove` takes the
+ * credentials out before the cut, so the cut leaves no half token.
  */
-function clipLine(l: string): string {
-  if (l.length <= TAIL_LINE_CHARS) return l;
+function clipLine(line: string, remove: (text: string) => string): string {
+  if (line.length <= TAIL_LINE_CHARS) return line;
+  const l = remove(line);
   const space = l.slice(0, STAMP_CHARS).indexOf(" ");
   if (space < 0) return l.slice(-TAIL_LINE_CHARS);
   return l.slice(0, space + 1) + l.slice(space + 1).slice(-TAIL_LINE_CHARS);
@@ -255,9 +258,9 @@ function lineTail() {
   return {
     push(chunk: string) {
       const parts = (partial + chunk).split("\n");
-      partial = clipLine(parts.pop()!);
+      partial = clipLine(parts.pop()!, removeEndedCredentials);
       for (const l of parts) {
-        lines.push(clipLine(l));
+        lines.push(clipLine(l, removeCredentials));
         if (lines.length > TAIL_LINES) lines.shift();
       }
     },

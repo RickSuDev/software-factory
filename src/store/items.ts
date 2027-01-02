@@ -2,6 +2,7 @@ import type pg from "pg";
 import { next, overrideTo, type ItemEvent, type ItemState } from "../core/states.ts";
 import type { CellExit } from "../scheduler/launcher.ts";
 import { transitionLine } from "../control/console-log.ts";
+import { removeCredentials } from "../core/credentials.ts";
 import { settleFinalStage, type FinalStage } from "../control/retro.ts";
 import { inTx, runAfterCommit } from "./db.ts";
 import { appendEvent, type Actor } from "./events.ts";
@@ -771,12 +772,15 @@ export const saysClosedWith = (said: string | null | undefined, message: string)
 /** How cellExitDetail begins, after the sentence it's appended to, so a reader can cut the detail off a message. */
 export const CELL_EXIT_DETAIL = " The cell exited with code ";
 
-/** PBI 719: "The cell exited with code N." and the last DEAD_CELL_LINES lines it printed, oldest first. */
+/**
+ * PBI 719: "The cell exited with code N." and the last DEAD_CELL_LINES lines it printed, oldest first. #1803: their
+ * credentials are removed before the cut to DEAD_CELL_CHARS, so no half token is stored in a message or a question.
+ */
 export function cellExitDetail(exit: CellExit): string {
   const lines = exit.output.replace(/\r\n/g, "\n").split("\n");
   if (lines.at(-1) === "") lines.pop();
   const last = lines.slice(-DEAD_CELL_LINES);
-  const text = last.join("\n");
+  const text = removeCredentials(last.join("\n"));
   const kept = text.length > DEAD_CELL_CHARS ? `…${text.slice(-DEAD_CELL_CHARS)}` : text;
   const said = last.length === 0
     ? "It printed nothing."

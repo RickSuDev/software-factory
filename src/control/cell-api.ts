@@ -168,9 +168,10 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[]; u
   return { tried: r.tried as number, findings: kept(r.findings as string[]), ...(unread?.length ? { unreadFindings: kept(unread) } : {}) };
 }
 
-/** One carried finding as retryCarryOf stores it. Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD. */
+/** One carried finding as retryCarryOf stores it. Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD.
+ * #1803: a later claim can put it in a question, so its credentials are removed before the cut. */
 function carriedFinding(f: string): string {
-  const chars = Array.from(withoutNul(f.toWellFormed()));
+  const chars = Array.from(removeCredentials(withoutNul(f.toWellFormed())));
   return chars.length <= BRIEFED_FINDING_CHARS ? chars.join("") : chars.slice(0, 4000).join("");
 }
 

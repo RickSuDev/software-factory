@@ -12,8 +12,8 @@
 //
 // The tick's steps: "applying overrides", "stopping every cell", "expiring leases", "chasing questions", "polling
 // merged CI" and "starting the next item". The poll's steps: "reading the board", "listing new and changed items",
-// "reading the comments on items waiting on a person", "reading the PRs of items in review", "checking the items the factory holds", "checking readiness" and "saving the
-// cursor".
+// "reading the comments on items waiting on a person", "reading the PRs of items in review", "checking the items the
+// factory holds", "checking readiness" and "saving the cursor".
 
 import { realClock, type Clock } from "../clock.ts";
 

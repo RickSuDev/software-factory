@@ -7298,6 +7298,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   the last two of which every tick ends with.
   The poll's steps are `reading the board`,
   `listing new and changed items`,
+  `reading the comments on items waiting on a person` (#371),
   `reading the PRs of items in review`,
   `checking the items the factory holds`,
   `checking readiness` and `saving the cursor` (`features/pbi-134-slow-work-warnings.feature`).

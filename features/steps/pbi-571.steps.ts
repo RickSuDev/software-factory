@@ -114,7 +114,8 @@ function reports(out: string): Map<number, string> {
   return found;
 }
 
-function report(world: object, run: number): string {
+/** The report of run `run` of the script the scenario ran. */
+export function report(world: object, run: number): string {
   const out = output(world);
   const r = reports(out).get(run);
   assert.ok(r !== undefined, `the script reports no run ${run}:\n${out}`);
@@ -144,7 +145,8 @@ function runCount(world: object): number {
   return Number(m[1]);
 }
 
-const each = (world: object) => Array.from({ length: runCount(world) }, (_, i) => i + 1);
+/** The numbers of the runs the script made. */
+export const each = (world: object) => Array.from({ length: runCount(world) }, (_, i) => i + 1);
 
 Then("the report of each run says the first worker never heard of its lost lock", function () {
   for (const i of each(this)) saysNever(this, i);

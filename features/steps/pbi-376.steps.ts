@@ -24,6 +24,7 @@
 // - "first-keeps-working": the first worker's lock connection hides its own end from the worker, so the worker keeps
 //   ticking without the lock. Each run under it notes for bdd:repeat's report how the first worker heard of its lost
 //   lock, or that it never heard (PBI 571).
+// - "first-notices-late": #392's, described in features/steps/pbi-392.steps.ts.
 // PBI 435's scenarios run PBI 157's workers in their own process, and set the "never" and "late" faults with this file's
 // Givens. So the hooks read the fault from the scenario's own context as well, for @pbi-435 scenarios, where no
 // PBI376_FAULT is set. A PBI 435 scenario can also hand bdd:repeat more environment for its inner runs, through `env`.
@@ -50,7 +51,7 @@ const repo = process.cwd();
 /** Long enough for 20 runs of the takeover scenario back to back. */
 export const REPEAT_TIMEOUT_MS = 90 * 60_000;
 const FAULT_ENV = "PBI376_FAULT";
-type Fault = "never" | "late" | "first-keeps-working";
+type Fault = "never" | "late" | "first-keeps-working" | "first-notices-late";
 /** How long after the first worker loses its lock the "late" fault gives the lock back. */
 const LATE_MS = 45_000;
 
@@ -178,7 +179,7 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // three scripts run one after another, not at once. Each inner run loads the whole suite, and three of them beside
 // the @ac-2 and @ac-3 runs and the suite's own workers ran a cell's 4 GiB out of memory.
 // "first-keeps-working" holds in CI since #571, so its scenario runs there too and its runs are started ahead with the
-// others.
+// others. "first-notices-late" isn't listed: #392's scenarios run the script themselves, so no run is started ahead for it.
 export const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
 /**
  * Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. It
@@ -361,30 +362,38 @@ Then("the script says the run count must be a whole number above zero", function
   assert.match(r.out, /run count must be a whole number above zero/i);
 });
 
-Then("each run failed because the second worker launched no cell for item {string} within {int} seconds", function (name: string, s: number) {
-  const r = result(this);
+/**
+ * Checks that `out`, the script's output or one run's part of it, says for each of its `n` failed runs that the second
+ * worker launched no cell for item `name` within `s` seconds, and that the run waited for that deadline.
+ */
+export function launchedNoCell(out: string, n: number, name: string, s: number): void {
   // PBI 157's takeover Then times out with the first, once its seconds from the lock loss are up. PBI 435's Then "the
   // second worker has launched a cell for item" fails with the second (PBI 581).
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const because = new RegExp(`timed out waiting until the second worker launches item ${esc}'s cell`
     + `|the second worker launched no cell for item ${esc} within ${s} seconds of the lock loss`, "g");
-  const n = failedRuns(r.out).length;
-  assert.ok(n > 0, `the script names no run as failed:\n${r.out}`);
-  const seen = [...r.out.matchAll(because)].length;
-  assert.ok(seen >= n, `${seen} of the ${n} failed runs failed because the second worker launched no cell for item ${name} in time:\n${r.out}`);
+  const seen = [...out.matchAll(because)].length;
+  assert.ok(seen >= n, `${seen} of the ${n} failed runs failed because the second worker launched no cell for item ${name} in time:\n${out}`);
   // And each run waited for this scenario's deadline: the inner run's hook below says what its Then waited for.
-  const waits = [...r.out.matchAll(DEADLINE_LINE)].filter((m) => m[1] === name).map((m) => ({ deadline: Number(m[2]), gaveUpMs: Number(m[3]) }));
-  assert.ok(waits.length >= n, `${waits.length} of the ${n} failed runs said what deadline they waited for:\n${r.out}`);
+  const waits = [...out.matchAll(DEADLINE_LINE)].filter((m) => m[1] === name).map((m) => ({ deadline: Number(m[2]), gaveUpMs: Number(m[3]) }));
+  assert.ok(waits.length >= n, `${waits.length} of the ${n} failed runs said what deadline they waited for:\n${out}`);
   for (const w of waits) {
     assert.equal(w.deadline, s, `a run waited ${w.deadline} seconds for item ${name}'s cell, not ${s}`);
     assert.ok(w.gaveUpMs >= s * 1_000 && w.gaveUpMs < s * 1_000 + DEADLINE_SLACK_MS, `a run gave up ${w.gaveUpMs} ms after the lock loss, not just after ${s} seconds`);
   }
+}
+
+Then("each run failed because the second worker launched no cell for item {string} within {int} seconds", function (name: string, s: number) {
+  const r = result(this);
+  const n = failedRuns(r.out).length;
+  assert.ok(n > 0, `the script names no run as failed:\n${r.out}`);
+  launchedNoCell(r.out, n, name, s);
 });
 
 // ---- PBI 157's faults, read in the inner run ----
 
 /** The environment other features' scenarios hand the script's runs, which a run of the script doesn't inherit unless set. */
-const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI", "PBI571_NEWS_THROUGH", "PBI571_NEWS_RUN", "PBI571_RUN_COUNT"];
+const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI", "PBI571_NEWS_THROUGH", "PBI571_NEWS_RUN", "PBI571_RUN_COUNT", "PBI392_NO_HOLD", "PBI392_NO_HOLD_RUN", "PBI392_RUN_COUNT"];
 
 /** The fault of the run: PBI376_FAULT in a run of the script, or the PBI 435 scenario's own. */
 const fault = (world: object, tags: readonly { name: string }[] = []) =>

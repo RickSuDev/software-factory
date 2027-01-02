@@ -36,6 +36,10 @@ export type ClaimKey = {
   bug: boolean;
   /** PBI 1080: the items marked Start now that depend on it, so it counts as Start now too. */
   startNowFrom?: { id: string; externalId: string }[];
+  /** #1734: whether it counts as Start now, by its own mark or one of `startNowFrom`. */
+  startNow?: boolean;
+  /** #1734: where the claim order puts it: 0 among the bug items, 1 among the data collection items, 2 among the rest. */
+  place?: number;
 };
 
 /**

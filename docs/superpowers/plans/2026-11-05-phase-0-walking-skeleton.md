@@ -8700,6 +8700,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     true when the labels include `data-collection` in any case.
     `CLAIM_KEYS` reads it for `place`,
     which puts the item after the bug items and before every other item (#1734).
+    `claimKeys` returns `place`,
+    and `sn` as `startNow`,
+    so Floor and Run detail say "right after the bugs" only of an item claimed there.
   - `claimNext(c, owner, now, { only })` claims only from `only`,
     which `tick` uses to claim a PR item into the slot it keeps (PBI 711).
     With `lentBy`,
@@ -11754,7 +11757,9 @@ from spec §6 rows 1 to 7:
       when it's in the group,
       after a `bug` badge when the item itself carries the `bug` label (PBI 378),
       and, in "Production Line" for an item still to be claimed, `first as a bug item` after that (PBI 491),
-      or `right after the bugs` when its own issue carries the `data-collection` label and it's no bug item (#1734),
+      or `right after the bugs` when its own issue carries the `data-collection` label,
+      it's no bug item and it isn't claimed earlier than that,
+      by Start now or an unfinished bug item that depends on it (#1734),
       and "part of #N" linking to the parent's Run detail for a split child.
       A "Production Line" row also has a `data collection` badge when the item's own issue carries the `data-collection` label,
       which `GET /v1/floor` carries as the row's `data_collection` (#1733).
@@ -11872,6 +11877,11 @@ from spec §6 rows 1 to 7:
     and no other item's page does.
     Unless the item is a bug item too,
     the page also says that the label puts it right after the bugs (#1734).
+    When the item counts as Start now,
+    or an unfinished bug item depends on it,
+    it's claimed earlier than that,
+    so the page says that instead,
+    with its Start now or an item that depends on it as the reason.
 - [ ] **Step 2:
   Run the tests.**
   Expected:

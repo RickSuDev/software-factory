@@ -48,7 +48,8 @@ export function PrLink({ r }: { r: ItemPr & { state: string } }) {
 /**
  * Floor's note on an item's claim key: a "bug" badge for a bug item (PBI 378), then its priority and group (PBI 320).
  * With `waiting`, for an item the claim can take next (a Production Line row with `claimable`), a bug item is also marked as coming first (PBI 491),
- * and one with `dataCollection`, its own "data-collection" label, as coming right after the bugs (#1734).
+ * and one with `dataCollection`, its own "data-collection" label, as coming right after the bugs,
+ * unless it's claimed earlier than that (#1734).
  */
 export function Standing({ k, waiting = false, dataCollection = false }: { k: ClaimKey | undefined; waiting?: boolean; dataCollection?: boolean }) {
   if (!k) return null;

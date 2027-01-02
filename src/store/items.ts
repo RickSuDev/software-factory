@@ -271,11 +271,15 @@ export type ClaimKey = {
   bug: boolean;
   /** PBI 1080: the items marked Start now that depend on it, directly or down a chain, so it counts as Start now too. */
   startNowFrom: { id: string; externalId: string }[];
+  /** #1734: whether it counts as Start now, by its own mark or one of `startNowFrom`, so it's claimed before `place` is read. */
+  startNow: boolean;
+  /** #1734: where the claim order puts it: 0 among the bug items, 1 among the data collection items, 2 among the rest. */
+  place: number;
 };
 
 /** The claim keys of the given items, or of every item, by id. */
 export async function claimKeys(c: pg.Pool | pg.PoolClient, ids?: string[]): Promise<Map<string, ClaimKey>> {
-  const rows = (await c.query<{ id: string; own_p: number; p: number; fs: boolean; bug: boolean; fs_from: string | null; fs_from_ext: string | null; p_from: string | null; p_from_ext: string | null; sn_from: string[]; sn_from_ext: string[] }>(
+  const rows = (await c.query<{ id: string; own_p: number; p: number; fs: boolean; bug: boolean; fs_from: string | null; fs_from_ext: string | null; p_from: string | null; p_from_ext: string | null; sn_from: string[]; sn_from_ext: string[]; sn: boolean; place: number }>(
     `${CLAIM_KEYS} select * from claim_key k where $1::uuid[] is null or k.id = any($1::uuid[])`, [ids ?? null],
   )).rows;
   return new Map(rows.map((r) => [r.id, {
@@ -283,6 +287,7 @@ export async function claimKeys(c: pg.Pool | pg.PoolClient, ids?: string[]): Pro
     priorityFrom: r.p_from ? { id: r.p_from, externalId: r.p_from_ext! } : null,
     finalStageFrom: r.fs_from ? { id: r.fs_from, externalId: r.fs_from_ext! } : null,
     startNowFrom: r.sn_from.map((id, n) => ({ id, externalId: r.sn_from_ext[n] })),
+    startNow: r.sn, place: r.place,
   }]));
 }
 

@@ -1487,7 +1487,9 @@ stateDiagram-v2
 
     and marks each waiting bug item as coming first as a bug item (PBI 491),
 
-    and each waiting data collection item that isn't a bug item as coming right after the bugs (#1734).
+    and each waiting data collection item that isn't a bug item as coming right after the bugs,
+
+    unless it's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it (#1734).
 
     A Queued item whose stage ended its claim while CI on the commit it pushed was still running, or while a re-run of that commit's failed checks was still running, is passed over
 
@@ -9290,6 +9292,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       unless it's a bug item too, whose row says "first as a bug item" instead (#1734).
 
+      A data collection item that's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it,
+
+      doesn't have those words on its row.
+
       A Split parent shows in neither list,
 
       since its work goes on in its children.
@@ -9737,6 +9743,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       Beside the badge, the page says the item is claimed right after the bugs,
 
       unless it's a bug item too, whose page says where the <code>bug</code> label puts it instead (#1734).
+
+      When it's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it,
+
+      the page says so and why instead: its Start now, or an item that depends on it.
 
       An item whose readiness check read a "Changes the factory's rules" section shows a Rule changes section (PBI 395):
 

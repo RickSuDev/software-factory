@@ -7,7 +7,7 @@ import { setOverride, type OverrideKind } from "./overrides.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 import { fakeRepoHost } from "../adapters/fake.ts";
 import { itemStanding } from "../api/reads.ts";
-import { dependencyNext } from "../../web/src/lines.ts";
+import { dependencyNext, placeLine } from "../../web/src/lines.ts";
 
 describe("queue order", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
@@ -575,7 +575,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
     await item("X", "Queued", 4, 1);
     assert.deepEqual(await order(), ["D", "X"]);
     assert.deepEqual(await claimKeys(db.pool, [d]), new Map([[d, {
-      own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false, startNowFrom: [],
+      own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false, startNowFrom: [], startNow: false, place: 2,
     }]]));
   });
 
@@ -588,7 +588,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const t = await item("T", "Queued", 5, 5);
     await item("X", "Queued", 6, 1);
     assert.deepEqual(await order(), ["D", "T", "X"]);
-    const lent = { own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false, startNowFrom: [] };
+    const lent = { own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false, startNowFrom: [], startNow: false, place: 2 };
     const keys = await claimKeys(db.pool, [b, d, t]);
     assert.deepEqual(keys.get(b), lent);
     assert.deepEqual(keys.get(d), lent);
@@ -603,8 +603,8 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const k = await item("K", "Queued", 5, 3);
     assert.deepEqual(await order(), ["D", "X", "K"]);
     const keys = await claimKeys(db.pool, [d, k]);
-    assert.deepEqual(keys.get(d), { own: 4, priority: 1, finalStage: false, priorityFrom: { id: h, externalId: "H" }, finalStageFrom: null, bug: false, startNowFrom: [] });
-    assert.deepEqual(keys.get(k), { own: 3, priority: 3, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false, startNowFrom: [] });
+    assert.deepEqual(keys.get(d), { own: 4, priority: 1, finalStage: false, priorityFrom: { id: h, externalId: "H" }, finalStageFrom: null, bug: false, startNowFrom: [], startNow: false, place: 2 });
+    assert.deepEqual(keys.get(k), { own: 3, priority: 3, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false, startNowFrom: [], startNow: false, place: 2 });
   });
 
   test("a Done dependent lends nothing, and a cycle of dependencies ends", async () => {
@@ -614,7 +614,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const c = await item("C", "Queued", 3, 4, ["B"]);
     const d = await item("D", "Queued", 4, 5);
     const keys = await claimKeys(db.pool);
-    assert.deepEqual(keys.get(d), { own: 5, priority: 5, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false, startNowFrom: [] });
+    assert.deepEqual(keys.get(d), { own: 5, priority: 5, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false, startNowFrom: [], startNow: false, place: 2 });
     assert.equal(keys.get(c)?.priority, 2);
   });
 
@@ -751,6 +751,36 @@ describe("claim keys (PBI 320)", dbTest, () => {
     assert.deepEqual(await order(), ["D", "Q", "X"]);
     await db.pool.query("update item set state = 'Done' where external_id in ('H', 'K')");
     assert.deepEqual(await order(), ["Q", "X", "D"]);
+  });
+
+  test("#1734: a data collection item's claim key says when it's claimed earlier than its label puts it", async () => {
+    await bug(await item("B", "Queued", 1, 5));
+    const d = await item("D", "Queued", 2, 2);
+    await collects(d);
+    const k = await item("K", "Queued", 3, 5, ["E"]);
+    await bug(k);
+    await item("E", "Queued", 4, 5, ["D"]);
+    const s = await item("S", "Queued", 5, 5, ["D"]);
+    const op = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, github_login, role) values ('https://login.example.com', 'op', 'op', 'operator') returning id`,
+    )).rows[0].id;
+    const startNow = (id: string) => setOverride(db.pool, { scope: "item", targetId: id, kind: "start_now", reason: "unit", createdBy: op, expiresAt: null });
+    const claimed = async () => {
+      const key = (await claimKeys(db.pool, [d])).get(d)!;
+      return { order: await order(), place: key.place, startNow: key.startNow, floor: placeLine(key, true) };
+    };
+    // An unfinished bug item depends on it, down a chain.
+    assert.deepEqual(await claimed(), { order: ["D", "B"], place: 0, startNow: false, floor: null });
+    await db.pool.query("update item set state = 'Done' where id = $1", [k]);
+    assert.deepEqual(await claimed(), { order: ["B", "D"], place: 1, startNow: false, floor: "right after the bugs" });
+    // An item marked Start now depends on it.
+    await startNow(s);
+    assert.deepEqual(await claimed(), { order: ["D", "B"], place: 1, startNow: true, floor: null });
+    await db.pool.query("update item set state = 'Done' where id = $1", [s]);
+    assert.deepEqual(await claimed(), { order: ["B", "D"], place: 1, startNow: false, floor: "right after the bugs" });
+    // It's marked Start now itself.
+    await startNow(d);
+    assert.deepEqual(await claimed(), { order: ["D", "B"], place: 1, startNow: true, floor: null });
   });
 
   test("#1734: Move up takes an item past one with the same place, both labels or the bug label alone, and never past a data collection item", async () => {

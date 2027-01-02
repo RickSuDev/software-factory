@@ -104,15 +104,29 @@ export function claimLines(k: ClaimKey, dataCollection = false): string {
 /**
  * PBI 491, PBI 514: Floor's mark on a waiting item in "Production Line" that comes before every item without the label
  * because it carries the "bug" label itself, at every priority and in the final-stage group or out of it. #1734: one
- * that carries the "data-collection" label and isn't a bug item comes right after them. Null otherwise, an item that only takes its place from one that depends on it included.
+ * that carries the "data-collection" label comes right after them, unless it's claimed earlier than its label puts it.
+ * Null otherwise, an item that only takes its place from one that depends on it included.
  */
 export function placeLine(k: ClaimKey, dataCollection = false): string | null {
-  return k.bug ? "first as a bug item" : dataCollection ? "right after the bugs" : null;
+  return k.bug ? "first as a bug item" : dataCollection && atLabelPlace(k) ? "right after the bugs" : null;
 }
 
-/** #1734: Run detail's line beside the data collection mark. A bug item's place is in claimLines instead. */
+/**
+ * #1734: whether a data collection item is claimed where its label puts it. It's claimed earlier when it counts as
+ * Start now, or when it takes a place among the bug items, as when an unfinished one depends on it.
+ */
+const atLabelPlace = (k: ClaimKey) => k.place === 1 && !k.startNow;
+
+/**
+ * #1734: Run detail's line beside the data collection mark. A bug item's place is in claimLines instead. One claimed
+ * earlier than its label puts it says why, without the word "bug", which would read as the bug mark (#1733).
+ */
 export function dataCollectionLine(k: ClaimKey | null | undefined): string {
-  const place = k && !k.bug ? ", so it's claimed right after the bugs, before every other item, whatever its group or priority" : "";
+  const place = !k || k.bug ? ""
+    : atLabelPlace(k) ? ", so it's claimed right after the bugs, before every other item, whatever its group or priority"
+    : k.startNow ? ", but it counts as Start now, so it's claimed earlier than the label puts it"
+    : k.place === 0 ? ", but it's claimed earlier than the label puts it, because of an item that depends on it"
+    : "";
   return `Its issue carries the data-collection label${place}.`;
 }
 

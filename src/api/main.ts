@@ -23,7 +23,7 @@ import { decide, decideFeatureChange, type DecisionKind } from "../control/decis
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
 import { backupsShown } from "../store/backups.ts";
-import { changeSetting, codingModelShown, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
+import { changeSetting, codingModelShown, envSettings, RUNTIME_SETTINGS, runtimeValues, valueSeen } from "../http/configuration.ts";
 import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./reads.ts";
 import { blobReader, githubSources, missing, pacedApps, sop } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
@@ -247,8 +247,8 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const f = await floor(d.pool, { repoHost: d.repoHost, now: at });
     return c.json({
       ...f, keys: Object.fromEntries(f.keys), canOperate: requireRole(c.get("user"), "operator"),
-      // #1732: whether backups are on, the last good one, and what there is to warn about.
-      backups: await backupsShown(d.pool, at),
+      // #1732: whether backups are on, the last good one, and what there is to warn about. Only an operator sees the folder.
+      backups: await backupsShown(d.pool, at, requireRole(c.get("user"), "operator")),
       claudeToken, workerHeartbeat: beat ? beat.ticked_at.toISOString() : null, outboxSetAside: setAside,
       // The API's own time, so Floor measures the heartbeat's age against a server clock and not the viewer's.
       at: at.toISOString(),
@@ -275,22 +275,23 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
   });
 
   // The activity log: the 100 newest events, newest first, with only what today's /activity page shows (PBI 286).
-  app.get("/v1/activity", async (c) => c.json({ events: activityLog(await activity(d.pool)) }));
+  app.get("/v1/activity", async (c) => c.json({ events: activityLog(await activity(d.pool), requireRole(c.get("user"), "operator")) }));
 
   // The Configuration page's settings (PBI 175): the runtime ones as the wip_policy row holds them now, and the
   // env-backed ones as the API started with them. Only the names in ENV_SETTINGS are listed, so no secret's value leaves.
   app.get("/v1/configuration", async (c) => {
     const values = await runtimeValues(d.pool);
+    const canOperate = requireRole(c.get("user"), "operator");
     return c.json({
       runtime: RUNTIME_SETTINGS.map((s) => {
-        const row = { key: s.key, label: s.label, value: values[s.key], editable: s.editable, clearable: s.clearable ?? false, note: s.note ?? null };
+        const row = { key: s.key, label: s.label, value: valueSeen(s.key, values[s.key], canOperate), editable: s.editable, clearable: s.clearable ?? false, note: s.note ?? null };
         if (s.key !== "coding_model") return row;
         // #1404: the coding model in use, the SOP's while none is set, which the page says it is.
         const shown = codingModelShown(values.coding_model, d.sop);
         return { ...row, value: shown.value, fromSop: shown.fromSop };
       }),
       env: envSettings(startEnv),
-      canOperate: requireRole(c.get("user"), "operator"),
+      canOperate,
       at: now().toISOString(),
     });
   });

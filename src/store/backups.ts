@@ -1,4 +1,5 @@
 // #1732: each try at a backup, as the factory recorded it, and the folder the owner set for them.
+import { normalize } from "node:path";
 import type pg from "pg";
 
 export type BackupTry = {
@@ -6,7 +7,7 @@ export type BackupTry = {
   /** Null while the try runs, and for one cut off when the factory stopped, until the next check finds it. */
   finishedAt: Date | null;
   outcome: "good" | "failed" | null;
-  /** Why a failed try failed. */
+  /** Why a failed try failed, as the error said it, so it may name the backup folder. */
   reason: string | null;
   /** A good backup's file name in the backup folder, and its size in bytes. */
   name: string | null;
@@ -23,11 +24,11 @@ export const OLD_AFTER_MS = 48 * HOUR_MS;
 
 type Db = pg.Pool | pg.ClientBase;
 
-/** Every try at a backup, oldest first. */
+/** Every try at a backup, oldest first by when its row was added, so a clock that was set back changes no order. */
 export async function backupTries(pool: Db): Promise<BackupTry[]> {
   const rows = (await pool.query<Omit<BackupTry, "size"> & { size: string | null }>(
     `select started_at as "startedAt", finished_at as "finishedAt", outcome, reason, case when outcome = 'good' then file end as name, size
-     from backup_try order by started_at, id`,
+     from backup_try order by seq`,
   )).rows;
   return rows.map((r) => ({ ...r, size: r.size === null ? null : Number(r.size) }));
 }
@@ -50,6 +51,18 @@ export async function backupDue(pool: Db, now: Date): Promise<boolean> {
   return since(r.good) > BACKUP_EVERY_MS && since(r.tried) >= RETRY_AFTER_MS;
 }
 
+/**
+ * `text` with "the backup folder" in place of the folder's path, as it was set or as `join` writes it. The path may hold
+ * the owner's name, and both the worker's log and what a viewer reads can be quoted on a public issue.
+ */
+export function withoutFolder(text: string, folder: string): string {
+  const spellings = [folder, normalize(folder)].map((p) => p.replace(/[\\/]+$/, "")).filter(Boolean).sort((a, b) => b.length - a.length);
+  return spellings.reduce((t, p) => t.replaceAll(`backup folder ${p}`, "backup folder").replaceAll(p, "the backup folder"), text);
+}
+
+/** A failure's reason on one line and cut to 500 characters, which comes after withoutFolder, so no part of a path is left. */
+export const shortReason = (reason: string): string => reason.replace(/\s+/g, " ").slice(0, 500);
+
 /** What Floor shows of the backups. With no folder set they're off, and nothing else is given. */
 export type BackupsShown = {
   on: boolean;
@@ -60,16 +73,18 @@ export type BackupsShown = {
   failed: string | null;
 };
 
-export async function backupsShown(pool: Db, now: Date): Promise<BackupsShown> {
+/** What Floor shows at `now`. Only with `seesFolder`, which an operator has, may `failed` name the folder's path. */
+export async function backupsShown(pool: Db, now: Date, seesFolder: boolean): Promise<BackupsShown> {
   if (!(await backupFolder(pool))) return { on: false, lastGood: null, old: false, failed: null };
   const good = (await pool.query<{ finished_at: Date; size: string }>(
-    "select finished_at, size from backup_try where outcome = 'good' order by finished_at desc limit 1")).rows[0];
-  const last = (await pool.query<{ outcome: string; reason: string | null }>(
-    "select outcome, reason from backup_try where outcome is not null order by started_at desc, finished_at desc limit 1")).rows[0];
+    "select finished_at, size from backup_try where outcome = 'good' order by seq desc limit 1")).rows[0];
+  const last = (await pool.query<{ outcome: string; reason: string | null; folder: string }>(
+    "select outcome, reason, folder from backup_try where outcome is not null order by seq desc limit 1")).rows[0];
+  const reason = last?.reason || "no reason was recorded";
   return {
     on: true,
     lastGood: good ? { finishedAt: good.finished_at.toISOString(), size: Number(good.size) } : null,
     old: !!good && now.getTime() - good.finished_at.getTime() > OLD_AFTER_MS,
-    failed: last?.outcome === "failed" ? last.reason || "no reason was recorded" : null,
+    failed: last?.outcome === "failed" ? shortReason(seesFolder ? reason : withoutFolder(reason, last.folder)) : null,
   };
 }

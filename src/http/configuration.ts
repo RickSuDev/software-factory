@@ -5,7 +5,8 @@
 // not enforced yet. Env-backed settings are the
 // values the control plane read from its environment at start, shown read-only. Only the names in ENV_SETTINGS ever
 // reach the page, so a secret such as GITHUB_APP_KEY or FACTORY_DB_URI can't show by being added to the environment.
-import { isAbsolute } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type pg from "pg";
 import { codingModelInUse, isModelId, MODEL_ID_RULE } from "../store/coding-model.ts";
 import { EFFORT_RULE, isEffort } from "../store/effort.ts";
@@ -15,10 +16,10 @@ export type RuntimeKey = "mode" | "wip_min" | "wip_max" | "current_wip" | "revie
 
 /**
  * Each runtime setting in the order the page lists it: its label, its wip_policy column, whether an operator can change
- * it, whether an operator can only clear it, and a note when a change does less than the page's heading says. Nothing outside this page reads the WIP minimum
+ * it, whether an operator can only clear it, whether only an operator sees its value, and a note when a change does less than the page's heading says. Nothing outside this page reads the WIP minimum
  * and maximum yet, so they only bound the current WIP, and nothing enforces the daily budget yet.
  */
-export const RUNTIME_SETTINGS: { key: RuntimeKey; label: string; column: string; editable: boolean; clearable?: boolean; note?: string }[] = [
+export const RUNTIME_SETTINGS: { key: RuntimeKey; label: string; column: string; editable: boolean; clearable?: boolean; operatorOnly?: boolean; note?: string }[] = [
   { key: "mode", label: "WIP mode", column: "mode", editable: false },
   { key: "wip_min", label: "WIP minimum", column: "wip_min", editable: true, note: "Only bounds the current WIP for now." },
   { key: "wip_max", label: "WIP maximum", column: "wip_max", editable: true, note: "Only bounds the current WIP for now." },
@@ -35,9 +36,22 @@ export const RUNTIME_SETTINGS: { key: RuntimeKey; label: string; column: string;
   { key: "coding_model", label: "coding model", column: "coding_model", editable: true,
     note: "Check the ID: a mistyped one is saved, and each new cell's calls then fail. Applies to cells that start after the change, and to the next split, rewrite or Retro call. Leave it empty to use the SOP's." },
   // #1732: the folder the daily backup is written to. It has no default, and while it's empty no backup runs.
-  { key: "backup_folder", label: "backup folder", column: "backup_folder", editable: true,
+  { key: "backup_folder", label: "backup folder", column: "backup_folder", editable: true, operatorOnly: true,
     note: "The full path of a folder on the machine the factory runs on, such as one OneDrive uploads. It must be there already. Leave it empty to turn backups off." },
 ];
+
+/**
+ * #1732: what anyone but an operator sees in place of the backup folder's path, which may hold the owner's name. The
+ * worker asks the API as a viewer for live evidence, and quotes the answer on a public issue.
+ */
+export const HIDDEN_VALUE = "set (only an operator sees the path)";
+
+/** A setting's value as a caller may see it. `setting` is its key, or its label as an event names it. */
+export function valueSeen(setting: string, value: string | null, canOperate: boolean): string | null {
+  return value !== null && !canOperate && isOperatorOnly(setting) ? HIDDEN_VALUE : value;
+}
+
+export const isOperatorOnly = (setting: string): boolean => RUNTIME_SETTINGS.some((s) => s.operatorOnly && (s.key === setting || s.label === setting));
 
 /** #1404: the SOP whose `models.coding` is the coding model in use while none is set. */
 export type SopModels = { models: { coding: string } };
@@ -104,6 +118,24 @@ type TurnedDown = { ok: false; status: number; message: string };
 export type Checked = { ok: true; updates: Update[]; reason: string } | TurnedDown;
 
 const col = (key: RuntimeKey) => RUNTIME_SETTINGS.find((s) => s.key === key)!.column;
+/** The checkout this factory runs from. */
+const CHECKOUT = resolve(import.meta.dirname, "..", "..");
+
+/** `path` with its links and short Windows names followed, as far as it's there. */
+function real(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return dirname(path) === path ? path : join(real(dirname(path)), basename(path));
+  }
+}
+
+/** Whether `path` is the factory's own checkout or in it. */
+function inCheckout(path: string): boolean {
+  const way = relative(real(CHECKOUT), real(resolve(path)));
+  return !isAbsolute(way) && way !== ".." && !way.startsWith(`..${sep}`);
+}
+
 const turnDown = (message: string): TurnedDown => ({ ok: false, status: 400, message });
 
 /**
@@ -188,7 +220,9 @@ function checkValue(now: RuntimeValues, key: string, value: string, at: Date, so
     case "backup_folder":
       // #1732: a path that isn't full would be read from wherever the worker runs, the checkout of a public repo.
       if (raw === "") return now.backup_folder === null ? turnDown("There's no backup folder set to clear.") : one(null);
-      return isAbsolute(raw) ? one(raw) : turnDown("Give the backup folder's full path.");
+      if (!isAbsolute(raw)) return turnDown("Give the backup folder's full path.");
+      // One `git add` there would stage the whole database for a public repo.
+      return inCheckout(raw) ? turnDown("The backup folder can't be inside the factory's own checkout, whose repo is public.") : one(raw);
     default:
       return turnDown("That setting can't be changed from the page.");
   }

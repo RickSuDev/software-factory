@@ -52,6 +52,12 @@ On the Configuration page, set the backup folder to the full path of a folder th
 
 The factory can't tell whether OneDrive has uploaded a backup. It reports only that the file was written, so look at OneDrive's own status now and then.
 
+**A backup isn't encrypted.** Anyone who can open the folder can read it. It holds every cell's transcript and report, each user's email address, GitHub login and sign-in subject, and every answer, decision and setting. So choose a folder that only you can open, not one that is shared or that an employer can read.
+
+The folder can't be inside the factory's own checkout, whose repo is public. Only an operator sees its path on the dashboard.
+
+A backup that was cut short or lost doesn't count towards the newest 7, and the factory never deletes a file whose size isn't the one it wrote.
+
 ### What a backup doesn't hold
 
 - Sign-in sessions aren't in a backup, so everyone signs in again after a restore.
@@ -84,13 +90,15 @@ The command fills an empty database and empty blob storage. It stops with an err
 7. Press Ctrl+C on `aspire run`, put `config/sources.yml` back, and run `aspire run` again. Its migrate brings an older backup's database up to date.
 8. Sign in, and set the backup folder on the Configuration page again if its path is another one on this machine.
 
+If the restore was cut off before it ended, such as by Ctrl+C, a closed terminal or a power cut, the database is still empty but the blob storage may hold some of the files. The next try then stops, because the blob storage already holds files. Press Ctrl+C on `aspire run`, remove the new storage volume (`docker volume ls` lists it), and run `aspire run` again. Then go on from step 4, with the new `FACTORY_BLOB`. Check that it's the new machine's volume, or the one made for this restore, before you remove it.
+
 An item that was running when the backup was taken starts its stage again once its old claim has run out.
 
 #### Which backup files the factory deletes after a restore
 
 The restore command prints two lists when they apply:
 
-- **Backups the factory takes over.** When the folder the backups were written to is gone, such as on a new machine, the factory counts the ones it knows of in `--folder` as its own. It deletes each once it's past the newest 7, even if `--folder` is an archive of yours. Copy any you want to keep to another folder. While the old folder is still there, the factory takes nothing over.
+- **Backups the factory takes over.** When the folder the backups were written to is gone, such as on a new machine, the factory counts the ones it knows of in `--folder` as its own, as long as each has the size it was written with. It deletes each once it's past the newest 7, even if `--folder` is an archive of yours. Copy any you want to keep to another folder. While the old folder is still there, the factory takes nothing over.
 - **Backup files the factory has no record of.** These include every backup made after the one you restored, and may include copies of your own. The factory never deletes them, so they stay beside the newest 7. Delete the ones you don't need by hand.
 
 ## Users

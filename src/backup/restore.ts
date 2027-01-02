@@ -140,17 +140,20 @@ function databaseWriter(c: pg.PoolClient, log: (line: string) => void) {
  * name the factory gave it: the file restored from may be the owner's own copy, which the factory must never delete.
  *
  * When a good backup's recorded folder is gone, such as on a new machine, the backup is recorded as in this one if it's
- * here, so the next backups still delete the older ones. While the recorded folder is there, a file missing from it may be
+ * here, whole, so the next backups still delete the older ones. A file of another size under its name isn't that backup,
+ * so it's left alone. While the recorded folder is there, a file missing from it may be
  * one the factory deleted after this backup was taken, so the one here may be the owner's copy and isn't taken over.
  * Returns what to tell the owner of the files taken over.
  */
 async function recordRestored(c: pg.PoolClient, d: RestoreDeps, h: Header, at: string, size: number): Promise<string[]> {
   await c.query("update backup_try set outcome = 'good', finished_at = $2, size = $3 where id = $1", [h.try, at, size]);
-  const good = (await c.query<{ id: string; folder: string; file: string }>(
-    "select id, folder, file from backup_try where outcome = 'good' and removed_at is null order by file")).rows;
+  const good = (await c.query<{ id: string; folder: string; file: string; size: string | null }>(
+    "select id, folder, file, size from backup_try where outcome = 'good' and removed_at is null order by file")).rows;
   const taken: string[] = [];
   for (const t of good) {
-    if (existsSync(t.folder) || !existsSync(join(d.folder, t.file))) continue;
+    if (existsSync(t.folder)) continue;
+    const here = await stat(join(d.folder, t.file)).catch(() => null);
+    if (!here?.isFile() || here.size !== Number(t.size)) continue;
     await c.query("update backup_try set folder = $2 where id = $1", [t.id, d.folder]);
     taken.push(t.file);
   }

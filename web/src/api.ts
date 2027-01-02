@@ -100,7 +100,7 @@ export type FloorData = {
   outboxSetAside?: number;
   /**
    * #1732: whether backups are on, when the last good one finished and its size in bytes, whether that's more than 2 days
-   * ago, and why the last try failed, if it did. Absent from an older API.
+   * ago, and why the last try failed, if it did, with the folder's path only for an operator. Absent from an older API.
    */
   backups?: { on: boolean; lastGood: { finishedAt: string; size: number } | null; old: boolean; failed: string | null };
 };

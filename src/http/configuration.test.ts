@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, sep } from "node:path";
 import { checkChange, codingModelShown, envSettings, type RuntimeValues } from "./configuration.ts";
 
 const policy: RuntimeValues = {
@@ -56,6 +59,20 @@ describe("checkChange", () => {
     for (const v of ["onedrive/backups", "./backups", "~/backups"]) assert.deepEqual(checkChange(policy, "backup_folder", v, why), { ok: false, status: 400, message: "Give the backup folder's full path." }, v);
     assert.deepEqual(checkChange({ ...policy, backup_folder: "/data/onedrive" }, "backup_folder", "", why), { ok: true, reason: why, updates: [{ key: "backup_folder", column: "backup_folder", value: null }] });
     assert.deepEqual(checkChange(policy, "backup_folder", "", why), { ok: false, status: 400, message: "There's no backup folder set to clear." });
+  });
+
+  test("turns down a backup folder that is the factory's checkout or in it, however it's written (#1732)", () => {
+    const root = join(import.meta.dirname, "../..");
+    const dir = mkdtempSync(join(tmpdir(), "backup-folder-"));
+    try {
+      symlinkSync(root, join(dir, "link"), "junction");
+      for (const v of [root, `${root}${sep}`, join(root, "docs"), join(root, "not", "there", "yet"), `${root}${sep}docs${sep}..${sep}src`, join(dir, "link"), join(dir, "link", "backups")]) {
+        assert.deepEqual(checkChange(policy, "backup_folder", v, why), { ok: false, status: 400, message: "The backup folder can't be inside the factory's own checkout, whose repo is public." }, v);
+      }
+      for (const v of [dir, dirname(root), `${root}-backups`, join(dirname(root), "..backups")]) assert.ok(checkChange(policy, "backup_folder", v, why).ok, v);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("takes a change that keeps every rule, with its reason trimmed", () => {

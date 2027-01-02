@@ -1,14 +1,16 @@
 // #1732: what the scenarios don't show of the daily backup and the restore: odd values, leftovers, and the order of events.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test, type TestContext } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type pg from "pg";
 import { blobAccount, type BlobAccount } from "../../features/support/blob-account.ts";
-import { backupDue, backupsShown, backupTries } from "../store/backups.ts";
+import { backupDue, backupsShown, backupTries, shortReason, withoutFolder } from "../store/backups.ts";
 import { createPool, migrate } from "../store/db.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { backUpIfDue } from "./backup.ts";
@@ -22,6 +24,18 @@ const NAME = "factory-backup-20270302T030000Z.gz";
 test("a backup's name is the second its try started, in UTC", () => {
   assert.equal(backupName(T0), NAME);
   assert.equal(partialName(NAME), `${NAME}.partial`);
+});
+
+test("the folder's path is taken out of a reason however it's spelled there, and before the reason is cut", () => {
+  const long = `/home/${"x".repeat(300)}/someone`;
+  for (const [text, folder, want] of [
+    ["The backup folder /a/someone isn't there.", "/a/someone", "The backup folder isn't there."],
+    ["EBUSY: rename '/a/someone/b.partial' -> '/a/someone/b'", "/a//someone/", "EBUSY: rename 'the backup folder/b.partial' -> 'the backup folder/b'"],
+    ["EPERM: open 'C:\\a\\someone\\b'", "C:\\a\\someone\\", "EPERM: open 'the backup folder\\b'"],
+    ["EPERM: open '/a/some  one/b'", "/a/some  one", "EPERM: open 'the backup folder/b'"],
+    [`EBUSY: rename '${long}/b.partial' -> '${long}/b'`, long, "EBUSY: rename 'the backup folder/b.partial' -> 'the backup folder/b'"],
+    ["read/write failed", "/", "read/write failed"],
+  ] as const) assert.equal(shortReason(withoutFolder(text, folder)), want);
 });
 
 describe("readBackup", () => {
@@ -227,7 +241,7 @@ describe("backing up and restoring", dbTest, () => {
     writeFileSync(join(dir, "notes.txt"), "mine");
     const { pool, log } = await restoredFrom(dir);
     assert.match(log[0]!, /has no record of these backup files, so it never deletes them/);
-    assert.deepEqual(log.slice(1), [...days(1, 2), half].map((f) => `  ${join(realpathSync(dir), f)}`));
+    assert.deepEqual(log.slice(1), [...days(1, 2), half].map((f) => `  ${join(realpathSync.native(dir), f)}`));
     await daily(8, 4, pool);
     assert.deepEqual(readdirSync(dir).sort(), [...days(1, 2), half, ...days(5, 11), "notes.txt"].sort());
   });
@@ -242,7 +256,7 @@ describe("backing up and restoring", dbTest, () => {
     await daily(2);
     copyFileSync(join(dir, NAME), join(archive, NAME));
     const { log } = await restoredFrom(archive);
-    assert.deepEqual(log.slice(1), [join(realpathSync(archive), NAME), join(realpathSync(dir), nameOn(1))].map((f) => `  ${f}`));
+    assert.deepEqual(log.slice(1), [join(realpathSync.native(archive), NAME), join(realpathSync.native(dir), nameOn(1))].map((f) => `  ${f}`));
   });
 
   test("a backup from a newer factory is refused, and nothing is changed", async () => {
@@ -348,27 +362,217 @@ describe("backing up and restoring", dbTest, () => {
   });
 
   test("a factory that stopped before it deleted the oldest of 8 deletes it at its next check, with no backup due", async () => {
-    await daily(8);
-    copyFileSync(join(dir, nameOn(7)), join(dir, NAME));
+    await daily(7);
+    const first = readFileSync(join(dir, NAME));
+    await daily(1, 7);
+    writeFileSync(join(dir, NAME), first);
     await db.pool.query("update backup_try set removed_at = null");
     await backUp(later(7 * 25 + 0.01));
     assert.deepEqual(readdirSync(dir).sort(), days(1, 7));
   });
 
-  test("an old backup that can't be deleted is tried again an hour later, not at every check", async () => {
+  /** Has node:fs/promises' `name` fail with `code` while `fails()`, as Windows does for a file another program holds. */
+  function failing(t: TestContext, name: "rename" | "rm" | "open", code: string, fails: (path: string) => boolean): { calls: number } {
+    const seen = { calls: 0 };
+    const real = fsp[name] as (...a: unknown[]) => Promise<unknown>;
+    const m = t.mock.method(fsp, name, (async (...a: unknown[]) => {
+      if (!fails(String(a[0]))) return real(...a);
+      seen.calls++;
+      throw Object.assign(new Error(`${code}: locked, ${name} '${String(a[0])}'`), { code });
+    }) as never);
+    syncBuiltinESMExports();
+    t.after(() => {
+      m.mock.restore();
+      syncBuiltinESMExports();
+    });
+    return seen;
+  }
+  const logged = () => {
+    const lines: string[] = [];
+    const add = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+    return { lines, log: { log: add, error: add } };
+  };
+  const removedFiles = async () => (await db.pool.query<{ file: string }>("select file from backup_try where removed_at is not null order by seq")).rows.map((r) => r.file);
+
+  test("an old backup that can't be deleted is tried again an hour later, not at every check, and the log never names the folder", async (t) => {
     await daily(7);
-    // A folder in its place, which deleting a file fails on.
-    rmSync(join(dir, NAME));
-    mkdirSync(join(dir, NAME));
-    const errors: unknown[] = [];
-    const log = { log: () => {}, error: (...a: unknown[]) => void errors.push(a[0]) };
+    let locked = true;
+    const rm = failing(t, "rm", "EBUSY", (p) => locked && p.endsWith(NAME));
+    const { lines, log } = logged();
     await backUp(later(7 * 25), { log });
     await backUp(later(7 * 25 + 0.5), { log });
-    assert.equal(errors.length, 1);
-    rmdirSync(join(dir, NAME));
+    assert.equal(rm.calls, 1);
+    assert.equal(lines.filter((l) => l.includes("couldn't be deleted")).length, 1);
+    locked = false;
     await backUp(later(7 * 25 + 1), { log });
-    assert.equal((await db.pool.query("select 1 from backup_try where removed_at is not null")).rowCount, 1);
-    assert.equal(errors.length, 1);
+    assert.deepEqual(await removedFiles(), [NAME]);
+    assert.ok(!lines.join("\n").includes(dir), lines.join("\n"));
+  });
+
+  test("backups that are lost or cut short don't count towards the newest 7, so they cost no whole one", async () => {
+    await daily(7);
+    for (let i = 1; i < 4; i++) truncateSync(join(dir, nameOn(i)), 10);
+    for (let i = 4; i < 7; i++) rmSync(join(dir, nameOn(i)));
+    await daily(1, 7);
+    assert.deepEqual(readdirSync(dir).sort(), [...days(0, 3), nameOn(7)]);
+    assert.deepEqual(await removedFiles(), days(4, 6), "the lost ones are recorded as gone");
+    // Six more whole ones make 8, so the oldest whole one goes, and the cut ones are left alone.
+    await daily(6, 8);
+    assert.deepEqual(readdirSync(dir).sort(), [...days(1, 3), ...days(7, 13)]);
+  });
+
+  test("whatever the owner put under a backup's name is left alone, be it a file or a folder", async () => {
+    await daily(2);
+    for (const day of [0, 1]) rmSync(join(dir, nameOn(day)));
+    writeFileSync(join(dir, nameOn(0)), "owner's own notes");
+    mkdirSync(join(dir, nameOn(1)));
+    await daily(9, 2);
+    assert.equal(readFileSync(join(dir, nameOn(0)), "utf8"), "owner's own notes");
+    assert.ok(statSync(join(dir, nameOn(1))).isDirectory());
+    assert.deepEqual(readdirSync(dir).sort(), [...days(0, 1), ...days(4, 10)]);
+  });
+
+  test("while a folder can't be reached its backups are neither counted nor recorded as gone, and they're settled once it's back", async () => {
+    await daily(3);
+    const away = `${dir}-away`;
+    extra.push(async () => rmSync(away, { recursive: true, force: true }));
+    renameSync(dir, away);
+    const other = otherFolder();
+    await db.pool.query("update wip_policy set backup_folder = $1", [other]);
+    await daily(6, 3);
+    await backUp(later(8 * 25 + 1));
+    await backUp(later(8 * 25 + 2));
+    assert.deepEqual(readdirSync(other).sort(), days(3, 8));
+    assert.deepEqual(await removedFiles(), []);
+    renameSync(away, dir);
+    await backUp(later(8 * 25 + 3));
+    assert.deepEqual(await removedFiles(), days(0, 1));
+    assert.deepEqual(readdirSync(dir), [nameOn(2)]);
+  });
+
+  test("a partial file whose folder went away is deleted once the folder is back", async () => {
+    const away = `${dir}-away`;
+    extra.push(async () => rmSync(away, { recursive: true, force: true }));
+    await backUp(T0, { createFile: (path) => {
+      writeFileSync(path, "half");
+      renameSync(dir, away);
+      return createWriteStream(path);
+    } });
+    await backUp(later(1));
+    await backUp(later(2));
+    assert.deepEqual((await backupTries(db.pool)).map((t) => t.outcome), ["failed", "failed", "failed"]);
+    assert.deepEqual(await removedFiles(), [backupName(later(1)), backupName(later(2))], "only the tries that made no file");
+    renameSync(away, dir);
+    await backUp(later(3));
+    assert.deepEqual(readdirSync(dir), [backupName(later(3))]);
+  });
+
+  test("a partial file another program holds for a moment is tried again each second, whichever step meets the lock", async (t) => {
+    for (const [i, [name, code]] of ([["rename", "EBUSY"], ["rename", "EPERM"], ["open", "EACCES"]] as const).entries()) {
+      const waits: number[] = [];
+      let made = false;
+      const seen = failing(t, name, code, (p) => p.endsWith(".partial") && (name !== "open" || made) && waits.length < 2);
+      await backUp(later(i * 25), {
+        createFile: (path) => {
+          made = true;
+          return createWriteStream(path);
+        },
+        wait: async (ms) => void waits.push(ms),
+      });
+      assert.deepEqual(waits, [1000, 1000], `${name} ${code}`);
+      assert.equal(seen.calls, 2);
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual((await backupTries(db.pool)).map((x) => x.outcome), ["good", "good", "good"]);
+  });
+
+  test("a partial file that stays locked fails the backup after a minute, another error fails it at once, and a stop ends the wait", async (t) => {
+    let code = "EBUSY";
+    const waits: number[] = [];
+    const real = fsp.rename;
+    const m = t.mock.method(fsp, "rename", (async () => { throw Object.assign(new Error(`${code}: no`), { code }); }) as never);
+    syncBuiltinESMExports();
+    try {
+      await backUp(T0, { wait: async (ms) => void waits.push(ms) });
+      assert.equal(waits.length, 59);
+      // Nothing changed and it isn't due, so the next check doesn't try again.
+      await backUp(later(0.5), { wait: async (ms) => void waits.push(ms) });
+      assert.equal(waits.length, 59);
+      code = "ENOSPC";
+      await backUp(later(1), { wait: async (ms) => void waits.push(ms) });
+      assert.equal(waits.length, 59);
+      code = "EBUSY";
+      const stopping = new AbortController();
+      setTimeout(() => stopping.abort(new Error("The factory stopped.")), 1500).unref();
+      const from = Date.now();
+      await backUp(later(2), { signal: stopping.signal });
+      assert.ok(Date.now() - from < 30_000);
+    } finally {
+      m.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(fsp.rename, real);
+    assert.deepEqual((await backupTries(db.pool)).map((x) => x.reason), ["EBUSY: no", "ENOSPC: no", "The factory stopped."]);
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  test("once a clock that ran ahead is set back, new backups are kept, the oldest go, and Floor shows the new one", async () => {
+    await daily(7, 30);
+    for (const [i, h] of [0, 25, 50].entries()) {
+      await backUp(later(h));
+      assert.deepEqual(readdirSync(dir).sort(), [...[0, 25, 50].slice(0, i + 1).map((x) => backupName(later(x))), ...days(31 + i, 36)].sort());
+      assert.equal((await backupsShown(db.pool, later(h), true)).lastGood?.finishedAt, later(h).toISOString());
+    }
+    await db.pool.query("update wip_policy set backup_folder = $1", [join(dir, "not-there")]);
+    await backUp(later(75));
+    assert.match((await backupsShown(db.pool, later(75), true)).failed!, /isn't there/, "a failure after the clock was set back shows too");
+  });
+
+  test("two factories that back up into one folder in the same second each write a whole backup of their own", async () => {
+    blob.put("transcripts/large", randomBytes(3_000_000));
+    const second = await emptyDb();
+    await migrate(second);
+    await second.query("update wip_policy set backup_folder = $1", [dir]);
+    await Promise.all([backUp(T0), backUp(T0, { pool: second })]);
+    const names = [NAME, "factory-backup-20270302T030001Z.gz"];
+    assert.deepEqual(readdirSync(dir).sort(), names);
+    for (const n of names) await readBackup(join(dir, n));
+    const tries = [...await backupTries(db.pool), ...await backupTries(second)];
+    assert.deepEqual(tries.map((t) => t.outcome), ["good", "good"]);
+    assert.deepEqual(tries.map((t) => t.name).sort(), names);
+  });
+
+  test("a partial file of another factory's, there first or made between the look and the claim, is left alone", async (t) => {
+    const theirs = join(dir, partialName(NAME));
+    const real = fsp.open;
+    const m = t.mock.method(fsp, "open", (async (path: string, flags: string) => {
+      if (path === theirs) writeFileSync(theirs, "theirs");
+      return real(path, flags);
+    }) as never);
+    syncBuiltinESMExports();
+    try {
+      await backUp(T0);
+    } finally {
+      m.mock.restore();
+      syncBuiltinESMExports();
+    }
+    await backUp(later(25), { createFile: () => { throw new Error("no"); } });
+    await backUp(later(26));
+    assert.equal(readFileSync(theirs, "utf8"), "theirs");
+    assert.deepEqual(readdirSync(dir).sort(), [partialName(NAME), "factory-backup-20270302T030001Z.gz", backupName(later(26))].sort());
+  });
+
+  test("a restore takes over no file of another size under a backup's name", async () => {
+    const moved = otherFolder();
+    await daily(2);
+    copyFileSync(join(dir, nameOn(1)), join(moved, nameOn(1)));
+    writeFileSync(join(moved, NAME), "mine");
+    rmSync(dir, { recursive: true });
+    const { log } = await restoredFrom(moved, nameOn(1));
+    assert.match(log[0]!, /as its own/);
+    assert.equal(log[1], `  ${nameOn(1)}`);
+    assert.match(log.slice(2).join("\n"), new RegExp(`no record of[^]*${NAME}`));
   });
 
   test("two checks at once write one backup", async () => {
@@ -390,8 +594,8 @@ describe("backing up and restoring", dbTest, () => {
 
   test("Floor is told of a failure until a later try is good, and not while one runs", async () => {
     await db.pool.query("insert into backup_try (started_at, finished_at, outcome, reason, folder, file) values ($1, $1, 'failed', 'disk full', '/b', 'a'), ($2, null, null, null, '/b', 'b')", [T0, later(1)]);
-    assert.deepEqual(await backupsShown(db.pool, later(1)), { on: true, lastGood: null, old: false, failed: "disk full" });
+    assert.deepEqual(await backupsShown(db.pool, later(1), true), { on: true, lastGood: null, old: false, failed: "disk full" });
     await db.pool.query("update backup_try set outcome = 'good', finished_at = started_at, size = 5 where file = 'b'");
-    assert.deepEqual(await backupsShown(db.pool, later(50)), { on: true, lastGood: { finishedAt: later(1).toISOString(), size: 5 }, old: true, failed: null });
+    assert.deepEqual(await backupsShown(db.pool, later(50), true), { on: true, lastGood: { finishedAt: later(1).toISOString(), size: 5 }, old: true, failed: null });
   });
 });

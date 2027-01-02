@@ -4,15 +4,15 @@
 // The database is read first, in one snapshot, and then every blob. A cell stores a transcript before a row points to it,
 // and nothing deletes a blob, so each blob that a backed-up row points to is in the backup.
 import { BlobServiceClient, RestError } from "@azure/storage-blob";
-import { createWriteStream, existsSync } from "node:fs";
-import { open, rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { type FileHandle, open, rename, rm, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createGzip } from "node:zlib";
 import type pg from "pg";
-import { backupDue, backupFolder, RETRY_AFTER_MS } from "../store/backups.ts";
+import { backupDue, backupFolder, RETRY_AFTER_MS, shortReason, withoutFolder } from "../store/backups.ts";
 import { backupName, FORMAT, partialName, VERSION } from "./format.ts";
 
 /** The name the worker's loop runs the check under, in its log and its `runs`. */
@@ -27,6 +27,11 @@ const LEFT_OUT = ["session"];
 const STALL_MS = 10 * 60_000;
 const ROWS_AT_ONCE = 200;
 const UNLOCK_WAIT_MS = 5_000;
+/** How often, and how far apart, a partial file that another program holds is tried again. */
+const LOCKED_TRIES = 60;
+const LOCKED_WAIT_MS = 1_000;
+/** What Windows answers while another program, such as a sync client or a virus scanner, has the file open. */
+const LOCKED = new Set(["EBUSY", "EPERM", "EACCES"]);
 
 export type BackupDeps = {
   pool: pg.Pool;
@@ -34,12 +39,15 @@ export type BackupDeps = {
   blob: string;
   /** The time now: what a backup is due by, and when a try started and finished. */
   now: () => Date;
-  /** Opens every file the backup writes in the backup folder. `createWriteStream` by default. */
+  /** Opens the partial file, which is there and empty, to write the backup to. By default it's written as it was made. */
   createFile?: (path: string) => Writable;
   /** Ends the backup under way when the worker stops. */
   signal?: AbortSignal;
   /** Calls `end` in `ms`, unless the function it returns is called first: what ends a stuck backup. A timer by default. */
   startTimer?: (end: () => void, ms: number) => () => void;
+  /** Waits `ms`, or rejects once `signal` is aborted: between tries at a file another program holds. A timer by default. */
+  wait?: (ms: number, signal: AbortSignal) => Promise<unknown>;
+  /** What it logs never holds the folder's path, since live evidence can quote the worker's log on a public issue. */
   log?: Pick<Console, "log" | "error">;
 };
 
@@ -48,7 +56,10 @@ const realTimer = (end: () => void, ms: number) => {
   return () => clearTimeout(t);
 };
 
-type Left = { id: string; folder: string; file: string; outcome: string | null };
+type Left = { id: string; folder: string; file: string; outcome: string | null; size: string | null };
+
+const isFolder = async (path: string) => !!(await stat(path).catch(() => null))?.isDirectory();
+const codeOf = (e: unknown) => (e as { code?: string } | null)?.code ?? "";
 
 /**
  * Writes a backup when one is due, and returns once it's finished, has failed or isn't due. A failed backup is recorded
@@ -57,7 +68,7 @@ type Left = { id: string; folder: string; file: string; outcome: string | null }
  */
 export async function backUpIfDue(d: BackupDeps): Promise<void> {
   const folder = await backupFolder(d.pool);
-  if (!folder || !((await backupDue(d.pool, d.now())) || (await older(d)).length)) return;
+  if (!folder || !((await backupDue(d.pool, d.now())) || (await pastNewest(d)).length)) return;
   const c = await d.pool.connect();
   try {
     if (!(await c.query<{ got: boolean }>("select pg_try_advisory_lock($1) as got", [BACKUP_LOCK_KEY])).rows[0]!.got) return;
@@ -78,15 +89,18 @@ export async function backUpIfDue(d: BackupDeps): Promise<void> {
 /**
  * Settles what earlier tries left behind, under the backup lock, so none of them still runs. A try with no outcome was
  * cut off when the factory stopped. If its file already had the finished name, it was complete, so it's recorded as good.
- * Otherwise it failed, and its partial file is deleted.
+ * Otherwise it failed, and its partial file is deleted. While a try's folder can't be reached nothing can be told of its
+ * files, so it's left for a later check.
  */
 async function clearLeftovers(d: BackupDeps): Promise<void> {
   const left = (await d.pool.query<Left>(
-    "select id, folder, file, outcome from backup_try where outcome is distinct from 'good' and removed_at is null")).rows;
+    "select id, folder, file, outcome, size from backup_try where outcome is distinct from 'good' and removed_at is null")).rows;
   for (const t of left) {
+    if (!(await isFolder(t.folder))) continue;
     const partial = join(t.folder, partialName(t.file));
     const done = join(t.folder, t.file);
-    // Its name was free when it started, so a file there now is its own, once the partial one is gone.
+    // The try made its partial file itself (claimName), and the finished name was free then, so a finished file with no
+    // partial one beside it is its own.
     const whole = t.outcome === null && !existsSync(partial) ? await stat(done).catch(() => null) : null;
     if (whole?.isFile()) {
       await d.pool.query("update backup_try set outcome = 'good', finished_at = started_at, size = $2 where id = $1", [t.id, whole.size]);
@@ -95,54 +109,135 @@ async function clearLeftovers(d: BackupDeps): Promise<void> {
     if (t.outcome === null) {
       await d.pool.query("update backup_try set outcome = 'failed', finished_at = $2, reason = 'The factory stopped before the backup was complete.' where id = $1", [t.id, d.now()]);
     }
-    await removed(d, t.id, partial);
+    await removed(d, t, partial);
   }
 }
 
 /** When each file that couldn't be deleted was last tried, by its try's id. */
 const notDeleted = new Map<string, number>();
 
-/** Deletes a file the factory wrote and records that it's gone. One that can't be deleted now is tried again later. */
-async function removed(d: BackupDeps, id: string, path: string): Promise<void> {
+/**
+ * Deletes a file the factory wrote and records that it's gone. One that can't be deleted now is tried again later, and so
+ * is one whose folder can't be reached, since deleting a path that isn't there succeeds.
+ */
+async function removed(d: BackupDeps, { id, folder }: Pick<Left, "id" | "folder">, path: string): Promise<void> {
   try {
     await rm(path, { force: true, maxRetries: 5, retryDelay: 200 });
+    if (!(await isFolder(folder))) return;
     await d.pool.query("update backup_try set removed_at = $2 where id = $1", [id, d.now()]);
     notDeleted.delete(id);
   } catch (e) {
     notDeleted.set(id, d.now().getTime());
-    d.log?.error(`backup: ${path} couldn't be deleted:`, e);
+    d.log?.error(`backup: ${basename(path)} couldn't be deleted: ${shortReason(withoutFolder(why(e), folder))}`);
   }
 }
 
 /**
- * Each good backup the factory wrote that isn't among the newest 7. One that couldn't be deleted in the last hour is left
- * out, so a file that stays locked isn't tried, and logged, at every check.
+ * What is at a good backup's path: the `whole` backup, a regular file of the size recorded; something `else`, such as a
+ * backup cut short or a file of the owner's; nothing, as the file is `gone`; or nothing that can be told, as its folder is
+ * `away`, such as on an unplugged drive.
  */
-async function older(d: BackupDeps): Promise<Left[]> {
-  const old = (await d.pool.query<Left>(
-    "select id, folder, file, outcome from backup_try where outcome = 'good' and removed_at is null order by finished_at desc, started_at desc offset $1", [KEPT])).rows;
-  return old.filter((t) => Math.abs(d.now().getTime() - (notDeleted.get(t.id) ?? -Infinity)) >= RETRY_AFTER_MS);
+async function lookAt(t: Left): Promise<"whole" | "else" | "gone" | "away"> {
+  try {
+    const s = await stat(join(t.folder, t.file));
+    return s.isFile() && s.size === Number(t.size) ? "whole" : "else";
+  } catch (e) {
+    return codeOf(e) === "ENOENT" && (await isFolder(t.folder)) ? "gone" : "away";
+  }
+}
+
+/**
+ * The good backups to settle: each whole one past the newest 7 whole ones, to delete, and each that's gone, to record as
+ * such. Only whole ones count, so a backup that was lost or cut short costs no older one, and nothing else is deleted. One
+ * that couldn't be deleted in the last hour is left out, so a file that stays locked isn't tried, and logged, at every check.
+ */
+async function pastNewest(d: BackupDeps): Promise<(Left & { at: "whole" | "gone" })[]> {
+  const good = (await d.pool.query<Left>(
+    "select id, folder, file, outcome, size from backup_try where outcome = 'good' and removed_at is null order by seq desc")).rows;
+  if (good.length <= KEPT) return [];
+  const settle: (Left & { at: "whole" | "gone" })[] = [];
+  let whole = 0;
+  for (const t of good) {
+    const at = await lookAt(t);
+    if (at === "gone") settle.push({ ...t, at });
+    else if (at === "whole" && ++whole > KEPT && Math.abs(d.now().getTime() - (notDeleted.get(t.id) ?? -Infinity)) >= RETRY_AFTER_MS) settle.push({ ...t, at });
+  }
+  return settle;
 }
 
 async function deleteOlder(d: BackupDeps): Promise<void> {
-  for (const t of await older(d)) await removed(d, t.id, join(t.folder, t.file));
+  for (const t of await pastNewest(d)) {
+    if (t.at === "whole") await removed(d, t, join(t.folder, t.file));
+    else await d.pool.query("update backup_try set removed_at = $2 where id = $1", [t.id, d.now()]);
+  }
 }
 
-/** A name for a try that starts at `at` that no file in the folder has: its own second's, or the next free one's. */
-function freeName(folder: string, at: Date): string {
+type Claim = { file: string; partial: string; handle: FileHandle };
+
+/**
+ * Makes the partial file of a try that starts at `at`, under its own second's name or the next free one's. It makes the
+ * file only if none is there, so two factories that share a folder never write into one file, and a partial file that a
+ * row names is always the factory's own.
+ */
+async function claimName(folder: string, at: Date): Promise<Claim> {
   for (let t = at.getTime(); ; t += 1000) {
-    const name = backupName(new Date(t));
-    if (!existsSync(join(folder, name)) && !existsSync(join(folder, partialName(name)))) return name;
+    const file = backupName(new Date(t));
+    const partial = join(folder, partialName(file));
+    if (existsSync(join(folder, file)) || existsSync(partial)) continue;
+    let handle: FileHandle;
+    try {
+      handle = await open(partial, "wx");
+    } catch (e) {
+      if (codeOf(e) === "EEXIST") continue;
+      throw e;
+    }
+    if (!existsSync(join(folder, file))) return { file, partial, handle };
+    // Another factory finished its backup of this name between the two looks.
+    await handle.close();
+    await rm(partial, { force: true });
+  }
+}
+
+/** Runs `use` on the partial file, and again each second for a minute while another program holds the file. */
+async function onceFree<T>(d: BackupDeps, signal: AbortSignal, use: () => Promise<T>): Promise<T> {
+  for (let n = 1; ; n++) {
+    try {
+      return await use();
+    } catch (e) {
+      if (n >= LOCKED_TRIES || !LOCKED.has(codeOf(e))) throw e;
+      await (d.wait ?? ((ms, s) => sleep(ms, undefined, { signal: s })))(LOCKED_WAIT_MS, signal);
+    }
   }
 }
 
 /** Writes one backup and records how it went. True when it's good. */
 async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promise<boolean> {
   const startedAt = d.now();
-  const file = freeName(folder, startedAt);
-  const partial = join(folder, partialName(file));
-  const id = (await d.pool.query<{ id: string }>(
-    "insert into backup_try (started_at, folder, file) values ($1, $2, $3) returning id", [startedAt, folder, file])).rows[0]!.id;
+  let claim: Claim;
+  try {
+    d.signal?.throwIfAborted();
+    if (!(await isFolder(folder))) throw new Error(`The backup folder ${folder} isn't there.`);
+    claim = await claimName(folder, startedAt);
+  } catch (e) {
+    const reason = why(d.signal?.aborted ? d.signal.reason : e);
+    // It made no file, so there's nothing of it to delete, now or later.
+    await d.pool.query(
+      "insert into backup_try (started_at, folder, file, outcome, finished_at, reason, removed_at) values ($1, $2, $3, 'failed', $4, $5, $4)",
+      [startedAt, folder, backupName(startedAt), d.now(), reason]);
+    d.log?.error(`backup: failed: ${shortReason(withoutFolder(reason, folder))}`);
+    return false;
+  }
+  const { file, partial, handle } = claim;
+  let id: string;
+  try {
+    id = (await d.pool.query<{ id: string }>(
+      "insert into backup_try (started_at, folder, file) values ($1, $2, $3) returning id", [startedAt, folder, file])).rows[0]!.id;
+  } catch (e) {
+    // Their own errors would name the folder in the worker's log.
+    await handle.close().catch(() => {});
+    await rm(partial, { force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+    throw e;
+  }
   const stalled = new AbortController();
   const signal = d.signal ? AbortSignal.any([d.signal, stalled.signal]) : stalled.signal;
   let stopTimer = () => {};
@@ -152,7 +247,6 @@ async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promis
   };
   try {
     signal.throwIfAborted();
-    if (!(await stat(folder).catch(() => null))?.isDirectory()) throw new Error(`The backup folder ${folder} isn't there.`);
     moving();
     const contents = async function* () {
       for await (const chunk of backupOf(d, c, id, signal)) {
@@ -160,8 +254,9 @@ async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promis
         yield chunk;
       }
     };
-    await pipeline(contents, createGzip(), (d.createFile ?? createWriteStream)(partial), { signal });
-    const h = await open(partial, "r+");
+    if (d.createFile) await handle.close();
+    await pipeline(contents, createGzip(), d.createFile ? d.createFile(partial) : handle.createWriteStream(), { signal });
+    const h = await onceFree(d, signal, () => open(partial, "r+"));
     try {
       await h.sync();
     } finally {
@@ -169,19 +264,23 @@ async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promis
     }
     const { size } = await stat(partial);
     const done = join(folder, file);
-    if (existsSync(done)) throw new Error(`Another file took the backup's name, ${file}.`);
-    await rename(partial, done);
+    await onceFree(d, signal, async () => {
+      if (existsSync(done)) throw new Error(`Another file took the backup's name, ${file}.`);
+      await rename(partial, done);
+    });
     await d.pool.query("update backup_try set outcome = 'good', finished_at = $2, size = $3 where id = $1", [id, d.now(), size]);
-    d.log?.log(`backup: wrote ${done}, ${size} bytes`);
+    d.log?.log(`backup: wrote ${file}, ${size} bytes`);
     return true;
   } catch (e) {
     const reason = why(signal.aborted ? signal.reason : e);
-    d.log?.error(`backup: failed: ${reason}`);
+    d.log?.error(`backup: failed: ${shortReason(withoutFolder(reason, folder))}`);
+    // Windows deletes no file that is still open here.
+    await handle.close().catch(() => {});
     try {
       // Only while it has no outcome: a backup that got its finished name stays for the next check to record as good.
       if (!existsSync(join(folder, file)) || existsSync(partial)) {
         await d.pool.query("update backup_try set outcome = 'failed', finished_at = $2, reason = $3 where id = $1", [id, d.now(), reason]);
-        await removed(d, id, partial);
+        await removed(d, { id, folder }, partial);
       }
     } catch (e2) {
       // With no outcome it reads as cut off, so the next try settles it.
@@ -193,11 +292,14 @@ async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promis
   }
 }
 
-/** An error as the reason Floor shows. An error with no message of its own gives its code or its first cause. */
+/**
+ * An error as the reason that is recorded, whole, since the folder is taken out of it before it's cut (shortReason). An
+ * error with no message of its own gives its code or its first cause.
+ */
 function why(e: unknown): string {
   const err = e as { message?: string; code?: string; errors?: unknown[]; name?: string };
   const text = err?.message?.trim() || (err?.errors?.[0] ? why(err.errors[0]) : "") || err?.code || err?.name || String(e);
-  return text.replace(/\s+/g, " ").slice(0, 500);
+  return text;
 }
 
 const jsonLine = (v: unknown) => Buffer.from(`${JSON.stringify(v)}\n`);

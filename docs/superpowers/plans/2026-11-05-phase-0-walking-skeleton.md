@@ -4020,8 +4020,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     added by `db/migrations/046_backup.sql` (#1732),
     hold the folder backups go to, null while none is set,
     and one row per try at a backup:
-    `started_at`, `finished_at`, `outcome`, `reason`, `folder`, `file`, `size` and `removed_at`.
+    `started_at`, `finished_at`, `outcome`, `reason`, `folder`, `file`, `size`, `removed_at` and `seq`.
     `outcome` is null while the try runs.
+    `seq`, an identity column, is the order the rows were added in, which a clock set back doesn't change.
   - `stage_run.test_runs int` and `stage_run.wall_ms int`,
     added by `db/migrations/045_stage_run_test_runs.sql` (#524),
     for an ended Red attempt's number of test runs and its wall time in milliseconds on the cell's clock.
@@ -8855,14 +8856,24 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `backupDue` says one is due when no good backup finished in the last 24 hours and no other try started in the last hour.
   The backup holds `pg_try_advisory_lock(7402)` while it's written,
   so two never run at once.
-  It writes `<name>.partial` and renames it to `factory-backup-<UTC time>.gz` once it's complete and synced to disk.
+  `claimName` makes `<name>.partial` with the `wx` flag before the try's row is added,
+  under the next second's name when that one is taken,
+  so a factory that shares the folder never writes into the same file,
+  and a partial file that a row names is the factory's own.
+  The file is renamed to `factory-backup-<UTC time>.gz` once it's complete and synced to disk.
+  `onceFree` tries the sync's open and the rename again each second, 60 times at most, on `EBUSY`, `EPERM` and `EACCES`,
+  and stops when the worker does.
+  The log names the file and never the folder's path (`withoutFolder`), since live evidence can quote a log line.
   `src/backup/format.ts` describes the file:
   a header with the migrations the database had,
   every table's rows but `session`'s, from one repeatable-read snapshot,
   the sequences,
   each blob with its size,
   and a last line with the counts.
-  After a good one, `deleteOlder` deletes the good backups past the newest 7 (`KEPT`) that `backup_try` names.
+  After a good one, `deleteOlder` deletes the good backups past the newest 7 (`KEPT`) by `seq` that `backup_try` names.
+  `lookAt` checks each file first, and only a regular file of the recorded `size` counts towards the 7 or is deleted.
+  A missing file gets its `removed_at` only while its folder is there.
+  While the folder can't be reached, its backups don't count and its partial files wait, until a later check finds it back.
   Each check does so too when there are more than 7, whether or not a backup is due,
   so a stop before the deletion leaves no 8th behind.
   One that can't be deleted is tried again an hour later.
@@ -8879,7 +8890,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and commits last.
   The restored backup keeps the name the factory gave it in `backup_try`,
   so a renamed copy it was restored from stays the owner's.
-  A good backup whose recorded folder is gone is recorded as in the `--folder` one when it's there,
+  A good backup whose recorded folder is gone is recorded as in the `--folder` one when a file of its recorded size is there,
   and the restore prints each file it takes over this way.
   While the recorded folder exists, nothing is taken over,
   since a file missing from it may be one the factory deleted, and the one in `--folder` the owner's copy.
@@ -8887,7 +8898,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   in the `--folder` one and in the recorded folders,
   such as those made after the restored backup.
   The factory never deletes them, so the owner does by hand.
-  It deletes the blobs it stored when it stops partway.
+  It deletes the blobs it stored when it stops partway with an error.
+  One that is killed leaves them, and the runbook says to remove the new storage volume.
   The next start's `migrate` applies any later migration.
 
 - [ ] **Step 1:
@@ -11060,7 +11072,9 @@ from spec §6 rows 1 to 7:
   whether they're `on`,
   `lastGood` with `finishedAt` and `size`,
   `old` once that is more than 2 days ago,
-  and `failed`, the reason the last ended try failed.
+  and `failed`, the reason the last ended try failed,
+  with "the backup folder" in place of the folder's path for anyone but an operator.
+  The last good and the last ended try are the last by `seq`.
   Floor shows "Backups are off", "No backup has been made yet" or "Last good backup: <time>, <size>",
   and a banner each for `old` and `failed`.
   `web/src/live.test.ts`,
@@ -11492,6 +11506,11 @@ from spec §6 rows 1 to 7:
       listed as `backup_folder` right after the coding model.
       `checkChange` takes a full path (`isAbsolute`),
       and answers 400 with "Give the backup folder's full path." for any other.
+      A folder that is the factory's checkout or in it, once links are followed, gets 400 with "The backup folder can't be inside the factory's own checkout, whose repo is public.".
+      It's marked `operatorOnly`,
+      so `valueSeen` gives anyone but an operator "set (only an operator sees the path)" in its place,
+      in `GET /v1/configuration` and in the `from` and `to` of `GET /v1/activity`,
+      whose reason has the path taken out too.
       An empty value clears a set one,
       and with none set it's turned down with "There's no backup folder set to clear.".
       The activity log shows that event under the user's GitHub login,

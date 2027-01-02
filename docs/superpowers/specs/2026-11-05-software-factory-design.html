@@ -9628,6 +9628,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and one warns when the last try at a backup failed,
       with the reason.
 
+      Only an operator sees the folder's path in that reason.
+      For anyone else it says "the backup folder".
+
       With backups off there's neither.</td></tr>
 
       <tr><td>Inbox</td>
@@ -9715,6 +9718,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       the setting,
 
       its old and new values and the reason given for it (PBI 176),
+
+      with the backup folder's path only for an operator (#1732),
 
       as text.
 
@@ -9897,6 +9902,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       It must be a full path,
       or the change is turned down with "Give the backup folder's full path."
+
+      A folder inside the factory's own checkout is turned down with "The backup folder can't be inside the factory's own checkout, whose repo is public."
+
+      Only an operator sees the path, here and on Activity,
+      since live evidence quotes what a viewer reads on a public issue.
+      Anyone else sees "set (only an operator sees the path)".
 
       An operator can also clear it with a reason,
       which turns backups off.
@@ -12212,6 +12223,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and takes back the files it stored when it stops partway,
     so a restore that stops with an error changes nothing.
 
+    One that is killed, such as by a power cut, leaves the database as it was but may leave files in the blob storage.
+    The next restore then refuses, until the new storage volume is removed.
+
     A copy that the owner renamed can be restored from too,
     and it stays the owner's:
     the factory never deletes it.
@@ -12220,7 +12234,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     as long as the folder the backup was written to is still there.
 
     When that folder is gone, such as on a new machine,
-    the factory takes over the backups it knows of that are in the <code>--folder</code> one,
+    the factory takes over the backups it knows of that are in the <code>--folder</code> one at the size they were written with,
     and deletes each once it's past the newest 7.
     The restore prints which files those are.
 
@@ -12546,10 +12560,33 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The rows of the <code>session</code> table are left out.
 
+    A backup isn't encrypted.
+    It holds every transcript and report,
+    each user's email address, GitHub login and sign-in subject,
+    and every answer, decision and setting,
+    so the folder must be one that only the owner can open.
+
     The file's name ends in <code>.partial</code> until the backup is complete.
+
+    The worker makes that file only when none of its name is there,
+    so two factories that share a folder never write into one file.
+
+    While another program has the finished file open, as a sync client may,
+    the worker tries each second for a minute to give it its final name.
+
+    The worker's log names a backup's file but never the folder's path.
 
     The folder keeps the newest 7 good backups,
     and the factory deletes only files that <code>backup_try</code> says it wrote.
+
+    The newest are the last ones it recorded, whatever the clock said.
+
+    Only a file of the size recorded counts towards the 7 or is deleted,
+    so a backup that was lost or cut short costs no older one,
+    and a file the owner put under a backup's name stays.
+
+    Backups in a folder that can't be reached, such as on an unplugged drive, don't count,
+    and are settled once it's back.
 
     After a restore, <code>backup_try</code> has no record of the backups made after the restored one,
     so they stay beside the newest 7 until the owner deletes them by hand (§10).
@@ -14255,7 +14292,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       size,
 
-      removed_at.
+      removed_at,
+
+      seq (the order the rows were added in).
 
       One row per try at a backup (#1732)</td></tr>
 

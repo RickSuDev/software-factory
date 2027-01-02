@@ -6,8 +6,8 @@
 // The contract these steps read:
 // - The setting is "backup folder", key and wip_policy column `backup_folder`, null while none is set. It takes a full
 //   path, or nothing to clear it, through changeSetting() as every runtime setting does.
-// - backUpIfDue() (src/backup/backup.ts) writes one backup if one is due at `now()`. It opens every file it writes in
-//   the folder through `createFile`, reads the blobs through the account's connection string, and records each try,
+// - backUpIfDue() (src/backup/backup.ts) writes one backup if one is due at `now()`. It writes each backup to the file
+//   that `createFile` opens, reads the blobs through the account's connection string, and records each try,
 //   which backupTries() (src/store/backups.ts) gives back. A failed backup doesn't make it throw. The worker runs it on a
 //   loop of its own, counted in the worker's `runs` as BACKUP_JOB, when it's given `backup`.
 // - A finished backup is one file named as FINISHED below reads it. No other file the factory writes has such a name.

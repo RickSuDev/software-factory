@@ -4,5 +4,8 @@ reports/
 /wt/
 web/dist/
 
+# A backup holds the whole database (#1732).
+factory-backup-*
+
 # Private keys, such as the GitHub App's, never belong in the repo.
 *.pem

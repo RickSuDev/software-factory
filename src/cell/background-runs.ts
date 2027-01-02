@@ -4,13 +4,29 @@
 // ended, everything it printed to stdout and stderr with how it ended, its exit code or the cell stopping it at its time
 // limit. A request for a run another attempt or another cell started is denied, and the attempt's transcript gets a line
 // naming the request and the command it was for.
+//
+// #522: a run that sends its output to a file has that file read as it ends, so the attempt's handoff holds what it wrote
+// there (src/cell/green-handoff.ts).
+import { statSync } from "node:fs";
+import { open, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { fenced } from "../core/fence.ts";
 
 /** Who started a run, or asks to read one: a cell, by its own name, and one attempt of one stage in it. */
 export type Owner = { cell: string; stageId: string; attempt: number };
 
 /** How a run ended: its exit code, and the limit in minutes when the cell stopped it at its time limit. */
-export type RunEnd = { code: number; stoppedAtMinutes?: number };
+export type RunEnd = {
+  code: number; stoppedAtMinutes?: number;
+  /** #522: true when the cell stopped the run before it ended by itself, at its time limit or with the attempt. */
+  cutOff?: boolean;
+  /** #522: what the run wrote to the files its command names. */
+  written?: string[];
+};
+
+/** #522: a run as an attempt's handoff reads it: all it wrote, to its files and to the cell, and whether the cell stopped it. */
+export type KeptRun = { command: string; output: string; cutOff: boolean };
 
 /** What an attempt's request to read a background run's output gets. `text` is what its agent hears. */
 export type BackgroundRead =
@@ -102,6 +118,92 @@ function readText(r: Run, offset: number | undefined): string {
   return `${how[0]!.toUpperCase()}${how.slice(1)}.\n\n${body}`;
 }
 
+/** #522: a file a command sends its output to, and whether the command adds to what the file held. */
+export type OutputFile = { path: string; append: boolean };
+
+const WORD = String.raw`(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&<>()"'\x60]+)+`;
+/** In order: a `cd`, a `tee` after a pipe, a redirect, or a quoted string, which is matched so nothing in it is. */
+const OUTPUTS = new RegExp(String.raw`(?:^|[;&|({\n])\s*cd\s+(?<cd>${WORD})|\|&?\s*tee(?<flags>(?:\s+-\S+)*)\s+(?<tee>${WORD})|(?:&|\d+)?(?<to>>>?)\|?(?![&(])\s*(?<file>${WORD})|"(?:\\.|[^"\\])*"|'[^']*'`, "g");
+
+/**
+ * #522: the files `command`, started in `cwd`, sends its output to, by a redirect or through `tee`, each once. One whose
+ * name the shell works out, as from a glob or a variable the cell's environment doesn't hold, is left out.
+ */
+export function outputFiles(command: string, cwd: string): OutputFile[] {
+  const files = new Map<string, OutputFile>();
+  let at = cwd;
+  const pathOf = (word: string): string | null => {
+    let unknown = false;
+    const path = word.replace(/^~(?=\/|$)/, homedir()).replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|[^'"]+/g, (bare: string, single?: string, double?: string) => {
+      if (single !== undefined) return single;
+      if (double === undefined && /[*?[]/.test(bare)) unknown = true;
+      return (double ?? bare).replace(/\$(?:(\w+)|\{(\w+)\})/g, (_all, a?: string, b?: string) => process.env[(a ?? b)!] ?? (unknown = true, ""))
+        .replace(/\\(.)/g, "$1");
+    });
+    return unknown || !path || /[$`]/.test(path) ? null : resolve(at, path);
+  };
+  for (const { groups: g } of command.matchAll(OUTPUTS)) {
+    if (!g) continue;
+    if (g.cd) at = pathOf(g.cd) ?? at;
+    const word = g.tee ?? g.file;
+    const path = word ? pathOf(word) : null;
+    if (path && !files.has(path)) files.set(path, { path, append: g.to === ">>" || /-\w*a/.test(g.flags ?? "") });
+  }
+  return [...files.values()];
+}
+
+/** The most of a file the cell reads, from its end, as much as it holds of a command's own output. */
+const MAX_FILE = 64 * 1024 * 1024;
+
+/**
+ * #522: marks how the files stand before a run starts, and answers a function that reads what the run wrote to each:
+ * nothing of a file it left alone, which may hold an earlier run's output, and only what it added to one it appends to.
+ * Only an ordinary file is read, never a device, which could hold the read for good, or the kernel's own files.
+ */
+export function watchFiles(files: OutputFile[]): () => Promise<string[]> {
+  const before = files.map(({ path }) => {
+    try {
+      const { ino, size, mtimeMs } = statSync(path);
+      return { ino, size, mtimeMs };
+    } catch {
+      return null;
+    }
+  });
+  return async () => {
+    const written: string[] = [];
+    for (const [i, f] of files.entries()) {
+      try {
+        const path = await realpath(f.path);
+        if (/^\/(?:dev|proc|sys)\//.test(path) || !statSync(path).isFile()) continue;
+        const file = await open(path, "r");
+        try {
+          const now = await file.stat();
+          const was = before[i];
+          const same = was && was.ino === now.ino;
+          if (same && was.size === now.size && was.mtimeMs === now.mtimeMs) continue;
+          const from = Math.max(same && f.append && now.size >= was.size ? was.size : 0, now.size - MAX_FILE);
+          const buffer = Buffer.alloc(now.size - from);
+          const { bytesRead } = await file.read(buffer, 0, buffer.length, from);
+          written.push(buffer.toString("utf8", 0, bytesRead));
+        } finally {
+          await file.close();
+        }
+      } catch (e) {
+        // The run never made the file, or it can't be read: the handoff goes without it.
+        if ((e as { code?: unknown }).code !== "ENOENT") console.error(`reading ${f.path}, which a background run writes, failed:`, e);
+      }
+    }
+    return written;
+  };
+}
+
+/** All a run wrote: its files, then what it printed to the cell, without a part another holds already, as `tee` gives. */
+function allOf(r: Run): string {
+  const parts = [...(r.end?.written ?? []), r.output].filter((p) => p.trim());
+  return parts.filter((p, i) => !parts.some((q, j) => j !== i && q.includes(p.trim()) && (q.length > p.length || j < i)))
+    .map((p, i, all) => (i < all.length - 1 && !p.endsWith("\n") ? `${p}\n` : p)).join("");
+}
+
 /** The cell's background runs, across its attempts. */
 export class BackgroundRuns {
   private readonly runs = new Map<string, Run>();
@@ -147,6 +249,12 @@ export class BackgroundRuns {
     const k = ownerKey(reader);
     this.lines.set(k, [...(this.lines.get(k) ?? []), JSON.stringify(entry)]);
     return answer;
+  }
+
+  /** #522: the runs `owner` started, in order, for its handoff. One that never ended counts as cut off. */
+  kept(owner: Owner): KeptRun[] {
+    return [...this.runs.values()].filter((r) => sameOwner(r.owner, owner))
+      .map((r) => ({ command: r.command, output: allOf(r), cutOff: !r.end || r.end.cutOff === true }));
   }
 
   /** The transcript lines `reader`'s requests to read background runs wrote, one per request, in order. */

@@ -151,7 +151,7 @@ resource blobs 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
 }
 
 resource containers 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = [
-  for name in ['transcripts', 'reports']: {
+  for name in ['transcripts', 'reports', 'artifacts']: {
     parent: blobs
     name: name
   }

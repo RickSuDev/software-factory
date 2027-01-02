@@ -61,8 +61,9 @@ export async function selectable(pool: pg.Pool, id: string, state: string): Prom
   return { startable: movable || state === "Eligible" || state === "NotReady", movable };
 }
 
-// The paths the cell API hands out: transcripts/<run>/<stage>-<attempt>.jsonl and reports/<run>/<stage>-<attempt>.ndjson.
-export const BLOB_PATH = /^\/blobs\/((?:transcripts\/[0-9a-f-]{36}\/[a-z0-9-]+-\d+\.jsonl)|(?:reports\/[0-9a-f-]{36}\/[a-z0-9-]+-\d+\.ndjson))$/;
+// The paths the cell API hands out: transcripts/<run>/<stage>-<attempt>.jsonl and reports/<run>/<stage>-<attempt>.ndjson,
+// and artifacts/<run>/<stage>-<attempt>-<name>.txt (#522).
+export const BLOB_PATH = /^\/blobs\/((?:transcripts\/[0-9a-f-]{36}\/[a-z0-9-]+-\d+\.jsonl)|(?:reports\/[0-9a-f-]{36}\/[a-z0-9-]+-\d+\.ndjson)|(?:artifacts\/[0-9a-f-]{36}\/[a-z0-9-]+-\d+-[a-z0-9-]+\.txt))$/;
 
 /** A banner once the Claude token is within 30 days of its 365-day life, counted from CLAUDE_TOKEN_CREATED_AT. */
 export function tokenBanner(env: Record<string, string | undefined>, now = Date.now()): string | null {

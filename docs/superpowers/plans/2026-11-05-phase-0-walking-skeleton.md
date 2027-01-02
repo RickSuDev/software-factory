@@ -527,6 +527,9 @@ A task that touches one of them follows this section and does not restate it.
    - `stageAttempts`,
      the highest attempt in `stage_run` per stage,
      so a later claim on the same run numbers its attempts on from there and writes over no earlier row or blob;
+   - `greenHandoff`,
+     the newest `stage_run.handoff` of the run's Green attempts, for the next Green attempt's brief (#522),
+     left out once a Green attempt has passed since or the scenarios were signed off after the attempt started;
    - `prSinceAddress`,
      true when `run.pr_recorded_at` is later than the start of the run's last address attempt,
      and absent otherwise,
@@ -7033,6 +7036,26 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     or null when that turn gave none or the session broke off after an earlier turn's answer.
     `text` and each of `earlierResults` are then their turn's `summary` in place of the answer as JSON,
     and so is the final result's message on the transcript page.
+  - Since #522 a Green attempt that ends `stopped` or `failed` saves a handoff for the next one (`src/cell/green-handoff.ts`).
+    `outputFiles` in `src/cell/background-runs.ts` finds the files a background run's command writes to, by a redirect or `tee`,
+    and `watchFiles` reads what the run wrote to each as the run ends.
+    It skips a file the run left alone, and the part an append found there.
+    A file whose name only the shell can work out, such as a glob, isn't read.
+    `BackgroundRuns.kept` gives the attempt's runs, each with all it wrote and whether the cell stopped it.
+    `end` builds the handoff with `buildHandoff` before its closing report, which carries it as `handoff`.
+    Output and scenario names over `HANDOFF_OUTPUT_LIMIT`, 20,000 characters for one run, are cut,
+    keeping the line of totals, the names, failed ones first within half the limit, and the end of the output,
+    and the whole output goes to `api.storeArtifact`.
+    When that fails, other than by a lost lease, the handoff goes out with no link.
+    Past `HANDOFF_TOTAL_LIMIT`, 200,000 characters across the runs, the older runs keep 1,000 each.
+    Terminal colours and other control characters are left out of the handoff, and stay in the artifact.
+    `scenarioSummary` names scenarios only when the output holds cucumber-js's line of totals.
+    It reads `<name> ✔` and `<name> ✖` lines, the pretty format's headings, and the lists of failed, undefined, pending and ambiguous scenarios.
+    cucumber-js's default format names no scenario that passed, so those show only in the totals.
+    The progress notes are the last text message of Green's own agent, a subagent's and the CLI's own messages aside.
+    Green's brief ends with `handoffText` of the handoff before it, from this claim or from the context's `greenHandoff`.
+    An attempt whose agent never ran, as one that only reads CI, saves none and leaves the earlier one standing.
+    `src/worker/start-lines/522.ts` is the live evidence.
   - Since #1556 a cell call given `AgentArgs.issues` gets the issue tool on the same `factory` server (`issueTools`):
     `read_issue` takes `{ number, repo?, offset? }` and `search_issues` takes `{ text, state?, label? }`,
     both marked read-only.
@@ -7494,6 +7517,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which `/stage` stores in `stage_run.red_evidence`, from migration 036 (`redEvidenceOf` in `src/control/cell-api.ts`).
     A malformed one gets 400 and stores nothing.
     It keeps at most 500 scenarios and cuts the path and each name to 1,000 characters.
+    The report of a stopped or failed Green attempt whose agent ran carries its `handoff` (#522),
+    `{ attempt, runs: [{ command, output, ended, passed, failed, artifact }], progressNotes }` with each `ended` `finished` or `cut off`,
+    which `/stage` stores in `stage_run.handoff`, from migration 047 (`handoffOf` in `src/control/cell-api.ts`).
+    It keeps the last 20,000 characters of each output.
+    Any other report's is ignored, and a malformed one gets 400 and stores nothing.
     A `started` report's `briefedFindings` is kept as the stall check's carry above says (#1292):
     at most 50, each whole up to 40,000 characters, a longer one left out rather than cut,
     and a list that isn't all strings answers 400 with nothing stored.
@@ -7747,6 +7775,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and in Azure with a user delegation key,
     for `<kind>s/<runId>/<stageId>-<attempt>.<jsonl|ndjson>`,
     valid for 15 minutes.
+    Since #522 it also takes `{ kind: "artifact", stageId, attempt, name }`,
+    `name` made of lowercase letters, digits and dashes and ending `.txt`,
+    and returns the URL and the `path` it is for, `artifacts/<runId>/<stageId>-<attempt>-<name>`.
+    The client's `storeArtifact` puts the body there and answers the link `/bff/v1/blobs/<path>`.
 - `runToken(secret: string, runId: string, generation: number): string`
 - The model gateway from issue #33,
   at `/internal/model/*` and outside the 409 rule above.
@@ -9531,6 +9563,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   selfReviewRounds?: number;   // the self-review rounds the run's earlier claims recorded (#1674)
   understandNotes?: string | null;   // the newest passed Understand attempt's last message, whole, for the self-reviewer's brief (#1535)
   trustedComments: ReviewComment[]; stageAttempts: Record<string, number>;
+  greenHandoff?: GreenHandoff | null;   // what the run's last stopped or failed Green attempt left, for the next one's brief (#522)
   prSinceAddress?: boolean;   // the run opened its PR after its last address attempt (#1638)
   trustedBot?: string | null;   // the repo's trusted bot, whose threads and reviews are the factory's own (PBI 318)
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
@@ -10582,7 +10615,7 @@ from spec §6 rows 1 to 7:
   `GET /v1/items/{id}` reads Postgres alone,
   with the run's `run_file` snapshots and `acceptance_criteria`,
   and carries `canOperate`.
-  `GET /v1/blobs/…` keeps today's path pattern.
+  `GET /v1/blobs/…` keeps today's path pattern, with `artifacts/<run>/<stage>-<attempt>-<name>.txt` added by #522.
   `GET /v1/events` is a server-sent event stream only,
   ending each stream after five minutes.
   Since step 6c (PBI 286),
@@ -12757,7 +12790,7 @@ then records what happened.
     The control identity reads all five.
     The cell identity reads none of them,
     because cells reach the model through the control plane's gateway with a stand-in token (issue #33).
-  - Storage account with `transcripts` and `reports` containers,
+  - Storage account with `transcripts`, `reports` and `artifacts` containers,
     Hot LRS.
   - Postgres Flexible Server `psql-factory-<uniqueString>`,
     B1ms,

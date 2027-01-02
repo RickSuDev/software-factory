@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { BackgroundRuns, MAX_READ_CHARS, type Owner } from "./background-runs.ts";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { BackgroundRuns, MAX_READ_CHARS, outputFiles, watchFiles, type Owner } from "./background-runs.ts";
 
 const own: Owner = { cell: "cell-a", stageId: "green", attempt: 2 };
 const lines = (runs: BackgroundRuns, o: Owner) => runs.transcript(o).map((l) => JSON.parse(l));
@@ -128,5 +131,56 @@ describe("BackgroundRuns (PBI 636)", () => {
     const r = new BackgroundRuns();
     r.read(own, "bg-2");
     assert.deepEqual(lines(r, own)[0].id, "bg-2");
+  });
+});
+
+describe("the files a background run writes (#522)", () => {
+  const paths = (command: string) => outputFiles(command, "/repo").map((f) => f.path);
+
+  test("finds redirects and tee, from the directory the command is in", () => {
+    assert.deepEqual(outputFiles("npm run bdd > /tmp/bdd-full.txt 2>&1; echo \"exit: $?\" >> /tmp/bdd-full.txt", "/repo"), [{ path: "/tmp/bdd-full.txt", append: false }]);
+    assert.deepEqual(outputFiles("npm test >>out.txt", "/repo"), [{ path: "/repo/out.txt", append: true }]);
+    assert.deepEqual(paths("npm test &> 'my out.txt' 2>\"err.txt\""), ["/repo/my out.txt", "/repo/err.txt"]);
+    assert.deepEqual(outputFiles("npm test 2>&1 | tee -a /tmp/t.log | tail -5", "/repo"), [{ path: "/tmp/t.log", append: true }]);
+    assert.deepEqual(paths("cd web && npm test > out.txt"), ["/repo/web/out.txt"]);
+    assert.deepEqual(paths("npm test > ~/t.log"), [join(homedir(), "t.log")]);
+  });
+
+  test("leaves out what's quoted, a copied descriptor and a name only the shell can work out", () => {
+    assert.deepEqual(paths("npm test -- --name 'a > b' \"c > d\" 2>&1 >&2"), []);
+    assert.deepEqual(paths("npm test > $NO_SUCH_VARIABLE_522/x > out-*.txt > $(date).log"), []);
+  });
+
+  test("reads what a run wrote, and nothing it left alone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "written-"));
+    try {
+      const at = (n: string) => join(dir, n);
+      writeFileSync(at("stale"), "an earlier run\n");
+      writeFileSync(at("log"), "an earlier run\n");
+      symlinkSync("/proc/self/environ", at("environ"));
+      mkdirSync(at("folder"));
+      const read = watchFiles([{ path: at("stale"), append: false }, { path: at("log"), append: true }, { path: at("new"), append: false }, { path: at("none"), append: false },
+        { path: at("environ"), append: false }, { path: at("folder"), append: false }, { path: "/dev/stdout", append: false }]);
+      appendFileSync(at("log"), "this run ✔\n");
+      writeFileSync(at("new"), "new\n");
+      assert.deepEqual(await read(), ["this run ✔\n", "new\n"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an attempt's kept runs are its own, with what each wrote once, and whether the cell stopped it", () => {
+    const runs = new BackgroundRuns();
+    const ids = ["a", "b", "c", "d"].map((c) => runs.start(own, c));
+    runs.start({ ...own, attempt: 1 }, "another attempt's");
+    runs.write(ids[0]!, "stdout", "exit: 0\n");
+    runs.end(ids[0]!, { code: 0, written: ["all passed"] });
+    runs.write(ids[1]!, "stdout", "last line\n");
+    runs.end(ids[1]!, { code: 1, cutOff: false, written: ["first line\nlast line\n"] });
+    runs.end(ids[2]!, { code: 1, cutOff: true });
+    assert.deepEqual(runs.kept(own), [
+      { command: "a", output: "all passed\nexit: 0\n", cutOff: false }, { command: "b", output: "first line\nlast line\n", cutOff: false },
+      { command: "c", output: "", cutOff: true }, { command: "d", output: "", cutOff: true },
+    ]);
   });
 });

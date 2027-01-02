@@ -53,8 +53,8 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import { docsToCompareBrief } from "./docs-to-compare.ts";
-import { BackgroundRuns, type Owner } from "./background-runs.ts";
-import type { GreenHandoff } from "./green-handoff.ts";
+import { BackgroundRuns, outputFiles, watchFiles, type Owner } from "./background-runs.ts";
+import { agentMessage, buildHandoff, handoffText, type GreenHandoff } from "./green-handoff.ts";
 import { headFromFiles, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
@@ -2043,6 +2043,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     startedAt?: number;
     /** #820: a Red attempt's red evidence, the report its real run of bdd.run wrote and each expected scenario's verdict. */
     redEvidence?: RedEvidence;
+    /** #522: the last message this Green attempt's agent wrote, null before its first. Unset until its agent is asked. */
+    progressNotes?: string | null;
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
     failure?: FailureDetail;
     /** #1102: when the owner answered, when this attempt's agent was briefed with the question and the answer. */
@@ -2065,6 +2067,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   let pendingSeen: Record<string, number> | null = null;
   // #725: a wait that says no addresser has read the review yet, handed on as it came while CI still runs.
   let pendingUnread = false;
+  // #522: what the run's last Green attempt left, when it was stopped or failed, for the next one's brief.
+  let greenHandoff: GreenHandoff | null = ctx.greenHandoff ?? null;
   let dodVerdicts = ctx.dodVerdicts;
   // The last Green gate run that passed in this claim (PBI 389). A later claim has none, so its checks run as before.
   let gateRun: GateRun | null = null;
@@ -2343,6 +2347,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (c.report !== null) await upload("report", c.report);
     };
     if (uploadsFirst) await uploads();
+    // #522: a stopped or failed Green attempt saves what it found out with its report. One whose agent never ran, as it
+    // only read CI, found nothing out, so the handoff before it stands. An output whose artifact can't be stored is
+    // handed on cut, with no link, since the report must still go out.
+    const handoff = c.stageId === "green" && status !== "passed" && c.progressNotes !== undefined
+      ? await buildHandoff({ attempt: c.attempt, runs: backgroundRuns.kept(ownerOf(c)), progressNotes: c.progressNotes }, async (name, body) => {
+        try {
+          return (await api.storeArtifact?.({ stageId: c.stageId, attempt: c.attempt, name, body }))?.url ?? null;
+        } catch (e) {
+          if (e instanceof LeaseLost) throw e;
+          console.error(`${status} attempt ${c.stageId}-${c.attempt}: storing ${name} failed, so the handoff goes without its link:`, e);
+          return null;
+        }
+      }) : null;
+    if (handoff) greenHandoff = handoff;
+    else if (c.stageId === "green" && status === "passed") greenHandoff = null;
     // #1102: an attempt whose agent's brief carried the owner's answer says so, with the answer's time, and its report
     // names that time, so the cell API counts the answer used once such an attempt passes.
     const notes = c.answeredAt ? [answeredNote(c.answeredAt), ...(c.notes ?? [])] : c.notes;
@@ -2369,6 +2388,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
+      ...(handoff ? { handoff } : {}),
       // #524: what a Red attempt cost beside its tokens, so a later Retro can tell whether the red brief helped.
       ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, { bdd: config.bdd.run, test: config.commands.test }),
         ...(c.startedAt === undefined ? {} : { wallMs: Math.max(0, d.now().getTime() - c.startedAt) }) } : {}),
@@ -2397,7 +2417,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
   // to send a note. A resumed session has read that already.
   // #1714: and it holds the schema of Red's structured answer, which each call of Red's session asks the SDK for.
-  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote" | "answerSchema"> = {}): Promise<AgentResult> => {
+  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote" | "answerSchema" | "onMessage"> = {}): Promise<AgentResult> => {
     // #1556: every call can read the repo's issues, and its brief says so. A resumed session has heard it already.
     const { readIssue, searchIssues } = api;
     const issues = readIssue && searchIssues ? { read: readIssue, search: searchIssues } : undefined;
@@ -2429,12 +2449,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const id = backgroundRuns.start(owner, command);
         // sh hands the output on as it comes. A shell that doesn't leaves the record the whole of it once the run ends.
         let streamed = false;
-        const ended = exec(inBashPipefail(command), withinCheckout(cwd), runSignal, (stream, chunk) => {
+        const at = withinCheckout(cwd);
+        // #522: the files the command sends its output to, each read as the run ends, before a later run writes over it.
+        const files = outputFiles(command, at);
+        const written = files.length ? watchFiles(files) : null;
+        const ended = exec(inBashPipefail(command), at, runSignal, (stream, chunk) => {
           streamed = true;
           backgroundRuns.write(id, stream, chunk);
-        }).then((r) => {
+        }).then(async (r) => {
+          const cutOff = r.stopped || runSignal.aborted;
           if (!streamed && r.all) backgroundRuns.write(id, "stdout", r.all);
-          backgroundRuns.end(id, { code: r.code, ...(r.stopped ? { stoppedAtMinutes: limitMinutes } : {}) });
+          const end = { code: r.code, ...(r.stopped ? { stoppedAtMinutes: limitMinutes } : {}), cutOff };
+          backgroundRuns.end(id, written ? { ...end, written: await written() } : end);
           return backgroundRunResult(command, r, limitMinutes);
         });
         runs.push(ended);
@@ -2512,9 +2538,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #756: a stage with a time limit gives its agent that long from the call's start. A call that ends without success
   // leaves the attempt what's known of why, so a failed attempt's reason says it: an exit code before any message, or
   // the agent's last message. A call stopped at the limit leaves the limit.
-  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus" | "answerSchema">): Promise<AgentResult> => {
+  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus" | "answerSchema" | "onMessage">): Promise<AgentResult> => {
     const stage = sop.stages.find((x) => x.id === stageId);
     const minutes = stage ? timeoutMinutes(stage) : null;
+    // #522: the last message Green's agent writes is its progress notes, which a stopped or failed attempt hands on.
+    const attempt = current;
+    if (stageId === "green" && attempt) {
+      attempt.progressNotes ??= null;
+      tools = { ...tools, onMessage: (l) => { attempt.progressNotes = agentMessage(l) ?? attempt.progressNotes; } };
+    }
     let r: AgentResult;
     try {
       r = await ask(stageId, prompt, agent, resume, minutes === null ? undefined : { at: d.now().getTime() + minutes * 60_000, minutes }, { ...noteTool(), ...tools });
@@ -3869,7 +3901,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // #1322: every attempt until one passes is told of the send-back, since a retry's findings are its last attempt's.
         const sentBack = evidenceBack?.pending ? evidenceBackNote(evidenceBack, await itemStartLine()) : "";
         const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, await startLineBrief(), ciGateBriefNote(gateChecks, gateCommands()), resumed("green"),
-          earlier ? earlierDodNote(earlier) : owedByStopped && !last.length ? owedNote(briefed) : retryNote(briefed), sentBack));
+          earlier ? earlierDodNote(earlier) : owedByStopped && !last.length ? owedNote(briefed) : retryNote(briefed), sentBack, greenHandoff ? handoffText(greenHandoff) : ""));
         const named = sentBack ? evidenceLineIn(said.text) : null;
         if (named !== null) {
           evidenceLine = named;

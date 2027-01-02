@@ -17,6 +17,7 @@ import { claimNext, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RA
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { openHeld } from "../testing/held-blobs.ts";
 import { workOutbox } from "../worker/outbox.ts";
+import { BLOB_PATH } from "../api/reads.ts";
 import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, passedReviewOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, resumeStopOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs, resumeNote } from "../cell/engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
@@ -661,6 +662,40 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(row.red_evidence, redEvidence);
     const bad = { report: "r", scenarios: [{ name: "Totals add up", verdict: "passed" }] };
     assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "red", attempt: 2, status: "passed", redEvidence: bad })).status, 400);
+  });
+
+  test("the next claim's context holds the newest Green handoff, until Green passes or the scenarios are signed off again (#522)", async () => {
+    const cell = await claimed("green");
+    const stage = (body: object) => send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", ...body });
+    const handedOn = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.greenHandoff;
+    const run = { command: "npm run bdd", output: "2 scenarios (2 passed)\n", ended: "finished", passed: ["Totals add up"], failed: [], artifact: null };
+    const handoff = { attempt: 1, runs: [run], progressNotes: "The refund total is left" };
+    assert.equal(await handedOn(), undefined);
+    assert.equal((await stage({ attempt: 1, status: "failed", failureReason: "no", handoff })).status, 200);
+    assert.deepEqual(await handedOn(), handoff);
+    // An attempt that left none leaves the one before it standing.
+    await stage({ attempt: 2, status: "stopped" });
+    assert.deepEqual(await handedOn(), handoff);
+    // What Postgres refuses is replaced, the attempt is the report's own, and a started or malformed report stores none.
+    await stage({ attempt: 3, status: "started", handoff });
+    assert.deepEqual(await handedOn(), handoff);
+    assert.equal((await stage({ attempt: 3, status: "stopped", handoff: { runs: [{ ...run, ended: "running" }], progressNotes: null } })).status, 400);
+    assert.equal((await stage({ attempt: 3, status: "stopped", handoff: { attempt: 9, runs: [], progressNotes: "a\0b\ud800" } })).status, 200);
+    assert.deepEqual(await handedOn(), { attempt: 3, runs: [], progressNotes: "a\uFFFDb\uFFFD" });
+    await db.pool.query("update run set signed_off_at = now() + interval '1 hour' where id = $1", [cell.runId]);
+    assert.equal(await handedOn(), undefined);
+    await db.pool.query("update run set signed_off_at = null where id = $1", [cell.runId]);
+    await stage({ attempt: 4, status: "passed" });
+    assert.equal(await handedOn(), undefined);
+  });
+
+  test("an artifact gets an upload URL under its run and attempt, and only a plain name (#522)", async () => {
+    const cell = await claimed("green");
+    const ask = (name: unknown) => send(cell.runId, cell.token, "POST", "/upload-url", { kind: "artifact", stageId: "green", attempt: 1, name });
+    const path = `artifacts/${cell.runId}/green-1-run-1.txt`;
+    assert.deepEqual((await ask("run-1.txt")).body, { url: `http://blob.test/${path}`, path });
+    assert.ok(BLOB_PATH.test(`/blobs/${path}`), "the dashboard doesn't serve it");
+    for (const bad of ["../x.txt", "a/b.txt", "run-1.html", undefined]) assert.equal((await ask(bad)).status, 400, String(bad));
   });
 
   test("an ended Red attempt keeps its test runs and wall time, another stage's has neither, and a malformed one is turned down (#524)", async () => {

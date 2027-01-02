@@ -8679,6 +8679,18 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     so no run outlives its call in the checkout.
 
+    When the call is a Green attempt's, the cell then builds a handoff from the checkout.
+
+    The handoff holds the output of each test run the attempt started, marked finished or cut off,
+
+    the scenario pass/fail summary when that output holds one, and the attempt's last progress notes.
+
+    Output over the handoff size limit is cut to the limit, keeping the scenario summary and the end of the output,
+
+    and the full output is stored as an artifact on the item that the handoff links to.
+
+    The handoff is saved on the item even when the attempt ends <code>failed</code>, and the next Green attempt's brief carries it.
+
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
 
     The agent is told the run's id, and can read the run's output by that id with the cell's <code>background_output</code> tool while the run goes on:
@@ -8692,6 +8704,24 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     Asked in parts, the whole stdout and stderr of an ended run can be read.
 
     The named agents that limit their tools, such as the PR addresser, get the tool added for the call.
+
+    For a Green attempt's handoff (#522), a run's output is what it wrote to the files its command names, by a redirect or <code>tee</code>, and what it printed to the cell,
+
+    each file read as the run ends, so a later run that writes over it loses nothing.
+
+    A run is finished when it ended by itself, whatever its exit status, and cut off when the cell stopped it.
+
+    The progress notes are the last message the attempt's own agent wrote.
+
+    The size limit is 20,000 characters of one run's output, the names of the scenarios it says passed and failed included.
+
+    All of a handoff's runs together hold about 200,000, the newest first, and an older one past that is cut to 1,000.
+
+    An attempt whose agent never ran, as one that only read CI, saves no handoff, and the one before it stands.
+
+    A handoff is dropped once a Green attempt passes or the scenarios are signed off again.
+
+    The worker prints a line saying the handoff is in place as it starts, as the change's live evidence.
 
     An attempt reads only the runs it started itself: a request for a run another attempt or another cell started is denied,
 
@@ -12820,6 +12850,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>Referenced from <code>stage_run</code>.</td></tr>
 
+      <tr><td>Artifacts</td>
+
+      <td>Blob Storage,
+
+      Hot LRS</td>
+
+      <td>The whole output of a test run a Green attempt's handoff cut, linked from the handoff (#522).</td></tr>
+
       <tr><td>Secrets</td>
 
       <td>Key Vault</td>
@@ -13655,6 +13693,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       red_evidence,
 
+      handoff,
+
       understand_notes.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
@@ -13672,6 +13712,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
       It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      A stopped or failed Green attempt's <code>handoff</code> holds what it left for the next one,
+
+      as <code>{ attempt, runs: [{ command, output, ended, passed, failed, artifact }], progressNotes }</code>.
+
+      It is null when the attempt's agent never ran, and for any other attempt (#522).
 
       An ended Red attempt's <code>test_runs</code> is how many commands its agent ran that execute scenarios or unit tests,
 

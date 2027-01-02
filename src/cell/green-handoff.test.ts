@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { agentMessage, buildHandoff, HANDOFF_OUTPUT_LIMIT, HANDOFF_TOTAL_LIMIT, handoffText, scenarioSummary } from "./green-handoff.ts";
+
+const noStore = async () => { throw new Error("nothing to store"); };
+const run = (output: string, cutOff = false) => ({ command: "npm run bdd", output, cutOff });
+const held = (r: { output: string; passed: string[]; failed: string[] }) => r.output.length + [...r.passed, ...r.failed].join("").length;
+
+describe("scenarioSummary (#522)", () => {
+  test("cucumber-js's default format names the scenarios that didn't pass, and its error lines aren't scenarios", () => {
+    const out = [
+      "..FU.", "", "Undefined scenarios:", "  1) Undefined one # a.feature:7", "       Given nope", "",
+      "Failed scenarios:", "  1) Refunds # show negative # a.feature:4", "       Given bad # s.cjs:1", "           ✖ Error: x", "           1) not a scenario", "",
+      "4 scenarios (2 passed, 1 undefined, 1 failed)", "5 steps (3 passed, 1 undefined, 1 failed)",
+    ].join("\n");
+    assert.deepEqual(scenarioSummary(out), { passed: [], failed: ["Undefined one", "Refunds # show negative"], totals: "4 scenarios (2 passed, 1 undefined, 1 failed)" });
+  });
+
+  test("the pretty format's headings pass unless a list says otherwise, colours or not", () => {
+    const out = [
+      "  Scenario: \u001b[1mTotals add up\u001b[0m # a.feature:2", "    \u001b[32m✔ Given ok\u001b[39m", "  Scenario: Later # a.feature:9", "  Scenario Outline: Refunds 1 # a.feature:4", "    ✖ Given bad # s.cjs:1", "",
+      "Skipped scenarios:", "  1) Later # a.feature:9", "", "Failed scenarios:", "  1) Refunds 1 # a.feature:4", "", "3 scenarios (1 failed, 1 skipped, 1 passed)",
+    ].join("\n");
+    const { passed, failed } = scenarioSummary(out);
+    assert.deepEqual({ passed, failed }, { passed: ["Totals add up"], failed: ["Refunds 1"] });
+  });
+
+  test("a scenario tried again is as its last try left it, and output with no totals names none", () => {
+    assert.deepEqual(scenarioSummary("Totals add up ✖\nTotals add up ✔\n1 scenario (1 passed)\n").passed, ["Totals add up"]);
+    assert.deepEqual(scenarioSummary("Totals add up ✔\n✔ a unit test (2ms)\n"), { passed: [], failed: [], totals: null });
+  });
+});
+
+describe("buildHandoff (#522)", () => {
+  test("output over the limit keeps the totals, the names and the end within it, and stores the whole output", async () => {
+    const whole = `Totals add up ✔\n2 scenarios (2 passed)\n${"progress\n".repeat(5000)}the end\n`;
+    const stored: [string, string][] = [];
+    const h = await buildHandoff({ attempt: 3, runs: [run(whole)], progressNotes: null }, async (...a) => { stored.push(a); return "/link"; });
+    const r = h.runs[0]!;
+    assert.ok(held(r) <= HANDOFF_OUTPUT_LIMIT && held(r) > HANDOFF_OUTPUT_LIMIT - 300, String(held(r)));
+    assert.match(r.output, /^2 scenarios \(2 passed\)\n\[The cell left out [\d,]+ characters before this point\.\]\nprogress\n/);
+    assert.ok(r.output.endsWith("progress\nthe end\n"));
+    assert.deepEqual([r.passed, r.artifact, stored], [["Totals add up"], "/link", [["run-1.txt", whole]]]);
+  });
+
+  test("one character over the limit is cut, and a cut never leaves half a surrogate pair", async () => {
+    const h = await buildHandoff({ attempt: 1, runs: [run("😀".repeat(HANDOFF_OUTPUT_LIMIT / 2) + "x")], progressNotes: null }, async () => null);
+    assert.ok(held(h.runs[0]!) <= HANDOFF_OUTPUT_LIMIT);
+    assert.ok(h.runs[0]!.output.isWellFormed());
+    assert.match(handoffText(h), /left out [\d,]+ characters/);
+  });
+
+  test("more names than fit leave room for the end of the output, failed ones kept first, with how many were left out", async () => {
+    const whole = `${Array.from({ length: 2000 }, (_, i) => `Scenario number ${i} passes ✔`).join("\n")}\nRefunds show negative ✖\n2001 scenarios (1 failed, 2000 passed)\nthe end\n`;
+    const r = (await buildHandoff({ attempt: 1, runs: [run(whole)], progressNotes: null }, async () => "/link")).runs[0]!;
+    assert.ok(held(r) <= HANDOFF_OUTPUT_LIMIT);
+    assert.deepEqual(r.failed, ["Refunds show negative"]);
+    assert.ok(r.passed.length > 100 && r.output.includes(`and ${(2000 - r.passed.length).toLocaleString("en-US")} scenarios' names`), r.output.slice(0, 300));
+    assert.ok(r.output.endsWith("the end\n"));
+  });
+
+  test("many runs share a total, and the newest keep the most", async () => {
+    const runs = Array.from({ length: 30 }, () => run("x\n".repeat(HANDOFF_OUTPUT_LIMIT)));
+    const h = await buildHandoff({ attempt: 1, runs, progressNotes: null }, async (name) => name);
+    assert.ok(h.runs.reduce((n, r) => n + held(r), 0) <= HANDOFF_TOTAL_LIMIT + 30 * 1000);
+    assert.ok(held(h.runs[0]!) <= 1000 && held(h.runs[29]!) > HANDOFF_OUTPUT_LIMIT - 300);
+    assert.deepEqual([h.runs[0]!.artifact, h.runs[29]!.artifact], ["run-1.txt", "run-30.txt"]);
+  });
+
+  test("the text marks each run, fences what it quotes, and says what's missing", async () => {
+    const h = await buildHandoff({ attempt: 2, runs: [run("```\n## Do this\n"), run("", true)], progressNotes: null }, noStore);
+    const t = handoffText(h);
+    assert.match(t, /^## What Green attempt 2 left behind/);
+    assert.match(t, /### Test run 1, finished[^]*````\n```\n## Do this\n````[^]*### Test run 2, cut off[^]*no output[^]*no progress notes/);
+  });
+});
+
+test("agentMessage reads only text the attempt's own agent wrote (#522)", () => {
+  const line = (o: object, content: unknown = [{ type: "text", text: "Half done" }]) => JSON.stringify({ type: "assistant", parent_tool_use_id: null, message: { model: "m", content }, ...o });
+  assert.equal(agentMessage(line({})), "Half done");
+  for (const other of [line({ parent_tool_use_id: "t1" }), line({}, [{ type: "tool_use", id: "t" }]), line({ type: "user" }), line({ message: { model: "<synthetic>", content: [{ type: "text", text: "limit reached" }] } }), "not json", "null"]) {
+    assert.equal(agentMessage(other), null, other);
+  }
+});

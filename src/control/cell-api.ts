@@ -20,6 +20,7 @@ import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { removeCredentials } from "../core/credentials.ts";
 import { ITEM_NOTES_PER_ATTEMPT, noteRefusal } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
+import { HANDOFF_OUTPUT_LIMIT, type GreenHandoff, type HandoffRun } from "../cell/green-handoff.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { itemResults } from "../bdd/item-report.ts";
@@ -147,6 +148,29 @@ export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: 
   const text = (x: string) => Array.from(x.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 1000).join("");
   return { report: text(e.report), scenarios: (e.scenarios as { name: string; verdict: string }[]).slice(0, 500).map((x) => ({ name: text(x.name), verdict: x.verdict })) };
 }
+/**
+ * #522: a stopped or failed Green attempt's `handoff` (src/cell/green-handoff.ts), under the attempt its report names.
+ * The cell has cut it already, so each text is only held to those limits, and NUL and unpaired surrogates, which
+ * Postgres refuses in jsonb, become U+FFFD. Null on any other attempt's report, and a malformed one is turned down.
+ */
+export function handoffOf(stageId: string, attempt: number, status: string, v: unknown): GreenHandoff | null {
+  if (v === undefined || stageId !== "green" || (status !== "stopped" && status !== "failed")) return null;
+  const h = v as { runs?: unknown; progressNotes?: unknown } | null;
+  const strings = (x: unknown): x is string[] => Array.isArray(x) && x.every((s) => typeof s === "string");
+  const isRun = (x: Record<string, unknown> | null) => !!x && typeof x.command === "string" && typeof x.output === "string"
+    && (x.ended === "finished" || x.ended === "cut off") && strings(x.passed) && strings(x.failed) && (x.artifact === null || typeof x.artifact === "string");
+  if (!h || !Array.isArray(h.runs) || !h.runs.every(isRun) || !(h.progressNotes === null || typeof h.progressNotes === "string")) {
+    throw new BadRequest("handoff must be { runs: [{ command, output, ended, passed, failed, artifact }], progressNotes }, each run's ended finished or cut off");
+  }
+  const clean = (s: string) => withoutNul(s.toWellFormed());
+  return {
+    attempt,
+    runs: (h.runs as HandoffRun[]).map((r) => ({ command: clean(r.command), output: clean(r.output.slice(-HANDOFF_OUTPUT_LIMIT)), ended: r.ended,
+      passed: r.passed.map(clean), failed: r.failed.map(clean), artifact: r.artifact === null ? null : clean(r.artifact) })),
+    progressNotes: h.progressNotes === null ? null : clean(h.progressNotes as string),
+  };
+}
+
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550) or on
  * another wait before its PR review (PBI 840): the tries its
  * stage spent, and the attempt's findings, at most 50, for the next claim's brief. A first try
@@ -1197,6 +1221,16 @@ const routes: Record<string, Route> = {
        order by coalesce(ended_at, started_at) desc, started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.pr_written_from ?? null;
+    // #522: the newest handoff a Green attempt left, for the next one's brief, until an attempt passes. An attempt that
+    // left none, such as one whose cell died or that only read CI, leaves the one before it standing. One from before the
+    // scenarios' sign-off is about scenarios an unlock threw away, so it isn't handed on.
+    const greenHandoff = (await c.query<{ handoff: GreenHandoff }>(
+      `select s.handoff from stage_run s join run r on r.id = s.run_id
+       where s.run_id = $1 and s.stage_id = 'green' and s.handoff is not null and (r.signed_off_at is null or s.started_at >= r.signed_off_at)
+         and not exists (select from stage_run p where p.run_id = s.run_id and p.stage_id = 'green' and p.status = 'passed' and p.attempt > s.attempt)
+       order by s.attempt desc limit 1`,
+      [run.run_id],
+    )).rows[0]?.handoff ?? null;
     // #1674: each scenario's stored red and green result, and the self-review rounds the run recorded, whichever claim
     // ran them. Each round's verdicts carry its number, which a claim counts on from.
     const stored = await storedResults(deps, c, run);
@@ -1450,6 +1484,7 @@ const routes: Record<string, Route> = {
       scenarioNotes: run.scenario_notes ?? [],
       ...(understandNotes !== null ? { understandNotes } : {}),
       ...(passedReview ? { passedReview } : {}),
+      ...(greenHandoff ? { greenHandoff } : {}),
       trustedComments,
       threadCommentCounts,
       trustedBot: run.trusted_bot,
@@ -1765,6 +1800,7 @@ const routes: Record<string, Route> = {
     const finished = body.finished === undefined ? null : body.finished;
     const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
     const redEvidence = body.redEvidence === undefined ? null : JSON.stringify(redEvidenceOf(body.redEvidence));
+    const handoff = handoffOf(stageId, attempt, status, body.handoff);
     const testRuns = redFigureOf(stageId, status, body.testRuns, "testRuns");
     const wallMs = redFigureOf(stageId, status, body.wallMs, "wallMs");
     // #1292: read before anything is written, so a malformed list changes nothing.
@@ -1814,6 +1850,9 @@ const routes: Record<string, Route> = {
     if (status === "failed" && stageId === "self-review" && body.passedReview !== undefined) {
       const review = passedReviewOf(body.passedReview);
       if (review) await c.query("update stage_run set passed_review = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, JSON.stringify(review)]);
+    }
+    if (handoff !== null) {
+      await c.query("update stage_run set handoff = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, JSON.stringify(handoff)]);
     }
     if (understandNotes !== null) {
       await c.query("update stage_run set understand_notes = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, understandNotes]);
@@ -2054,11 +2093,18 @@ const routes: Record<string, Route> = {
   },
 
   "POST upload-url": async (deps, { c, run, body, now }) => {
-    const kind = oneOf(body.kind, "kind", ["transcript", "report"] as const);
+    const kind = oneOf(body.kind, "kind", ["transcript", "report", "artifact"] as const);
     const stageId = str(body.stageId, "stageId");
     // The stage id lands in a blob path, so it can't carry a slash or a dot.
     if (!/^[a-z0-9-]+$/.test(stageId)) throw new BadRequest("stageId must be lowercase letters, digits and dashes");
     const attempt = int(body.attempt, "attempt");
+    // #522: an artifact's own name ends its path. It points at no attempt's column: what it belongs to holds its link.
+    if (kind === "artifact") {
+      const name = str(body.name, "name");
+      if (!/^[a-z0-9-]{1,100}\.txt$/.test(name)) throw new BadRequest("name must be lowercase letters, digits and dashes, ending .txt");
+      const path = `artifacts/${run.run_id}/${stageId}-${attempt}-${name}`;
+      return { url: await deps.uploadUrl(path), path };
+    }
     const path = `${kind}s/${run.run_id}/${stageId}-${attempt}.${kind === "transcript" ? "jsonl" : "ndjson"}`;
     // Run detail reads the evidence back from here. The attempt's row exists already: run contract 9 sends /stage
     // first, and a stopped attempt, which uploads before its stopped report, has its row from its `started` report.

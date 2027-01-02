@@ -8756,6 +8756,34 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.deepEqual(seen.at(-1), [null, true]);
   });
 
+  test("a failed Green attempt's report hands on what its cut-off run wrote to a file, with no link when the artifact can't be stored (#522)", async () => {
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      const file = join(h.root, "full.txt");
+      a.backgroundRun(`node -e 'console.log("progress\\n".repeat(5000) + "the end")' > ${file}; sleep 600`);
+      // Gives up only after 60 real seconds.
+      for (const until = Date.now() + 60_000; !(existsSync(file) && readFileSync(file, "utf8").endsWith("the end\n")) && Date.now() < until;) await new Promise((res) => setTimeout(res, 20));
+      throw new Error("the agent's process died");
+    } });
+    const stored: string[] = [];
+    h.deps.api.storeArtifact = async (b) => { stored.push(b.body); throw new Error("the blob store is down"); };
+    await assert.rejects(h.run(), /the agent's process died/);
+    const { status, handoff } = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green").at(-1)!.body;
+    assert.equal(status, "failed");
+    assert.deepEqual([handoff.runs.length, handoff.runs[0].ended, handoff.runs[0].artifact], [1, "cut off", null]);
+    assert.ok(handoff.runs[0].output.endsWith("progress\nthe end\n"), handoff.runs[0].output.slice(-100));
+    assert.equal(stored[0], `${"progress\n".repeat(5000)}the end\n`);
+  });
+
+  test("a Green attempt briefed with the handoff before it that passes saves none, and no later brief holds the old one (#522)", async () => {
+    const h = harness({ nextStage: "green", signedOff: true });
+    h.deps.ctx.greenHandoff = { attempt: 1, runs: [], progressNotes: "The refund total is left" };
+    await h.run();
+    const briefs = h.agentCalls.filter((p) => p.prompt.includes("The refund total is left"));
+    assert.deepEqual(briefs.map((p) => p.stage), ["green"]);
+    assert.ok(h.calls.filter((c) => c.route === "/stage").every((c) => c.body.handoff === undefined));
+  });
+
   test("a run another attempt started is denied to the next attempt, which still reads its own (PBI 636)", async () => {
     const ids: string[] = [];
     const reads: BackgroundRead[] = [];

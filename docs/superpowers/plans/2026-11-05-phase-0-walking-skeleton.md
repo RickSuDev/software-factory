@@ -6116,12 +6116,37 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so nothing built from the edited section ships.
     #638: `GET /internal/cells/:runId/context` hands the cell the item's body as `itemBody`, read from the board item, only while its rules section's hash is the one the owner last approved,
     and `src/cell/approved-text.ts` gives Green's and the PR addresser's briefs an `## Owner-approved text` block,
-    one `### <label>` entry per heading with its After exactly as the item gives it, its quote lines kept (`ruleChangeAfters`),
+    one `### <label>` entry per heading with its After exactly as the item gives it, its quote lines kept (`ruleChangeTexts`),
     and a `## Using approved wording` section that says owner-approved text is used word for word, never split or added to, and reported when it can't be used as written.
+    #1713: before either agent runs, `changedApprovedText` in `src/cell/changed-text.ts` compares each approved Before and After, sentence by sentence and read as prose, with the same spec section or policy file on `main`.
+    It reads the commit the claim fetched, and `fileVersions` walks the file's first-parent history back from there, newest first.
+    A sentence `main` held earlier and no longer does has changed, unless the Before quotes the wording that stands in its place now.
+    A sentence `main` now holds only inside a longer one, as when it put a condition in front, has changed too when an earlier version held it whole, whatever it opens or ends with.
+    A new longer sentence that holds it is its current wording, wherever it stands.
+    A part of a sentence that `main` never held whole isn't reported while `main` still holds its words.
+    It's reported once `main` has reworded the sentence around it, so a Before that quotes part of a sentence is compared too.
+    Markdown emphasis and code marks don't count, but a `*` that is text stays in the quotes, as in the globs `src/*.ts` and `features/**/*.feature`.
+    The newest version that held the sentence, lined up with what `main` holds now, gives that wording.
+    A sentence `main` merged into the one beside it, however short, has that merged sentence in its place and isn't removed.
+    It counts as merged only when that sentence says more than half of what it adds to its neighbour, function words left out, and says more of it than the sentence that stands in its own place.
+    So a word or two shared with a reworded neighbour doesn't make a removed sentence a merged one, and a sentence reworded where it stood keeps its own rewording.
+    Where a new sentence stands in the place of a merged one, a Before that quotes either replaces it on purpose.
+    So does a Before that quotes a new sentence of `main` standing elsewhere, as when `main` both moved and reworded the approved one (`quotedElsewhere`).
+    That sentence must hold at least two of the approved one's content words and half of them, be more like it than what stands in its place, and not be the rewording of another sentence.
+    When `main` split a sentence, its current wording holds both halves, however many words `main` added to either:
+    a neighbour is the other half when it says what the wording so far leaves out, and no other sentence is as like it.
+    `changedTextBlock` puts each changed sentence under ``## Owner-approved text `main` has changed since``, beside `main`'s current wording or with the word that `main` removed it,
+    and tells the agent to keep `main`'s newer words there and add only what the After adds.
+    With no changed sentence there is no such block.
+    The attempt's message names the spec section or policy file of each changed sentence (`changedTextNote`).
+    When the comparison fails, the brief goes out without the block and the attempt's message says the text couldn't be compared.
+    The worker prints the line in `src/worker/start-lines/1713.ts` as it starts, as #1713's live evidence.
     `missingApprovedText` holds each After to the spec section or policy file in the cell's work tree with `placeHolds`,
     read as a Before is read,
     and `missingTextBlock` puts each one the branch lacks under `## Owner-approved text the branch lacks` in the self-reviewer's and the PR addresser's briefs,
     asking for a finding or a fix and saying the branch keeps `main`'s newer words where `main` changed the same sentence after the approval and adds what the After adds.
+    When `main` has removed a sentence of such a text since (#1713), the block quotes it and says the branch leaves it out,
+    so a text that lacks only that sentence needs no finding or fix.
     The block doesn't change how self-review passes.
     Holding the section's Before to `main` and holding an item that changes the rules for the owner are engine rules,
     so PBI 395 raised `READINESS_VERSION` to 4.

@@ -8813,7 +8813,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     An item's own hold comes first, then its blocker, then what the tick passed it over for (`ci`, `rate_limit` or `pr_gone`) or its own failed start (`failed_start`) or a claim of it that threw (`failed_tick`).
     Then comes what held every other item: `kill`, `restart`, `drain`, `pause`, `rate_limit`, `usage_pause`, `red_main` or `wip_limit`.
     `red_main` doesn't hold the break's bug item.
-    With a slot free as the tick began, it's what halted the claims (`rate_limit`, `failed_start`, or `failed_tick` for a tick that threw), then `review_capacity`, and otherwise `claim_order`.
+    `wip_limit` doesn't hold an item that counts as Start now, unless a standing break has its bug item filed, when nothing goes over the limit.
+    For such a Start now item, and for every item with a slot free as the tick began, it's what halted the claims (`rate_limit`, `failed_start`, or `failed_tick` for a tick that threw), then `review_capacity`, and otherwise `claim_order`.
     `WAIT_REASONS` in `src/core/wait-reasons.ts` holds the words for each.
     A wait with the same reason before the same stage is left as it is, so ten ticks write one row and a restarted scheduler carries it on.
     A tick that throws before it reaches the WIP limit records `failed_tick` too, unless it had found the reason already.

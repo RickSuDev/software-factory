@@ -96,10 +96,11 @@ const system: Actor = { actor: "system", actorId: "scheduler" };
 /**
  * #603: what a tick found that keeps ready items from being claimed, noted as it finds it. It decides no claim. `each` is
  * what holds one item alone, `rest` what holds every other, and `halted` why the tick's claims stopped early, if they
- * did. `bugs` is the standing breaks' bug items, which a red main doesn't hold. `capped` is set at review_capacity, when
+ * did. `bugs` is the standing breaks' bug items, which a red main doesn't hold, and `overLimit` the Start now items, which
+ * the WIP limit doesn't hold: none while a break's bug item stands, as nothing goes over the limit then. `capped` is set at review_capacity, when
  * that keeps work outside `prWork` from a slot: all of it, or only the items that resume at open-pr.
  */
-type Left = { each: Map<string, WaitReason>; rest: WaitReason; halted?: WaitReason; capped?: "all" | "open-pr"; prWork: Set<string>; bugs: Set<string> };
+type Left = { each: Map<string, WaitReason>; rest: WaitReason; halted?: WaitReason; capped?: "all" | "open-pr"; prWork: Set<string>; bugs: Set<string>; overLimit: Set<string> };
 
 /** A tick's deps, with what it noted so far. */
 type Tick = TickDeps & { left: Left };
@@ -110,7 +111,8 @@ function whyLeft(left: Left, i: ReadyItem): WaitReason {
   if (i.blocked) return "blocker";
   const own = left.each.get(i.id);
   if (own) return own;
-  if (left.rest !== "claim_order" && !(left.rest === "red_main" && left.bugs.has(i.id))) return left.rest;
+  const exempt = (left.rest === "red_main" && left.bugs.has(i.id)) || (left.rest === "wip_limit" && left.overLimit.has(i.id));
+  if (left.rest !== "claim_order" && !exempt) return left.rest;
   if (left.halted) return left.halted;
   if (!left.prWork.has(i.id) && (left.capped === "all" || (left.capped === "open-pr" && i.before === "open-pr"))) return "review_capacity";
   return "claim_order";
@@ -171,7 +173,7 @@ async function claimSkip(d: TickDeps): Promise<Map<string, WaitReason>> {
  */
 export async function tick(d: TickDeps): Promise<TickResult> {
   const w = watch(SLOW_TICK_MS, SLOW_TICK_MS, (ms, step) => `slow: the scheduler tick has run for ${minutes(ms)}, in step "${step}"`, d.slow);
-  const left: Left = { each: new Map(), rest: "claim_order", prWork: new Set(), bugs: new Set() };
+  const left: Left = { each: new Map(), rest: "claim_order", prWork: new Set(), bugs: new Set(), overLimit: new Set() };
   return watched(w, async () => {
     try {
       return await tickSteps({ ...d, left }, w);
@@ -1021,12 +1023,12 @@ async function startNext(d: Tick, result: TickResult) {
     d.left.rest = "usage_pause";
     return;
   }
-  const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: boolean; broken: boolean }>(
+  const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: string[]; broken: boolean }>(
     `${CLAIM_KEYS} select
        exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
        (select count(*)::int from item i join claim_key k on k.id = i.id where i.state = 'InProgress' and k.sn) as running_start_now,
-       exists (select from item i join claim_key k on k.id = i.id where k.sn and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
+       array(select i.id from item i join claim_key k on k.id = i.id where k.sn and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
        exists (select from run where ended_at is null and resume_at > $1) as resuming`,
     [d.now],
   )).rows[0];
@@ -1067,16 +1069,17 @@ async function standingBugs(pool: pg.Pool): Promise<string[]> {
  */
 async function claimFree(
   d: Tick, result: TickResult, policy: { current_wip: number; review_capacity: number },
-  counts: { running: number; running_start_now: number; start_now: boolean; broken: boolean }, ci: { skip?: Set<string> },
+  counts: { running: number; running_start_now: number; start_now: string[]; broken: boolean }, ci: { skip?: Set<string> },
 ) {
   let free = policy.current_wip - counts.running;
   d.left.rest = free > 0 ? "claim_order" : "wip_limit";
+  d.left.overLimit = new Set(counts.broken ? [] : counts.start_now);
   // PBI 897: a slot a borrower handed back on a recalled review loan is its lender's, even when a Start now cell fills
   // the count. One handed back on a CI loan goes to its lender only when a slot is free, as under PBI 735.
   const returned = await returnedLoans(d.pool);
   // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot, no slot handed
   // back and no Start now item to claim stops here. It asks the repo host nothing.
-  if (free <= 0 && returned.length === 0 && (!counts.start_now || counts.broken)) return;
+  if (free <= 0 && returned.length === 0 && (counts.start_now.length === 0 || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
   // finishes or the repo's `ci_pending_minutes` is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
   const waits = await ciSkip(d);
@@ -1123,7 +1126,7 @@ async function claimFree(
   // its own; any other takes first a slot the rest would take, then the last kept one. A slot lent while its PR item
   // waits is never one (PBI 735). An item with only its own Start now takes none of them: as under PBI 712 it's claimed
   // over the limit below, so a PR item still takes its kept slot. One that finds no free slot is claimed there too.
-  if (counts.start_now && !counts.broken) {
+  if (counts.start_now.length > 0 && !counts.broken) {
     while (share.others + share.kept.length > 0) {
       const claimed: { id?: string } = {};
       const outcome = await startOne(d, { startNowOnly: true, startNowFromOnly: true, skip: tried }, result, claimed);
@@ -1159,7 +1162,7 @@ async function claimFree(
   // break on main returned above. A standing break with a bug item filed, even one that drains nothing, keeps main red,
   // so Start now gets no slot over the limit until it's cleared; a break with no bug item holds back no claim.
   // A kept slot's item was tried already, so it isn't tried twice in the tick.
-  if (!counts.start_now || counts.broken) return;
+  if (counts.start_now.length === 0 || counts.broken) return;
   const once = new Set([...tried, ...share.kept]);
   while ((await startOne(d, { startNowOnly: true, skip: once }, result)) === "started");
 }

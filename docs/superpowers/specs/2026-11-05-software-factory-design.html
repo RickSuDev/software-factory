@@ -9148,7 +9148,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Then comes a red <code>main</code>, for every item but the break's bug item, and then the WIP limit, when the tick found every slot taken.
 
-    When a slot was free, the reason is GitHub's rate limit if it stopped the claims partway, a cell that failed to start, a tick that failed, the review capacity, or else the items ahead in the claim order.
+    The WIP limit is never the reason for a Start now item, or for an item it depends on, since those go over the limit, unless a break's bug item still stands, when nothing does.
+
+    For an item the WIP limit doesn't hold, and for every item when a slot was free, the reason is GitHub's rate limit if it stopped the claims partway, a cell that failed to start, a tick that failed, the review capacity, or else the items ahead in the claim order.
 
     A tick that fails partway, such as on a read of GitHub, records the reasons too: those it had already found, and the failed tick for every other item.
 

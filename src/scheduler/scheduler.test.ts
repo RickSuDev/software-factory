@@ -209,6 +209,60 @@ describe("scheduler", dbTest, () => {
       assert.deepEqual(await reasons(other), [["understand", "wip_limit", true]]);
     });
 
+    // One running item fills the only slot, `first` and `second` are marked Start now, and `plain` isn't.
+    const fullWithStartNow = async () => {
+      await item("1", "InProgress", `lease_generation = 1, lease_owner = 'scheduler', lease_expires = '${later(1000).toISOString()}'`);
+      const [first, second, plain] = [await item("2", "Queued", "backlog_rank = 1"), await item("3", "Queued", "backlog_rank = 2"), await item("4", "Queued", "backlog_rank = 3")];
+      await override("start_now", first);
+      await override("start_now", second);
+      return { first, second, plain };
+    };
+
+    test("with every slot taken, a failed start holds the other Start now items too, and the WIP limit only the rest", async () => {
+      const { first, second, plain } = await fullWithStartNow();
+      // A Start now item behind a dependency lends its Start now to it, so the limit doesn't hold that one either.
+      const dependency = await item("5", "Queued", "backlog_rank = 4");
+      await override("start_now", await item("6", "Queued", "blocked_by = '{5}'"));
+      const start = launcher.start;
+      launcher.start = async () => { throw new Error("no cell"); };
+      for (let i = 0; i < 4; i++) await run(later(i));
+      for (const id of [first, second, dependency]) assert.deepEqual(await reasons(id), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(plain), [["understand", "wip_limit", true]]);
+      launcher.start = start;
+      await run(later(4));
+      assert.deepEqual(await itemWaits(db.pool, second), [{ before: "understand", reason: "failed_start", from: NOW, to: later(4) }]);
+      assert.deepEqual(await reasons(plain), [["understand", "wip_limit", true]]);
+    });
+
+    test("with every slot taken, a claim that throws holds the other Start now items too", async () => {
+      const { first, second, plain } = await fullWithStartNow();
+      backlog.adapter.getItem = async () => { throw new Error("GitHub 502"); };
+      await assert.rejects(run(), /GitHub 502/);
+      for (const id of [first, second]) assert.deepEqual(await reasons(id), [["understand", "failed_tick", true]]);
+      assert.deepEqual(await reasons(plain), [["understand", "wip_limit", true]]);
+    });
+
+    test("with every slot taken, a rate limit that begins partway through the tick holds the Start now items left", async () => {
+      const { first, second, plain } = await fullWithStartNow();
+      const start = launcher.start;
+      let limited = false;
+      launcher.start = async (...args) => { limited = true; return start(...args); };
+      const hold = () => (limited ? { until: later(10) } : null);
+      await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: hold, hold }, installation: "acme" } } as never);
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [first]);
+      assert.deepEqual(await reasons(second), [["understand", "rate_limit", true]]);
+      assert.deepEqual(await reasons(plain), [["understand", "wip_limit", true]]);
+    });
+
+    test("with every slot taken, the WIP limit holds a Start now item while a break's bug item stands", async () => {
+      const { first } = await fullWithStartNow();
+      await standingBreak(await item("5", "Queued"), false);
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(first), [["understand", "wip_limit", true]]);
+    });
+
     test("only the newest waits before each stage are read, and the totals count them all", async () => {
       const id = await item("1", "Queued");
       const n = WAITS_PER_STAGE + 10;

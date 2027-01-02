@@ -2005,6 +2005,26 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since: answeredAt.toISOString(), sessionAgain: true, results });
   });
 
+  test("a pending-CI question keeps what the PR's body was written from, and the first claim after the answer gets it back (#1763)", async () => {
+    const pr = { summary: "## Problem\n\nx", tier: "High", reasons: ["r"], selfReviewRounds: 2, scenarios: [["Criterion 1 holds", "red", "green"]] };
+    const cell = await claimed("pr-review");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    const ask = (p: unknown) => post("/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending.", pendingCi: { stageId: "pr-review", sha: "f1x0001", pr: p } } });
+    for (const bad of [null, {}, { ...pr, tier: "Huge" }]) {
+      const r = await ask(bad);
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.match(JSON.stringify(r.body), /question\.pendingCi\.pr must be/);
+    }
+    assert.equal((await ask(pr)).status, 200);
+    const answeredAt = new Date(Date.now() + 60_000);
+    await db.pool.query("update question set answer = 'carry on', decision = 'answer', answered_at = $2 where item_id = $1", [cell.itemId, answeredAt]);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", new Date(at.getTime() + 60_000)));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "pr-review", sha: "f1x0001", since: answeredAt.toISOString(), pr });
+  });
+
   test("an answered question with no pendingCi hands the next claim no wait, and a malformed pendingCi gets 400 (#941)", async () => {
     const cell = await claimed("green");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/transition", body);

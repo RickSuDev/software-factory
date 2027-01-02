@@ -3596,7 +3596,10 @@ stateDiagram-v2
       When that wait was on a re-run of the commit's failed checks, the question names the re-run too,
       so the claim after the answer reads the re-run without asking for a second one, and what the factory said about it goes with its question or failure (#974).
 
-      It reads CI on that commit instead of merging the base and waiting on a new CI run:
+      The question also carries what the PR body was written from, as a wait on CI does,
+      so a PR review that goes on after the answer still checks the body and hands the PR over with its tier (#1763).
+
+      That claim reads CI on that commit instead of merging the base and waiting on a new CI run:
 
       a failure goes back to stage 5 with that commit's failed checks,
 

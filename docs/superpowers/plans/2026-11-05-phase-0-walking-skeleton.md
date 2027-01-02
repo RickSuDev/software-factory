@@ -903,6 +903,7 @@ A task that touches one of them follows this section and does not restate it.
    Since #941 the `blocked` transition for the pending-CI question names the wait in `question.pendingCi`:
    `{ stageId, sha }`, the stage whose attempt was open and the commit CI stayed pending on,
    and at address the `fixed` and `seen` threads its wait names, as `ciPending` does,
+   and at Open PR and PR review the `pr` its body was written from, as `ciPending` does (#1763),
    and the `rerun` the waiting claim had asked for on that commit, as `ciPending.rerun` carries it (#974),
    so the claim after the answer asks for no second re-run and its question or failure keeps the re-run's notes,
    and `sessionAgain: true` when open-pr asked before its summary was done, with `results` as `ciPending` carries it (#701).

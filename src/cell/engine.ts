@@ -4347,7 +4347,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (c) takeResults(c);
     return { number: n, url: `https://github.com/${ctx.repo}/pull/${n}`, summary: c?.summary ?? null, risk: c ? { tier: c.tier, reasons: c.reasons } : null };
   };
-  // What the PR's body was written from, for the wait a claim ends on, so the next claim can write it again (PBI 515).
+  // What the PR's body was written from, for the wait or pending-CI question a claim ends on, so the next claim can write it again (PBI 515).
   const carriedPr = (): CarriedPr | undefined => opened?.summary != null && opened.risk
     ? { summary: opened.summary, tier: opened.risk.tier, reasons: opened.risk.reasons, ...resultsNow() }
     : undefined;
@@ -6260,10 +6260,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #974: and the re-run the claim asked for on it, so that claim asks for no second one and keeps its notes.
       // #701: and `sessionAgain` when open-pr asked before its summary was done, so that claim runs its session,
       // with the self-review rounds and scenario results its PR body lists.
+      // #1763: and what the PR's body was written from, as a CiRunning report does, so that claim judges the body, writes
+      // it again with its review rounds and hands the PR over as Open PR's own claim does.
+      const pr = carriedPr();
       const results = carriedResults();
       const pendingCi = e instanceof PendingCi && current ? { stageId: current.stageId, sha: e.sha,
         ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}), ...(pendingSeen ? { seen: pendingSeen } : {}),
-        ...(pendingUnread ? { unread: true as const } : {}), ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}),
+        ...(pendingUnread ? { unread: true as const } : {}), ...(pr ? { pr } : {}), ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}),
         ...(e.sessionAgain ? { sessionAgain: true as const } : {}), ...(results ? { results } : {}) } : null;
       // #1150: a stage whose last read of CI failed on every try did its work and pushed it, so its attempt is
       // recorded as stopped, spending no retry, and the question goes on as for CI that stayed pending.

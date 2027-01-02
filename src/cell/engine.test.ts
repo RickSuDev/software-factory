@@ -2430,6 +2430,45 @@ describe("runCell", () => {
       assert.equal(h.started()[0], "open-pr");
       assert.ok(h.agentCalls.find((a) => a.stage === "open-pr")!.prompt.includes("The body names no log line."));
     });
+
+    // The wait on the base merge's CI ran past the cap, so a claim asked the pending-CI question, and the next one takes
+    // up the wait that question names.
+    for (const [what, stageAttempts] of [["a PR nobody worked on since", {}], ["a PR address worked on before", { address: 1 }]] as const) {
+      const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+      // The branch prints no `old line`, so the factory's own search for the evidence fails the body.
+      const stale = { ...written, summary: `${written.summary}\n\n## Live evidence\n\nThe worker prints \`old line\`.` };
+      const afterQuestion = async (from: typeof written, dod: string) => {
+        const since = new Date(Date.now() - 60 * 60_000).toISOString();
+        const asked = harness({ nextStage: "pr-review", ctx: { prNumber: 7, stageAttempts, prWrittenFrom: from, ciWait: { stageId: "pr-review", sha: "HEAD", since, pr: from } } });
+        waitOnHead(asked);
+        asked.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+        asked.deps.api.pendingChecks = async () => ["ci"];
+        assert.equal(await asked.run(), "waiting");
+        const { stageId, pr } = asked.transitions()[0].question.pendingCi;
+        const h = harness({ nextStage: "pr-review", ctx: { prNumber: 7, stageAttempts, prWrittenFrom: from,
+          ciWait: { stageId, sha: "HEAD", since: new Date().toISOString(), ...(pr ? { pr } : {}) } } });
+        waitOnHead(h);
+        h.deps.policies.dod = policy("dod", dod);
+        return h;
+      };
+
+      test(`after the pending-CI question, hands over ${what} with its tier and its body written again`, async () => {
+        const h = await afterQuestion(written, "- [ ] Spec is current. `run: true`\n");
+        assert.equal(await h.run(), "done");
+        assert.deepEqual(h.started(), ["pr-review"]);
+        assert.ok(h.prs.at(-1)?.body.startsWith(written.summary), "the description was written again");
+        const opened = h.transitions().at(-1);
+        assert.deepEqual([opened.event, opened.tier], ["pr_opened", "High"]);
+      });
+
+      test(`after the pending-CI question, a stale body on ${what} goes back to Open PR`, async () => {
+        const h = await afterQuestion(stale, `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
+        await h.run();
+        assert.deepEqual(h.started().slice(0, 2), ["pr-review", "open-pr"]);
+        const write = h.agentCalls.find((a) => a.stage === "open-pr" && a.mode === "cell" && !a.prompt.startsWith("# Definition of Done"));
+        assert.match(write!.prompt, /names evidence the factory can't find/);
+      });
+    }
   });
 
   test("stale bodies don't get past PR review's round cap (#1075)", async () => {

@@ -15,7 +15,7 @@ export const NONE_AFTER_MS = 10 * 60_000;
 
 /**
  * What a claim that opened the PR wrote its body from, carried on its `ciPending` when it ends while CI on its head
- * still runs, so the claim that hands the PR over writes the body with its review rounds and the DoD sha it checked, and
+ * still runs, or on its pending-CI question (#1763), so the claim that hands the PR over writes the body with its review rounds and the DoD sha it checked, and
  * records the tier the body shows, without classifying the change again. `scenarios` holds each scenario's name, its
  * red result or null when the run's red report has it, and its green result.
  */

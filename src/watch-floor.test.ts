@@ -224,9 +224,24 @@ describe("watch-floor --restart, the wait for the cells", () => {
   });
 
   test("says the withdrawal failed when it never went through", async () => {
-    const { end } = await wait(() => shown(1), () => fail(502));
+    // The 502s may have gone through, but the Floor shows Prepare restart still on. The last one, a 401, can't have.
+    const { end } = await wait(() => shown(1), (m) => fail(m < 120 ? 502 : 401));
     assert.match(end.stop!, /after 120 minutes; the withdrawal failed \(no luck\); Prepare restart is left on/);
   });
+
+  // The withdrawal at minute 60 or at the last poll loses its answer, and the time runs out before the Floor answers again.
+  for (const [when, at, minutes] of [
+    ["the Floor stays silent to the end", (m: number) => (m > 60 ? null : shown(1)), 60],
+    ["it was sent at the last poll", (m: number) => shown(1, [{ kind: "restart", reason: OURS }, ...(m < 120 ? [{ kind: "drain", reason: "r" }] : [])]), 120],
+  ] as const) {
+    test(`says at the limit that an unanswered withdrawal may have gone through when ${when}`, async () => {
+      const { end, asked, minute } = await wait(at, () => fail());
+      assert.deepEqual(asked, [minutes]);
+      assert.equal(minute, 120);
+      assert.match(end.stop!, new RegExp(`after 120 minutes; the withdrawal after ${minutes} minutes got no good answer \\(no luck\\) while #1379 \\(self_review\\) held the restart.*Prepare restart may be off`));
+      assert.doesNotMatch(end.stop!, /left on/);
+    });
+  }
 
   test("stops when somebody else clears Prepare restart", async () => {
     assert.match((await wait((m) => shown(1, m > 10 ? [] : undefined))).end.stop!, /cleared during the drain/);

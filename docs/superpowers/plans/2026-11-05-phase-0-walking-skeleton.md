@@ -8304,10 +8304,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   In those cases it waits for up to 120 minutes, then ends on a STOP line and leaves Prepare restart on.
   A refused withdrawal ends it on a STOP line at once.
   One that gets no answer, a 401 or a server error is asked for again at the next poll that the Floor answers,
-  30 seconds later at the soonest. A 401 makes that poll sign in again.
+  30 seconds later at the soonest.
+  A 401 makes that poll sign in again.
   One with no answer or a server error may still have gone through,
   so when the very next poll shows Prepare restart cleared, the script counts the withdrawal as done.
   When the Floor first answers at a later poll and shows it cleared, a STOP line says the script can't tell who did it.
+  When the 120 minutes end before the Floor answers again, the STOP line says Prepare restart may be off,
+  and names the items that held it.
   When the Floor showed Prepare restart still on after the withdrawal, a later clearing is somebody else's,
   and ends on the STOP line for a Prepare restart cleared during the drain.
   `waitForCells` in the script holds these rules, and `src/watch-floor.test.ts` covers it on a fake clock.

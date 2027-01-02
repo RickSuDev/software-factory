@@ -288,6 +288,7 @@ const LIFTED_BY_RESUME = ["pause", "drain", "kill", "restart"];
  * Pause and the kill switch too, so the wait goes on while any control but the script's own is in force.
  * A withdrawal that got no answer or a 5xx may still have gone through. The wait counts it as done only when the very next
  * poll shows Prepare restart cleared. After a later poll somebody else may have cleared it, so it ends on a STOP line.
+ * When the time runs out before the Floor answers again, the STOP line says the withdrawal may have gone through.
  */
 export async function waitForCells({ reason, floor, withdraw, say, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const since = now();
@@ -325,9 +326,13 @@ export async function waitForCells({ reason, floor, withdraw, say, now = Date.no
       }
     }
     if (i >= 240) {
+      const running = `${f?.restart.running ?? "?"} cell(s) still running after 120 minutes`;
+      if (unsure) {
+        return { stop: `${running}; the withdrawal after ${unsure.minutes} minutes got no good answer (${unsure.error}) while ${unsure.held.join(", ")} held the restart, and the Floor hasn't answered since, so Prepare restart may be off and cells may be claiming again; nothing was restarted` };
+      }
       const why = failed ? `the withdrawal failed (${failed}); ` : "";
       const kept = due && others.length ? `, since withdrawing it would lift the owner's ${others.join(", ")} too` : "";
-      return { stop: `${f?.restart.running ?? "?"} cell(s) still running after 120 minutes; ${why}Prepare restart is left on${kept}` };
+      return { stop: `${running}; ${why}Prepare restart is left on${kept}` };
     }
     await sleep(30_000);
   }

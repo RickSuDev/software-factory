@@ -36,7 +36,7 @@ Feature: A scenario fails if the #157 takeover race comes back
       When the owner runs `npm run bdd:repeat -- --times 3 --name "When the working worker loses its lock connection, the standby takes over within 30 seconds"`
       Then the script exits with a non-zero code
       And the script names runs 1, 2 and 3 as failed
-      And each run failed because the second worker launched no cell for item "H" within 30 seconds on its clock
+      And each run failed because the second worker launched no cell for item "H" within 30 seconds
       And the report of each run says the first worker took in a copy of item "H" before it heard of its lost lock
 
     @ac-2 @db
@@ -47,5 +47,5 @@ Feature: A scenario fails if the #157 takeover race comes back
       Then the script exits with a non-zero code
       And the script names run 2 as failed
       And the script reports that 2 of 3 runs passed
-      And run 2 failed because the second worker launched no cell for item "H" within 30 seconds on its clock
+      And run 2 failed because the second worker launched no cell for item "H" within 30 seconds
       And the report of each run says the first worker took in a copy of item "H" before it heard of its lost lock

@@ -43,11 +43,11 @@ import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
-import { quoted } from "../core/ci-findings.ts";
+import { quoted, testsToChargeAtOnce } from "../core/ci-findings.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults, type StoredResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
-import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
+import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import { docsToCompareBrief } from "./docs-to-compare.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
@@ -124,6 +124,11 @@ export type CellContext = {
    * after, since its failure was first recorded.
    */
   failedCiHeads?: (CiFailure & { green?: boolean; answeredSince?: boolean })[];
+  /**
+   * #907: each commit of the run whose checks the factory re-ran before this claim, the watcher's re-runs included, with
+   * the checks it re-ran. So a failure charged there doesn't say its checks weren't re-run. Absent when there's none.
+   */
+  ciReruns?: { sha: string; checks: string[] }[];
   /**
    * #996: for a red main's bug item, the failed checks its main_break row records, each with its URL and the failing
    * tests its log names, as the item's body lists them under "Failed checks". Absent for any other item, a bug item a
@@ -3118,7 +3123,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // so the factory gives up and asks a person instead.
   // PBI 233: before a red CI is charged, its failed checks are re-run once, and CI is read again. A pass on the re-run
   // counts as green. Either way the stage's message says what was re-run and how it ended. A commit's checks are re-run
-  // once at most, and only the ones that failed.
+  // once at most, and only the ones that failed. #907: failed checks that name 3 or more failing tests between them
+  // aren't re-run, and the message says so.
   // PBI 515: CI still running on the head ends the claim (CiRunning), unless `holdClaimOnPendingCi` is set. `since` is
   // when the stage began waiting on it, which an earlier claim's ciWait names.
   // #974: a re-run ends the claim the same way once it's asked for (CiRunning with the re-run), unless
@@ -3237,6 +3243,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     const failed = failedNames(before);
     if (!failed.length) return ci;
+    // #907: flaky failures have never named 3 or more tests, so such a failure is charged as it stands.
+    const tests = testsToChargeAtOnce(before);
+    if (tests) {
+      const earlier = ctx.ciReruns?.find((r) => r.sha === sha);
+      ciNotes([earlier ? alreadyRerunNote(sha, earlier.checks, tests) : notRerunNote(sha, failed, tests)], sha);
+      return ci;
+    }
     let rerun = failed;
     try {
       const answer = await api.rerunFailedChecks(sha, failed);
@@ -4364,7 +4377,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (e instanceof CiRunning && current && spent > 0) current.retryCarry = openPrCarry(spent, findings);
       throw e;
     });
-  // #1483: CI that failed there starts no session either. Its failed checks are re-run once, as after the session, and a
+  // #1483: CI that failed there starts no session either. Its failed checks are re-run once, as after the session (and
+  // as there, not when they name 3 or more failing tests, #907), and a
   // re-run still going ends the claim through CI pending. Checks that fail again, or that the repo host won't re-run,
   // are the attempt's CI failure: `failed` is returned, for the pass back to Green, unless the base fails the same tests.
   // Returns `none` when no CI ran on the commit at all, as in a repo whose CI runs only on `pull_request`, before the PR
@@ -4422,7 +4436,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     if (s.status !== "failure") return s.status === "none" ? "none" : "read";
     await stopIfMovedOn();
-    console.log(`open-pr: CI on ${head} failed, so no agent session starts before its failed checks have passed a re-run`);
+    console.log(`open-pr: CI on ${head} failed, so no agent session starts unless its failed checks pass a re-run`);
     const ci = await settleCi(head, s, true, since).catch((e: unknown) => {
       // The summary isn't done, so the claim after the re-run or the question's answer runs the session.
       if (e instanceof CiRunning || e instanceof PendingCi) {

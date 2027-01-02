@@ -1373,6 +1373,8 @@ stateDiagram-v2
 
     read on each poll beside the priority,
 
+    then every data collection item (#1734),
+
     then every other item (PBI 514).
 
     While its Start now holds,
@@ -1387,6 +1389,8 @@ stateDiagram-v2
 
     Among the bug items,
 
+    among the data collection items,
+
     and among the rest,
 
     the final-stage group comes first,
@@ -1395,9 +1399,9 @@ stateDiagram-v2
 
     1 first.
 
-    Within one bug label,
+    Within one of those three,
 
-    group and priority,
+    one group and one priority,
 
     answered items come first,
 
@@ -1424,6 +1428,18 @@ stateDiagram-v2
     is ordered among the bug items all the same,
 
     though neither page marks it as one (PBI 1080).
+
+    An item that carries both labels is claimed among the bug items.
+
+    An item that an unfinished data collection item depends on,
+
+    directly or down a chain of open dependencies, a Failed one included,
+
+    is ordered among the data collection items,
+
+    unless it already comes earlier,
+
+    though neither page marks it as one (#1734).
 
     An item that an item marked Start now depends on,
 
@@ -1469,7 +1485,11 @@ stateDiagram-v2
 
     Floor's "Production Line" lists the items in this order,
 
-    and marks each waiting bug item as coming first as a bug item (PBI 491).
+    and marks each waiting bug item as coming first as a bug item (PBI 491),
+
+    and each waiting data collection item that isn't a bug item as coming right after the bugs,
+
+    unless it's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it (#1734).
 
     A Queued item whose stage ended its claim while CI on the commit it pushed was still running, or while a re-run of that commit's failed checks was still running, is passed over
 
@@ -3050,6 +3070,10 @@ stateDiagram-v2
 
       so a flaky check doesn't cost an attempt.
 
+      When the failed checks' logs name 3 or more failing tests between them, each counted once, the factory re-runs nothing and records no re-run, since flaky failures have named fewer.
+
+      It charges the attempt at once, sends every failed check back with its findings, and says in the stage's message how many tests failed.
+
       A check run that was cancelled is neither failed nor passed, and it is never charged.
 
       When a later push to the branch cancelled the run a stage waits on, the stage ends its wait without charging the attempt, and the item goes back to Queued at the same stage, so its next claim starts from the branch's newest commit.
@@ -3341,9 +3365,9 @@ stateDiagram-v2
 
       CI that failed on the head starts no agent session.
 
-      Its failed checks are re-run once, unless they were already re-run on that commit, and a re-run still going ends the claim through ci_pending.
+      Its failed checks are re-run once, unless they were already re-run on that commit or name 3 or more failing tests between them, and a re-run still going ends the claim through ci_pending.
 
-      Checks that fail again, or that GitHub won't re-run, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
+      Checks that fail again, that GitHub won't re-run, or that name 3 or more failing tests between them, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
 
       Any other finished CI on the head starts the agent as before.
 
@@ -3445,7 +3469,7 @@ stateDiagram-v2
 
       a pass moves on,
 
-      and a failure has its failed checks re-run once there and is charged on that commit.
+      and a failure has its failed checks re-run once there, unless they name 3 or more failing tests between them, and is charged on that commit.
 
       A person's push that cancelled CI on the waited commit still sends the item back through <code>ci_superseded</code>, from the person's commit.
 
@@ -3951,6 +3975,8 @@ stateDiagram-v2
 
       a flaky check doesn't cost the item a claim, a base merge and a PR review round.
 
+      As at stage 7, when the failed checks name 3 or more failing tests, nothing is re-run, and the same poll or delivery sends the item back with the failure as its findings.
+
       A check that passed on its re-run had a flaky first run, so each test that first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065).
 
       The re-run is recorded by run and sha with the cell's,
@@ -4144,6 +4170,8 @@ stateDiagram-v2
       as at stage 7,
 
       and only a check still red after the re-run is charged (PBI 233).
+
+      As at stage 7, 3 or more failing tests are charged at once with no re-run.
 
       CI failing on the addresser's fix goes back to stage 5,
 
@@ -5816,6 +5844,28 @@ Feature: Export invoices to CSV
     and fails on each program started with <code>detached: true</code>, naming the file and the line,
 
     unless a comment on that line says why.
+
+    A script, the time check, warns when the suite gets slow (#1099).
+
+    <code>node scripts/suite-time.ts &lt;report&gt;</code> reads the scenario report a run leaves, or several machines' reports joined into one,
+
+    and adds up the scenarios' own times, so the total doesn't depend on how many machines or workers ran them.
+
+    It prints a GitHub warning when the total is over the suite's limit, 100 minutes,
+
+    and one for each scenario that took more than 30 seconds, with its name, feature file and time.
+
+    When the total is over the limit in a run on <code>main</code>, it also opens an issue labelled <code>factory</code>
+
+    that names the limit, the total, the run's URL and the ten slowest scenarios,
+
+    unless the issue an earlier run opened is still open.
+
+    When two runs open one at the same time, the later issue is closed again as a duplicate.
+
+    It always exits 0, since a busy machine makes a scenario slower and that isn't the item's fault:
+
+    a report that's missing or can't be read, a missing token or a refusal from GitHub is only printed.
 
     No step starts a server on, or connects to, a port fixed in its code:
 
@@ -9102,7 +9152,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Only the item's own label counts: an item that depends on a data collection item, or that one depends on, isn't one for that.
 
-    The label doesn't change the claim order.</li>
+    The scheduler claims data collection items after the bug items and before every other item,
+
+    as "Claim order" above says (#1734).</li>
 
   </ul>
 
@@ -9295,6 +9347,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       A "Production Line" row has a "data collection" badge when the item's own issue carries the <code>data-collection</code> label,
 
       and no other row has one (#1733).
+
+      While the item can be claimed next, its row also says it comes "right after the bugs",
+
+      unless it's a bug item too, whose row says "first as a bug item" instead (#1734).
+
+      A data collection item that's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it,
+
+      doesn't have those words on its row.
 
       A Split parent shows in neither list,
 
@@ -9739,6 +9799,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       An item whose own issue carries the <code>data-collection</code> label shows a "data collection" badge under its state,
 
       and no other item does (#1733).
+
+      Beside the badge, the page says the item is claimed right after the bugs,
+
+      unless it's a bug item too, whose page says where the <code>bug</code> label puts it instead (#1734).
+
+      When it's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it,
+
+      the page says so and why instead: its Start now, or an item that depends on it.
 
       An item whose readiness check read a "Changes the factory's rules" section shows a Rule changes section (PBI 395):
 
@@ -10252,9 +10320,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and move it one place among the items it's ordered with,
 
-      which share its bug label,
+      which share its kind, bug, data collection or ordinary (#1734),
 
-      group and priority (PBI 514).
+      its group and its priority (PBI 514).
 
       A move keeps the issue creation time it lands at,
 

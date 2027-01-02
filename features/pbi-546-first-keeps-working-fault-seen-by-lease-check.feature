@@ -35,12 +35,12 @@ Feature: #376's first-keeps-working fault goes through the lease check holds() m
       Then `holds()` answers that the first worker no longer holds the worker lock
 
     @ac-1 @ac-4 @db
-    Scenario: A takeover run under the fault reports that holds() saw it, and fails only because the first worker kept working
+    Scenario: A takeover run under the fault reports that holds() saw it, and fails only because the standby never took over
       Given the first worker keeps working after it loses its lock connection
       When the owner runs `npm run bdd:repeat -- --times 1 --name "When the working worker loses its lock connection, the standby takes over within 30 seconds"`
       Then the report of the run says `holds()` still reported the first worker as holding the worker lock after the lock loss
       And the script names run 1 as failed
-      And each run failed because the first worker kept running after it lost the worker lock
+      And each run failed because the second worker launched no cell for item "H" within 30 seconds on its clock
 
   Rule: A fault that holds() doesn't see fails #376's step with a message that says so
 

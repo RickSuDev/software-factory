@@ -111,9 +111,10 @@ export type IssueRef = { repo: string; number: number };
 
 /**
  * #1735: a fact a fix depends on that no record holds, as the writer's reply gives it under "missingFact": what to
- * record, where to record it, and the decision that needs it.
+ * record, where to record it, and the decision that needs it. `ready` is what the repo's Definition of Ready asks every
+ * item to name, for the recording, such as the spec section it implements. Absent when the writer gives none.
  */
-export type MissingFact = { fact: string; where: string; decision: string };
+export type MissingFact = { fact: string; where: string; decision: string; ready?: string };
 
 /** A label in a repo. */
 export type RepoLabel = { name: string; color: string; description: string };
@@ -475,7 +476,8 @@ export function writerPrompt(p: { source: RetroSource; imp: RetroImprovement; re
     'When it does depend on one, "missingFact" says what to record, where to record it, and which decision needs it. The factory then files a separate PBI that collects the fact and blocks this one by it, so this PBI\'s own criteria don\'t ask for the recording.',
     "",
     'Reply with one JSON object and nothing else, in this shape: {"title": "...", "body": "...", "acceptanceCriteria": ["...", "..."], "missingFact": null}.',
-    'With a missing fact, "missingFact" is {"fact": "what to record", "where": "where to record it", "decision": "the decision that needs it"}, each a short phrase.',
+    'With a missing fact, "missingFact" is {"fact": "what to record", "where": "where to record it", "decision": "the decision that needs it", "ready": "what the Definition of Ready asks every item to name"}, each a short phrase.',
+    'The factory writes the PBI that collects the fact from those alone, and it must pass the Definition of Ready above too. So "ready" says, in a sentence or two about the recording and not about the fix, whatever that Definition of Ready asks an item to name, such as "It implements spec §N" with the section\'s real number. Leave "ready" out when it asks for nothing of the kind.',
     "The title says the change to make. The body says why, and what to change, in Markdown without an acceptance criteria section. Each acceptance criterion is one testable statement, and there is at least one.",
     ISSUE_REFERENCE_RULE,
   ].join("\n");
@@ -488,9 +490,9 @@ export type WrittenPbi = { title: string; body: string; acceptanceCriteria: stri
 function parseMissingFact(v: unknown): MissingFact | null | undefined {
   if (v === undefined || v === null) return null;
   if (typeof v !== "object") return undefined;
-  const { fact, where, decision } = v as Record<string, unknown>;
+  const { fact, where, decision, ready } = v as Record<string, unknown>;
   const line = (x: unknown) => (typeof x === "string" ? x.trim().replace(/\s+/g, " ") : "");
-  const out = { fact: line(fact), where: line(where), decision: line(decision) };
+  const out = { fact: line(fact), where: line(where), decision: line(decision), ...(line(ready) ? { ready: line(ready) } : {}) };
   return out.fact && out.where && out.decision ? out : undefined;
 }
 
@@ -544,7 +546,7 @@ const DATA_TITLE_CHARS = 200;
  * token cut in half no longer matches and its first half would be filed.
  */
 export function dataCollectionPbi(p: { fact: MissingFact; source: RetroSource; marker: string }): { title: string; body: string } {
-  const { fact, where, decision } = p.fact;
+  const { fact, where, decision, ready } = p.fact;
   const title = removeCredentials(`Record ${fact}`);
   return {
     title: title.length > DATA_TITLE_CHARS ? `${title.slice(0, DATA_TITLE_CHARS - 1)}…` : title,
@@ -554,6 +556,7 @@ export function dataCollectionPbi(p: { fact: MissingFact; source: RetroSource; m
       `- What to record: ${fact}`,
       `- Where to record it: ${where}`,
       `- The decision that needs it: ${decision}`,
+      ...(ready ? [`- For this repo's Definition of Ready: ${ready}`] : []),
       "",
       "## Acceptance criteria",
       "",
@@ -976,7 +979,13 @@ async function fileImprovement(
   };
   let written = await write();
   // #538: a draft that fails goes back once. The second is filed as written, and its readiness check has the last word.
-  const faults = await authoringFaults(written.body, dor, (path) => d.tracker.readFile(d.factoryRepo, path));
+  // #1735: the data collection PBI its missing fact makes is held to the same check, unless an earlier try filed it.
+  const check = (body: string) => authoringFaults(body, dor, (path) => d.tracker.readFile(d.factoryRepo, path));
+  const faults = await check(written.body);
+  if (written.missingFact && !own) {
+    const data = await check(dataCollectionPbi({ fact: written.missingFact, source, marker: needed }).body);
+    faults.push(...data.map((f) => ({ ...f, reason: `This is about the PBI that collects the missing fact, so put it right in "ready" of "missingFact": ${f.reason}` })));
+  }
   if (faults.length > 0) written = await write({ written, faults });
   // #1735: the fact the draft to be filed names, so a data collection PBI is never filed for a draft that went back.
   const cover = await coverFact(d, { repo, board, source, fact: written.missingFact, own, marker: needed, collecting });

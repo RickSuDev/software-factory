@@ -12244,6 +12244,10 @@ from spec §6 rows 1 to 7:
 **A fix that depends on a fact no record holds waits for a data collection PBI (#1735).**
 The writer's reply gives `missingFact`, `{"fact", "where", "decision"}`, or null when the fix depends on none.
 `parseWrittenPbi` reads a fact that lacks any of the three as no PBI, so that improvement is tried again.
+It may also give `ready`, what the repo's Definition of Ready asks an item to name, such as the spec section the recording implements, and `dataCollectionPbi` prints it.
+`fileImprovement` runs `authoringFaults` on the body `dataCollectionPbi` builds as well as on the draft, and a fault in either sends the draft back once, with the data collection PBI's reasons naming `ready`.
+It makes that check before the coverage check, and skips it when an earlier try already filed the improvement's data collection PBI.
+The second draft is filed as written, its data collection PBI included.
 - `coverFact` in `src/control/retro-filing.ts` runs after the writer and before the retro PBI is filed.
   When the check before filing sent a draft back (#538), it reads `missingFact` from the second draft, the one that is filed.
   It weighs every issue `RetroTracker.issuesWithLabel` gives for `data-collection`, open and closed, and the ones this filing of the Retro made, through `RetroFilingDeps.coveringFact`.

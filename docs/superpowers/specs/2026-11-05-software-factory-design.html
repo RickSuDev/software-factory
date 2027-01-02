@@ -2282,6 +2282,12 @@ stateDiagram-v2
 
     A reply that names a fact and leaves one of those out counts as one that can't be read.
 
+    For the data collection PBI it also gives whatever the repo's Definition of Ready asks an item to name, such as the spec section the recording implements, and that PBI's body says it.
+
+    That body is held to the same check before filing as the retro PBI's, and one that fails sends the writer's reply back once with the reason, before either PBI is filed.
+
+    The second reply is filed as written. A data collection PBI an earlier try already filed isn't checked again.
+
     For a missing fact the factory reads every issue in that repo with the <code>data-collection</code> label, open or closed, whoever filed it, and the ones it is filing for the same Retro,
 
     and one agent call on the coding model says which of them collect that fact, in whatever words.

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
-import { PLACEHOLDER, specForWriter } from "../gate/authoring.ts";
+import { authoringFaults, PLACEHOLDER, specForWriter } from "../gate/authoring.ts";
 import { RULES_HEADING, SPEC_PATH } from "../gate/rule-changes.ts";
 import type { Policy } from "../policy/policy.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
@@ -101,6 +101,9 @@ describe("where a retro PBI goes and what it says", () => {
     const fact = { fact: "how many\nbreaks", where: "the record", decision: "which rules" };
     assert.deepEqual(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: fact }))?.missingFact, { ...fact, fact: "how many breaks" });
     assert.deepEqual(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: null })), ok);
+    const ready = (v: unknown) => parseWrittenPbi(JSON.stringify({ ...ok, missingFact: { ...fact, ready: v } }))?.missingFact?.ready;
+    assert.equal(ready(" It implements\nspec §6. "), "It implements spec §6.");
+    for (const none of [undefined, null, " ", 6]) assert.equal(ready(none), undefined, String(none));
     for (const broken of ["a fact", {}, { ...fact, where: " " }, { fact: "x", where: "y" }]) {
       assert.equal(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: broken })), null, JSON.stringify(broken));
     }
@@ -519,7 +522,7 @@ describe("filing a Retro", dbTest, () => {
     assert.match(comment, /\[removed\]/);
   });
 
-  for (const part of ["fact", "where", "decision"] as const) {
+  for (const part of ["fact", "where", "decision", "ready"] as const) {
     test(`a credential in a missing fact's "${part}" is taken out of the data collection PBI before it's filed (#1052, #1735)`, async () => {
       const token = `ghs_${"A1b2".repeat(9)}`;
       await recorded([imp]);
@@ -990,6 +993,71 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(drafts.length, 0, "the first draft goes back once");
     assert.deepEqual(t.issues.map((i) => i.title), [`Record ${fact.fact}`, "Stop it"]);
     assert.deepEqual(t.blocked, [[t.issues[1].number, t.issues[0].number]]);
+  });
+
+  const NAMES_LINE = "- [ ] The item names the plan task or spec section it implements.\n";
+  /** #1735: files a process problem whose writer gives these facts in turn, in a factory repo with `dor`, and answers what it was asked. */
+  async function filesFact(t: Fake, dor: string, facts: object[]): Promise<string[]> {
+    await recorded([{ ...imp, about: "process" }]);
+    t.files.set("acme/factory:.factory/dor.md", dor);
+    const prompts: string[] = [];
+    await fileDueRetros({
+      ...deps(t),
+      writer: async (a) => {
+        prompts.push(a.prompt);
+        return reply({ title: "Stop it", body: "It implements spec §6.", acceptanceCriteria: ["It stops"], missingFact: facts.length > 1 ? facts.shift() : facts[0] });
+      },
+    });
+    return prompts;
+  }
+  const dataPbi = (t: Fake) => t.issues.find((i) => i.labels.includes(DATA_COLLECTION_LABEL))!;
+  const faultsOf = (body: string) => authoringFaults(body, { criteria: [{ index: 1, text: NAMES_LINE.slice(6).trim(), run: null }] }, undefined);
+
+  for (const ready of ["It implements spec §6.", "It implements Task 9 of the plan.", 'It implements spec section "Retro PBIs".']) {
+    test(`a data collection PBI names what it implements when the Definition of Ready asks for it: ${ready} (#1735)`, async () => {
+      const t = fake();
+      const prompts = await filesFact(t, NAMES_LINE, [{ ...fact, ready }]);
+      assert.equal(prompts.length, 1);
+      assert.ok(dataPbi(t).body.includes(ready), dataPbi(t).body);
+      assert.deepEqual(await faultsOf(dataPbi(t).body), []);
+    });
+  }
+
+  for (const ready of [undefined, "It implements what #426 asks."]) {
+    test(`a missing fact whose data collection PBI would name nothing it implements goes back once before either is filed: ${ready} (#1735)`, async () => {
+      const t = fake();
+      const prompts = await filesFact(t, NAMES_LINE, [{ ...fact, ready }, { ...fact, ready: "It implements spec §6." }]);
+      assert.equal(prompts.length, 2);
+      assert.ok(prompts[1].includes('put it right in \\"ready\\" of \\"missingFact\\"'), prompts[1]);
+      assert.equal(t.issues.length, 2);
+      assert.deepEqual(await faultsOf(dataPbi(t).body), []);
+    });
+  }
+
+  test("a missing fact that still names nothing it implements is filed from the second draft as written (#538, #1735)", async () => {
+    const t = fake();
+    assert.equal((await filesFact(t, NAMES_LINE, [fact])).length, 2);
+    assert.equal(t.issues.length, 2);
+  });
+
+  test("a missing fact doesn't go back in a repo whose Definition of Ready asks for no such name, nor once its data collection PBI is filed (#1735)", async () => {
+    const t = fake();
+    assert.equal((await filesFact(t, "- [ ] Testable.\n", [fact])).length, 1);
+    assert.ok(!dataPbi(t).body.includes("Definition of Ready"));
+    const again = fake();
+    const { rows } = await db.pool.query<{ id: string }>("select id from retro");
+    assert.equal(rows.length, 1);
+    await db.pool.query("delete from retro_filing");
+    await db.pool.query("update retro set filed_at = null, filing_due_at = $1", [at]);
+    again.files.set("acme/factory:.factory/dor.md", NAMES_LINE);
+    again.issues.push({ ...issue(400, true, dataMarker(rows[0].id, 0)), repo: "acme/factory", labels: [DATA_COLLECTION_LABEL, RETRO_LABEL], comments: [] });
+    let asked = 0;
+    await fileDueRetros({
+      ...deps(again),
+      writer: async () => (asked++, reply({ title: "Stop it", body: "It implements spec §6.", acceptanceCriteria: ["It stops"], missingFact: fact })),
+    });
+    assert.equal(asked, 1);
+    assert.deepEqual(again.blocked, [[again.issues[1].number, 400]]);
   });
 
   test("a retro PBI for another repo is held to the factory's rules on the factory's main, not that repo's (#538)", async () => {

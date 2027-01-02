@@ -485,6 +485,11 @@ export interface RepoHost {
   searchIssues?(repo: string, q: { text: string; state?: "open" | "closed"; label?: string }): Promise<IssueMatches>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
   /**
+   * #540: every `.feature` file under `features/` at commit `ref`, with its text, in path order. Empty when there is none.
+   * Rejects when the host can't list them all or read one, so a partial read never passes for the whole.
+   */
+  featureFiles?(repo: string, ref: string): Promise<{ path: string; text: string }[]>;
+  /**
    * PBI 365: commits `files` to `branch` in one commit on top of the branch's head, each file's text its whole new
    * content, and answers the new commit's sha. The control plane writes an approved feature change request this way.
    * When every file already reads the same at the head, no commit is made and the head's sha is answered (PBI 412).

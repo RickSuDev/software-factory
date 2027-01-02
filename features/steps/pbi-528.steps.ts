@@ -487,8 +487,10 @@ Then("item {int} has no readiness record with the verdict {string}", async funct
   assert.deepEqual((await records(this, n)).filter((r) => r.verdict === verdict), []);
 });
 
+// #540's scenarios put their item in place their own way, and read its state through `itemState`.
 Then("item {int} isn't Queued", async function (n: number) {
-  assert.notEqual(await stateOf(this, n), "Queued");
+  const own = (this as { itemState?: (n: number) => Promise<string> }).itemState;
+  assert.notEqual(own ? await own(n) : await stateOf(this, n), "Queued");
 });
 
 Then("item {int} has moved to Queued", async function (n: number) {

@@ -881,6 +881,11 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       return readText(await client(), split(repo), ref, path);
     },
 
+    // #540: a stub with no behaviour yet, and nothing calls it.
+    async featureFiles() {
+      throw new Error("reading a repo's feature files from GitHub isn't written yet (#540)");
+    },
+
     // PBI 365: through the Git data API, one tree on the head's with every file replaced, and one commit on the head.
     // The ref moves without force, so a push that moved the branch meanwhile fails the call instead of being lost.
     async commitFiles({ repo, branch, message, files }) {

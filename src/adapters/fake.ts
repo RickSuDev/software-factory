@@ -429,6 +429,13 @@ export function fakeRepoHost(): RepoHost & {
     async readFile(repo, ref, path) {
       return files.get(`${repo}@${ref}:${path}`) ?? null;
     },
+    async featureFiles(repo, ref) {
+      const at = `${repo}@${ref}:`;
+      return [...files]
+        .filter(([key]) => key.startsWith(`${at}features/`) && key.endsWith(".feature"))
+        .map(([key, text]) => ({ path: key.slice(at.length), text }))
+        .sort((a, b) => (a.path < b.path ? -1 : 1));
+    },
     async commitFiles({ repo, branch, files: changed }) {
       // A branch's line in `branches`, oldest first: the new commit goes on its head, holding the files given. When every
       // file already reads the same at the head, no commit is added and the head is answered (PBI 412).

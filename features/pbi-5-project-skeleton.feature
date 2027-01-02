@@ -10,8 +10,9 @@ Feature: Project skeleton with a BDD runner
 
   @ac-2
   Scenario: npm test picks up any unit test file under src
-    Given a new test file "src/probe/picked-up.test.ts" with one passing test named "probe is picked up"
-    When I run "npm test" in the repo
+    Given a copy of the repo that holds no unit test file
+    And a new test file "src/probe/picked-up.test.ts" in the copy with one passing test named "probe is picked up"
+    When I run "npm test" in the copy
     Then the command exits 0
     And the output reports the passing test "probe is picked up"
 

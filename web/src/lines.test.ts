@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  age, blockedReason, bugFirstLine, claimLines, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
+  age, blockedReason, claimLines, dataCollectionLine, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, overdueLine, placeLine, recheckLine, restartLine, schedulerBanner,
   sentence, standing, summary,
 } from "./lines.ts";
 
-const key = { own: 3, priority: 3, priorityFrom: null, finalStage: false, finalStageFrom: null, bug: false, startNowFrom: [] };
+const base = { own: 3, priority: 3, priorityFrom: null, finalStage: false, finalStageFrom: null, bug: false, startNowFrom: [], startNow: false, place: 2 };
+const key = base;
 
 test("age reads minutes, hours, then days", () => {
   const now = new Date("2026-11-20T12:00:00Z");
@@ -19,6 +20,11 @@ test("age reads minutes, hours, then days", () => {
 test("a blocked item names what it waits on", () => {
   assert.equal(blockedReason(["12"]), "Waits on #12, which is still open. It starts once it closes.");
   assert.equal(blockedReason(["12", "13", "14"]), "Waits on #12, #13 and #14, which are still open. It starts once they close.");
+});
+
+test("overdueLine says how long an item has been overdue for its CI re-check, and each reason (#893)", () => {
+  assert.equal(overdueLine({ since: "2026-12-06T09:40:00Z", reasons: ["The factory is paused", "Its kept slot is lent to #2"] }, new Date("2026-12-06T12:40:00Z")),
+    "Overdue for its CI re-check for 3 h. The factory is paused. Its kept slot is lent to #2.");
 });
 
 test("standing names the priority, where it comes from and the final-stage group", () => {
@@ -68,10 +74,42 @@ test("PBI 491: a bug item's own label puts it first at every priority, in the gr
   for (const priority of [1, 2, 3, 4, 5]) {
     assert.equal(claimLines({ ...key, priority, bug: true }),
       `Priority ${priority}. Carries the bug label, so it's claimed before every item that doesn't, whatever its group or priority.`);
-    assert.equal(bugFirstLine({ ...key, priority, bug: true }), "first as a bug item");
+    assert.equal(placeLine({ ...key, priority, bug: true }), "first as a bug item");
   }
-  assert.equal(bugFirstLine({ ...key, priority: 2, finalStage: true, bug: true }), "first as a bug item");
-  assert.equal(bugFirstLine(key), null);
+  assert.equal(placeLine({ ...key, priority: 2, finalStage: true, bug: true }), "first as a bug item");
+  assert.equal(placeLine(key), null);
+});
+
+test("#1734: a data collection item comes right after the bugs, unless it carries the bug label too", () => {
+  const key = { ...base, place: 1 };
+  assert.equal(placeLine(key, true), "right after the bugs");
+  assert.equal(placeLine({ ...key, bug: true, place: 0 }, true), "first as a bug item");
+  assert.equal(dataCollectionLine(key), "Its issue carries the data-collection label, so it's claimed right after the bugs, before every other item, whatever its group or priority.");
+  assert.equal(dataCollectionLine({ ...key, bug: true, place: 0 }), "Its issue carries the data-collection label.");
+  assert.equal(dataCollectionLine(null), "Its issue carries the data-collection label.");
+  assert.equal(claimLines({ ...key, finalStage: true }, true),
+    "Priority 3. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of the other data collection items.");
+  assert.equal(claimLines({ ...key, finalStage: true, bug: true }, true), claimLines({ ...key, finalStage: true, bug: true }));
+});
+
+test("#1734: a data collection item claimed earlier than its label puts it never says it comes right after the bugs", () => {
+  const startNow = "Its issue carries the data-collection label, but it counts as Start now, so it's claimed earlier than the label puts it.";
+  const lent = "Its issue carries the data-collection label, but it's claimed earlier than the label puts it, because of an item that depends on it.";
+  const from = [{ id: "a", externalId: "12" }];
+  for (const [k, line] of [
+    [{ ...base, place: 0 }, lent],
+    [{ ...base, place: 1, startNow: true }, startNow],
+    [{ ...base, place: 1, startNow: true, startNowFrom: from }, startNow],
+    [{ ...base, place: 0, startNow: true }, startNow],
+  ] as const) {
+    const key = { ...k, startNowFrom: [...k.startNowFrom] };
+    assert.equal(placeLine(key, true), null);
+    assert.equal(dataCollectionLine(key), line);
+    assert.doesNotMatch(line, /\bbugs?\b/i);
+  }
+  // A bug item keeps its own words when it's marked Start now.
+  assert.equal(placeLine({ ...base, bug: true, place: 0, startNow: true }, true), "first as a bug item");
+  assert.equal(dataCollectionLine({ ...base, bug: true, place: 0, startNow: true }), "Its issue carries the data-collection label.");
 });
 
 test("PBI 514: a final-stage item is claimed ahead only of the items that match it on the bug label", () => {
@@ -86,7 +124,7 @@ test("PBI 514: a final-stage item is claimed ahead only of the items that match 
 test("a drain counts its cells, or gives its reason alone without a count", () => {
   assert.equal(drainLine("deploy", undefined), "Draining: deploy");
   assert.equal(drainLine("deploy", 1), "Draining: 1 cell still running. Reason: deploy.");
-  assert.equal(drainLine("deploy", 0), "Drain done. No cell is running, so it's safe to restart the factory or stop Docker. Reason: deploy.");
+  assert.equal(drainLine("deploy", 0), "✅ Drain done. No cell is running, so it's safe to restart the factory or stop Docker. Reason: deploy.");
 });
 
 test("a restart being prepared counts its cells", () => {
@@ -111,6 +149,7 @@ test("a move between states, and a setting change", () => {
   assert.equal(moveLine({ ...e, kind: "transition" }), "Queued → InProgress (claimed)");
   assert.equal(moveLine({ ...e, kind: "override" }), "Queued → InProgress");
   assert.equal(moveLine({ ...e, kind: "decision" }), "");
+  assert.equal(moveLine({ ...e, kind: "priority", from: "3", to: "1", actor: "octo" }), "octo changed the priority from 3 to 1");
   assert.equal(moveLine({ ...e, kind: "setting", from: null, to: "4", actor: "octo", setting: "WIP limit", reason: "more cells free" }),
     "octo changed WIP limit from not set to 4 because more cells free");
   assert.equal(moveLine({ ...e, kind: "setting", from: "claude-opus-5-6", to: "claude-opus-5-5", actor: "octo", setting: "coding model", reason: "back to the SOP", cleared: true }),

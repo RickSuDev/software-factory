@@ -7,8 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { TableCell } from "@/components/ui/table";
 import { issueUrl } from "../../../src/core/links.ts";
 import { cost, localTime } from "../../../src/http/format.ts";
-import type { ClaimKey, Issue, OpenPr } from "../api.ts";
-import { bugFirstLine, standing } from "../lines.ts";
+import type { ClaimKey, Issue, ItemPr } from "../api.ts";
+import { placeLine, standing } from "../lines.ts";
 import { runPath } from "../routes.ts";
 
 /**
@@ -21,42 +21,55 @@ export function IssueRef({ external_id, repo }: { external_id: string | null; re
   return url ? <A href={url}>#{external_id}</A> : <>#{external_id}</>;
 }
 
-/** An item as a page names it: "#N", then its title opening its Run detail. */
-export function ItemName({ r }: { r: Issue & { id: string; title: string } }) {
+/**
+ * An item as a page names it: "#N", then its title opening its Run detail. With `pr`, as in Floor's lists (#717), its PR
+ * stands between them as "#N / PR #M", when it can be linked.
+ */
+export function ItemName({ r, pr }: { r: Issue & { id: string; title: string }; pr?: ItemPr }) {
+  const link = pr && prRef(pr);
   return (
     <>
-      <IssueRef external_id={r.external_id} repo={r.repo} /> <a className="font-medium underline-offset-4 hover:underline" href={runPath(r.id)}>{r.title}</a>
+      <IssueRef external_id={r.external_id} repo={r.repo} />{link && <> / {link}</>} <a className="font-medium underline-offset-4 hover:underline" href={runPath(r.id)}>{r.title}</a>
     </>
   );
 }
 
-/**
- * " PR #N" for an InReview item, linked to the PR its open run holds (PBI 145). With the address or the number missing
- * there's no link, since a guessed address may point at the wrong PR.
- */
-export function PrLink({ r }: { r: OpenPr & { state: string } }) {
-  if (r.state !== "InReview" || !r.pr_url || r.pr_number == null) return null;
-  return <> <A href={r.pr_url}>PR #{r.pr_number}</A></>;
+/** "PR #M", linked to the PR. Null with its address or number missing, since a guessed address may point at the wrong PR. */
+function prRef(pr: ItemPr): ReactNode {
+  return pr.pr_url && pr.pr_number != null ? <A href={pr.pr_url}>PR #{pr.pr_number}</A> : null;
+}
+
+/** " PR #N" for an InReview item on Run detail, linked to the PR its open run holds (PBI 145). */
+export function PrLink({ r }: { r: ItemPr & { state: string } }) {
+  const link = r.state === "InReview" ? prRef(r) : null;
+  return link && <> {link}</>;
 }
 
 /**
  * Floor's note on an item's claim key: a "bug" badge for a bug item (PBI 378), then its priority and group (PBI 320).
- * With `waiting`, for an item the claim can take next (a Production Line row with `claimable`), a bug item is also marked as coming first (PBI 491).
+ * With `waiting`, for an item the claim can take next (a Production Line row with `claimable`), a bug item is also marked as coming first (PBI 491),
+ * and one with `dataCollection`, its own "data-collection" label, as coming right after the bugs,
+ * unless it's claimed earlier than that (#1734).
  */
-export function Standing({ k, waiting = false }: { k: ClaimKey | undefined; waiting?: boolean }) {
+export function Standing({ k, waiting = false, dataCollection = false }: { k: ClaimKey | undefined; waiting?: boolean; dataCollection?: boolean }) {
   if (!k) return null;
-  const first = waiting ? bugFirstLine(k) : null;
+  const place = waiting ? placeLine(k, dataCollection) : null;
   return (
     <>
-      {k.bug && <> <Badge variant="destructive">bug</Badge></>} <span className="text-muted-foreground">{standing(k)}{first && `, ${first}`}</span>
+      {k.bug && <> <Badge variant="destructive">bug</Badge></>} <span className="text-muted-foreground">{standing(k)}{place && `, ${place}`}</span>
     </>
   );
 }
 
+/** The badge on an item whose own issue carries the "data-collection" label (#1733). The words beside it say where that puts the item (#1734). */
+export function DataCollectionBadge() {
+  return <Badge variant="secondary">data collection</Badge>;
+}
+
 /** A banner: the factory's state, or something that needs attention. Its whole text is what it says. */
-export function Banner({ children, id }: { children: ReactNode; id?: string }) {
+export function Banner({ children, id, done }: { children: ReactNode; id?: string; done?: boolean }) {
   return (
-    <Alert id={id} className="mb-3 border-amber-500/50">
+    <Alert id={id} className={done ? "done mb-3 border-green-600/50 bg-green-500/10" : "mb-3 border-amber-500/50"}>
       <AlertDescription className="text-foreground">{children}</AlertDescription>
     </Alert>
   );

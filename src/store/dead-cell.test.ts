@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { DEAD_CELL_CHARS, deadCellMessage, LEASE_RAN_OUT, saysLeaseRanOut } from "./items.ts";
+import { DEAD_CELL_CHARS, deadCellMessage, LEASE_RAN_OUT, NO_USAGE_REPORTED, saysLeaseRanOut } from "./items.ts";
 
 const lines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `line ${from + i}`);
 
@@ -35,6 +35,7 @@ describe("deadCellMessage (PBI 719)", () => {
   test("its message still says the lease ran out, as the plain lease message does", () => {
     assert.ok(saysLeaseRanOut(deadCellMessage({ code: 1, output: "boom" })));
     assert.ok(saysLeaseRanOut(LEASE_RAN_OUT));
+    assert.ok(saysLeaseRanOut(deadCellMessage({ code: 1, output: "boom" }, NO_USAGE_REPORTED)));
     assert.ok(!saysLeaseRanOut("work in progress"));
     assert.ok(!saysLeaseRanOut(null));
   });

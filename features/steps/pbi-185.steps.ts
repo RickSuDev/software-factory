@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { answers } from "../support/structured-answer.ts";
 
 const repo = process.cwd();
 const long = { timeout: 60_000 };
@@ -244,7 +245,7 @@ export async function runCell(c: Ctx, nextStage: "red" | "specify", decision: { 
         repo: "acme/app", base: "main", branch: branchOf(c.item), configSha: "c0ffee", sopVersion: "0.1.0",
         dodVerdicts: [], dodCheckedSha: null, effort: "medium", trustedComments: [], stageAttempts: {},
       },
-      agent,
+      agent: answers(agent),
       git: shellGit(dir, branchOf(c.item)),
       dir,
       repoHost: { async openOrUpdatePr() { throw new Error(STOP); }, async requestReviewers() { return []; }, async openReviewComments() { return []; } },

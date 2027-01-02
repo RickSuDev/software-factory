@@ -15,7 +15,7 @@ import type { ItemEvent, ItemState } from "../../src/core/states.ts";
 import { withTx } from "../../src/store/db.ts";
 import { appendEvent, type Actor } from "../../src/store/events.ts";
 import { overrideItem, transitionItem } from "../../src/store/items.ts";
-import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page } from "../support/split-services.ts";
+import { callApi, renderHeader, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page } from "../support/split-services.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { recordResponse } from "./pbi-19.steps.ts";
 import { isPbi173, openActivityLog } from "./pbi-173.steps.ts";
@@ -384,10 +384,11 @@ When("the viewer opens Floor", long, async function () {
   await get(this, "/", "viewer");
 });
 
-Then("Floor has a link to {string}", function (href: string) {
+// #722: the header's menu is part of the Floor a viewer sees, so a link there counts.
+Then("Floor has a link to {string}", long, async function (href: string) {
   const c = ctx(this);
   assert.equal(c.status, 200, `Floor answered ${c.status}`);
-  assert.ok(new RegExp(`<a\\b[^>]*\\bhref="${href.replace(/[/]/g, "\\/")}"`).test(c.page ?? ""), `Floor has no link to ${href}`);
+  assert.ok(new RegExp(`<a\\b[^>]*\\bhref="${href.replace(/[/]/g, "\\/")}"`).test(await renderHeader("/") + (c.page ?? "")), `Floor has no link to ${href}`);
 });
 
 // ---- the console ----

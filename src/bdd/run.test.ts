@@ -56,6 +56,18 @@ test("an explicit --parallel among the extra arguments wins", () => {
   assert.ok(!cucumberArgs(3, ["--parallel=5"]).includes("3"));
 });
 
+test("--shard loads the plugin that shares the scenarios out by time, in place of cucumber-js's own --shard", () => {
+  const plain = cucumberArgs(3, ["--tags", "not @local"]);
+  const at = plain.indexOf("--parallel");
+  const want = [...plain.slice(0, at), "--plugin", new URL("./share-plugin.ts", import.meta.url).href, "--plugin-options", '{"share":"2/4"}', ...plain.slice(at)];
+  assert.deepEqual(cucumberArgs(3, ["--tags", "not @local", "--shard", "2/4"]), want);
+  assert.deepEqual(cucumberArgs(3, ["--shard=2/4", "--tags", "not @local"]), want);
+});
+
+test("a --shard that names no machine is left for cucumber-js to answer", () => {
+  for (const bad of [["--shard", "5/4"], ["--shard", "0/4"], ["--shard=two"], ["--shard"]]) assert.deepEqual(cucumberArgs(3, bad).slice(-bad.length), bad);
+});
+
 // PBI 468: a stand-in for cucumber-js starts a process that ignores being asked to stop, lists it where the run says, as
 // keepProcess does, writes its process id where the test can read it, and exits without ending it.
 const STANDIN = `import { spawn } from "node:child_process";

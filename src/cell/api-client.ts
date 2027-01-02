@@ -3,6 +3,7 @@
 import type { EvidenceBack } from "./live-evidence-back.ts";
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
+import type { ItemNote } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
 import type { Verdict } from "../policy/policy.ts";
@@ -12,6 +13,7 @@ import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr, CarriedRerun, CarriedResults } from "../core/ci-wait.ts";
 import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
 import type { DeniedCall } from "./address-end.ts";
+import type { IssueRead, IssueSearch } from "./issue-tool.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
 export const CALL_TIMEOUT_MS = 90_000;
@@ -68,8 +70,17 @@ export type StageReport = {
    * stage_run.failure_reason. PBI 545: an address attempt whose agent didn't finish gives the agent's last message.
    */
   failureReason?: string;
+  /** #524: on an ended Red attempt, how many commands its agent ran that execute scenarios or unit tests, dry runs not counted. */
+  testRuns?: number;
+  /** #524: on an ended Red attempt, its wall time in milliseconds on the cell's clock. */
+  wallMs?: number;
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
   scenarioNotes?: string[];
+  /**
+   * #1535: a passed Understand attempt's last message, whole, where `message` is cut. The next claim's context hands the
+   * newest passed attempt's back as `understandNotes`, for the self-reviewer's brief.
+   */
+  understandNotes?: string;
   /**
    * #713: on a self-review report, the review its attempt rests on once the self-reviewer answered APPROVED: its own,
    * or the earlier attempt's it reused. A failed one hands it to the retry through the context's `passedReview`, with
@@ -221,6 +232,8 @@ export type TransitionBody = {
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
     pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } }; scenariosSha?: string; lockedFiles?: string[];
+  /** #1620: on `usage_limited`, that an API key with no credit left set the wait `resumeAt` ends. */
+  noCredit?: true;
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];
@@ -234,6 +247,9 @@ export type PolicyResults = { file: "pr-review" | "dod"; source: "repo" | "defau
  * also ends the claim once Specify passes, before the cell asks for sign-off.
  */
 export type LeaseAnswer = { stop: boolean; restarting?: boolean; mainRed?: boolean };
+
+/** #1525: an attempt's usage so far: the tokens and cost across all its agent calls, one still in progress included. `costPartial` says the cost leaves out tokens of a model with no known rates. */
+export type UsageReport = { stageId: string; attempt: number; tokensIn: number; tokensOut: number; costUsd: number; costPartial?: true };
 
 export type CellApi = {
   /**
@@ -269,18 +285,30 @@ export type CellApi = {
    */
   fileFlaky?(sha: string, reruns: FlakyRerun[]): Promise<FlakyOutcome[]>;
   /**
+   * #983: hands the factory a note for the run's own item, which it posts as a comment on the item's issue once,
+   * naming the stage and attempt. The same text sent again for the same attempt posts nothing more. A cell whose claim
+   * was lost gets LeaseLost, as from every other call.
+   */
+  itemNote?(b: ItemNote): Promise<void>;
+  /**
    * Ends the claim of a cell a restart stopped with no attempt open (PBI 140), or of one that ended at a stage boundary
    * while a restart was being prepared (PBI 301). Outside a restart it changes nothing.
    */
   release(): Promise<void>;
   /** Gets a write-only URL from /upload-url and puts `body` there. */
   upload(b: { kind: "transcript" | "report"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /** #1525: reports the usage so far of the attempt that runs, in one try. A cell whose claim was lost gets LeaseLost, as from every other call. */
+  usage?(b: UsageReport): Promise<void>;
   /**
    * PBI 838: the title and body of the run's own PR, `prNumber`, as the repo host has them now, read by the control
    * plane on its own token through `GET /pr-text?pr=<n>`, so the cell needs no gh to put them in the PR reviewer's brief.
    * Retried as the other calls are. The cell API turns down any other PR with a 400.
    */
   prText(prNumber: number): Promise<PrText>;
+  /** #1556: the issue tool's answer to one read of an issue of the item's repo, as its agent reads it, through `GET /issue?number=<n>`. */
+  readIssue?(q: IssueRead): Promise<string>;
+  /** #1556: the issue tool's answer to one search of the item's repo's issues, as its agent reads it. */
+  searchIssues?(q: IssueSearch): Promise<string>;
 };
 
 /** PBI 838: a PR's title and body, word for word. */
@@ -288,6 +316,8 @@ export type PrText = { title: string; body: string };
 
 export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
+  itemNote(b: ItemNote): Promise<void>;
+  usage(b: UsageReport): Promise<void>;
   /**
    * #950: hands the claim back to the factory, by POST /hand-back, when the cell's first call failed on every try. The
    * item goes back to Queued at the stage it was claimed at, and no cell death is counted.
@@ -393,6 +423,26 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
   const sleep = deps.sleep ?? realSleep;
   const call = (method: "GET" | "POST", path: string, body?: unknown, opts: { once?: boolean } = {}): Promise<any> =>
     opts.once ? once(method, path, body) : withRetries(`${method} ${path.split("?")[0]}`, () => once(method, path, body), { transient: (e) => e instanceof Transient, sleep });
+  // #1556: one use of the issue tool. It's tried once and never throws, so the agent hears at once, in plain words, when
+  // there's no answer. One goes at a time, since each holds the run's row lock while GitHub answers, and an agent can
+  // send many at once. A lost lease needs no word here: the cell's own lease check stops the run.
+  let issueTurn: Promise<unknown> = Promise.resolve();
+  const issueTool = (path: string, params: Record<string, string | number | undefined>, what: string): Promise<string> => {
+    const query = new URLSearchParams(Object.entries(params).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]])));
+    const answer = issueTurn.then(async () => {
+      try {
+        const a = await once("GET", `${path}?${query}`);
+        if (typeof a?.answer !== "string") throw new Error(`GET ${path}: the answer holds no text`);
+        return a.answer as string;
+      } catch (e) {
+        if (e instanceof Rejected) return `The issue tool can't take this request: ${e.why || `the factory answered ${e.status}`}.`;
+        log(`the issue tool got no answer for run ${cfg.runId}: ${describe(e)}`);
+        return `${what} couldn't be read now: the factory didn't answer. Go on without it, or ask again later.`;
+      }
+    });
+    issueTurn = answer;
+    return answer;
+  };
   return {
     lease: async (opts) => {
       const a = await call("POST", "/lease", { generation: cfg.generation }, opts);
@@ -404,6 +454,9 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     transition: async (b) => void (await call("POST", "/transition", b)),
     policyResults: async (b) => void (await call("POST", "/policy-results", b)),
     pr: async (b) => void (await call("POST", "/pr", b)),
+    itemNote: async (b) => void (await call("POST", "/item-note", b)),
+    // #1525: tried once, since the meter's next report gives everything used so far.
+    usage: async (b) => void (await call("POST", "/usage", b, { once: true })),
     release: async () => void (await call("POST", "/release", {})),
     handBack: async (b) => void (await call("POST", "/hand-back", b)),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),
@@ -433,6 +486,8 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       if (typeof a?.title !== "string" || typeof a?.body !== "string") throw new Error(`GET /pr-text: the answer holds no title and body`);
       return { title: a.title, body: a.body };
     },
+    readIssue: ({ number, repo, offset }) => issueTool("/issue", { number, repo, offset }, `Issue ${number}`),
+    searchIssues: ({ text, state, label }) => issueTool("/issues", { text, state, label }, "The issues"),
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });
       const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body });

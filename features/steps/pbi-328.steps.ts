@@ -37,7 +37,7 @@ function allowlist(world: object): string[] {
   return ((cell(world).context?.trustedLogins as string[] | undefined) ?? []);
 }
 
-Before({ tags: "@pbi-328" }, function () {
+Before({ tags: "@pbi-328 or @pbi-1419" }, function () {
   const world = this as { pbi328Cell?: unknown };
   let seq = 0;
   world.pbi328Cell = {

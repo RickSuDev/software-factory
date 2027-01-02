@@ -30,9 +30,10 @@ import { execFile, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { STAGE_IDS } from "../../src/config/sop.ts";
-import { dockerLauncher, EGRESS, type Launcher, type Run } from "../../src/scheduler/launcher.ts";
+import { dockerLauncher, type Launcher, type Run } from "../../src/scheduler/launcher.ts";
 import { PINNED_KEYCLOAK } from "../../src/store/keycloak-owner.ts";
 import { cellCapWatch, dockerCellEvents, type CellCapWatch, type CellEvent } from "../../src/worker/cell-caps.ts";
+import { testRunNet } from "./pbi-6.steps.ts";
 import { ctx as p8, long, need, testDb } from "./pbi-8.steps.ts";
 
 const IMAGE = "factory-cell:local";
@@ -240,7 +241,8 @@ function localLauncher(c: Ctx, script: string): Launcher {
     c.starts.push([...args]);
     return r;
   };
-  return dockerLauncher({ image: IMAGE, run });
+  // `aspire run` is a test run here, so its cells are on a network of its own (#1597).
+  return dockerLauncher({ image: IMAGE, run, net: testRunNet() });
 }
 
 type HostConfig = { Memory: number; MemorySwap: number; PidsLimit: number | null };
@@ -585,8 +587,9 @@ Then("the factory's Postgres, Keycloak and egress proxy are still running and an
   assert.equal(ready.status, 0, `Postgres isn't answering: ${ready.out}`);
   const keycloak = await fetch(`${PINNED_KEYCLOAK}/realms/master`).then((r) => r.status, () => null);
   assert.equal(keycloak, 200, "Keycloak isn't answering");
-  assert.equal(state(EGRESS).Running, true, "the egress proxy isn't running");
-  const proxy = sh(["exec", EGRESS, "node", "-e",
+  const egress = testRunNet().proxy;
+  assert.equal(state(egress).Running, true, "the egress proxy isn't running");
+  const proxy = sh(["exec", egress, "node", "-e",
     "require('net').connect(3128,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]);
   assert.equal(proxy.status, 0, `the egress proxy isn't answering: ${proxy.out}`);
 });

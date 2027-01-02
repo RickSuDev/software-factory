@@ -219,6 +219,9 @@ Then(re(`item ([0-9]+)'s item page offers "([^"]+)", "([^"]+)" and "([^"]+)"`), 
 // ---- Floor's rows ----
 
 Then(re(`item ([0-9]+)'s row in ${LIST_NAME} reads "([^"]+)"`), function (n: string, list: string, what: string) {
+  // #717's scenarios mean the text the row starts with, which its steps check.
+  const own = (this as { rowReads?: (n: string, list: string, what: string) => void }).rowReads;
+  if (own) return own(n, list, what);
   const r = rowFor(this, list, n);
   assert.ok(r.text.includes(what), `item ${n}'s row in "${list}" doesn't read "${what}": ${r.text}`);
 });

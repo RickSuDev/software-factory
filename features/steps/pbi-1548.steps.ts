@@ -119,7 +119,7 @@ function labelledBoard(world: object, fake: ReturnType<typeof fakeBacklog>): voi
   });
 }
 
-Before({ tags: "@pbi-1548 or @pbi-1562", ...long }, async function () {
+Before({ tags: "@pbi-1548 or @pbi-1562 or @pbi-1602 or @pbi-1642", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -134,7 +134,7 @@ Before({ tags: "@pbi-1548 or @pbi-1562", ...long }, async function () {
   await user("vera", "viewer");
 });
 
-After({ tags: "@pbi-1548 or @pbi-1562", ...long }, async function () {
+After({ tags: "@pbi-1548 or @pbi-1562 or @pbi-1602 or @pbi-1642", ...long }, async function () {
   // A scenario that failed before its poll ran to its end lets it end here, so nothing uses the database after it.
   const { parked } = ctx(this);
   parked?.go();

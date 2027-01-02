@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
 import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, notApprovedOver, standingSummaries, type Review } from "../types.ts";
-import { cellRepoHost, githubRepoHost, JOB_LOGS_KEPT, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
+import { cellRepoHost, githubRepoHost, issueQuery, JOB_LOGS_KEPT, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
 import { RateLimited } from "./rate-limit.ts";
 
@@ -34,14 +34,49 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await at(null).host.prText("o/r", 57), { title: "Add VAT", body: "" });
   });
 
-  test("cellToken asks for write on contents, pull requests and issues for one repo, and nothing on statuses or checks", async () => {
+  const ISSUE = "GET /repos/{owner}/{repo}/issues/{issue_number}";
+  const ghIssue = (o: object = {}) => ({ number: 12, title: "No VAT", state: "open", body: null, user: { login: "octo" }, created_at: "2026-11-20T09:00:00Z",
+    labels: [{ name: "bug" }, "factory"], repository_url: "https://api.github.com/repos/O/r", ...o });
+
+  test("issue reads an issue with its labels and an empty body, and an author whose account is gone as none (#1556)", async () => {
+    const { calls, host } = stubGitHub({ [ISSUE]: () => ghIssue({ user: null }) });
+    assert.deepEqual(await host.issue!("o/r", 12), { number: 12, title: "No VAT", state: "open", labels: ["bug", "factory"], body: "", author: "", createdAt: "2026-11-20T09:00:00Z" });
+    assert.deepEqual(calls[0].params, { owner: "o", repo: "r", issue_number: 12 });
+  });
+
+  test("issue is null for a PR, an issue moved to another repo, a deleted one and a number nothing has (#1556)", async () => {
+    const failing = (status: number) => () => { throw Object.assign(new Error("x"), { status }); };
+    for (const answer of [() => ghIssue({ pull_request: {} }), () => ghIssue({ repository_url: "https://api.github.com/repos/o/other" }), failing(410), failing(404)]) {
+      assert.equal(await stubGitHub({ [ISSUE]: answer }).host.issue!("o/r", 12), null);
+    }
+    await assert.rejects(stubGitHub({ [ISSUE]: failing(403) }).host.issue!("o/r", 12));
+  });
+
+  test("issueComments reads every page (#1556)", async () => {
+    const all = Array.from({ length: 130 }, (_, i) => ({ user: { login: "octo" }, body: `n${i}`, created_at: "2026-11-21T09:00:00Z" }));
+    const { host } = stubGitHub({ [`${ISSUE}/comments`]: (p) => all.slice((p.page - 1) * p.per_page, p.page * p.per_page) });
+    assert.deepEqual((await host.issueComments!("o/r", 12)).map((c) => c.body), all.map((c) => c.body));
+  });
+
+  test("searchIssues leaves out a PR and another repo's issue, and doesn't count them (#1556)", async () => {
+    const { host } = stubGitHub({ "GET /search/issues": () => ({ total_count: 3, incomplete_results: false,
+      items: [ghIssue(), ghIssue({ pull_request: {} }), ghIssue({ repository_url: "https://api.github.com/repos/o/other" })] }) });
+    const found = await host.searchIssues!("o/r", { text: "VAT" });
+    assert.deepEqual([found.issues.map((i) => i.number), found.total, found.incomplete], [[12], 1, false]);
+  });
+
+  test("issueQuery quotes each word and phrase, so no text or label adds a qualifier (#1556)", () => {
+    assert.equal(issueQuery("o/r", { text: 'VAT "per line" repo:x/y OR' }), '"VAT" "per line" "repo:x/y" "OR" repo:o/r is:issue');
+    assert.equal(issueQuery("o/r", { text: 'a\\" repo:x/y "', state: "open", label: "good first issue" }), '"a" "repo:x/y" repo:o/r is:issue state:open label:"good first issue"');
+  });
+
+  test("cellToken asks for write on contents and pull requests for one repo, and nothing on issues, statuses or checks (#983)", async () => {
     const { calls, host } = stubGitHub({ "POST /app/installations/{installation_id}/access_tokens": () => ({ token: "ghs_x", expires_at: "2026-11-06T10:00:00Z" }) });
     assert.deepEqual(await host.cellToken("ricksu978/software-factory"), { token: "ghs_x", expiresAt: "2026-11-06T10:00:00Z" });
     const p = calls[0].params;
     assert.equal(p.installation_id, 7);
     assert.deepEqual(p.repositories, ["software-factory"]);
-    assert.deepEqual(p.permissions, { contents: "write", pull_requests: "write", issues: "write" });
-    assert.ok(!("statuses" in p.permissions) && !("checks" in p.permissions));
+    assert.deepEqual(p.permissions, { contents: "write", pull_requests: "write" });
   });
 
   test("readToken asks for read on contents of one repo and nothing else (PBI 1076)", async () => {
@@ -115,6 +150,14 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.requestReviewers("o/r", 3, ["fallback"]), ["writer", "org/docs-team"]);
     const req = calls.find((c) => c.route.endsWith("/requested_reviewers"))!.params;
     assert.deepEqual([req.reviewers, req.team_reviewers], [["writer"], ["docs-team"]]);
+  });
+
+  test("requestReviewFrom asks the people it's given and nobody else, without reading CODEOWNERS (#1638)", async () => {
+    const { calls, host } = stubGitHub({ "POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers": () => ({}) });
+    await host.requestReviewFrom("o/r", 3, []);
+    assert.equal(calls.length, 0, "nobody to ask, so no call");
+    await host.requestReviewFrom("o/r", 3, ["octo"]);
+    assert.deepEqual(calls.map((c) => c.params), [{ owner: "o", repo: "r", pull_number: 3, reviewers: ["octo"] }]);
   });
 
   test("requestReviewers falls back when the repo has no CODEOWNERS", async () => {
@@ -246,6 +289,15 @@ describe("githubRepoHost", () => {
     const thread = (id: string, isResolved: boolean, body: string) => ({ id, isResolved, path: "a.ts", line: 4, comments: { nodes: [{ author: { login: "dev" }, body }] } });
     const { host } = stubGitHub({}, () => ({ repository: { pullRequest: { reviewThreads: { nodes: [thread("t1", true, "done"), thread("t2", false, "fix this")] }, reviews: { nodes: [] } } } }));
     assert.deepEqual(await host.openReviewComments("o/r", 3), [{ threadId: "t2", path: "a.ts", line: 4, author: "dev", body: "fix this" }]);
+  });
+
+  test("resolvedFindings returns the comment that opened each resolved thread, and nothing from an open one (#1419)", async () => {
+    const comment = (typename: string, login: string, body: string) => ({ author: { __typename: typename, login }, body });
+    const thread = (id: string, isResolved: boolean, ...nodes: unknown[]) => ({ id, isResolved, path: "a.ts", line: null, comments: { nodes } });
+    const { host } = stubGitHub({}, () => ({ repository: { pullRequest: { reviewThreads: { nodes: [
+      thread("t1", true, comment("Bot", "factory", "Misses the VAT."), comment("User", "dev", "Agreed")),
+      thread("t2", false, comment("User", "dev", "fix this")), thread("t3", true)] }, reviews: { nodes: [] } } } }));
+    assert.deepEqual(await host.resolvedFindings!("o/r", 3), [{ threadId: "t1", path: "a.ts", line: null, author: "factory[bot]", body: "Misses the VAT." }]);
   });
 
   test("openReviewComments adds a standing changes-requested summary after the thread comments, and skips a pending review", async () => {
@@ -405,7 +457,7 @@ describe("githubRepoHost", () => {
 
   test("the cell's repo host can post a review, resolve a thread and read the open threads", () => {
     const host = cellRepoHost(async () => "t");
-    for (const k of ["postReview", "editReview", "resolveThread", "openReviewComments", "prReviews"] as const) assert.equal(typeof host[k], "function", k);
+    for (const k of ["postReview", "editReview", "resolveThread", "openReviewComments", "prReviews", "requestReviewFrom"] as const) assert.equal(typeof host[k], "function", k);
   });
 
   test("prReviews lists the PR's submitted reviews oldest first, with each author's login and state (PBI 318)", async () => {
@@ -419,6 +471,14 @@ describe("githubRepoHost", () => {
       { id: "3", author: "owner", state: "approved", body: "" },
     ]);
     assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 3, per_page: 100 });
+  });
+
+  test("prReviews names each review's commit, and openReviewComments the review each comment belongs to (#1549)", async () => {
+    const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [{ id: 42, state: "COMMENTED", body: "One", commit_id: "abc", user: { login: "factory[bot]" } }] },
+      () => ({ repository: { pullRequest: { reviewThreads: { nodes: [{ id: "t", isResolved: false, path: "a.ts", line: 1,
+        comments: { nodes: [{ author: null, body: "a", pullRequestReview: { databaseId: 42 } }] } }] }, reviews: { nodes: [] } } } }));
+    assert.equal((await host.prReviews("o/r", 3))[0]!.commitSha, "abc");
+    assert.equal((await host.openReviewComments("o/r", 3))[0]!.review, "42");
   });
 
   test("editReview replaces a posted review's body, and a refusal rejects with GitHub's status (#1533)", async () => {
@@ -650,13 +710,13 @@ describe("githubRepoHost", () => {
         { name: "e2e", status: "queued", conclusion: null },
       ] }),
       "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 2, statuses: [
-        { context: "deploy/preview", state: "pending" },
-        { context: "license", state: "error" },
+        { context: "deploy/preview", state: "pending", updated_at: "2026-12-06T09:00:00Z" },
+        { context: "license", state: "error", updated_at: "2026-12-06T09:40:00Z" },
       ] }),
     });
     assert.deepEqual(await host.reportedChecksOnSha!("o/r", "abc"), [
       { name: "lint", pending: false }, { name: "e2e", pending: true },
-      { name: "deploy/preview", pending: true, status: true }, { name: "license", pending: false, status: true },
+      { name: "deploy/preview", pending: true, status: true }, { name: "license", pending: false, status: true, completedAt: "2026-12-06T09:40:00Z" },
     ]);
     assert.equal(calls.length, 2, "a failed Actions job's log isn't downloaded");
     assert.ok(calls.every((c) => c.params.ref === "abc"));
@@ -1161,7 +1221,7 @@ describe("ownersOf", () => {
 describe("githubRepoHost merges (PBI 181)", () => {
   test("mergeView reads the merge state, head and body, and names each reviewer whose latest non-comment review approves", async () => {
     const { host } = stubGitHub({
-      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "the body", title: "Add orders" }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "the body", title: "Add orders", user: { login: "lee" } }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [
         { state: "APPROVED", submitted_at: "2026-11-06T01:00:00Z", user: { login: "octo" } },
         { state: "COMMENTED", submitted_at: "2026-11-06T02:00:00Z", user: { login: "octo" } },
@@ -1172,23 +1232,26 @@ describe("githubRepoHost merges (PBI 181)", () => {
       ],
     });
     assert.deepEqual(await host.mergeView("o/r", 3), {
-      mergeState: "clean", headSha: "h1", body: "the body", approvedBy: ["octo"], title: "Add orders",
+      mergeState: "clean", headSha: "h1", body: "the body", approvedBy: ["octo"], title: "Add orders", author: "lee",
     });
   });
 
-  test("mergeView reads no commits, and prCommitMessages reads each commit's message but a merge commit's, oldest first (#1132)", async () => {
+  test("mergeView reads no commits, and prCommits reads each commit's message and author but a merge commit's, oldest first (#1132)", async () => {
     const { calls, host } = stubGitHub({
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "", title: "t" }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/commits": () => [
-        { commit: { message: "Add order scenarios" }, parents: [{}] },
+        { commit: { message: "Add order scenarios", author: { name: "Lee", email: "lee@example.com" } }, author: { login: "lee" }, parents: [{}] },
         { commit: { message: "Merge origin/main at 6b7dad1" }, parents: [{}, {}] },
-        { commit: { message: "Make it pass [skip ci]" }, parents: [{}] },
+        { commit: { message: "Make it pass [skip ci]", author: { name: "Pat", email: "pat@example.com" } }, author: null, parents: [{}] },
       ],
     });
     await host.mergeView("o/r", 3);
     assert.ok(!calls.some((c) => c.route.endsWith("/commits")), "mergeView asked GitHub for the PR's commits");
-    assert.deepEqual(await host.prCommitMessages("o/r", 3), ["Add order scenarios", "Make it pass [skip ci]"]);
+    assert.deepEqual(await host.prCommits("o/r", 3), [
+      { message: "Add order scenarios", author: { name: "Lee", email: "lee@example.com", login: "lee" } },
+      { message: "Make it pass [skip ci]", author: { name: "Pat", email: "pat@example.com", login: null } },
+    ]);
   });
 
   test("mergeView reads a missing merge state or body as unknown and empty", async () => {
@@ -1196,7 +1259,7 @@ describe("githubRepoHost merges (PBI 181)", () => {
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ head: { sha: "h1" }, body: null, title: "t" }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
     });
-    assert.deepEqual(await host.mergeView("o/r", 3), { mergeState: "unknown", headSha: "h1", body: "", approvedBy: [], title: "t" });
+    assert.deepEqual(await host.mergeView("o/r", 3), { mergeState: "unknown", headSha: "h1", body: "", approvedBy: [], title: "t", author: null });
   });
 
   test("mergePr squash-merges at the head it was given and returns the merge commit", async () => {

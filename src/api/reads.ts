@@ -10,12 +10,14 @@ import type { ItemState } from "../core/states.ts";
 import { FEATURE_CHANGE } from "../control/decisions.ts";
 import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
-import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
+import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type OnHoldRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
+import { overdueItems } from "../store/ci-wait-overdue.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
+import { itemPrs } from "../store/item-prs.ts";
 import { issueRepos } from "../store/issues.ts";
-import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, LEFT_IN_PROGRESS, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
+import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, LEFT_IN_PROGRESS_SAID, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -90,8 +92,8 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   )).rows.map(withheld);
   const reviews = (await pool.query(
     `select i.id, i.external_id, i.title, i.state, (select max(at) from event e where e.item_id = i.id and e.payload->>'to' = 'InReview') as since,
-       r.pr_number, r.pr_url, r.merge_withheld
-     from item i left join lateral (select pr_number, pr_url, merge_withheld from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
+       r.merge_withheld
+     from item i left join lateral (select merge_withheld from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'InReview'`,
   )).rows.map(withheld);
   // PBI 366: an item in FeatureChangeRequest waits on the Product Owner from its move there, with no question asked.
@@ -103,18 +105,21 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const capacity = (await pool.query<{ review_capacity: number }>("select review_capacity from wip_policy limit 1")).rows[0]?.review_capacity ?? 3;
   // An engine rule or a judge flag is stored at index 0 with its explanation in reason, as the gate's comment reads it.
   // A Not ready item waits from its last move to NotReady, or else from the gate's verdict.
-  const notReady = (await pool.query<{ id: string; external_id: string; title: string; state: string; failed: string[]; since: Date | null }>(
-    `select i.id, i.external_id, i.title, i.state, coalesce(array_agg(case when p.criterion_index > 0 then p.criterion else p.reason end order by p.criterion_index)
+  // #1623: one on hold is nothing the owner means to act on, so it's listed apart, oldest first.
+  const allNotReady = (await pool.query<{ id: string; external_id: string; title: string; state: string; held: boolean; failed: string[]; since: Date | null }>(
+    `select i.id, i.external_id, i.title, i.state, i.held, coalesce(array_agg(case when p.criterion_index > 0 then p.criterion else p.reason end order by p.criterion_index)
        filter (where p.id is not null), '{}') as failed,
        coalesce((select max(e.at) from event e where e.item_id = i.id and e.kind in ('transition', 'override') and e.payload->>'to' = 'NotReady'), max(p.at)) as since
      from item i left join policy_result p on p.item_id = i.id and p.file = 'dor' and p.status = 'failed'
        and p.at = (select max(at) from policy_result where item_id = i.id and file = 'dor')
-     where i.state = 'NotReady' group by i.id`,
+     where i.state = 'NotReady' group by i.id order by since nulls last, i.id`,
   )).rows;
+  const notReady = allNotReady.filter((r) => !r.held).map(({ held: _, ...r }) => r);
+  const notReadyOnHold: Omit<OnHoldRow, "repo">[] = allNotReady.filter((r) => r.held).map(({ id, external_id, title }) => ({ id, external_id, title }));
   // PBI 960: an Accepted item whose live evidence hasn't shown live_evidence_hours after the running factory began running
   // its merge waits on a person from then, with the check, what the factory found and the commit it runs.
-  const liveEvidence = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date | null; live_evidence: LiveEvidenceOverdue; pr_number: number | null; pr_url: string | null }>(
-    `select i.id, i.external_id, i.title, i.state, r.live_evidence_since as since, r.live_evidence_overdue as live_evidence, r.pr_number, r.pr_url
+  const liveEvidence = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date | null; live_evidence: LiveEvidenceOverdue }>(
+    `select i.id, i.external_id, i.title, i.state, r.live_evidence_since as since, r.live_evidence_overdue as live_evidence
      from item i join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'Accepted' and r.live_evidence_overdue is not null`,
   )).rows;
@@ -131,25 +136,29 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
      from main_break b join repo on repo.id = b.repo_id left join item charged on charged.id = b.item_id left join item bug on bug.id = b.bug_item_id
      where b.cleared_at is null order by b.at`,
   )).rows.map(({ repo_url, ...b }): MainBreakRow => ({ ...b, repo: repoName(repo_url) }));
+  // #1620: when the last wait of an open run ends, since the scheduler starts nothing while any run waits.
+  const runWaitsUntil = (await pool.query<{ until: Date | null }>(
+    "select max(resume_at) as until from run where ended_at is null and resume_at > $1", [opts.now ?? new Date()],
+  )).rows[0].until;
   const overrides = await activeOverrides(pool, new Date());
   const overridden = new Set(overrides.filter((o) => o.scope === "item").map((o) => o.targetId));
   const badges = (r: { id: string; held: boolean }) => [...(r.held ? ["held"] : []), ...(overridden.has(r.id) ? ["override"] : [])];
   // PBI 292: an item In progress whose run's newest attempt is a Green attempt sent back to fix a CI failure is fixing
   // CI, with the commit CI failed on and the failed checks.
-  // The last agent message is the newest non-empty one the open run's stages sent (the cell API cuts it to 500). The
+  // The last agent message is the newest non-empty one the open run's stages sent (cut to 500 characters, since #541 keeps a passed Specify's whole). The
   // factory's own note on an attempt it closed (PBI 239), or stopped as its item left
   // InProgress without a report from its cell (PBI 574, PBI 583, #1103), isn't an agent message, so Floor skips it; Run detail shows it.
   // A dead cell's exit code and last lines (PBI 719) stay on Run detail too: Floor cuts them off the stall check's note.
   const active = (await pool.query(
-    `select i.id, i.external_id, i.title, i.state, i.held, r.next_stage as stage, r.pr_number, r.pr_url,
+    `select i.id, i.external_id, i.title, i.state, i.held, r.next_stage as stage,
        (select max(started_at) from stage_run s where s.run_id = r.id) as since,
        coalesce((select sum(cost_usd) from stage_run s where s.run_id = r.id), 0)::text as cost,
-       (select split_part(message, $2, 1) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 and message <> all($3::text[]) order by ended_at desc nulls last, started_at desc limit 1) as message,
+       (select left(split_part(message, $2, 1), 500) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 and message <> all($3::text[]) order by ended_at desc nulls last, started_at desc limit 1) as message,
        (select case when s.stage_id = 'green' then s.ci_failure end from stage_run s
          where s.run_id = r.id order by s.started_at desc, s.attempt desc limit 1) as ci_failure
      from item i left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'InProgress' order by i.title`,
-    [LEASE_RAN_OUT, CELL_EXIT_DETAIL, LEFT_IN_PROGRESS],
+    [LEASE_RAN_OUT, CELL_EXIT_DETAIL, LEFT_IN_PROGRESS_SAID],
   )).rows.map(({ held, ...a }) => ({ ...a, badges: badges({ id: a.id, held }), waitsOn: [] as string[] }));
   const factory = overrides.filter((o) => o.scope === "factory").map((o) => ({ kind: o.kind, reason: o.reason }));
   // A restart being prepared (PBI 140) and a drain (PBI 316) both show how many cells still hold a live lease, counted
@@ -171,6 +180,8 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
   // claimable, as the scheduler skips them, and their rows say they wait on CI.
   const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date(), opts.repoHost);
+  // #893: the ones a tick didn't claim after that wait ended say so, and why, and never that they wait on CI.
+  const overdue = await overdueItems(pool);
   // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
   const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS,
     (await mainIsRed(pool)) ? { bugOnly: true, skip: onCi } : { skip: onCi, ...(prs >= capacity ? { only: work.map((w) => w.id) } : {}) });
@@ -186,9 +197,18 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
     `select c.id as child, p.id, p.external_id from split_child sc join item p on p.id = sc.parent_id
      join item c on c.source_id = p.source_id and c.external_id = sc.external_id`,
   )).rows.map((r) => [r.child, { id: r.id, external_id: r.external_id }]));
-  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed, ...allFailed, ...liveEvidence].map((r) => r.id));
+  const listed = [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...failed, ...allFailed, ...liveEvidence].map((r) => r.id);
+  const repos = await issueRepos(pool, [...listed, ...[...notReadyOnHold, ...baseFails].map((r) => r.id)]);
+  // #717: each row in a list names the item's PR, by the newest run that has one. The banners and the on-hold line (#1623) don't.
+  const prOf = await itemPrs(pool, listed);
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
+  const named = <T extends { id: string }>(rows: T[]) => withRepo(rows).map((r) => ({ ...r, pr_number: null, pr_url: null, ...prOf.get(r.id) }));
   const part = (id: string) => parents.get(id) ?? null;
+  // #1733: the In progress and queued items whose own issue carries the "data-collection" label, which Production Line
+  // marks. The label stays on a finished item, so the read names the rows it's for.
+  const dataCollection = new Set((await pool.query<{ id: string }>(
+    "select id from item where id = any($1::uuid[]) and data_collection_label", [[...active, ...queue].map((r) => r.id)],
+  )).rows.map((r) => r.id));
   const waiting: Omit<WaitingOnYouRow, "repo">[] = [
     ...asked.map((r) => ({ ...r, why: r.state === "SignOff" ? "sign-off" as const : "question" as const, partOf: part(r.id) })),
     ...reviews.map((r) => ({ ...r, why: "review" as const, partOf: part(r.id) })),
@@ -200,20 +220,21 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
     badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
-    ...(onCi.has(r.id) ? { waiting_on_ci: true } : {}),
+    data_collection: dataCollection.has(r.id),
+    ...(overdue.has(r.id) ? { ci_overdue: overdue.get(r.id)! } : onCi.has(r.id) ? { waiting_on_ci: true } : {}),
   });
   const inQueue = new Map(queue.map((r) => [r.id, r]));
   const lists = twoLists({
-    waiting: withRepo(waiting),
-    inProgress: withRepo(active.map((a) => ({ ...a, partOf: part(a.id) }))),
-    claimable: withRepo(claimable.flatMap((c) => (inQueue.has(c.id) ? [queued(inQueue.get(c.id)!)] : []))),
-    queue: withRepo(queue.map(queued)),
+    waiting: named(waiting),
+    inProgress: named(active.map((a) => ({ ...a, partOf: part(a.id), data_collection: dataCollection.has(a.id) }))),
+    claimable: named(claimable.flatMap((c) => (inQueue.has(c.id) ? [queued(inQueue.get(c.id)!)] : []))),
+    queue: named(queue.map(queued)),
   });
-  const failedList: FailedRow[] = withRepo(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
+  const failedList: FailedRow[] = named(allFailed.map((f) => ({ ...f, partOf: part(f.id) })));
   return {
-    ...lists, failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
+    ...lists, notReadyOnHold: withRepo(notReadyOnHold), failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,
-    restart, running, cellImage: await readCellImage(pool),
+    restart, running, runWaitsUntil, cellImage: await readCellImage(pool),
   };
 }
 
@@ -258,7 +279,8 @@ export async function phase0(pool: pg.Pool): Promise<Phase0Row[]> {
 /**
  * The 100 newest events, newest first, for the activity log (PBI 105). Only `from`, `to` and `event` leave the
  * payload, so a decision's text or a readiness detail never reaches the page. A setting change (PBI 175) also gives its
- * setting, and its reason (PBI 176), which an operator wrote for everyone to read. A factory-wide event has no item.
+ * setting, and its reason (PBI 176), which an operator wrote for everyone to read. A setting change and a priority
+ * change (#755) name who made them. A factory-wide event has no item.
  */
 export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
   const rows = (await pool.query<Omit<ActivityRow, "repo"> & { item_id: string | null }>(
@@ -267,7 +289,7 @@ export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
        case when e.kind = 'setting' then e.payload->>'reason' end as reason,
        e.kind = 'setting' and coalesce(e.payload->>'cleared', '') = 'true' as cleared
      from event e left join item i on i.id = e.item_id
-       ${actorJoin("e.kind = 'setting'")}
+       ${actorJoin("e.kind in ('setting', 'priority')")}
      order by e.at desc, e.id desc limit 100`,
   )).rows;
   const repos = await issueRepos(pool, [...new Set(rows.flatMap((r) => (r.item_id ? [r.item_id] : [])))]);
@@ -337,7 +359,7 @@ export async function featureChangeDecision(pool: pg.Pool, id: string): Promise<
 /**
  * Where an item stands, for Run detail in the API (redesign step 8b): an operator's override
  * buttons, or null for anyone else, its Start now with its open dependencies (PBI 1080) and a Move the board's order
- * ended, which anyone sees, its claim key,
+ * ended, which anyone sees, its claim key, whether its issue carries the "data-collection" label (#1733),
  * a Split parent's children and a Failed item's last re-check. `repoHost` is the one Floor reads CI with, so a dependency
  * the scheduler passes over while CI on its commit runs says so, as Floor's row for it does (PBI 515).
  */
@@ -345,7 +367,9 @@ export async function itemStanding(
   pool: pg.Pool, id: string, state: string, canOperate: boolean, now = new Date(),
   repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile">>,
 ) {
-  const held = (await pool.query<{ held: boolean }>("select held from item where id = $1", [id])).rows[0].held;
+  const { held, dataCollection } = (await pool.query<{ held: boolean; dataCollection: boolean }>(
+    `select held, data_collection_label as "dataCollection" from item where id = $1`, [id],
+  )).rows[0];
   // An active Start now shows to anyone who opens the page (PBI 265).
   const startNow = (await pool.query<{ reason: string; by: string | null }>(
     `select o.reason, u.github_login as by from override o left join "user" u on u.id = o.created_by
@@ -388,6 +412,7 @@ export async function itemStanding(
     unlocked,
     moveEnded,
     claim,
+    dataCollection,
     splitInto: (await splitChildren(pool, [id])).get(id) ?? [],
     recheck: await recheckOf(pool, id, state),
     featuresMissing: await featuresMissingOf(pool, id, state),

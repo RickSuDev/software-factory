@@ -41,6 +41,11 @@ export function blockedReason(deps: string[]): string {
   return `Waits on ${names}, ${refs.length === 1 ? "which is" : "which are"} still open. It starts once ${refs.length === 1 ? "it closes" : "they close"}.`;
 }
 
+/** #893: how long an item has been overdue for its CI re-check, and each reason the latest tick didn't claim it. */
+export function overdueLine(o: { since: string; reasons: string[] }, now: Date): string {
+  return [`Overdue for its CI re-check for ${age(o.since, now)}`, ...o.reasons].map((s) => `${s}.`).join(" ");
+}
+
 /** "#1", "#1 and #2", "#1, #2 and #3". */
 function refs(ids: string[]): string {
   const r = ids.map((id) => `#${id}`);
@@ -81,14 +86,15 @@ export function dependencyNext(d: { state: string | null; held: boolean; answere
 /**
  * Run detail's line on the claim key (PBI 320, PBI 378, PBI 491, PBI 514). Neither "Final-stage" nor "bug label" shows
  * where it doesn't apply. PBI 514: a bug item comes before every item without the label, whatever its group or priority,
- * so the final-stage group puts an item ahead only of the items that match it on the label.
+ * so the final-stage group puts an item ahead only of the items that match it on the label. #1734: the same goes for a
+ * data collection item, one that carries the "data-collection" label itself, which dataCollectionLine gives the place of.
  */
-export function claimLines(k: ClaimKey): string {
+export function claimLines(k: ClaimKey, dataCollection = false): string {
   const priority = k.priorityFrom
     ? `Priority ${k.priority}, from #${k.priorityFrom.externalId}, which depends on it. Its own priority on the board is ${k.own}.`
     : `Priority ${k.priority}.`;
   // A Run detail line on an item without the label never says "bug" (PBI 378).
-  const others = k.bug ? "the other bug items" : "every item that isn't final-stage or labelled to come first";
+  const others = k.bug ? "the other bug items" : dataCollection ? "the other data collection items" : "every item that isn't final-stage or labelled to come first";
   const group = !k.finalStage ? ""
     : k.finalStageFrom ? ` Final-stage because #${k.finalStageFrom.externalId} depends on it, so it's claimed ahead of ${others} while that dependency stands.`
     : ` Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of ${others}.`;
@@ -102,18 +108,39 @@ export function claimLines(k: ClaimKey): string {
 
 /**
  * PBI 491, PBI 514: Floor's mark on a waiting item in "Production Line" that comes before every item without the label
- * because it carries the "bug" label itself, at every priority and in the final-stage group or out of it. Null otherwise.
+ * because it carries the "bug" label itself, at every priority and in the final-stage group or out of it. #1734: one
+ * that carries the "data-collection" label comes right after them, unless it's claimed earlier than its label puts it.
+ * Null otherwise, an item that only takes its place from one that depends on it included.
  */
-export function bugFirstLine(k: ClaimKey): string | null {
-  return k.bug ? "first as a bug item" : null;
+export function placeLine(k: ClaimKey, dataCollection = false): string | null {
+  return k.bug ? "first as a bug item" : dataCollection && atLabelPlace(k) ? "right after the bugs" : null;
 }
 
-/** The banner for a drain (PBI 316): the cells still running, then that it's done. With no count, its reason alone. */
+/**
+ * #1734: whether a data collection item is claimed where its label puts it. It's claimed earlier when it counts as
+ * Start now, or when it takes a place among the bug items, as when an unfinished one depends on it.
+ */
+const atLabelPlace = (k: ClaimKey) => k.place === 1 && !k.startNow;
+
+/**
+ * #1734: Run detail's line beside the data collection mark. A bug item's place is in claimLines instead. One claimed
+ * earlier than its label puts it says why, without the word "bug", which would read as the bug mark (#1733).
+ */
+export function dataCollectionLine(k: ClaimKey | null | undefined): string {
+  const place = !k || k.bug ? ""
+    : atLabelPlace(k) ? ", so it's claimed right after the bugs, before every other item, whatever its group or priority"
+    : k.startNow ? ", but it counts as Start now, so it's claimed earlier than the label puts it"
+    : k.place === 0 ? ", but it's claimed earlier than the label puts it, because of an item that depends on it"
+    : "";
+  return `Its issue carries the data-collection label${place}.`;
+}
+
+/** The banner for a drain (PBI 316): the cells still running, then, marked ✅, that it's done (#743). With no count, its reason alone. */
 export function drainLine(reason: string, running: number | undefined): string {
   if (running === undefined) return `Draining: ${reason}`;
   const text = running > 0
     ? `Draining: ${plural(running, "cell", "cells")} still running.`
-    : "Drain done. No cell is running, so it's safe to restart the factory or stop Docker.";
+    : "✅ Drain done. No cell is running, so it's safe to restart the factory or stop Docker.";
   return `${text} Reason: ${reason}.`;
 }
 
@@ -143,13 +170,14 @@ export function recheckLine(at: string | null, zone: string, sentence: boolean):
 /** Only a move between states shows where it came from and went. An SOP move (PBI 173) shows its old and new versions. */
 const MOVES = new Set(["transition", "override", "sop_moved"]);
 
-/** Activity's Move cell: a move, a setting change with who made it and why (PBI 175, PBI 176), or nothing. */
+/** Activity's Move cell: a move, a setting change with who made it and why (PBI 175, PBI 176), a priority change with who made it (#755), or nothing. */
 export function moveLine(e: ActivityData["events"][number]): string {
   if (e.kind === "setting") {
     // #1404: a cleared coding model names the model set before it and the SOP's, in use again.
     if (e.cleared) return `${e.actor ?? ""} cleared ${e.setting ?? ""} from ${e.from ?? "not set"}, back to ${e.to ?? "not set"}${e.reason ? ` because ${e.reason}` : ""}`;
     return `${e.actor ?? ""} changed ${e.setting ?? ""} from ${e.from ?? "not set"} to ${e.to ?? "not set"}${e.reason ? ` because ${e.reason}` : ""}`;
   }
+  if (e.kind === "priority") return `${e.actor ?? ""} changed the priority from ${e.from ?? ""} to ${e.to ?? ""}`;
   if (!MOVES.has(e.kind)) return "";
   return `${e.from ?? ""} → ${e.to ?? ""}${e.kind === "transition" && e.event ? ` (${e.event})` : ""}`;
 }

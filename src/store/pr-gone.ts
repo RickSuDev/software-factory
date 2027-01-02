@@ -41,19 +41,25 @@ export async function prWaits(c: pg.Pool | pg.PoolClient): Promise<PrWait[]> {
  * runs as it would have.
  */
 export async function goneOf(waits: PrWait[], repoHost: Pick<RepoHost, "prState">): Promise<Set<string>> {
+  return new Set((await howGone(waits, repoHost)).keys());
+}
+
+/** #893: goneOf's items, each with whether its PR merged or closed without a merge, which an overdue item's reasons say. */
+export type GoneItems = Map<string, "merged" | "closed">;
+async function howGone(waits: PrWait[], repoHost: Pick<RepoHost, "prState">): Promise<GoneItems> {
   const byPr = new Map<string, PrWait[]>();
   for (const w of waits) {
     const key = `${w.repo}#${w.pr}`;
     byPr.set(key, [...(byPr.get(key) ?? []), w]);
   }
-  const out = new Set<string>();
+  const out: GoneItems = new Map();
   await Promise.all([...byPr.entries()].map(async ([key, ws]) => {
     try {
       const pr = await repoHost.prState(ws[0]!.repo, ws[0]!.pr, []);
       if (pr.open) return;
       for (const w of ws) {
         if (!pr.merged && !PR_STAGES.includes(w.stage ?? "")) continue;
-        out.add(w.itemId);
+        out.set(w.itemId, pr.merged ? "merged" : "closed");
         console.log(`scheduler: passing over item ${w.itemId}, since PR ${key} ${pr.merged ? "merged" : "closed without a merge"}`);
       }
     } catch (e) {
@@ -64,8 +70,8 @@ export async function goneOf(waits: PrWait[], repoHost: Pick<RepoHost, "prState"
 }
 
 /** The Queued or answered items whose PR merged, or closed at address or pr-review, as the repo host answers now. */
-export async function prGone(c: pg.Pool | pg.PoolClient, repoHost: Pick<RepoHost, "prState"> | undefined): Promise<Set<string>> {
-  if (!repoHost) return new Set();
+export async function prGone(c: pg.Pool | pg.PoolClient, repoHost: Pick<RepoHost, "prState"> | undefined): Promise<GoneItems> {
+  if (!repoHost) return new Map();
   const waits = await prWaits(c);
-  return waits.length === 0 ? new Set() : goneOf(waits, repoHost);
+  return waits.length === 0 ? new Map() : howGone(waits, repoHost);
 }

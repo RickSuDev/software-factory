@@ -1,7 +1,7 @@
 // #1577's git cases that its scenarios don't already pin.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -77,15 +77,67 @@ describe("changedSince", () => {
     assert.match(since!.changes!.diff!, /^\+limit$/m);
   });
 
-  test("a text conflict committed with git's markers as they are gives null, so the line is judged whole", async () => {
-    const { dir, git, commit, onBase } = repo();
-    const passed = commit("shared.txt", "the item's\n");
-    onBase("shared.txt", "the base's\n");
+  /** A passed commit whose `shared.txt` conflicts with the base in two places, with a real `git merge` of the base under way. */
+  const midMerge = (...config: string[]) => {
+    const r = repo();
+    const text = (first: string, last: string) => `${first}\n${"same\n".repeat(10)}${last}\n`;
+    r.onBase("shared.txt", text("first", "last"));
+    r.git("merge", "-q", "--ff-only", "origin/main");
+    const passed = r.commit("shared.txt", text("the item's first", "the item's last"));
+    r.onBase("shared.txt", text("the base's first", "the base's last"));
+    assert.throws(() => r.git(...config, "merge", "-q", "origin/main"));
+    const marked = readFileSync(join(r.dir, "shared.txt"), "utf8");
+    assert.equal(marked.match(/^<{7} HEAD$/gm)?.length, 2, marked);
+    return { ...r, passed, marked };
+  };
+
+  for (const style of ["merge", "diff3"]) {
+    test(`a real merge committed with its markers in it gives null, in git's ${style} style`, async () => {
+      const { dir, commit, passed, marked } = midMerge("-c", `merge.conflictStyle=${style}`);
+      assert.equal(await changedSince(dir, "origin/main", passed, commit("shared.txt", marked)), null);
+    });
+  }
+
+  test("markers as `git merge-tree` labels them give null too", async () => {
+    const { dir, git, passed } = midMerge();
     const tip = git("rev-parse", "origin/main");
-    // Merged by commit, as the check merges, so both trees hold the same marker labels.
     const { tree } = await mergedTree(dir, passed, tip);
     const head = git("commit-tree", tree, "-p", passed, "-p", tip, "-m", "merge with the markers left in");
     assert.equal(await changedSince(dir, tip, passed, head), null);
+  });
+
+  test("markers left in give null when something else changed since too", async () => {
+    const { dir, commit, passed, marked } = midMerge();
+    commit("shared.txt", marked);
+    assert.equal(await changedSince(dir, "origin/main", passed, commit("limit.txt", "limit\n")), null);
+  });
+
+  test("one conflict settled and another left with its markers gives null", async () => {
+    const { dir, commit, passed, marked } = midMerge();
+    const half = marked.replace(/^<{7}[^]*?^>{7}.*\n/m, "settled\n");
+    assert.equal(half.match(/^<{7} HEAD$/gm)?.length, 1, half);
+    assert.equal(await changedSince(dir, "origin/main", passed, commit("shared.txt", half)), null);
+  });
+
+  test("one marker line left behind gives null", async () => {
+    const { dir, commit, passed, marked } = midMerge();
+    const settled = marked.replace(/^<{7}[^]*?^>{7}.*\n/gm, "settled\n");
+    assert.equal(await changedSince(dir, "origin/main", passed, commit("shared.txt", `${settled}>>>>>>> origin/main\n`)), null);
+  });
+
+  test("a file moved with its markers in it gives null", async () => {
+    const { dir, git, commit, passed, marked } = midMerge();
+    commit("shared.txt", marked);
+    git("mv", "shared.txt", "moved.txt");
+    git("commit", "-q", "-m", "move it");
+    assert.equal(await changedSince(dir, "origin/main", passed, git("rev-parse", "HEAD")), null);
+  });
+
+  test("markers committed and then settled show how they were settled", async () => {
+    const { dir, commit, passed, marked } = midMerge();
+    commit("shared.txt", marked);
+    const since = await changedSince(dir, "origin/main", passed, commit("shared.txt", "settled\n"));
+    assert.match(since!.changes!.diff!, /^\+settled$/m);
   });
 
   test("a base commit the branch doesn't hold yet changes nothing", async () => {

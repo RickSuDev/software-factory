@@ -75,6 +75,23 @@ async function allMarked(dir: string, tree: string, staged: Staged[]): Promise<b
   });
 }
 
+/** A conflict marker line, whatever its label: `git merge` labels our side `HEAD`, where `git merge-tree` names the commit. */
+const MARKER_LINE = "^(<{7,}|[|]{7,}|>{7,})( |$)";
+
+/**
+ * Whether `head` still holds conflict markers, so some conflict isn't settled. Looks in the paths that conflicted and in
+ * each one that differs from `tree`, git's own merge, since a file may have been moved with its markers in it.
+ */
+async function holdsMarkers(dir: string, tree: string, head: string, staged: Staged[]): Promise<boolean> {
+  const changed = (await git(dir, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", tree, head)).split("\0").filter(Boolean);
+  const paths = [...new Set([...staged.map((s) => s.path), ...changed])];
+  return git(dir, "--literal-pathspecs", "grep", "-q", "-a", "-E", "-e", MARKER_LINE, head, "--", ...paths).then(() => true, (e: { code?: unknown }) => {
+    // Exit code 1 says no line matched.
+    if (e.code !== 1) throw e;
+    return false;
+  });
+}
+
 /** The diff from `from` to `head`, in git's own format whatever the repo's or the user's git config asks for. */
 async function changes(dir: string, from: string, head: string): Promise<Changes> {
   const args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", from, head];
@@ -94,7 +111,8 @@ export const wholeBranch = async (dir: string, base: string, head: string): Prom
 
 /**
  * What the item's branch changed between `sha` and `head`, or null when the pass at `sha` can't be rested on: the commit
- * is no longer in the history of `head`, git can't tell what changed, or a conflict may have been settled unseen.
+ * is no longer in the history of `head`, git can't tell what changed, a conflict may have been settled unseen, or `head`
+ * still holds a conflict's markers.
  *
  * `head` is compared with what git alone makes of the work at `sha` and the newest base commit `head` holds. So a clean
  * merge of the base shows nothing, and a conflict shows how it was settled.
@@ -106,9 +124,10 @@ export async function changedSince(dir: string, base: string, sha: string, head:
     // A conflict with no markers, such as a file one side deleted, can be settled as git left it. What that changed of
     // the item's work doesn't show, whatever else changed, so the line is judged whole.
     if (conflicted && !(await allMarked(dir, tree, staged))) return null;
+    // Markers left at the head settled nothing, so the diff from git's own merge would show at most their labels changing.
+    if (conflicted && (await holdsMarkers(dir, tree, head, staged))) return null;
     if (tree !== (await git(dir, "rev-parse", `${head}^{tree}`)).trim()) return { sha, changes: await changes(dir, tree, head), conflicted };
-    // A head that holds git's markers as they are settled nothing, so nothing shows here either.
-    return conflicted ? null : { sha, changes: null, conflicted };
+    return { sha, changes: null, conflicted };
   } catch {
     return null;
   }

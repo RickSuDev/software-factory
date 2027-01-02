@@ -6909,9 +6909,13 @@ Feature: Export invoices to CSV
 
     so how they were settled may not show in what changed since.
 
-    The same holds when the head still has git's own conflicted merge,
+    The same holds when a file that conflicted,
 
-    markers and all.
+    or one changed since,
+
+    still holds conflict markers at the head,
+
+    whatever their labels.
 
     This applies whatever else changed since the pass.
 

@@ -1414,9 +1414,12 @@ A task that touches one of them follows this section and does not restate it.
       With no difference, the line passes with no judge call, and `unchangedReason` names the commit.
       Otherwise the prompt names the commit, says the work up to it already passed, and holds only that difference.
       When the commit isn't in the head's history, git can't compare the two,
-      or a conflict may have been settled with no difference to show,
+      a conflict may have been settled with no difference to show,
+      or the head still holds a conflict's markers,
       the line gets the whole branch diff, whatever else changed since.
       `allMarked` finds the conflicts git leaves no markers for, such as one over a file one side deleted.
+      `holdsMarkers` looks for marker lines at the head, whatever their labels, once a merge of the base has conflicted:
+      in the files that conflicted and in those that differ from git's own merge, in case one was moved.
       Lines that rest on passes at different commits are asked about in prompts of their own.
       The second ask about a failed line always gets the whole branch diff.
       A line with a `ci:` check, or one `aboutBody` names, never rests on an earlier verdict,

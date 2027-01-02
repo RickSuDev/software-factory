@@ -13,7 +13,7 @@ type TokenUsage = {
 };
 
 /** One reply's tokens, and their cost at `r`. With no rates the cost is left out, and marked so. */
-function spentOn(u: TokenUsage, r: ApiRates | null): Spent {
+export function spentOn(u: TokenUsage, r: ApiRates | null): Spent {
   const fresh = count(u.input_tokens);
   const read = count(u.cache_read_input_tokens);
   const written = count(u.cache_creation_input_tokens);
@@ -44,7 +44,19 @@ export const sum = (all: Iterable<Spent>): Spent => {
  */
 export type SessionSpent = { reported: Spent; used: Spent };
 
-const NOTHING: Spent = { tokensIn: 0, tokensOut: 0, costUsd: 0 };
+export const NOTHING: Readonly<Spent> = { tokensIn: 0, tokensOut: 0, costUsd: 0 };
+
+/**
+ * What a call that resumed a session added to it, from a result's running total. The result goes on from the totals the
+ * session saved, which may leave out what a call cut off after its last result used. So the largest of `earlier`'s
+ * totals the result can hold, on top of `heardIn`, the tokens in of the call's own replies before it, is taken off.
+ * When it can hold neither, the session had saved none, and the result is the call's own.
+ */
+export function addedTo(earlier: SessionSpent | undefined, total: Spent, heardIn: number): Spent {
+  const saved = [earlier?.used, earlier?.reported].find((e) => e && total.tokensIn >= e.tokensIn + heardIn);
+  if (!saved) return total;
+  return { tokensIn: total.tokensIn - saved.tokensIn, tokensOut: Math.max(0, total.tokensOut - saved.tokensOut), costUsd: Math.max(0, total.costUsd - saved.costUsd) };
+}
 
 /**
  * Counts one call to `model`. `hear` takes each transcript line. One reply comes as a message per content block, each
@@ -53,9 +65,8 @@ const NOTHING: Spent = { tokensIn: 0, tokensOut: 0, costUsd: 0 };
  * a crash.
  *
  * `earlier` is the totals of the session the call resumes. A resumed session's results go on from the totals it saved,
- * so those are taken off, or they'd count again with each call. A session that had saved none starts from nothing, so
- * only totals the result can hold, on top of the tokens this call's own replies took in, are taken off. `session` gives
- * the totals for the next call that resumes it.
+ * so `addedTo` takes those off, or they'd count again with each call. `session` gives the totals for the next call that
+ * resumes it.
  */
 export function usageTally(model: string, rates: (model: string) => ApiRates | null, earlier?: SessionSpent):
   { hear(line: string): void; spent(): Spent; session(): SessionSpent } {
@@ -65,12 +76,6 @@ export function usageTally(model: string, rates: (model: string) => ApiRates | n
   const replies = new Map<string, Spent>();
   // The tokens in of every reply of the call, those before its last result too.
   const heard = new Map<string, number>();
-  const sinceEarlier = (total: Spent): Spent => {
-    const own = [...heard.values()].reduce((a, b) => a + b, 0);
-    const saved = [earlier?.used, earlier?.reported].find((e) => e && total.tokensIn >= e.tokensIn + own);
-    if (!saved) return total;
-    return { tokensIn: total.tokensIn - saved.tokensIn, tokensOut: Math.max(0, total.tokensOut - saved.tokensOut), costUsd: Math.max(0, total.costUsd - saved.costUsd) };
-  };
   return {
     hear(line) {
       let m: { type?: unknown; message?: { id?: unknown; model?: unknown; usage?: TokenUsage | null } | null; modelUsage?: Record<string, Record<string, unknown>> | null } | null;
@@ -87,7 +92,7 @@ export function usageTally(model: string, rates: (model: string) => ApiRates | n
         // A result after a crash may give zeros, which say nothing of what the call or its session used, so what was
         // counted before it stands.
         if (total.tokensIn === 0) return;
-        settled = sinceEarlier(total);
+        settled = addedTo(earlier, total, [...heard.values()].reduce((a, b) => a + b, 0));
         replies.clear();
         reported = used = total;
       } else if (m?.type === "assistant" && m.message?.usage && typeof m.message.id === "string") {

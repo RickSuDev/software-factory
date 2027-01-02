@@ -6,7 +6,9 @@ import type { RetroView } from "../control/retro-filing.ts";
 import type { RuleChangeRead } from "../gate/rule-changes.ts";
 import type { ClaimKey } from "../store/items.ts";
 import type { StoredReadinessCheck } from "../store/readiness-checks.ts";
+import type { JudgedCheck } from "../store/readiness-records.ts";
 import type { SplitChildView } from "../store/splits.ts";
+import type { ItemWait, WaitTotal } from "../store/waits.ts";
 
 /** The issue an item is: its number, and its GitHub repo as owner/name, or null when the factory can't tell (PBI 131). */
 export type Issue = { external_id: string; repo: string | null };
@@ -51,6 +53,10 @@ export type RunDetail = {
     message?: string | null }[];
   /** Every readiness judge and split call on the item, oldest first, a failed one's included (PBI 132). */
   readiness: (Omit<StoredReadinessCheck, "effort"> & { effort?: string | null })[];
+  /** #528: the newest JUDGED_SHOWN readiness checks of the item itself, oldest first, each with its record of what it judged, or null when none was kept. */
+  judged?: JudgedCheck[];
+  /** #528: how many readiness checks of the item are older than those in `judged`. */
+  judgedOlder?: number;
   question: { kind: string; body: string } | null;
   criteria: { criterion: string; scenarios: Scenario[] }[] | null;
   /** The issue's body as written on GitHub, shown at sign-off, or null when it's blank or no form shows. */
@@ -95,6 +101,10 @@ export type RunDetail = {
   now?: Date;
   /** Where the item's time went (PBI 187). Without it, the Time section is left out. */
   durations?: ItemDurations;
+  /** #603: the newest reasons that held the item while it was ready for the stage `before`, oldest first. `to` is null while one still does. */
+  waits?: ItemWait[];
+  /** #603: for each stage, how many waits are recorded, those `waits` leaves out included, and how long the ended ones lasted. */
+  waitTotals?: WaitTotal[];
   /** The children a Split parent's split filed, in order (PBI 227). Without any, no "Split into" shows. */
   splitInto?: SplitChildView[];
   /** PBI 369: for an item that failed its Definition of Done on main, when it was last re-checked, or null. */

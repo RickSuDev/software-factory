@@ -451,6 +451,9 @@ Then("within one scheduler tick a cell starts for the item", local, async functi
 });
 
 Then("the item is {string}", local, async function (state: string) {
+  // #1703 says it of its own item.
+  const own = (this as { itemIs?: (state: string) => Promise<void> }).itemIs;
+  if (own) return own(state);
   const l = lc(this);
   assert.ok(l.itemId, "no factory item was queued");
   const row = await withDb(this, async (client) => (await client.query<{ state: string }>("select state from item where id = $1", [l.itemId])).rows[0]);

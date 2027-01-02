@@ -38,6 +38,7 @@ import { pbi437 } from "./pbi-437.steps.ts";
 import { pbi1173 } from "./pbi-1173.steps.ts";
 import { pbi1247 } from "./pbi-1247.steps.ts";
 import { pbi960 } from "./pbi-960.steps.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 const repo = process.cwd();
 const long = { timeout: 180_000 };
@@ -555,7 +556,7 @@ When("the factory checks the repo's readiness for item {int}", async function (i
   const dor = await loadPolicy(async () => null, "dor");
   const judge = async (_i: unknown, d: { criteria: { index: number }[] }) =>
     [...d.criteria.map((cr) => JSON.stringify({ index: cr.index, status: "passed", reason: "ok" })), JSON.stringify({ flags: [] })].join("\n");
-  m.readiness = await gate(found, { readinessSha: "pbi-399", dor, dodExists: true, configValid, configError, repoKnown: true, judge, adapter: backlog.adapter });
+  m.readiness = await gate(found, { readinessSha: "pbi-399", dor, dodExists: true, configValid, configError, repoKnown: true, saveRecord: keepNoRecord, judge, adapter: backlog.adapter });
 });
 
 // ---- Then: the stage ----

@@ -26,6 +26,7 @@ import { readinessChecks, recordReadinessCheck, type SplitCheckOutcome, type Sto
 import { ctx as itemCtx, open, type Item } from "./pbi-131.steps.ts";
 import { section, text } from "./pbi-189.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 type Child = { title: string; criteria: number[]; needs: number[] };
 /** The coding model's answer to a split check: its reply, or a run that fails. */
@@ -211,7 +212,7 @@ async function readinessCheck(world: object): Promise<GateResult> {
     return "fails" in answer ? { ...spent, ok: false, text: "API Error: 529 Overloaded" } : { ...spent, ok: true, text: answer.reply };
   };
   return gate(subject, {
-    readinessSha: "pbi-597", dor: DOR, dodExists: true, configValid: true, repoKnown: true,
+    readinessSha: "pbi-597", dor: DOR, dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord,
     adapter: { comment: async () => {} } as unknown as BacklogAdapter,
     now: () => nextMinute(c),
     judge: async (fi, dor, spent) => {

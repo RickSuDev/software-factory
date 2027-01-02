@@ -319,3 +319,67 @@ test("Floor counts the Not ready items on hold in one line that links to each, a
   assert.doesNotMatch(render({ notReadyOnHold: [] }), /on hold/);
   assert.doesNotMatch(render({}), /on hold/, "an API older than the line sends no such field");
 });
+
+test("Run detail says why a check failed besides its dor.md lines, and that a failed judge call judged nothing (#528)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const at = "2026-11-20T12:00:00Z";
+  const base = {
+    item: { id: "i", external_id: "1", repo: null, title: "t", state: "NotReady" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  };
+  const check = (c: object) => {
+    const html = renderToString(createElement(RunDetail, { data: { ...base, judged: [{ at, ...c }] }, zone: "UTC", now: new Date(at) }));
+    return /<article[^>]*>([\s\S]*?)<\/article>/.exec(html.replace(/<!-- -->/g, ""))?.[1] ?? "";
+  };
+  const record = {
+    verdict: "failed", criteria: [{ line: "Has a Size", result: "passed", reason: "Size is 3" }], acceptanceCriteria: [], openQuestions: [],
+  };
+  const flagged = check({ record: { ...record, otherFailures: ["Flag: needs a real credential", "The item is closed"] } });
+  assert.match(flagged, /Verdict: Failed/);
+  assert.match(flagged, /<p>Failed besides the lines below:<\/p><ul[^>]*><li>Flag: needs a real credential<\/li><li>The item is closed<\/li><\/ul>/);
+  assert.doesNotMatch(check({ record }), /Failed besides/, "a record with no other failure has no such list");
+  const errored = check({ record: null, verdict: { outcome: "error" } });
+  assert.match(errored, /Verdict: The call failed with no verdict/);
+  assert.match(errored, /The judge gave no answer, so nothing was judged\./);
+  assert.doesNotMatch(errored, /wasn&#x27;t recorded/);
+  assert.match(check({ record: null }), /What this check judged wasn&#x27;t recorded\./);
+});
+
+test("Run detail says how many older readiness checks it leaves out, and nothing when it shows them all (#528)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const at = "2026-11-20T12:00:00Z";
+  const page = (judgedOlder?: number) => renderToString(createElement(RunDetail, {
+    data: {
+      item: { id: "i", external_id: "1", repo: null, title: "t", state: "NotReady" }, run: null, policies: [], stages: [], readiness: [],
+      question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+      judged: [{ at, record: null }, { at, record: null }], judgedOlder,
+    }, zone: "UTC", now: new Date(at),
+  }));
+  assert.match(page(238), /What the newest 2 checks judged shows below\. 238 older checks aren&#x27;t shown\./);
+  assert.match(page(1), /1 older check isn&#x27;t shown\./);
+  for (const none of [0, undefined]) assert.doesNotMatch(page(none), /older check/);
+});
+
+test("Run detail sums the waits before each stage, and lists each reason with its time (#603)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const base = {
+    item: { id: "i", external_id: "1", repo: null, title: "t", state: "Queued" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  };
+  const render = (d: object) => renderToString(createElement(RunDetail, { data: { ...base, ...d }, zone: "UTC", now: new Date("2026-12-07T12:00:00Z") }));
+  const at = (t: string) => `2026-12-07T${t}:00.000Z`;
+  const html = render({ waits: [
+    { before: "green", reason: "wip_limit", from: at("08:00"), to: at("08:30") },
+    { before: "open-pr", reason: "ci", from: at("09:00"), to: at("10:00") },
+    { before: "green", reason: "hold", from: at("11:00"), to: null },
+  ], waitTotals: [{ before: "green", count: 2, endedMs: 1_800_000 }, { before: "open-pr", count: 1, endedMs: 3_600_000 }] });
+  assert.match(html, />Before green<\/h3><p>Waited 1h 30m so far<\/p>[\s\S]*the WIP limit[\s\S]*>0h 30m<[\s\S]*a hold[\s\S]*still held[\s\S]*>1h 0m so far<[\s\S]*>Before open-pr<\/h3><p>Waited 1h 0m<\/p>[\s\S]*CI on its commit/);
+  assert.doesNotMatch(html, /are listed/);
+  const cut = render({ waits: [{ before: "green", reason: "hold", from: at("11:00"), to: null }], waitTotals: [{ before: "green", count: 60, endedMs: 7_200_000 }] });
+  assert.match(cut, /<p>Waited 3h 0m so far<\/p><p>Only the newest 1 of 60 waits are listed\. The time above counts them all\.<\/p>/);
+  assert.match(render({ waits: [], waitTotals: [] }), /No wait between stages is recorded/);
+  assert.doesNotMatch(render({}), /Waits between stages/, "an answer without waits shows no section");
+});

@@ -172,6 +172,9 @@ export function refFromFiles(dir: string, ref: string): string | null {
   }
 }
 
+/** The message of the commit `mergeAt` makes when it merges `commit` of `origin/<base>`. */
+export const mergeMessage = (base: string, commit: string) => `Merge origin/${base} at ${commit.slice(0, 7)}`;
+
 /** Whether a commit message, or several, holds a skip-CI marker (#1132) or a mention (#1560) no push may carry. */
 const toReword = (text: string) => holdsSkipMarker(text) || plainMentions(text) !== text;
 
@@ -201,7 +204,7 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       const left = await unmerged();
       if (left.length) return left;
       try {
-        await git("merge", "-q", "--no-edit", ...(keepOurs ? ["-X", "ours"] : []), "-m", `Merge origin/${base} at ${commit.slice(0, 7)}`, commit);
+        await git("merge", "-q", "--no-edit", ...(keepOurs ? ["-X", "ours"] : []), "-m", mergeMessage(base, commit), commit);
         return [];
       } catch (e) {
         const paths = await unmerged();

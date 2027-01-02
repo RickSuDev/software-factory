@@ -13,7 +13,7 @@ import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type A
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
-import { dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
+import { checkoutFiles, dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
 import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
@@ -3500,11 +3500,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // The attempt's commit takes whatever git doesn't ignore, and this report is no evidence of Red's.
     await rm(join(dir, config.bdd.report), { force: true });
     const real = r.report === null ? null : notDryRun(r.report);
-    const facts = r.stopped || r.report === null || real ? null : dryRunFacts(r.report, tag, dir);
+    const texts = await features(dir);
+    const facts = r.stopped || r.report === null || real ? null
+      : dryRunFacts(r.report, tag, { dir, features: texts, files: await checkoutFiles(dir), report: config.bdd.report });
     const error = r.stopped ? stoppedFinding("bdd.run with --dry-run added", command, limitMinutes, r.out)
       : real ? `\`${command}\` didn't do a dry run (${real})`
       : `\`${command}\` exited ${r.code}: ${r.out.trim() || "it printed nothing"}`;
-    return redBrief({ scenarios: scenariosTagged(await features(dir), tag), dry: facts ?? { error, stepFiles: await stepFilesByText(dir) }, command: itemRun(config.bdd.run, tag) });
+    return redBrief({ scenarios: scenariosTagged(texts, tag), dry: facts ?? { error, stepFiles: await stepFilesByText(dir) }, command: itemRun(config.bdd.run, tag) });
   };
 
   const red = async () => {

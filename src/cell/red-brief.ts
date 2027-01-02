@@ -7,7 +7,7 @@
 // Once the attempt ends, testRunsIn counts the test runs its agent made, for the attempt's stage record.
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, posix, relative } from "node:path";
 import { promisify } from "node:util";
 import { executesTests, shellBackgroundedTestRun, type OwnTestCommands } from "../agent/run.ts";
 import { undefinedSteps, type StepEnvelope } from "../bdd/ambiguous-steps.ts";
@@ -40,13 +40,45 @@ export function scenariosTagged(features: ReadonlyMap<string, string>, tag: stri
   return once(out);
 }
 
-type Envelope = StepEnvelope & { pickle?: { tags?: { name: string }[] }; testRunFinished?: unknown };
+type Envelope = StepEnvelope & { source?: { uri: string; data: string }; pickle?: { tags?: { name: string }[] }; testRunFinished?: unknown };
+
+/** The checkout a dry run ran in: its root, its feature texts by path, the paths of all its files, and `bdd.report`. */
+export type Checkout = { dir: string; features: ReadonlyMap<string, string>; files: string[]; report: string };
+
+/**
+ * The folder of the checkout a dry run's report counts its paths from, "" for the root. cucumber-js writes each path
+ * relative to the folder it runs in, which `cd web && ...` or `npm --prefix web ...` moves, and no message names that
+ * folder. So it is the one from which the report's paths lead to the checkout's files: first to the most feature files
+ * whose text the report holds, then to the most files. Of two that do so equally, the one that holds the report wins.
+ */
+function folderRunIn(envelopes: Envelope[], { features, files, report }: Checkout): string {
+  const slashed = (uri: string) => uri.replaceAll("\\", "/");
+  const sources = new Map(envelopes.flatMap(({ source: s }) => (s ? [[slashed(s.uri), s.data] as const] : [])));
+  const uris = [...new Set([...sources.keys(), ...envelopes.flatMap((e) => [e.pickle?.uri, e.stepDefinition?.sourceReference.uri])
+    .filter((u) => u !== undefined).map(slashed)])].filter((u) => !isAbsolute(u));
+  const folders = new Set([""]);
+  for (const file of files) {
+    for (let d = posix.dirname(file); d !== "." && !folders.has(d); d = posix.dirname(d)) folders.add(d);
+  }
+  const most = (among: string[], score: (folder: string) => number) => {
+    const scores = among.map(score);
+    const top = scores.reduce((a, b) => Math.max(a, b), 0);
+    return { top, folders: among.filter((_, i) => scores[i] === top) };
+  };
+  const byText = most([...folders], (f) => [...sources].filter(([uri, text]) => features.get(posix.join(f, uri)) === text).length);
+  const known = new Set(files);
+  const byPath = most(byText.folders, (f) => uris.filter((uri) => known.has(posix.join(f, uri))).length);
+  if (!byText.top && !byPath.top) return "";
+  const holdsReport = (f: string) => f !== "" && posix.normalize(slashed(report)).startsWith(`${f}/`);
+  return byPath.folders.filter(holdsReport).sort((a, b) => b.length - a.length)[0] ?? byPath.folders.sort((a, b) => a.length - b.length)[0]!;
+}
 
 /**
  * What a dry run's Cucumber Messages report says of the scenarios carrying `tag`, or null when the report has no end of
- * run: cucumber-js writes none when it can't load a step file or parse a feature.
+ * run: cucumber-js writes none when it can't load a step file or parse a feature. Its paths start at the checkout's root,
+ * whatever folder bdd.run runs cucumber in.
  */
-export function dryRunFacts(ndjson: string, tag: string, dir: string): DryRunFacts | null {
+export function dryRunFacts(ndjson: string, tag: string, checkout: Checkout): DryRunFacts | null {
   const envelopes: Envelope[] = [];
   for (const line of ndjson.split("\n")) {
     if (!line.trim()) continue;
@@ -59,24 +91,31 @@ export function dryRunFacts(ndjson: string, tag: string, dir: string): DryRunFac
   if (!envelopes.some((e) => e.testRunFinished)) return null;
   const mine = new Map(envelopes.flatMap(({ pickle: p }) => (p?.tags?.some((t) => t.name === tag) ? [[p.id, p] as const] : [])));
   const cases = envelopes.filter((e) => e.testCase && mine.has(e.testCase.pickleId));
+  const folder = folderRunIn(envelopes, checkout);
+  const fromRoot = (uri: string) => (isAbsolute(uri) ? relative(checkout.dir, uri).replaceAll("\\", "/") : posix.join(folder, uri.replaceAll("\\", "/")));
   const uris = envelopes.flatMap(({ stepDefinition: d }) => {
     const uri = d?.sourceReference.uri;
-    return uri ? [(isAbsolute(uri) ? relative(dir, uri) : uri).replaceAll("\\", "/")] : [];
+    return uri ? [fromRoot(uri)] : [];
   });
   return {
     undefinedSteps: undefinedSteps([...envelopes.filter((e) => e.pickle), ...cases]).map((s) => s.text),
-    read: once(cases.map((e) => mine.get(e.testCase!.pickleId)!).map((p) => ({ path: p.uri.replaceAll("\\", "/"), name: p.name ?? "" }))),
+    read: once(cases.map((e) => mine.get(e.testCase!.pickleId)!).map((p) => ({ path: fromRoot(p.uri), name: p.name ?? "" }))),
     // A package's own step definitions aren't a file of the repo's.
     stepFiles: [...new Set(uris)].filter((p) => !p.startsWith("../") && !/(^|\/)node_modules\//.test(p)).sort(),
   };
 }
 
+/** The checkout's files that match `globs`, all of them for none, tracked or new. Files git ignores are left out. */
+export async function checkoutFiles(dir: string, globs: string[] = []): Promise<string[]> {
+  const { stdout } = await run("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...globs], { cwd: dir, maxBuffer: 64 * 1024 * 1024 });
+  return [...new Set(stdout.split("\0").filter(Boolean))];
+}
+
 /** The checkout's step-definition files by their text, for when no dry run can name them. Files git ignores are left out. */
 export async function stepFilesByText(dir: string): Promise<string[]> {
   const globs = ["ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx"].map((x) => `*.${x}`);
-  const { stdout } = await run("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...globs], { cwd: dir, maxBuffer: 64 * 1024 * 1024 });
   const out: string[] = [];
-  for (const path of new Set(stdout.split("\0").filter(Boolean))) {
+  for (const path of await checkoutFiles(dir, globs)) {
     const text = await readFile(join(dir, path), "utf8").catch(() => "");
     if (text.includes("@cucumber/cucumber") && /\b(?:Given|When|Then|defineStep)\s*\(/.test(text)) out.push(path);
   }

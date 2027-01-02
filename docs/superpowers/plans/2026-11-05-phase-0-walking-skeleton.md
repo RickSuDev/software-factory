@@ -6421,6 +6421,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     the path of each step-definition file with none of its patterns,
     and the command `itemRun(bdd.run, tag)` gives.
     `dryRunFacts` reads the undefined steps and the files from a dry run, `bdd.run` with `--dry-run --tags "<pbiTag>"` added, made as the attempt starts.
+    cucumber-js gives paths relative to the folder it runs in, so a `bdd.run` such as `npm --prefix web run bdd --` counts them from `web`.
+    `dryRunFacts` finds that folder as the one from which the report's paths lead to the checkout's own files,
+    and every path in the brief starts at the checkout's root.
     The brief names each scenario `bdd.run` leaves out, whose steps that dry run doesn't read.
     A dry run that is stopped, writes no report, runs steps for real or leaves a report with no `testRunFinished` fails nothing:
     the brief says the undefined steps couldn't be listed, with the error, and `stepFilesByText` finds the files.

@@ -24,6 +24,14 @@ export function cost(usd: string | number | null | undefined): string {
   return `$${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
 }
 
+/** A file's size in B, KB, MB or GB of 1,000 each, to 1 decimal place from a KB on (#1732). */
+export function fileSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  // The unit comes from the rounded number, so 999,950 bytes is 1.0 MB and not 1000.0 KB.
+  const [unit, per] = bytes < 999_950 ? ["KB", 1e3] as const : bytes < 999_950_000 ? ["MB", 1e6] as const : ["GB", 1e9] as const;
+  return `${(Math.round(bytes / (per / 10)) / 10).toFixed(1)} ${unit}`;
+}
+
 /** How long from start to end: minutes and seconds under an hour, hours and minutes from an hour on. */
 export function timeSpent(start: Date, end: Date): string {
   const secs = Math.max(0, Math.floor((end.getTime() - start.getTime()) / 1000));

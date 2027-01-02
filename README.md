@@ -36,7 +36,7 @@ A test run, with `FACTORY_FLOAT_PORTS=1` as the BDD suites start the AppHost, pu
 
 Once running, the worker builds `factory-cell:local` again from `main`'s fetched commit and checks `main` on each poll. A merged change to cell-side files only (`sop/`, `policy/`, `cell/`, `src/cell/`, except `sop/default.yml` and `src/cell/sop-move.ts`, which the services and the worker load too) is rebuilt into the image without a restart, and the next cell runs it. A change to anything the services or the worker run is not, and Floor says a restart is needed. The build never reads your checkout's working tree or local commits.
 
-Run the same command each time you start the factory. Ctrl+C stops it. Postgres and Azurite keep their data in Aspire's volumes, so nothing is lost between runs.
+Run the same command each time you start the factory. Ctrl+C stops it. Postgres and Azurite keep their data in Aspire's volumes, so nothing is lost between runs. To survive a lost disk, set a backup folder too: see [the runbook](docs/superpowers/runbooks/phase-0.md#back-up-the-factory-and-restore-a-backup).
 
 ### The secrets it asks for
 

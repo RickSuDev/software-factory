@@ -98,6 +98,11 @@ export type FloorData = {
   at?: string;
   /** How many outbox rows the worker set aside after their tenth failed attempt (PBI 221, PBI 280). */
   outboxSetAside?: number;
+  /**
+   * #1732: whether backups are on, when the last good one finished and its size in bytes, whether that's more than 2 days
+   * ago, and why the last try failed, if it did, with the folder's path only for an operator. Absent from an older API.
+   */
+  backups?: { on: boolean; lastGood: { finishedAt: string; size: number } | null; old: boolean; failed: string | null };
 };
 
 /** PBI 430: the split parent a split child is part of, or null for an item that isn't one. */

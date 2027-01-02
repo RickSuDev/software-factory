@@ -14,6 +14,7 @@
     "merge-check": "node scripts/merge-check.ts",
     "coverage": "node scripts/coverage.ts",
     "coverage:compare": "node scripts/coverage-compare.ts",
+    "restore": "node src/backup/restore-cli.ts",
     "start:cell": "node src/cell/main.ts",
     "aspire:start": "npm --prefix aspire-apphost run aspire:start",
     "aspire:build": "npm --prefix aspire-apphost run aspire:build",

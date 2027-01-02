@@ -8,6 +8,7 @@ import { exportJWK, exportPKCS8, generateKeyPair, SignJWT, type CryptoKey } from
 import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { sop } from "../sources.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { changeSetting, HIDDEN_VALUE } from "../http/configuration.ts";
 import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, SIGNAL_LINE, startApi, viewerApi, type Api } from "./main.ts";
 
 describe("the API at startup", () => {
@@ -155,6 +156,44 @@ describe("the API", dbTest, () => {
       assert.equal(r.status, 400, path);
       assert.doesNotMatch(r.body, /a transcript/, path);
     }
+  });
+
+  test("only an operator is given the backup folder's path: no route's answer to a viewer holds it (#1732)", async () => {
+    const folder = "C:\\Users\\someone\\OneDrive\\factory";
+    const moved = "/home/someone/OneDrive/factory";
+    const by = (await db.pool.query<{ id: string }>(`select id from "user" where subject = 'olga'`)).rows[0]!.id;
+    const ask = viewerApi({ pool: db.pool, readBlob: async () => null, env: {}, sop });
+    const asOperator = apiApp({ pool: db.pool, issuer: "", audience: "", webhookSecret: "", readBlob: async () => null, env: {}, verify: async () => null,
+      asViewer: { id: by, role: "operator", product_owner: false, github_login: null } });
+    try {
+      for (const [value, reason] of [[moved, `Use ${moved}.`], ["", `${moved} is full`]]) {
+        assert.ok((await changeSetting(db.pool, by, "backup_folder", value!, reason)).ok);
+      }
+      // A Windows path is no full path on Linux, so this change is put in place by hand.
+      await db.pool.query("update wip_policy set backup_folder = $1", [folder]);
+      await db.pool.query(`insert into event (actor, actor_id, kind, payload) values ('human', $1, 'setting', $2)`, [by, JSON.stringify({ setting: "backup folder", from: moved, to: folder, reason: `From ${moved} to ${folder}` })]);
+      await db.pool.query("insert into backup_try (started_at, finished_at, outcome, reason, folder, file) values (now(), now(), 'failed', $1, $2, 'b.gz')",
+        [`EBUSY: resource busy or locked, rename '${folder}\\b.gz.partial' -> '${folder}\\b.gz'`, folder]);
+      const answers: string[] = [];
+      for (const p of ["/v1/configuration", "/v1/floor", "/v1/activity"]) {
+        const { status, body } = await ask(p);
+        assert.equal(status, 200, p);
+        assert.doesNotMatch(body, /someone/, p);
+        answers.push(body);
+        assert.match(await (await asOperator.app.request(p)).text(), /someone/, `${p} for an operator`);
+      }
+      const [configuration, floor, log] = answers.map((a) => JSON.parse(a));
+      assert.equal(configuration.runtime.find((s: { key: string }) => s.key === "backup_folder").value, HIDDEN_VALUE);
+      assert.equal(floor.backups.failed, "EBUSY: resource busy or locked, rename 'the backup folder\\b.gz.partial' -> 'the backup folder\\b.gz'");
+      const change = log.events.find((e: { kind: string; reason: string }) => e.kind === "setting" && e.reason.startsWith("From "));
+      assert.deepEqual([change.from, change.to, change.reason], [HIDDEN_VALUE, HIDDEN_VALUE, "From the backup folder to the backup folder"]);
+    } finally {
+      await asOperator.close();
+      await db.pool.query("truncate backup_try");
+      await db.pool.query("delete from event where kind = 'setting'");
+      await db.pool.query("update wip_policy set backup_folder = null");
+    }
+    assert.equal(JSON.parse((await ask("/v1/configuration")).body).runtime.find((s: { key: string }) => s.key === "backup_folder").value, null, "a viewer still sees that none is set");
   });
 
   const token = (sub: string) => {

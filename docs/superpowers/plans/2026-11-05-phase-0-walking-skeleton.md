@@ -87,6 +87,7 @@ as revised on this plan's branch with the 14 flow-review fixes.
   Sign-in is a dev identity that only `FACTORY_ENV=local` accepts.
   Postgres and Azurite keep their data in Aspire data volumes,
   so stopping `aspire run` loses nothing.
+  A daily backup copies both to the folder the owner sets (#1732, Task 13).
   Docker Desktop must be running.
 - Phase 0b,
   in Azure:
@@ -2455,6 +2456,9 @@ src/control/cell-api.ts            /internal/cells/* routes
 src/control/model-gateway.ts       the model gateway that keeps the Claude token out of cells (issue #33)
 src/control/decisions.ts           decide(): sign-off and answers from both channels
 src/scheduler/scheduler.ts, launcher.ts
+src/backup/backup.ts, format.ts    the daily backup and its file format (#1732)
+src/backup/restore.ts, restore-cli.ts   the restore command (#1732)
+src/store/backups.ts               each try at a backup, when one is due, and what Floor shows
 src/http/server.ts, auth.ts, views.ts, routes.ts
 src/main.ts                        control plane entry
 sop/default.yml, sop/prompts/*.md
@@ -4071,6 +4075,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and gives 400 for one that isn't a string.
     `/context` hands on the newest passed Understand attempt's as `understandNotes`,
     and leaves it out when that attempt stored none.
+  - `wip_policy.backup_folder text` and the table `backup_try`,
+    added by `db/migrations/046_backup.sql` (#1732),
+    hold the folder backups go to, null while none is set,
+    and one row per try at a backup:
+    `started_at`, `finished_at`, `outcome`, `reason`, `folder`, `file`, `size`, `removed_at` and `seq`.
+    `outcome` is null while the try runs.
+    `seq`, an identity column, is the order the rows were added in, which a clock set back doesn't change.
   - `stage_run.test_runs int` and `stage_run.wall_ms int`,
     added by `db/migrations/045_stage_run_test_runs.sql` (#524),
     for an ended Red attempt's number of test runs and its wall time in milliseconds on the cell's clock.
@@ -8998,6 +9009,64 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     only an item that counts as Start now does (PBI 712):
     one with an active `start_now` override,
     or one that such an item depends on, directly or down a chain of open dependencies, a Failed one included (PBI 1080).
+- **Daily backup (#1732).**
+  `main.ts` passes the worker `backup: { blob }`,
+  and the worker runs `backUpIfDue` in `src/backup/backup.ts` every `TICK_MS` on a loop of its own (`BACKUP_JOB`).
+  It does nothing while `backup_folder` is null.
+  `backupDue` says one is due when no good backup finished in the last 24 hours and no other try started in the last hour.
+  The backup holds `pg_try_advisory_lock(7402)` while it's written,
+  so two never run at once.
+  `claimName` makes `<name>.partial` with the `wx` flag before the try's row is added,
+  under the next second's name when that one is taken,
+  so a factory that shares the folder never writes into the same file,
+  and a partial file that a row names is the factory's own.
+  The file is renamed to `factory-backup-<UTC time>.gz` once it's complete and synced to disk.
+  `onceFree` tries the sync's open and the rename again each second, 60 times at most, on `EBUSY`, `EPERM` and `EACCES`,
+  and stops when the worker does.
+  The log names the file and never the folder's path (`withoutFolder`), since live evidence can quote a log line.
+  `src/backup/format.ts` describes the file:
+  a header with the migrations the database had,
+  every table's rows but `session`'s, from one repeatable-read snapshot,
+  the sequences,
+  each blob with its size,
+  and a last line with the counts.
+  After a good one, `deleteOlder` deletes the good backups past the newest 7 (`KEPT`) by `seq` that `backup_try` names.
+  `lookAt` checks each file first, and only a regular file of the recorded `size` counts towards the 7 or is deleted.
+  A missing file gets its `removed_at` only while its folder is there.
+  While the folder can't be reached, its backups don't count and its partial files wait, until a later check finds it back.
+  Each check does so too when there are more than 7, whether or not a backup is due,
+  so a stop before the deletion leaves no 8th behind.
+  One that can't be deleted is tried again an hour later.
+  A try that fails gets `outcome = 'failed'` with its reason, and its partial file is deleted.
+  The next try settles one that was cut off:
+  good when its file already had the finished name,
+  failed otherwise.
+  Stopping the worker ends a backup under way,
+  and so does `STALL_MS`, 10 minutes, with nothing read or written.
+  `unlessAborted` gives up each of the backup's queries, and a write that never ends, as soon as either happens.
+  `withAnswers` ends each other query of the check after `STALL_MS` and closes its connection.
+  `npm run restore` runs `src/backup/restore-cli.ts`,
+  whose `restoreBackup` reads the whole file first,
+  refuses a database with items or blob storage with files,
+  drops the tables and applies the backup's own migrations (`applyMigrations` in `src/store/db.ts`),
+  then loads the rows and blobs,
+  and commits last.
+  The restored backup keeps the name the factory gave it in `backup_try`,
+  so a renamed copy it was restored from stays the owner's.
+  A good backup whose recorded folder is gone is recorded as in the `--folder` one when a file of its recorded size is there,
+  and the restore prints each file it takes over this way.
+  While the recorded folder exists, nothing is taken over,
+  since a file missing from it may be one the factory deleted, and the one in `--folder` the owner's copy.
+  The restore also lists the files named as backups (`BACKUP_FILE` in `format.ts`) that `backup_try` has no record of,
+  in the `--folder` one and in the recorded folders,
+  such as those made after the restored backup.
+  The factory never deletes them, so the owner does by hand.
+  It deletes the blobs it stored when it stops partway with an error.
+  Each call to the blob storage, the deletes included, has an abort signal of its own that ends it after 10 minutes (`STALL_MS`),
+  and the restore then stops with an error.
+  When a delete fails or isn't answered, it deletes no more, and prints that files may be left.
+  One that is killed leaves them too, and in both cases the runbook says to remove the new storage volume.
+  The next start's `migrate` applies any later migration.
 
 - [ ] **Step 1:
   Write failing tests** with `fakeLauncher` and the test DB:
@@ -11213,6 +11282,16 @@ from spec §6 rows 1 to 7:
   and Floor shows "Outbox rows set aside: N" beside when the worker last ticked,
   with a "Scheduler not ticking" banner from `schedulerBanner` in `web/src/lines.ts`
   when the heartbeat is more than a minute old or missing.
+  It also carries `backups` (#1732),
+  from `backupsShown` in `src/store/backups.ts`:
+  whether they're `on`,
+  `lastGood` with `finishedAt` and `size`,
+  `old` once that is more than 2 days ago,
+  and `failed`, the reason the last ended try failed,
+  with "the backup folder" in place of the folder's path for anyone but an operator.
+  The last good and the last ended try are the last by `seq`.
+  Floor shows "Backups are off", "No backup has been made yet" or "Last good backup: <time>, <size>",
+  and a banner each for `old` and `failed`.
   `web/src/live.test.ts`,
   `web/src/lines.test.ts`,
   `src/bff/app.test.ts` and `src/api/main.test.ts` cover it,
@@ -11638,6 +11717,17 @@ from spec §6 rows 1 to 7:
       and `runDueRetros` and the retro filing's writer and coverage check read it before each call,
       each falling back to the SOP's `models.coding`.
       The readiness judge keeps `models.triage`.
+      The backup folder (#1732) is `wip_policy.backup_folder`,
+      listed as `backup_folder` right after the coding model.
+      `checkChange` takes a full path (`isAbsolute`),
+      and answers 400 with "Give the backup folder's full path." for any other.
+      A folder that is the factory's checkout or in it, once links are followed, gets 400 with "The backup folder can't be inside the factory's own checkout, whose repo is public.".
+      It's marked `operatorOnly`,
+      so `valueSeen` gives anyone but an operator "set (only an operator sees the path)" in its place,
+      in `GET /v1/configuration` and in the `from` and `to` of `GET /v1/activity`,
+      whose reason has the path taken out too.
+      An empty value clears a set one,
+      and with none set it's turned down with "There's no backup folder set to clear.".
       The activity log shows that event under the user's GitHub login,
       as "octo changed review capacity from 3 to 5 because Two more reviewers are in.".
       A change that's taken answers 303 to `/configuration?changed=<key>`.

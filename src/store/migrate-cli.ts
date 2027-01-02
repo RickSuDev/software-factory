@@ -5,7 +5,7 @@ import type pg from "pg";
 import { parse } from "yaml";
 import { isTestRun } from "../apphost/start.ts";
 import { seedOwner } from "../../scripts/seed-owner.ts";
-import { createPool, migrate } from "./db.ts";
+import { createPool, migrate, PROBE_RUNS_TABLE } from "./db.ts";
 import { localIssuer, readRealm, realmTestOwner } from "./keycloak-owner.ts";
 
 type Source = { repo: string; installationId: number; owner: { type: "user" | "org"; login: string }; projectNumber: number; fieldMap: unknown; trustedBot?: string };
@@ -117,7 +117,7 @@ export async function main(args: string[], env: NodeJS.ProcessEnv): Promise<numb
     if (local) {
       await seedOwner(pool, localOwnerSeed(local, env));
       // Keeps PBI 2's restart scenario working: each local run adds one probe row.
-      await pool.query("create table if not exists probe_runs (id serial primary key, at timestamptz not null default now())");
+      await pool.query(PROBE_RUNS_TABLE);
       await pool.query("insert into probe_runs default values");
     }
     return 0;

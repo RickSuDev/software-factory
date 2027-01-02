@@ -147,7 +147,7 @@ export type ProductionLineRow = Named & ItemPr & {
   resumes_at?: string | null;
   /** PBI 329: an answered row's last decision, approve, changes or answer, which words its label. Null for a Queued row. */
   decision?: string | null;
-  /** PBI 491: true on a row the claim can take next, from the claim's own list. Only such a row is marked first as a bug item. */
+  /** PBI 491: true on a row the claim can take next, from the claim's own list. Only such a row is marked first as a bug item, or right after the bugs (#1734). */
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;

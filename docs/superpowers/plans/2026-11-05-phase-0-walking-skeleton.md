@@ -4179,21 +4179,26 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Then it picks an item that counts as Start now,
     then every item whose own `bug_label` is set,
     or that is a `main_break`'s `bug_item_id`, standing or cleared (#1058),
+    then every item whose own `data_collection_label` is set (#1734),
     then the rest (PBI 514).
     PBI 1080: `CLAIM_KEYS` follows a wider reach than the one that lends priority and the final-stage group, `reach_open`,
     which passes through a Failed dependency too, since a Failed item is still an open dependency.
     So an item that an item with an active `start_now` override depends on, directly or down a chain of open dependencies, counts as Start now (`sn`),
     with `sn_from` naming each such item,
-    and an item that an unfinished bug item, a Failed one included, depends on the same way sorts among the bug items (`bug_first`),
+    and an item that an unfinished bug item, a Failed one included, depends on the same way sorts among the bug items,
     though its own `bug` stays false.
+    #1734: an item that an unfinished data collection item depends on the same way sorts among the data collection items,
+    unless it sorts among the bug items.
+    `claim_key.place` holds the result: 0 for the bug items, an item with both labels included, 1 for the data collection items and 2 for the rest.
     `openDependencies` lists an item's open dependencies down the chain, each with its state, hold, answer and own open dependencies,
     which Run detail of an item marked Start now shows under "Open dependencies".
     Among the bug items,
+    among the data collection items,
     and among the rest,
     it picks the final-stage group first,
     then by claim priority,
     1 first (PBI 320).
-    Within one bug label,
+    Within one `place`,
     group and claim priority,
     it picks a SignOff or NeedsInput item whose `question` has an answer before any Queued item.
     Then it picks the lowest queue key:
@@ -8572,7 +8577,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     held and blocked ones included,
     so a held item keeps its new place once released.
     A move stays among the items with the same Start now,
-    bug label (PBI 514),
+    `place` among the bug, data collection or other items (PBI 514, #1734),
     final-stage group,
     claim priority,
     and Queued or answered.
@@ -8693,8 +8698,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so adding or removing it doesn't re-gate the item.
     The same two writes set `item.data_collection_label` (migration 045) through `carriesDataCollection(labels)`,
     true when the labels include `data-collection` in any case.
-    `CLAIM_KEYS` doesn't read it,
-    so it changes no claim order (#1733).
+    `CLAIM_KEYS` reads it for `place`,
+    which puts the item after the bug items and before every other item (#1734).
   - `claimNext(c, owner, now, { only })` claims only from `only`,
     which `tick` uses to claim a PR item into the slot it keeps (PBI 711).
     With `lentBy`,
@@ -11749,6 +11754,7 @@ from spec §6 rows 1 to 7:
       when it's in the group,
       after a `bug` badge when the item itself carries the `bug` label (PBI 378),
       and, in "Production Line" for an item still to be claimed, `first as a bug item` after that (PBI 491),
+      or `right after the bugs` when its own issue carries the `data-collection` label and it's no bug item (#1734),
       and "part of #N" linking to the parent's Run detail for a split child.
       A "Production Line" row also has a `data collection` badge when the item's own issue carries the `data-collection` label,
       which `GET /v1/floor` carries as the row's `data_collection` (#1733).
@@ -11864,6 +11870,8 @@ from spec §6 rows 1 to 7:
     A page whose item's own issue carries the `data-collection` label has a `data collection` badge and says the issue carries the label,
     from the `dataCollection` of `GET /v1/items/{id}`,
     and no other item's page does.
+    Unless the item is a bug item too,
+    the page also says that the label puts it right after the bugs (#1734).
 - [ ] **Step 2:
   Run the tests.**
   Expected:

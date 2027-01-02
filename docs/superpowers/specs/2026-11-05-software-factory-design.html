@@ -1373,6 +1373,8 @@ stateDiagram-v2
 
     read on each poll beside the priority,
 
+    then every data collection item (#1734),
+
     then every other item (PBI 514).
 
     While its Start now holds,
@@ -1387,6 +1389,8 @@ stateDiagram-v2
 
     Among the bug items,
 
+    among the data collection items,
+
     and among the rest,
 
     the final-stage group comes first,
@@ -1395,9 +1399,9 @@ stateDiagram-v2
 
     1 first.
 
-    Within one bug label,
+    Within one of those three,
 
-    group and priority,
+    one group and one priority,
 
     answered items come first,
 
@@ -1424,6 +1428,18 @@ stateDiagram-v2
     is ordered among the bug items all the same,
 
     though neither page marks it as one (PBI 1080).
+
+    An item that carries both labels is claimed among the bug items.
+
+    An item that an unfinished data collection item depends on,
+
+    directly or down a chain of open dependencies, a Failed one included,
+
+    is ordered among the data collection items,
+
+    unless it already comes earlier,
+
+    though neither page marks it as one (#1734).
 
     An item that an item marked Start now depends on,
 
@@ -1469,7 +1485,9 @@ stateDiagram-v2
 
     Floor's "Production Line" lists the items in this order,
 
-    and marks each waiting bug item as coming first as a bug item (PBI 491).
+    and marks each waiting bug item as coming first as a bug item (PBI 491),
+
+    and each waiting data collection item that isn't a bug item as coming right after the bugs (#1734).
 
     A Queued item whose stage ended its claim while CI on the commit it pushed was still running, or while a re-run of that commit's failed checks was still running, is passed over
 
@@ -9072,7 +9090,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Only the item's own label counts: an item that depends on a data collection item, or that one depends on, isn't one for that.
 
-    The label doesn't change the claim order.</li>
+    The scheduler claims data collection items after the bug items and before every other item,
+
+    as "Claim order" above says (#1734).</li>
 
   </ul>
 
@@ -9265,6 +9285,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       A "Production Line" row has a "data collection" badge when the item's own issue carries the <code>data-collection</code> label,
 
       and no other row has one (#1733).
+
+      While the item can be claimed next, its row also says it comes "right after the bugs",
+
+      unless it's a bug item too, whose row says "first as a bug item" instead (#1734).
 
       A Split parent shows in neither list,
 
@@ -9709,6 +9733,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       An item whose own issue carries the <code>data-collection</code> label shows a "data collection" badge under its state,
 
       and no other item does (#1733).
+
+      Beside the badge, the page says the item is claimed right after the bugs,
+
+      unless it's a bug item too, whose page says where the <code>bug</code> label puts it instead (#1734).
 
       An item whose readiness check read a "Changes the factory's rules" section shows a Rule changes section (PBI 395):
 
@@ -10222,9 +10250,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and move it one place among the items it's ordered with,
 
-      which share its bug label,
+      which share its kind, bug, data collection or ordinary (#1734),
 
-      group and priority (PBI 514).
+      its group and its priority (PBI 514).
 
       A move keeps the issue creation time it lands at,
 

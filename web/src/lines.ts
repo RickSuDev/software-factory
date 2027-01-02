@@ -81,14 +81,15 @@ export function dependencyNext(d: { state: string | null; held: boolean; answere
 /**
  * Run detail's line on the claim key (PBI 320, PBI 378, PBI 491, PBI 514). Neither "Final-stage" nor "bug label" shows
  * where it doesn't apply. PBI 514: a bug item comes before every item without the label, whatever its group or priority,
- * so the final-stage group puts an item ahead only of the items that match it on the label.
+ * so the final-stage group puts an item ahead only of the items that match it on the label. #1734: the same goes for a
+ * data collection item, one that carries the "data-collection" label itself, which dataCollectionLine gives the place of.
  */
-export function claimLines(k: ClaimKey): string {
+export function claimLines(k: ClaimKey, dataCollection = false): string {
   const priority = k.priorityFrom
     ? `Priority ${k.priority}, from #${k.priorityFrom.externalId}, which depends on it. Its own priority on the board is ${k.own}.`
     : `Priority ${k.priority}.`;
   // A Run detail line on an item without the label never says "bug" (PBI 378).
-  const others = k.bug ? "the other bug items" : "every item that isn't final-stage or labelled to come first";
+  const others = k.bug ? "the other bug items" : dataCollection ? "the other data collection items" : "every item that isn't final-stage or labelled to come first";
   const group = !k.finalStage ? ""
     : k.finalStageFrom ? ` Final-stage because #${k.finalStageFrom.externalId} depends on it, so it's claimed ahead of ${others} while that dependency stands.`
     : ` Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of ${others}.`;
@@ -102,10 +103,17 @@ export function claimLines(k: ClaimKey): string {
 
 /**
  * PBI 491, PBI 514: Floor's mark on a waiting item in "Production Line" that comes before every item without the label
- * because it carries the "bug" label itself, at every priority and in the final-stage group or out of it. Null otherwise.
+ * because it carries the "bug" label itself, at every priority and in the final-stage group or out of it. #1734: one
+ * that carries the "data-collection" label and isn't a bug item comes right after them. Null otherwise, an item that only takes its place from one that depends on it included.
  */
-export function bugFirstLine(k: ClaimKey): string | null {
-  return k.bug ? "first as a bug item" : null;
+export function placeLine(k: ClaimKey, dataCollection = false): string | null {
+  return k.bug ? "first as a bug item" : dataCollection ? "right after the bugs" : null;
+}
+
+/** #1734: Run detail's line beside the data collection mark. A bug item's place is in claimLines instead. */
+export function dataCollectionLine(k: ClaimKey | null | undefined): string {
+  const place = k && !k.bug ? ", so it's claimed right after the bugs, before every other item, whatever its group or priority" : "";
+  return `Its issue carries the data-collection label${place}.`;
 }
 
 /** The banner for a drain (PBI 316): the cells still running, then, marked ✅, that it's done (#743). With no count, its reason alone. */

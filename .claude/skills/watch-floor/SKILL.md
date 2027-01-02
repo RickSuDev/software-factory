@@ -65,7 +65,7 @@ Done when it prints `done: the factory runs <sha>`. When `main` gained another c
 
 A STOP after the drain says what it already did and leaves Prepare restart on, so the factory claims nothing until the owner acts. Resume or a worker restart that clears Prepare restart mid-drain also stops it, before any service restarts.
 
-**Topping up the bug priorities.** The factory claims bugs first, in the order of the Priority field on the board, Software Factory Project (number 4), so the bugs at Priority 1 and 2 are the ones it fixes next. Top them up when the watch starts and each time you re-arm it. A merged bug's issue closes only at Done, after CI on main passes, so the re-arm after that is when its gap shows. List the open bugs, and the ordinary items already at Priority 1 or 2, keeping every open item's body for step 1:
+**Topping up the bug priorities.** The factory claims bugs first, then the items with the `data-collection` label and the items those depend on, then every other item, each in the order of the Priority field on the board, Software Factory Project (number 4), so the bugs at Priority 1 and 2 are the ones it fixes next. Top them up when the watch starts and each time you re-arm it. A merged bug's issue closes only at Done, after CI on main passes, so the re-arm after that is when its gap shows. List the open bugs, and the ordinary items already at Priority 1 or 2, keeping every open item's body for step 1:
 
 ```
 items="${TMPDIR:-/tmp}/watch-floor-items.json"

@@ -714,6 +714,61 @@ describe("claim keys (PBI 320)", dbTest, () => {
     assert.deepEqual(await order(), ["D", "X"]);
   });
 
+  // #1734: the board's "data-collection" label, as the poller writes it to data_collection_label.
+  const collects = (id: string) => db.pool.query("update item set data_collection_label = true where id = $1", [id]);
+
+  test("#1734: data collection items come after the bug items and before every other item, a final-stage one included", async () => {
+    await item("X", "Queued", 1, 1);
+    await inLoop(await item("F", "Queued", 2, 1), "address", ["pr-review"]);
+    await collects(await item("D5", "Queued", 3, 5));
+    await collects(await item("D4", "Queued", 4, 4));
+    const g = await item("G", "Queued", 5, 5);
+    await inLoop(g, "address", ["pr-review"]);
+    await collects(g);
+    await bug(await item("B", "Queued", 6, 5));
+    assert.deepEqual(await order(), ["B", "G", "D4", "D5", "F", "X"]);
+  });
+
+  test("#1734: an item with both labels is ordered among the bug items by priority", async () => {
+    await bug(await item("B4", "Queued", 1, 4));
+    const c = await item("C", "Queued", 2, 3);
+    await bug(c);
+    await collects(c);
+    await bug(await item("B2", "Queued", 3, 2));
+    await collects(await item("D", "Queued", 4, 1));
+    assert.deepEqual(await order(), ["B2", "C", "B4", "D"]);
+  });
+
+  test("#1734: an item an unfinished data collection item depends on, down the chain, is ordered among the data collection items", async () => {
+    await item("X", "Queued", 1, 1);
+    const h = await item("H", "Failed", 2, 5, ["E"]);
+    await collects(h);
+    await item("E", "Queued", 3, 5, ["D"]);
+    await item("D", "Queued", 4, 5);
+    await collects(await item("Q", "Queued", 5, 3));
+    assert.deepEqual(await order(), ["Q", "D", "X"]);
+    await bug(await item("K", "Queued", 6, 5, ["D"]));
+    assert.deepEqual(await order(), ["D", "Q", "X"]);
+    await db.pool.query("update item set state = 'Done' where external_id in ('H', 'K')");
+    assert.deepEqual(await order(), ["Q", "X", "D"]);
+  });
+
+  test("#1734: Move up takes an item past one with the same place, both labels or the bug label alone, and never past a data collection item", async () => {
+    const op = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, github_login, role) values ('https://login.example.com', 'op', 'op', 'operator') returning id`,
+    )).rows[0].id;
+    const up = (id: string) => withTx(db.pool, (tx) => moveInQueue(tx, id, "up", { reason: "unit", createdBy: op }));
+    await bug(await item("B", "Queued", 1, 3));
+    const c = await item("C", "Queued", 2, 3);
+    await bug(c);
+    await collects(c);
+    await collects(await item("D", "Queued", 3, 3));
+    const x = await item("X", "Queued", 4, 3);
+    await up(c);
+    await up(x);
+    assert.deepEqual(await order(), ["C", "B", "D", "X"]);
+  });
+
   test("Move up doesn't take an item past a bug item at claim priority 1", async () => {
     await bug(await item("B", "Queued", 1, 1));
     const c = await item("C", "Queued", 2, 1);

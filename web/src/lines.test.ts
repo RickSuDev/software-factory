@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  age, blockedReason, bugFirstLine, claimLines, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
+  age, blockedReason, claimLines, dataCollectionLine, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, placeLine, recheckLine, restartLine, schedulerBanner,
   sentence, standing, summary,
 } from "./lines.ts";
 
@@ -68,10 +68,21 @@ test("PBI 491: a bug item's own label puts it first at every priority, in the gr
   for (const priority of [1, 2, 3, 4, 5]) {
     assert.equal(claimLines({ ...key, priority, bug: true }),
       `Priority ${priority}. Carries the bug label, so it's claimed before every item that doesn't, whatever its group or priority.`);
-    assert.equal(bugFirstLine({ ...key, priority, bug: true }), "first as a bug item");
+    assert.equal(placeLine({ ...key, priority, bug: true }), "first as a bug item");
   }
-  assert.equal(bugFirstLine({ ...key, priority: 2, finalStage: true, bug: true }), "first as a bug item");
-  assert.equal(bugFirstLine(key), null);
+  assert.equal(placeLine({ ...key, priority: 2, finalStage: true, bug: true }), "first as a bug item");
+  assert.equal(placeLine(key), null);
+});
+
+test("#1734: a data collection item comes right after the bugs, unless it carries the bug label too", () => {
+  assert.equal(placeLine(key, true), "right after the bugs");
+  assert.equal(placeLine({ ...key, bug: true }, true), "first as a bug item");
+  assert.equal(dataCollectionLine(key), "Its issue carries the data-collection label, so it's claimed right after the bugs, before every other item, whatever its group or priority.");
+  assert.equal(dataCollectionLine({ ...key, bug: true }), "Its issue carries the data-collection label.");
+  assert.equal(dataCollectionLine(null), "Its issue carries the data-collection label.");
+  assert.equal(claimLines({ ...key, finalStage: true }, true),
+    "Priority 3. Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of the other data collection items.");
+  assert.equal(claimLines({ ...key, finalStage: true, bug: true }, true), claimLines({ ...key, finalStage: true, bug: true }));
 });
 
 test("PBI 514: a final-stage item is claimed ahead only of the items that match it on the bug label", () => {

@@ -199,12 +199,15 @@ const LENDS = `(${LIVE} or i.state = 'FeatureChangeRequest')`;
  * marked item it comes from, in board order. It gets no override of its own, so the reach ends when the marked item's
  * Start now is cleared (the scheduler clears it when the item goes to Failed), when the marked item is finished, or
  * when the board drops the dependency. An item that an unfinished bug item, a Failed one included, depends on the same
- * way is ordered among the bug items (`bug_first`), though `bug` stays its own label. Priority and the final-stage group still stop at a Failed item.
+ * way is ordered among the bug items, though `bug` stays its own label. #1734: in the same way, an item that an
+ * unfinished data collection item depends on is ordered among the data collection items, unless it's among the bug
+ * items. `place` is 0 for the bug items, 1 for the data collection items and 2 for the rest. Priority and the final-stage group still stop at a Failed item.
  */
 export const CLAIM_KEYS = `with recursive
   own as (
     select i.id, i.source_id, i.external_id, i.blocked_by, i.backlog_rank, ${LENDS} as live, ${LENDS} or i.state = 'Failed' as open,
-      coalesce(i.board_priority, 3)::int as p, ${OWN_FINAL_STAGE} as fs, ${BUG} as bug, ${START_NOW} as sn
+      coalesce(i.board_priority, 3)::int as p, ${OWN_FINAL_STAGE} as fs, ${BUG} as bug,
+      i.data_collection_label as dc, ${START_NOW} as sn
     from item i
   ),
   reach (root, id) as (
@@ -214,7 +217,7 @@ export const CLAIM_KEYS = `with recursive
       join own d on d.source_id = a.source_id and d.external_id = any(a.blocked_by)
   ),
   reach_open (root, id) as (
-    select o.id, o.id from own o where o.open and (o.sn or o.bug)
+    select o.id, o.id from own o where o.open and (o.sn or o.bug or o.dc)
     union
     select r.root, d.id from reach_open r join own a on a.id = r.id and a.open
       join own d on d.source_id = a.source_id and d.external_id = any(a.blocked_by)
@@ -224,28 +227,28 @@ export const CLAIM_KEYS = `with recursive
     from reach r join own l on l.id = r.root where r.root <> r.id
   ),
   lent_open as (
-    select r.id, l.id as from_id, l.external_id as from_ext, l.backlog_rank, l.sn, l.bug
+    select r.id, l.id as from_id, l.external_id as from_ext, l.backlog_rank, l.sn, l.bug, l.dc
     from reach_open r join own l on l.id = r.root where r.root <> r.id
   ),
   reached as (
     select l.id,
       array_agg(l.from_id order by l.backlog_rank nulls last, l.from_id) filter (where l.sn) as sn_from,
       array_agg(l.from_ext order by l.backlog_rank nulls last, l.from_id) filter (where l.sn) as sn_from_ext,
-      bool_or(l.bug) as bug_lent
+      bool_or(l.bug) as bug_lent, bool_or(l.dc) as dc_lent
     from lent_open l group by l.id
   ),
   grouped as (
-    select o.id, o.p as own_p, o.fs as own_fs, o.bug, o.sn as own_sn, o.fs or coalesce(bool_or(l.fs), false) as fs,
+    select o.id, o.p as own_p, o.fs as own_fs, o.bug, o.dc, o.sn as own_sn, o.fs or coalesce(bool_or(l.fs), false) as fs,
       min(l.p) filter (where l.fs) as fs_p,
       (array_agg(l.from_id order by l.p, l.backlog_rank nulls last, l.from_id) filter (where l.fs))[1] as fs_id,
       (array_agg(l.from_ext order by l.p, l.backlog_rank nulls last, l.from_id) filter (where l.fs))[1] as fs_ext,
       min(l.p) as any_p,
       (array_agg(l.from_id order by l.p, l.backlog_rank nulls last, l.from_id))[1] as any_id,
       (array_agg(l.from_ext order by l.p, l.backlog_rank nulls last, l.from_id))[1] as any_ext
-    from own o left join lent l on l.id = o.id group by o.id, o.p, o.fs, o.bug, o.sn
+    from own o left join lent l on l.id = o.id group by o.id, o.p, o.fs, o.bug, o.dc, o.sn
   ),
   claim_key as (
-    select g.id, g.own_p, g.fs, g.bug, g.bug or coalesce(x.bug_lent, false) as bug_first, g.own_sn or x.sn_from is not null as sn,
+    select g.id, g.own_p, g.fs, g.bug, case when g.bug or x.bug_lent then 0 when g.dc or x.dc_lent then 1 else 2 end as place, g.own_sn or x.sn_from is not null as sn,
       coalesce(x.sn_from, '{}') as sn_from, coalesce(x.sn_from_ext, '{}') as sn_from_ext,
       case when g.fs and not g.own_fs then g.fs_id end as fs_from, case when g.fs and not g.own_fs then g.fs_ext end as fs_from_ext,
       least(g.own_p, case when g.fs then g.fs_p else g.any_p end) as p,
@@ -285,13 +288,15 @@ export async function claimKeys(c: pg.Pool | pg.PoolClient, ids?: string[]): Pro
 
 // PBI 514: an item that carries the "bug" label itself comes before every item that doesn't, whatever its group or
 // priority. PBI 1080: so does an item that an unfinished bug item depends on, which still carries no label of its own.
-const BUG_FIRST = `k.bug_first`;
+// #1734: after them come the data collection items, and the items an unfinished one depends on, then every other item.
+// It's one key, so an item with both labels sorts level with the other bug items.
+const PLACE = `k.place`;
 // PBI 265, PBI 1080: an item marked Start now, or one that an item marked Start now depends on, comes first.
 const COUNTS_START_NOW = `k.sn`;
-// PBI 514: after a standing break's bug item and Start now, the bug items come first. Among them, and among the rest,
-// the final-stage group (PBI 320) comes first, then the claim priority, 1 first. Within one bug label, group and
+// PBI 514: after a standing break's bug item and Start now come the bug items, the data collection items (#1734) and the rest.
+// Within each, the final-stage group (PBI 320) comes first, then the claim priority, 1 first. Within one place, group and
 // priority, answered items come first, then the queue key: the oldest issue first, unless a move says otherwise.
-const orderBy = (finalStageFirst: boolean) => `order by ${MAIN_BREAK_BUG} desc, ${COUNTS_START_NOW} desc, ${BUG_FIRST} desc,${finalStageFirst ? " k.fs desc," : ""} k.p asc, i.state = 'Queued',
+const orderBy = (finalStageFirst: boolean) => `order by ${MAIN_BREAK_BUG} desc, ${COUNTS_START_NOW} desc, ${PLACE} asc,${finalStageFirst ? " k.fs desc," : ""} k.p asc, i.state = 'Queued',
      ${QUEUE_AT} asc nulls last, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`;
 const ORDER = orderBy(true);
 // PBI 711: the claim order among the items with an open factory PR. Every one of them is in the review loop, so the
@@ -323,8 +328,8 @@ const CLAIMABLE = `from item i join claim_key k on k.id = i.id
  * Moves an item one place up or down the factory queue (PBI 265) and logs it as a move_up or move_down override with
  * the person and the reason. The queue here is every Queued or answered item in the claim order, held and blocked ones
  * included, so a held item keeps the place it was moved to once it's released. A move stays among the items it's
- * ordered with: those that match it on being a standing break's bug item, Start now, the "bug" label (PBI 514), the
- * final-stage group, the claim priority (PBI 320), and Queued or answered.
+ * ordered with: those that match it on being a standing break's bug item, Start now, their place among the bug
+ * items, the data collection items or the rest (PBI 514, #1734), the final-stage group, the claim priority (PBI 320), and Queued or answered.
  * The item's new queue key, strictly between the two items it lands between even when their issue times and board
  * ranks tie, is kept on the override, so it ends when the override does. Its issue time is absolute, so neither a board
  * reorder nor a newer issue changes the moved order (PBI 514). Its rank is kept as an offset from the item's board rank
@@ -338,14 +343,14 @@ export async function moveInQueue(
   if (!o.reason.trim()) throw new Error("an override needs a reason");
   // Two moves at once would read the same neighbours, so they take turns.
   await c.query("select pg_advisory_xact_lock(265)");
-  const rows = (await c.query<{ id: string; bug: boolean; first: boolean; fs: boolean; p: number; bug_first: boolean; queued: boolean; at: string | null; rank: string | null; tie: string; idnum: string; board: string | null }>(
-    `${CLAIM_KEYS} select i.id, ${MAIN_BREAK_BUG} as bug, ${COUNTS_START_NOW} as first, k.fs, k.p, ${BUG_FIRST} as bug_first, i.state = 'Queued' as queued,
+  const rows = (await c.query<{ id: string; bug: boolean; first: boolean; fs: boolean; p: number; place: number; queued: boolean; at: string | null; rank: string | null; tie: string; idnum: string; board: string | null }>(
+    `${CLAIM_KEYS} select i.id, ${MAIN_BREAK_BUG} as bug, ${COUNTS_START_NOW} as first, k.fs, k.p, ${PLACE} as place, i.state = 'Queued' as queued,
        ${QUEUE_AT}::text as at, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie, ${ID_NUM}::text as idnum, i.backlog_rank::text as board
      from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
   )).rows;
   const me = rows.find((r) => r.id === itemId);
   if (!me) throw new Error(`item ${itemId} isn't in the factory queue`);
-  const group = rows.filter((r) => r.bug === me.bug && r.first === me.first && r.fs === me.fs && r.p === me.p && r.bug_first === me.bug_first && r.queued === me.queued);
+  const group = rows.filter((r) => r.bug === me.bug && r.first === me.first && r.fs === me.fs && r.p === me.p && r.place === me.place && r.queued === me.queued);
   const at = group.indexOf(me);
   const last = group.length - 1;
   // The two items the move lands between, either of them missing at an end of the queue. An item already at the end
@@ -636,8 +641,8 @@ export async function openDependencies(c: pg.Pool | pg.PoolClient, itemId: strin
 
 /**
  * Claims the next item for `owner` and leases it until now + LEASE_EXPIRY_MS. The bug item of a standing break on main
- * comes first (PBI 255), then an item marked Start now, then the items carrying the "bug" label themselves (PBI 514).
- * Among those, and among the rest, the final-stage group comes first, then the claim priority, 1 first (PBI 320, see
+ * comes first (PBI 255), then an item marked Start now, then the bug items (PBI 514), then the data collection
+ * items (#1734), then the rest. Among each of the three, the final-stage group comes first, then the claim priority, 1 first (PBI 320, see
  * CLAIM_KEYS), then answered SignOff and NeedsInput items before Queued ones, then the lowest queue key: the latest
  * Move up or Move down's, or else the oldest issue, then the backlog rank for items with no issue time (PBI 265, PBI
  * 514). Held items and

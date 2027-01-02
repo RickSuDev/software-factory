@@ -94,7 +94,7 @@ function LineRow({ r, now, k }: { r: ProductionLineRow; now: Date; k: ClaimKey |
         <ItemName r={r} pr={r} /><PartOfLink p={r.partOf} />
         {r.badges.map((b) => <span key={b}> <Badge variant="secondary">{b}</Badge></span>)}
         {r.data_collection && <> <DataCollectionBadge /></>}
-        <Standing k={k} waiting={r.claimable === true} />
+        <Standing k={k} waiting={r.claimable === true} dataCollection={r.data_collection === true} />
         {r.waitsOn.length > 0 && <> <span className="text-muted-foreground">{blockedReason(r.waitsOn)}</span></>}
       </TableCell>
       <TableCell>{busy ? r.state : queuedState(r)}</TableCell>

@@ -19,7 +19,7 @@ import {
 } from "../api.ts";
 import { transcriptPath } from "../routes.ts";
 import { buttonsFor } from "../forms.ts";
-import { claimLines, dependencyNext, recheckLine } from "../lines.ts";
+import { claimLines, dataCollectionLine, dependencyNext, recheckLine } from "../lines.ts";
 import { CheckLink } from "./Floor.tsx";
 import { A, Banner, CostCell, DataCollectionBadge, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
 
@@ -367,8 +367,8 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.recheck && <p>{recheckLine(d.recheck.last, zone, true)}</p>}
       {d.featuresMissing && <p>{featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files)}</p>}
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
-      {d.dataCollection && <p><DataCollectionBadge /> Its issue carries the data-collection label.</p>}
-      {d.claim && <p>{claimLines(d.claim)}</p>}
+      {d.dataCollection && <p><DataCollectionBadge /> {dataCollectionLine(d.claim)}</p>}
+      {d.claim && <p>{claimLines(d.claim, d.dataCollection === true)}</p>}
       {d.priority && <PriorityPicker p={d.priority} onSubmit={onSubmit} />}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}
       {d.startNow && d.openDependencies?.length ? <OpenDependencies deps={d.openDependencies} /> : null}

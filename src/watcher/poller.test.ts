@@ -549,6 +549,29 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await row(ext)).state, "Queued");
   });
 
+  test("the shipped scenarios are read once per poll, at the default branch's head, and a host that lists none leaves the items Eligible (#540)", async () => {
+    commit("shipped", { ...files, ".factory/dor.md": "- [ ] No criterion contradicts a scenario of an earlier shipped PBI\n" });
+    const exts = [await seed(), await seed()];
+    const reads: string[] = [];
+    const given: (number[] | undefined)[] = [];
+    const judgeWith = async (_i: FactoryItem, _d: Policy, _s?: unknown, shipped?: { pbi: number }[]) => {
+      given.push(shipped?.map((f) => f.pbi));
+      return '{"index":1,"status":"passed","reason":"ok"}\n{"flags":[]}';
+    };
+    const featureFiles = async (repo: string, ref: string) => {
+      reads.push(`${repo}@${ref}`);
+      return [{ path: "features/a.feature", text: "@pbi-9000\nFeature: F\n  Scenario: S\n    Given a\n" }];
+    };
+    const pollWith = (f: typeof featureFiles | undefined) => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: { ...host, featureFiles: f }, judge: judgeWith, sourceId });
+    await pollWith(undefined);
+    assert.deepEqual(given, []);
+    for (const ext of exts) assert.equal((await row(ext)).state, "Eligible");
+    await pollWith(featureFiles);
+    assert.deepEqual(given, [[9000], [9000]]);
+    assert.deepEqual(reads, [`${REPO}@${await host.defaultBranchSha(REPO)}`]);
+    for (const ext of exts) assert.equal((await row(ext)).state, "Queued");
+  });
+
   test("each judge call's spend is stored for the item, a call that failed on a usage limit included (PBI 132)", async () => {
     const spent = { model: "claude-haiku-4-5", effort: "xhigh" as const, tokensIn: 900, tokensOut: 0, costUsd: 0.0012 };
     const limited = async (_item: FactoryItem, _dor: Policy, report?: (s: typeof spent) => void): Promise<string> => {

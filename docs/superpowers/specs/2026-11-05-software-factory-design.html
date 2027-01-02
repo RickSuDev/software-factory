@@ -6782,7 +6782,21 @@ Feature: Export invoices to CSV
 
     <li><b>Who judges.</b>
 
-    In <code>dor.md</code> the readiness model judges each line against the item text and its readiness fields.
+    In <code>dor.md</code> the readiness model judges each line against the item text, its readiness fields and the scenarios of the PBIs the repo already shipped.
+
+    When it fails a line because a criterion contradicts one of those scenarios, its reason names that earlier PBI.
+
+    The scenarios go to the model when a <code>dor.md</code> line asks about the scenarios of earlier or shipped PBIs, as this repo's does (#540).
+
+    They're read from the feature files under <code>features/</code> on the default branch, each belonging to the PBI its file's <code>@pbi-N</code> tag names.
+
+    The item's own scenarios are left out, and a file with no such tag belongs to no PBI.
+
+    When they don't fit in one call, the first call judges every line against the first part, and each later call judges only the lines that ask about them, against its own part.
+
+    Such a line passes only when every call passes it, and its reason gives each call's reason for failing it.
+
+    While the scenarios can't be read, the item isn't judged and stays Eligible, and the next poll tries again.
 
     Each readiness check writes a record that holds its verdict, <code>passed</code> or <code>failed</code>, one entry per <code>dor.md</code> line it judged with the line's text, its result and the reason, each of the item's acceptance criteria as judged with whether it can become a Given/When/Then scenario and why, and the open questions left when the check ended, which may be an empty list.
 

@@ -13,6 +13,7 @@ import { withdrawalDetail } from "../core/issue-close.ts";
 import { mergeEvent, type ItemEvent, type ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
+import { shippedScenarios, type ShippedFile } from "../gate/shipped-scenarios.ts";
 import { filedAsIs } from "../scheduler/main-break.ts";
 import { itemTextHash, splitUnanswered, type SplitDeps } from "../gate/split.ts";
 import { splitDoneComment, splitDoneKey, type DoneChild } from "../gate/split-done.ts";
@@ -306,6 +307,12 @@ async function readiness(
     sha: missingPermissions.length > 0 ? `${sha}:missing:${missingPermissions.join(",")}` : sha, head, dor: loaded.get("dor") ?? null, policyErrors,
     dodExists: (loaded.get("dod") ?? null) !== null, configValid, configError, repoKnown: true, missingPermissions,
   };
+}
+
+/** #540: the scenarios of the PBIs `repo` has shipped, those on its default branch at `head`. */
+async function readShipped(host: RepoHost, repo: string, head: string): Promise<ShippedFile[]> {
+  if (!host.featureFiles) throw new Error(`the scenarios ${repo} has shipped can't be read: its host lists no feature files`);
+  return shippedScenarios(await host.featureFiles(repo, head));
 }
 
 /**
@@ -684,6 +691,12 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     if (!byRepo.has(key)) byRepo.set(key, readiness(pool, repoHost, fi.repo, logic, defaults));
     return byRepo.get(key)!;
   };
+  // #540: the scenarios each repo's default branch holds, read once per poll, and only when a dor.md line asks about them.
+  const shippedByRepo = new Map<string, Promise<ShippedFile[]>>();
+  const shippedOf = (repo: string, head: string) => {
+    if (!shippedByRepo.has(repo)) shippedByRepo.set(repo, readShipped(repoHost, repo, head));
+    return shippedByRepo.get(repo)!;
+  };
   // The factory's own spec and policy files on main, each read once per poll, that an item's rule changes are held to (PBI 395).
   const factoryFiles = new Map<string, Promise<string | null>>();
   // Only the spec and policy files are ever read: an item names the path, so nothing else of the repo is reachable.
@@ -713,6 +726,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     const out = await gate(fi, {
       readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, configError: r.configError, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
       missingPermissions: r.missingPermissions, filedForRedMain: await filedForRedMain(pool, sourceId, fi),
+      ...(fi.repo ? { shipped: () => shippedOf(fi.repo!, r.head) } : {}),
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
       recordCheck: (_fi, check) => recordReadinessCheck(pool, row.id, check),

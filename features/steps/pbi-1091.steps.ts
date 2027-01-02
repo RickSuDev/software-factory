@@ -588,7 +588,8 @@ When("the readiness check judges the item, against this repo's {string}", async 
   try {
     m.outcome = await gate(item, {
       readinessSha: "pbi-1091", dor: await dor(), dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord,
-      judge: async (_i, d) => reply(d), adapter: fake.adapter,
+      // #540: this repo's dor.md asks about earlier PBIs' scenarios. The judge's reply here is set, so none are needed.
+      shipped: async () => [], judge: async (_i, d) => reply(d), adapter: fake.adapter,
     });
   } catch (e) {
     m.gateError = e;

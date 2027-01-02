@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { gzipSync } from "node:zlib";
 import { fakeRepoHost } from "../fake.ts";
 import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, notApprovedOver, standingSummaries, type Review } from "../types.ts";
 import { cellRepoHost, githubRepoHost, issueQuery, JOB_LOGS_KEPT, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
@@ -42,6 +43,46 @@ describe("githubRepoHost", () => {
     const { calls, host } = stubGitHub({ [ISSUE]: () => ghIssue({ user: null }) });
     assert.deepEqual(await host.issue!("o/r", 12), { number: 12, title: "No VAT", state: "open", labels: ["bug", "factory"], body: "", author: "", createdAt: "2026-11-20T09:00:00Z" });
     assert.deepEqual(calls[0].params, { owner: "o", repo: "r", issue_number: 12 });
+  });
+
+  describe("featureFiles (#540)", () => {
+    const TREE = "GET /repos/{owner}/{repo}/git/trees/{tree_sha}";
+    const blob = (path: string, mode = "100644") => ({ path, mode, type: "blob", sha: `sha-${path}` });
+    /** A tar of `files` under GitHub's one folder, each header holding only what the reader takes from it. */
+    const tarball = (files: Record<string, string>) => {
+      const blocks = Object.entries(files).flatMap(([path, text]) => {
+        const head = Buffer.alloc(512);
+        head.write(`o-r-abc/${path}`, 0);
+        head.write(Buffer.byteLength(text).toString(8).padStart(11, "0"), 124);
+        head.write("0", 156);
+        const data = Buffer.alloc(Math.ceil(Buffer.byteLength(text) / 512) * 512);
+        data.write(text);
+        return [head, data];
+      });
+      return new Uint8Array(gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))).buffer;
+    };
+    const root = [{ path: "features", mode: "040000", type: "tree", sha: "t1" }, blob("x.feature")];
+    const at = (top: unknown[], under: unknown[], more: object = {}) => stubGitHub({
+      [TREE]: (p) => (p.tree_sha === "t1" ? { tree: under, truncated: false, ...more } : { tree: top, truncated: false }),
+      "GET /repos/{owner}/{repo}/tarball/{ref}": () => tarball({ "features/b.feature": "B", "features/sub/a.feature": "A", "x.feature": "X", "features/steps/s.ts": "S" }),
+      "GET /repos/{owner}/{repo}/git/blobs/{file_sha}": (p) => ({ content: b64(`blob of ${p.file_sha}`) }),
+    });
+
+    test("gives every feature file under features/ in path order, one the tarball leaves out read by itself", async () => {
+      const { host } = at(root, [blob("sub/a.feature"), blob("b.feature"), blob("hidden.feature"), blob("link.feature", "120000"), blob("steps/s.ts")]);
+      assert.deepEqual(await host.featureFiles!("o/r", "abc"), [
+        { path: "features/b.feature", text: "B" }, { path: "features/hidden.feature", text: "blob of sha-hidden.feature" }, { path: "features/sub/a.feature", text: "A" },
+      ]);
+    });
+
+    test("is empty with no feature files, downloading nothing, and rejects when GitHub lists only some or can't answer", async () => {
+      for (const s of [at([blob("README.md")], []), at(root, [blob("steps/s.ts")])]) {
+        assert.deepEqual(await s.host.featureFiles!("o/r", "abc"), []);
+        assert.ok(!s.calls.some((c) => c.route.includes("tarball")));
+      }
+      await assert.rejects(at(root, [blob("b.feature")], { truncated: true }).host.featureFiles!("o/r", "abc"), /only some of the files/);
+      await assert.rejects(stubGitHub({}).host.featureFiles!("o/r", "abc"), /404/);
+    });
   });
 
   test("issue is null for a PR, an issue moved to another repo, a deleted one and a number nothing has (#1556)", async () => {

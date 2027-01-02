@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
 import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, issueTools, executesTests, isTestRun, ITEM_NOTE_TOOL, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
-import { READINESS_VERSION } from "../policy/policy.ts";
+import { SHIPPED_PART_CHARS, type ShippedFile } from "../gate/shipped-scenarios.ts";
+import { parseJudgement, READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 import { READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL } from "../cell/issue-tool.ts";
 import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
@@ -646,6 +647,73 @@ test("haikuJudge reports a spend of nothing when the run itself throws, then thr
   const judge = haikuJudge({ models: { triage: "claude-haiku-5-5" } }, async () => { throw new Error("spawn failed"); }, effort);
   await assert.rejects(judge(item, dor, (s) => heard.push(s)), /spawn failed/);
   assert.deepEqual(heard, [{ model: "claude-haiku-5-5", effort: "high", tokensIn: 0, tokensOut: 0, costUsd: 0 }]);
+});
+
+// ---- #540: the scenarios of earlier shipped PBIs ----
+
+const shippedDor = { text: "", criteria: [{ index: 1, text: "Has a title" }, { index: 2, text: "No criterion contradicts a scenario of an earlier shipped PBI" }] };
+/** `n` files that each take more than half a part, so each goes to a call of its own. */
+const bigFiles = (n: number): ShippedFile[] => Array.from({ length: n }, (_, i) => ({ pbi: i + 1, head: `{"pbi":${i + 1}}`, lines: [`{"pbi":${i + 1},"scenario":"S${i + 1}","steps":["${"x".repeat(SHIPPED_PART_CHARS * 0.6)}"]}`] }));
+const partOf = (prompt: string) => Number(/"scenario":"S(\d+)"/.exec(prompt)?.[1]);
+const answers = (status: string, reason: string) => JSON.stringify({ index: 2, status, reason });
+const FIRST = [JSON.stringify({ index: 1, status: "passed", reason: "ok" }), answers("passed", "fits"), '{"flags":[],"oversized":false}'].join("\n");
+const asPolicy = { name: "dor" as const, source: "repo" as const, sha: "", text: "", criteria: shippedDor.criteria.map((c) => ({ ...c, run: null })) };
+const sopOf = { models: { triage: "claude-haiku-5-5" } };
+
+test("shipped scenarios that fit one call go in one prompt as data, with how to name the earlier PBI, and none without them", async () => {
+  const prompts: string[] = [];
+  const judge = haikuJudge(sopOf, async (a) => { prompts.push(a.prompt); return reply({ text: FIRST }); }, effort);
+  await judge(item, shippedDor, undefined, [{ pbi: 41, head: '{"pbi":41,"feature":"F"}', lines: ['{"pbi":41,"scenario":"```"}'] }]);
+  await judge(item, shippedDor, undefined, []);
+  await judge(item, shippedDor);
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[0], /^````jsonl\n\{"pbi":41,"feature":"F"\}\n\{"pbi":41,"scenario":"```"\}\n````$/m);
+  assert.match(prompts[0], /name the earlier PBI in that line's reason as "PBI <n>"/);
+  assert.doesNotMatch(prompts[0], /This is part/);
+  assert.match(prompts[1], /The repo holds no scenario of an earlier shipped PBI/);
+  assert.equal(prompts[2], judgePrompt(item, shippedDor));
+  assert.doesNotMatch(prompts[2], /shipped scenario/);
+});
+
+test("scenarios over one call's limit take several calls, the later ones about the shipped line alone, and every conflict is named", async () => {
+  const prompts: string[] = [];
+  const spends: unknown[] = [];
+  const judge = haikuJudge(sopOf, async (a) => {
+    prompts.push(a.prompt);
+    const part = partOf(a.prompt);
+    const text = part === 1 ? FIRST : part === 3 || part === 6 ? answers("failed", `It contradicts PBI ${part}.`) : answers("passed", "ok");
+    return reply({ text, tokensIn: 10, tokensOut: 1, costUsd: 0.5 });
+  }, effort);
+  const text = await judge(item, shippedDor, (s) => spends.push(s), bigFiles(6));
+  assert.deepEqual(prompts.map(partOf).sort(), [1, 2, 3, 4, 5, 6]);
+  assert.match(prompts[0], /This is part 1 of 6 of them/);
+  assert.ok(prompts.slice(1).every((p) => p.includes('"index":2') && !p.includes('"index":1,')));
+  assert.deepEqual(parseJudgement(text, asPolicy).map((v) => [v.status, v.reason]), [["passed", "ok"], ["failed", "It contradicts PBI 3. It contradicts PBI 6."]]);
+  assert.ok(text.endsWith(FIRST), "the first call's reply is kept whole");
+  assert.deepEqual(spends, [{ model: "claude-haiku-5-5", effort: "high", tokensIn: 60, tokensOut: 6, costUsd: 3 }]);
+});
+
+test("a part whose call gives no answer on the shipped line fails it, and parts that all pass leave the first reply as it is", async () => {
+  const run = (second: string) => haikuJudge(sopOf, async (a) => reply({ text: partOf(a.prompt) === 1 ? FIRST : second }), effort)(item, shippedDor, undefined, bigFiles(2));
+  assert.deepEqual(parseJudgement(await run("I can't say."), asPolicy).map((v) => [v.status, v.reason]), [["passed", "ok"], ["failed", "not judged"]]);
+  assert.equal(await run(answers("passed", "ok")), FIRST);
+});
+
+test("a later call that fails throws, counts what every call spent, and starts no more calls", async () => {
+  let calls = 0;
+  const spends: { tokensIn: number }[] = [];
+  const judge = haikuJudge(sopOf, async (a) => {
+    calls++;
+    return partOf(a.prompt) === 2 ? reply({ ok: false, text: "API Error: 500", tokensIn: 1 }) : reply({ text: FIRST, tokensIn: 1 });
+  }, effort);
+  await assert.rejects(judge(item, shippedDor, (s) => spends.push(s), bigFiles(12)), /readiness judge failed: API Error: 500/);
+  assert.equal(calls, 5, "the first call and one group of four");
+  assert.deepEqual(spends.map((s) => s.tokensIn), [5]);
+});
+
+test("the readiness logic holds what the calls say of shipped scenarios, so a change to it re-checks NotReady items (#540)", () => {
+  const { judgePrompt: words } = readinessLogic();
+  for (const w of [/The repo holds no scenario of an earlier shipped PBI/, /The scenarios of the PBIs this repo already shipped follow/, /This is part 2 of 2/, /You check one backlog item against these lines/]) assert.match(words, w);
 });
 
 test("a run's session id comes back, so a later call can resume it (PBI 190)", async () => {

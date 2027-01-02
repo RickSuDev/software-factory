@@ -424,6 +424,35 @@ describe("gate's readiness checks (PBI 132)", () => {
   });
 });
 
+describe("gate: the scenarios of earlier shipped PBIs (#540)", () => {
+  const SHIPPED = "- [ ] No criterion contradicts a scenario of an earlier shipped PBI\n";
+  const files = (...pbis: string[]) => pbis.map((p) => ({ pbi: Number(p), head: "{}", lines: [] }));
+
+  test("they're read and given to the judge, without the item's own, only when a dor.md line asks about them", async () => {
+    for (const [dorText, wanted] of [[SHIPPED, ["9000"]], ["- [ ] Has a title\n", undefined]] as const) {
+      const s = await setup(dorText);
+      let reads = 0;
+      let given: string[] | undefined;
+      const out = await gate(s.item, s.ctx("", {
+        shipped: async () => { reads++; return files("9000", s.item.externalId); },
+        judge: async (_i, _d, _spent, shipped) => { given = shipped?.map((f) => String(f.pbi)); return passAll(1); },
+      }));
+      assert.equal(out.ready, true);
+      assert.deepEqual(given, wanted);
+      assert.equal(reads, wanted ? 1 : 0);
+    }
+  });
+
+  test("ones that can't be read, or that nothing reads, throw before the judge is asked", async () => {
+    for (const shipped of [async () => { throw new Error("502"); }, undefined]) {
+      const s = await setup(SHIPPED);
+      await assert.rejects(gate(s.item, s.ctx(passAll(1), { shipped })), shipped ? /502/ : /nothing reads them here/);
+      assert.deepEqual(s.judged, []);
+      assert.deepEqual(await s.fake.comments(s.id), []);
+    }
+  });
+});
+
 describe("gate: split children against dor.md (PBI 264)", () => {
   const answer = (text: string) => ({ ok: true, text, costUsd: 0, tokensIn: 0, tokensOut: 0, model: "c", limit: null, usage: null, transcript: "" });
   const two = JSON.stringify({ children: [{ title: "A", body: "a", criteria: [1], needs: [] }, { title: "B", body: "b", criteria: [2], needs: [1] }] });

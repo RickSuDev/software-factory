@@ -5,6 +5,7 @@ import { cellClient, RateLimited, rateLimited, type CellPacing } from "./rate-li
 import { LeaseLost } from "../../cell/api-client.ts";
 import { RateLimitedCall, realSleep, Stop, withRetries } from "../../cell/retry.ts";
 import { githubFailed } from "./errors.ts";
+import { tarballFiles } from "./repo-code.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
 import { plainMentions } from "../../core/mentions.ts";
@@ -881,9 +882,29 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       return readText(await client(), split(repo), ref, path);
     },
 
-    // #540: a stub with no behaviour yet, and nothing calls it.
-    async featureFiles() {
-      throw new Error("reading a repo's feature files from GitHub isn't written yet (#540)");
+    // #540: the Git tree lists every feature file, and the repo's tarball gives their texts in one request however many
+    // there are. A file the tarball leaves out, such as one marked export-ignore, is read on its own.
+    async featureFiles(repo, ref) {
+      const gh = await client();
+      const r = split(repo);
+      const tree = async (sha: string, recursive: boolean) => {
+        const { data } = await gh.request("GET /repos/{owner}/{repo}/git/trees/{tree_sha}", { ...r, tree_sha: sha, ...(recursive ? { recursive: "1" } : {}) });
+        if (data.truncated) throw new Error(`GitHub listed only some of the files of ${repo} at ${ref}, so its feature files can't all be read`);
+        return data.tree as { path: string; mode: string; type: string; sha: string }[];
+      };
+      const features = (await tree(ref, false)).find((e) => e.path === "features" && e.type === "tree");
+      if (!features) return [];
+      // A symbolic link (mode 120000) holds a path, not a feature.
+      const listed = (await tree(features.sha, true)).filter((e) => e.type === "blob" && e.mode !== "120000" && e.path.endsWith(".feature"));
+      if (listed.length === 0) return [];
+      const texts = new Map((await tarballFiles(gh, repo, ref)).map((f) => [f.path, f.text]));
+      const out: { path: string; text: string }[] = [];
+      for (const e of listed) {
+        const path = `features/${e.path}`;
+        out.push({ path, text: texts.get(path)
+          ?? Buffer.from((await gh.request("GET /repos/{owner}/{repo}/git/blobs/{file_sha}", { ...r, file_sha: e.sha })).data.content, "base64").toString("utf8") });
+      }
+      return out.sort((a, b) => (a.path < b.path ? -1 : 1));
     },
 
     // PBI 365: through the Git data API, one tree on the head's with every file replaced, and one commit on the head.

@@ -23,6 +23,10 @@
     "checks": 2,
     "reason": "The steps bound how long the cell waited on CI, read from the claim's recorded times."
   },
+  "features/pbi-540-readiness-checks-criteria-against-shipped-pbis.feature": {
+    "checks": 1,
+    "reason": "The step says what the text of #435's first criterion reads, and checks that text alone. Nothing in the scenario is timed."
+  },
   "features/pbi-550-green-gate-on-ci.feature": {
     "checks": 1,
     "reason": "The step bounds how long the cell waited on CI, read from the claim's recorded times."

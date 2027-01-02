@@ -4575,6 +4575,7 @@ export interface RepoHost {
   prState(repo: string, prNumber: number, trustedLogins: string[]): Promise<{ merged: boolean; mergeSha: string | null; open: boolean; mergeable: boolean | null; lastChangesRequestedAt: string | null }>;
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
+  featureFiles?(repo: string, ref: string): Promise<{ path: string; text: string }[]>; // every .feature file under features/ at ref, in path order; rejects rather than give only some (#540)
   commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>; // one commit of every file on the branch's head, the ref moved without force, answering the new sha (PBI 365), or the head's when every file already reads the same there (PBI 412)
   defaultBranchSha(repo: string): Promise<string>;
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>; // every comment in the PR's unresolved review threads, then the standing review summaries (Run contract 10)
@@ -6548,6 +6549,25 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A check the judge answered always saves its record, since each is a separate answer with its own cost.
     `checkedAt` is the judge call's `ranAt`, which `readinessEntries` uses to list a call and its record as one check.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/528.ts`, as #528's live evidence.
+  - **Scenarios of earlier shipped PBIs (#540).**
+    This repo's `.factory/dor.md` has a line that no acceptance criterion contradicts a scenario of an earlier shipped PBI, unless the item says it replaces that behaviour and names that PBI.
+    `asksOfShipped` in `src/gate/shipped-scenarios.ts` tells such a line: it names a scenario, and "shipped" or "earlier".
+    Only a `dor.md` with one has the scenarios read, so the default `policy/dor.md` costs nothing more.
+    The gate calls `ctx.shipped()` before the judge, for an item and for each proposed split child, and hands the result to `judge` as its fourth argument.
+    The poller's `shipped` reads `RepoHost.featureFiles` at the default branch's head once per poll and repo.
+    When that read fails, the gate throws, so the item stays Eligible with no comment and the next poll tries again.
+    On GitHub, `featureFiles` lists the files from the Git tree and takes their texts from the repo's tarball,
+    reads a file the tarball leaves out by itself, and rejects when GitHub's list is cut short.
+    `shippedScenarios` parses each file with `@cucumber/gherkin` and gives one JSON line per scenario, `{"pbi","scenario","steps","examples"}`,
+    with a `feature` line first and a `rule` line before each rule's scenarios, which hold the background steps.
+    Tags, comments and descriptions are left out.
+    A file with no `@pbi-N` tag on its feature is left out, and one that doesn't parse is given as its whole text.
+    `earlierThan` leaves out the item's own, and for a split child its parent's.
+    `shippedParts` packs them into parts of at most `SHIPPED_PART_CHARS`, 250,000 characters, one for each judge call (Task 11).
+    A change to the shipped scenarios alone doesn't change the readiness sha, so it re-checks no NotReady item.
+    No engine rule changed, so `READINESS_VERSION` stays as it is.
+    The judge's prompt did change, which re-checks every NotReady item once.
+    The worker prints the line in `src/worker/start-lines/540.ts` as it starts, as #540's live evidence.
   - **Split check outcomes (#597).**
     A split check's row also carries `split`,
     a `SplitCheckOutcome` from `src/store/readiness-checks.ts`:
@@ -6836,7 +6856,7 @@ export function runAgent(a: { prompt: string; model: string; effort: Effort; cwd
   maxTurns?: number; mode: "cell" | "judge"; webTools?: WebTool[]; signal: AbortSignal }, send?: Send): Promise<AgentResult>;
 export function foldMessages(msgs: AsyncIterable<SDKMessage>): Promise<Omit<AgentResult, "model">>;
 export function agentOptions(a: /* runAgent's argument */): Options; // the SDK options for a's mode
-export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: () => Promise<Effort>): (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void) => Promise<string>; // raw reply; gate() parses it
+export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: () => Promise<Effort>): (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void, shipped?: ShippedFile[]) => Promise<string>; // the reply, joined when shipped scenarios took several calls (#540); gate() parses it
 ```
 
   This is the only module that imports `@anthropic-ai/claude-agent-sdk`.
@@ -6850,11 +6870,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so no call runs at a default nobody chose.
   `assertNamed` in `src/store/effort.ts` holds that check,
   which the cell engine and `recordReadinessCheck` share.
-  `haikuJudge` reads its `effort` reader before each call,
-  so each judge call runs at the setting as it is then.
+  `haikuJudge` reads its `effort` reader once per readiness check,
+  before its first call,
+  so each check runs at the setting as it is then.
   `haikuJudge` calls `runAgent` with `model: sop.models.triage`,
   `maxTurns: 1`,
-  `mode: "judge"` and a 2-minute timeout.
+  `mode: "judge"` and a 2-minute timeout,
+  or 5 minutes when it's given shipped scenarios (#540).
   It runs in the control plane,
   which holds the App key and database access,
   while reading untrusted item text,
@@ -6896,15 +6918,30 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so every line of the template counts,
   with `READINESS_VERSION`,
   so the readiness sha covers them (PBI 149).
+  Given `shipped` (#540),
+  the prompt also holds the earlier PBIs' scenarios as JSON lines in a fenced data block,
+  or says the repo holds none,
+  and tells the judge to name the earlier PBI as "PBI <n>" in the reason of a line it fails for a contradiction.
+  When the scenarios take more than one part,
+  the first call holds every `dor.md` line and the first part,
+  and each later call holds only the lines `asksOfShipped` finds and its own part,
+  four calls at a time.
+  The reply returned is the first call's,
+  with a failed line put before it for each such line that any call failed or left out,
+  which gives every call's reason.
+  A call that fails makes the whole check throw once its group of calls has ended.
+  `readinessLogic()` includes these words around stand-in scenarios.
   A run that isn't `ok` makes `haikuJudge` throw instead of returning its text,
   so a usage limit never reads as the item failing readiness,
   and the poller tries again on its next poll.
 
   **Judge spend (PBI 132).**
-  Before it reads the run's outcome,
+  Whatever the run's outcome,
   `haikuJudge` hands `spent` the run's `{ model, effort, tokensIn, tokensOut, costUsd }`,
   so a call that failed on a usage limit,
   an API error or its timeout reports what it spent.
+  A check that takes several calls reports their sum once (#540),
+  so it stays one `readiness_check` row.
   A run that throws before it starts reports a spend of nothing,
   then the error goes on.
 

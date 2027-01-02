@@ -13,6 +13,7 @@ import { proposedBody } from "./propose.ts";
 import { readinessRecord, type Basis } from "./record.ts";
 import { checkRuleChanges, coversRule, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
+import { asksOfShipped, earlierThan, type ShippedFile } from "./shipped-scenarios.ts";
 import { codingModelOf, itemTextHash, proposeSplit, splitCheckOutcome, splitComment, splitKey, splitUnanswered, WITH_RULES_TIMEOUT_MS, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
 export type GateContext = {
@@ -24,8 +25,16 @@ export type GateContext = {
   /** PBI 853: why .factory/config.yml is invalid, as the ConfigError's message names the setting, when it is. */
   configError?: string;
   repoKnown: boolean;
-  /** `spent` hears what the call cost, whether it answers or throws (PBI 132). */
-  judge: (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void) => Promise<string>;
+  /**
+   * `spent` hears what the call cost, whether it answers or throws (PBI 132). `shipped` holds the scenarios of earlier
+   * shipped PBIs, given when a dor.md line asks about them (#540).
+   */
+  judge: (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void, shipped?: ShippedFile[]) => Promise<string>;
+  /**
+   * #540: reads the scenarios on the repo's default branch, asked for only when a dor.md line asks about them. One that
+   * rejects, or none given, fails the gate by throwing, so no item passes or fails that line on scenarios nobody read.
+   */
+  shipped?: () => Promise<ShippedFile[]>;
   /** Records each judge or split call's spend for the item, even when the call failed (PBI 132). */
   recordCheck?: (item: FactoryItem, check: ReadinessCheck) => Promise<void>;
   /**
@@ -228,15 +237,23 @@ function readJudgement(reply: string, dor: Policy): Judgement {
   };
 }
 
+/** #540: the scenarios of the PBIs shipped before `owner`, for a judge whose `dor` asks about them. Undefined for any other. */
+async function shippedFor(owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<ShippedFile[] | undefined> {
+  if (!dor.criteria.some((c) => asksOfShipped(c.text))) return undefined;
+  if (!ctx.shipped) throw new Error("dor.md asks about the scenarios of earlier shipped PBIs, and nothing reads them here");
+  return earlierThan(await ctx.shipped(), owner.externalId);
+}
+
 /**
  * The judge's verdicts on `subject` against `dor`, with its reading of the subject's size. The call is recorded as a
  * `judge` check against `owner`, the item whose row pays for it: the subject itself, or the parent of a proposed child,
  * whose check then names the child (PBI 348). The reply and the time it was asked for go into the item's record (#528).
  */
 async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: JudgedRule[]; outside: boolean; readable: boolean; reply: string; ranAt: Date }> {
+  const shipped = await shippedFor(owner, dor, ctx);
   const ranAt = nowOf(ctx);
   let reply = "";
-  const { results, oversized, rules, outside, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(reply = await ctx.judge(subject, dor, spent), dor),
+  const { results, oversized, rules, outside, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(reply = await ctx.judge(subject, dor, spent, shipped), dor),
     { verdict: (j) => j.verdict, child: subject === owner ? undefined : subject.title, ranAt });
   return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable", reply, ranAt };
 }

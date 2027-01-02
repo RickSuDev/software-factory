@@ -47,19 +47,25 @@ function paxPath(data: Buffer): string | null {
   return null;
 }
 
+/**
+ * The text files of `repo` at commit `sha`, from its tarball. A binary file is left out, and so is a path the repo's
+ * .gitattributes marks export-ignore.
+ */
+export async function tarballFiles(gh: Pick<GitHubClient, "request">, repo: string, sha: string): Promise<{ path: string; text: string }[]> {
+  const [owner, name] = repo.split("/");
+  const { data } = await gh.request("GET /repos/{owner}/{repo}/tarball/{ref}", { owner, repo: name, ref: sha });
+  const tar = await unzip(Buffer.from(data as ArrayBuffer), { maxOutputLength: MAX_BYTES });
+  return tarFiles(tar)
+    // A NUL byte marks a binary file, as git reads one.
+    .filter((f) => !f.data.subarray(0, 8000).includes(0))
+    // GitHub puts every file under one folder named for the repo and the commit.
+    .map((f) => ({ path: f.path.slice(f.path.indexOf("/") + 1), text: f.data.toString("utf8") }));
+}
+
 /** The CheckCode on `client`, the installation's Octokit. `newestCommit` reads the default branch's newest commit. */
 export function githubCheckCode(newestCommit: CheckCode["newestCommit"], client: () => Promise<Pick<GitHubClient, "request">>): CheckCode {
   return {
     newestCommit,
-    async files(repo, sha) {
-      const [owner, name] = repo.split("/");
-      const { data } = await (await client()).request("GET /repos/{owner}/{repo}/tarball/{ref}", { owner, repo: name, ref: sha });
-      const tar = await unzip(Buffer.from(data as ArrayBuffer), { maxOutputLength: MAX_BYTES });
-      return tarFiles(tar)
-        // A NUL byte marks a binary file, as git reads one.
-        .filter((f) => !f.data.subarray(0, 8000).includes(0))
-        // GitHub puts every file under one folder named for the repo and the commit.
-        .map((f) => ({ path: f.path.slice(f.path.indexOf("/") + 1), text: f.data.toString("utf8") }));
-    },
+    files: async (repo, sha) => tarballFiles(await client(), repo, sha),
   };
 }

@@ -4,6 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BacklogAdapter, FactoryItem } from "../../src/adapters/types.ts";
+import type { GateContext } from "../../src/gate/readiness.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 import { putNotReady } from "./pbi-131.steps.ts";
 
 // The repo is an in-memory file map behind `read`, the item lives in the fake backlog, and the judge is scripted.
@@ -14,10 +16,10 @@ type Criterion = { index: number; text: string; run: string | null };
 type Policy = { source: string; criteria: Criterion[] };
 type Verdict = { index: number; criterion: string; status: string; reason: string };
 type PolicyModule = { loadPolicy?: (read: (path: string) => Promise<string | null>, name: string) => Promise<Policy | null> };
+// Built on the gate's own context, so a field it comes to require doesn't compile until the call below gives it.
 type GateModule = {
-  gate?: (item: FactoryItem, ctx: {
-    readinessSha: string; dor: Policy | null; dodExists: boolean; configValid: boolean; repoKnown: boolean;
-    judge: Judge; adapter: BacklogAdapter; recordCheck?: RecordCheck; now?: () => Date;
+  gate?: (item: FactoryItem, ctx: Omit<GateContext, "dor" | "judge" | "recordCheck"> & {
+    dor: Policy | null; judge: Judge; recordCheck?: RecordCheck;
   }) => Promise<{ ready: boolean; results: Verdict[] }>;
 };
 /** PBI 132: the judge hears what each call spent, and the gate records each call as a readiness check. */
@@ -123,7 +125,7 @@ export async function checkItem(world: object): Promise<void> {
     const found = await c.fake.adapter.getItem(c.itemId);
     assert.ok(found);
     c.outcome = await gate.gate(found, {
-      readinessSha: "scenario", dor, dodExists: true, configValid: true, repoKnown: true, judge: c.judge, adapter: c.fake.adapter,
+      readinessSha: "scenario", dor, dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord, judge: c.judge, adapter: c.fake.adapter,
       ...(c.recordCheck ? { recordCheck: c.recordCheck } : {}), ...(c.now ? { now: c.now } : {}),
     });
   } catch (e) {

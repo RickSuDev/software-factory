@@ -24,6 +24,7 @@ import type { BacklogAdapter, FactoryItem } from "../../src/adapters/types.ts";
 import type { Policy } from "../../src/policy/policy.ts";
 import { createPool } from "../../src/store/db.ts";
 import { TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
+import { copyOnHold } from "../support/copy-hold.ts";
 import { startedWorker } from "../support/started-workers.ts";
 import { waitFor } from "../../src/testing/wait.ts";
 import { passUntil } from "../support/worker-clocks.ts";
@@ -174,12 +175,13 @@ export async function rehome(world: object, attempt = 0): Promise<void> {
   // It's held there too. The stray source has no adapter, so a scheduler that claimed the copy would fail its whole
   // tick on pinning it, every tick, and never reach the item behind it. A copy ingested as the first worker lost its
   // lock did that to PBI 157's takeover scenario now and then (PBI 376).
+  // #392's scenarios take the hold out of the runs they start, to show that the takeover scenario fails without it.
   const copies = (await pool().query<{ id: string }>(
     `select id from item where source_id = $1 and external_id in (select external_id from item where source_id in (${tests}))`, [b.id])).rows;
   if (copies.length) {
     const stray = (await pool().query<{ id: string }>(
       "insert into backlog_source (adapter, url) values ('fake', 'stray:' || gen_random_uuid()) returning id")).rows[0].id;
-    await pool().query("update item set source_id = $1, held = true where id = any($2)", [stray, copies.map((r) => r.id)]);
+    await pool().query("update item set source_id = $1, held = $3 where id = any($2)", [stray, copies.map((r) => r.id), copyOnHold()]);
   }
   try {
     await pool().query(`update item set source_id = $1 where source_id in (${tests})`, [b.id]);

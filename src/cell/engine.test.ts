@@ -183,7 +183,9 @@ function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; 
       if (stage === "red") writeFileSync(join(fixtures, "run.ndjson"), report(names, "red"));
       if (stage === "green") writeFileSync(join(fixtures, "run.ndjson"), report(names, "green"));
       const extra = (await o.script?.(a, stage)) ?? {};
-      return { ok: true, text, costUsd: 0.5, tokensIn: 1, tokensOut: 1, model: a.model, limit: null, usage: null, transcript: "{}\n", ...extra };
+      const r: AgentResult = { ok: true, text, costUsd: 0.5, tokensIn: 1, tokensOut: 1, model: a.model, limit: null, usage: null, transcript: "{}\n", ...extra };
+      // #1714: a call that asks for a structured answer ends with one, its summary the text, unless the script gives its own.
+      return a.answerSchema && !("answer" in r) ? { ...r, answer: r.ok ? { summary: r.text, couldNotReadResults: null, question: null } : null } : r;
     },
     git: shellGit(dir, BRANCH),
     dir,
@@ -2991,7 +2993,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "red", script: (a, stage) => {
       if (stage !== "red") return;
       appendFileSync(join(a.cwd, FEATURE), "# edited\n");
-      return { text: asked };
+      return { answer: { summary: `Written.\nFEATURE CHANGE: ${FEATURE}: a wrong step`, couldNotReadResults: null, question: asked } };
     } });
     await h.run();
     assert.equal(h.agentCalls.filter((a) => a.stage === "red").length, 1, "red retried");
@@ -3001,6 +3003,26 @@ describe("runCell", () => {
     assert.match(q.body, /undid an edit to features\/pbi-482\.feature/);
     const pushed = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
     assert.equal(git(h.dir, "show", `${pushed}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
+  });
+
+  test("a red agent that writes a word for empty in the fields it should leave null passes Red (#1714)", async () => {
+    const h = harness({ nextStage: "red", script: (_a, stage) => stage === "red" ? { answer: { summary: "All scenarios fail on their Then.", couldNotReadResults: "N/A", question: "None" } } : undefined });
+    await h.run();
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "red" && c.body.status !== "started").map((c) => c.body.status);
+    assert.deepEqual(ends, ["passed"], JSON.stringify(h.transitions().at(-1)));
+  });
+
+  test("a FEATURE CHANGE line in an earlier turn of a red session reaches the owner in the question its last turn gives (#1714)", async () => {
+    const line = `FEATURE CHANGE: ${FEATURE}: An empty order is held`;
+    const h = harness({ nextStage: "red", script: (a, stage) => {
+      if (stage !== "red") return;
+      appendFileSync(join(a.cwd, FEATURE), "# edited\n");
+      return { earlierResults: [`Written.\n${line}`], answer: { summary: "The run ended.", couldNotReadResults: null, question: "Name the currency." } };
+    } });
+    await h.run();
+    const q = h.transitions().at(-1)!.question!;
+    assert.equal(q.kind, "needs_input");
+    for (const part of ["Name the currency.", line, "undid an edit to"]) assert.ok(q.body.includes(part), q.body);
   });
 
   test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
@@ -5005,6 +5027,33 @@ describe("runCell", () => {
     }
     // One phrase of the notes can name two paths, so the brief asks for each of them, not only for each line.
     assert.match(withNotes, /For each point of the notes, each file or code path they say must change included, say where the diff covers it/);
+  });
+
+  test("a self-review goes on when git can't list the branch's diff, and its brief says the list is missing (#787)", async () => {
+    // The base's ref goes as the stage starts, so git can't diff against it, and is back once the reviewer is asked.
+    let base = "";
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer" && base) git(h.dir, "update-ref", "refs/remotes/origin/main", base);
+    } });
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      await stage(b);
+      if (b.stageId !== "self-review" || b.status !== "started") return;
+      base = git(h.dir, "rev-parse", "origin/main");
+      git(h.dir, "update-ref", "-d", "refs/remotes/origin/main");
+    };
+    const logged = mock.method(console, "error", () => {});
+    try {
+      assert.equal(await h.run(), "done");
+      assert.ok(logged.mock.calls.some((c) => String(c.arguments[0]).startsWith("listing the diff's files for self-review's brief failed")));
+    } finally {
+      logged.mock.restore();
+    }
+    const asked = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!.prompt, /The factory couldn't list the doc files the branch's diff edits, so list them yourself from the diff\./);
+    assert.doesNotMatch(asked[0]!.prompt, /The branch's diff edits no doc file/);
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "passed"));
   });
 
   test("an open-pr in a later claim writes the scenario notes the run kept from self-review", async () => {

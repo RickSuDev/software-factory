@@ -55,6 +55,7 @@ import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort, type Effort } from "../store/effort.ts";
 import { finalOfMove, type FinalStage } from "../core/final-stage.ts";
 import { lineDiff, type FeatureChangeFile } from "../core/feature-change.ts";
+import type { SplitCheckOutcome } from "../store/readiness-checks.ts";
 
 export { finalOfMove, parentFinal, type FinalStage } from "../core/final-stage.ts";
 
@@ -389,7 +390,7 @@ const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /**
  * The records of the item's runs a Retro cites, in the order they were kept:
- * - Each readiness check, under Readiness, with its verdict and when it ran.
+ * - Each readiness check, under Readiness, with its verdict, or what came of a split check (#597), and when it ran.
  * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
  *   (#1052) When `sources.transcript` finds its stored transcript, the record holds its digest, and when none is
  *   stored the record says so. The digests share RETRO_DIGESTS_LIMIT (digestLimits), each up to TRANSCRIPT_DIGEST_LIMIT.
@@ -422,12 +423,14 @@ export async function stageRecords(
   /** The record `name`, its detail written with the cut that name gets. */
   const recordOf = (stage: string, record: string, detail: (cut: Cut) => string): RetroRecord =>
     ({ stage, record, detail: detail(cutFor(record)), ...(isWhole(record) ? { whole: true as const } : {}) });
-  const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; ran_at: Date }>(
-    "select kind, child, verdict, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],
+  const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; split: SplitCheckOutcome | null; ran_at: Date }>(
+    "select kind, child, verdict, split, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],
   )).rows;
   checks.forEach((k, i) => {
-    const what = k.kind === "split" ? "a split" : k.child ? `the split child ${JSON.stringify(k.child)}` : "the item";
-    out.push(recordOf("Readiness", `Readiness check ${i + 1}`, (cut) => `judged ${what} at ${iso(k.ran_at)}: ${verdictText(k.verdict, cut)}`));
+    const what = k.child ? `the split child ${JSON.stringify(k.child)}` : "the item";
+    out.push(recordOf("Readiness", `Readiness check ${i + 1}`, (cut) => (k.kind === "split"
+      ? `asked the coding model at ${iso(k.ran_at)}: ${splitText(k.split, cut)}`
+      : `judged ${what} at ${iso(k.ran_at)}: ${verdictText(k.verdict, cut)}`)));
   });
 
   const rows = (await c.query<{
@@ -747,6 +750,17 @@ function verdictText(v: Verdict | null, cut: Cut): string {
   const lines = (v.lines ?? []).map((l) => `${l.criterion ?? "?"}: ${l.reason ?? ""}`);
   const flags = (v.flags ?? []).map((f) => (typeof f === "string" ? f : JSON.stringify(f)));
   return cut([v.outcome, ...lines, ...(flags.length ? [`flags: ${flags.join("; ")}`] : [])].join(". "));
+}
+
+/**
+ * #597: what came of a split check. A row with no outcome is a call that rewrote a body, which has none to keep, or a
+ * split check from before outcomes were kept. The row doesn't say which, so the text names both.
+ */
+function splitText(s: SplitCheckOutcome | null, cut: Cut): string {
+  if (!s) return "it rewrote a body, or was a split check from before the factory kept split outcomes (#597)";
+  if (s.outcome === "proposed") return cut(`a split check that proposed ${s.children.length} children: ${s.children.map((t) => JSON.stringify(t)).join(", ")}`);
+  if (s.outcome === "rejected") return cut(`a split check whose proposal was rejected: ${s.reason}`);
+  return s.outcome === "no split" ? "a split check that proposed no split" : "a split check that got no answer";
 }
 
 function featureChangeText(at: Date, files: FeatureChangeFile[], cut: Cut): string {

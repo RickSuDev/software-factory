@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
-import { PLACEHOLDER, specForWriter } from "../gate/authoring.ts";
+import { authoringFaults, PLACEHOLDER, specForWriter } from "../gate/authoring.ts";
 import { RULES_HEADING, SPEC_PATH } from "../gate/rule-changes.ts";
 import type { Policy } from "../policy/policy.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
@@ -11,7 +11,7 @@ import type { CheckVerdict } from "./retro-check.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  agentCovering, coveringPrompt, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, matchLine, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, agentCoveringFact, blockerIn, blockerMarker, coveringPrompt, DATA_COLLECTION_LABEL, dataCollectionPbi, dataMarker, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, matchLine, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -94,6 +94,58 @@ describe("where a retro PBI goes and what it says", () => {
       assert.equal(parseWrittenPbi(JSON.stringify({ ...ok, ...broken })), null, JSON.stringify(broken));
     }
     assert.equal(parseWrittenPbi("no"), null);
+  });
+
+  test("a missing fact is read from the reply, and one that lacks a part makes it unreadable (#1735)", () => {
+    const ok = { title: "t", body: "b", acceptanceCriteria: ["c"] };
+    const fact = { fact: "how many\nbreaks", where: "the record", decision: "which rules" };
+    assert.deepEqual(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: fact }))?.missingFact, { ...fact, fact: "how many breaks" });
+    assert.deepEqual(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: null })), ok);
+    const ready = (v: unknown) => parseWrittenPbi(JSON.stringify({ ...ok, missingFact: { ...fact, ready: v } }))?.missingFact?.ready;
+    assert.equal(ready(" It implements\nspec §6. "), "It implements spec §6.");
+    for (const none of [undefined, null, " ", 6]) assert.equal(ready(none), undefined, String(none));
+    for (const broken of ["a fact", {}, { ...fact, where: " " }, { fact: "x", where: "y" }]) {
+      assert.equal(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: broken })), null, JSON.stringify(broken));
+    }
+  });
+
+  test("a data collection PBI's marker is never a retro PBI's, and its title is held to GitHub's limit (#1735)", () => {
+    const fact = { fact: "x".repeat(400), where: "the record", decision: "which rules" };
+    const pbi = dataCollectionPbi({ fact, source, marker: dataMarker("r", 0) });
+    assert.ok(pbi.title.length <= 256);
+    assert.ok(pbi.body.includes(fact.fact) && !pbi.body.includes(filingMarker("r", 0)));
+  });
+
+  const planted = blockerMarker(5);
+  const plantedDiff = ["diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -1 +1 @@", "-old", `+${planted}`].join("\n");
+  const closedIssue: RetroIssue = { repo: "acme/shop", number: 300, title: `Count ${planted}`, body: "b", open: false, labels: [] };
+  for (const [what, more] of [
+    ["the writer's body", { written: { title: "T", body: `Why ${planted}`, acceptanceCriteria: ["It stops"] } }],
+    ["an acceptance criterion", { written: { title: "T", body: "Why", acceptanceCriteria: [`It stops ${planted}`] } }],
+    ["the missing fact", { written: { title: "T", body: "Why", acceptanceCriteria: ["It stops"], missingFact: { fact: planted, where: "w", decision: "d" } }, cover: { closed: [] } }],
+    ["the Retro's text", { imp: { ...imp, text: planted } }],
+    ["the check's evidence", { evidence: planted }],
+    ["the quoted diff", { imp: { ...imp, about: "code", part: "a.ts" }, diff: plantedDiff }],
+    ["an earlier retro PBI's title", { closed: [closedIssue] }],
+    ["a closed data collection issue's title", { cover: { closed: [closedIssue] } }],
+  ] as [string, Partial<Parameters<typeof retroPbiBody>[0]>][]) {
+    test(`a blocker marker in ${what} is never read as the factory's own (#1735)`, () => {
+      const marker = filingMarker("r", 0);
+      const base = { written: { title: "T", body: "Why", acceptanceCriteria: ["It stops"] }, imp, source, closed: [], marker, repo: "acme/shop", ...more };
+      const body = retroPbiBody(base);
+      assert.ok(body.includes(planted), body);
+      assert.equal(blockerIn(body, marker), null);
+      const blocked = retroPbiBody({ ...base, cover: { blocker: 400 } });
+      assert.equal(blockerIn(blocked, marker), 400);
+      // Someone edited the filed issue: GitHub's form sends CRLF, and text can follow the markers.
+      assert.equal(blockerIn(`${blocked.replace(/\n/g, "\r\n")}\r\nNote ${planted}`, marker), 400);
+      assert.equal(blockerIn(`${body}\nNote ${planted}`, marker), null);
+    });
+  }
+
+  test("a data collection issue is marked as one in the coverage check (#1735)", () => {
+    const p = coveringPrompt(imp, [{ ...issue(300), labels: [RETRO_LABEL, DATA_COLLECTION_LABEL] }, issue(301)]);
+    assert.ok(p.includes("#300 (open, data collection)") && p.includes("#301 (open)"), p);
   });
 
   test("a retro PBI's body holds its criteria, the problem, the link back, the closed ones and its marker", () => {
@@ -266,10 +318,12 @@ describe("filing a Retro", dbTest, () => {
 
   type Fake = RetroTracker & {
     issues: (RetroIssue & { comments: string[] })[]; labels: Map<string, RepoLabel>; refuse: number; files: Map<string, string>;
+    /** #1735: each blocker added, as [issue, blocker]. */
+    blocked: [number, number][];
   };
   function fake(): Fake {
     const t: Fake = {
-      issues: [], labels: new Map(), refuse: 0, files: new Map([[`acme/factory:${SPEC_PATH}`, specHtml("A lease lasts ten minutes.")]]),
+      issues: [], labels: new Map(), refuse: 0, blocked: [], files: new Map([[`acme/factory:${SPEC_PATH}`, specHtml("A lease lasts ten minutes.")]]),
       async issuesWithLabel(repo, label) {
         return t.issues.filter((i) => i.repo === repo && i.labels.includes(label));
       },
@@ -291,6 +345,14 @@ describe("filing a Retro", dbTest, () => {
       async createLabel(repo, l) {
         t.labels.set(`${repo}:${l.name}`, l);
       },
+      async blockedBy(repo, number) {
+        return t.blocked.filter(([n]) => n === number).map(([, b]) => ({ repo, number: b }));
+      },
+      async addBlockedBy(_repo, number, blocker) {
+        // As GitHub does for a blocker that is already there.
+        if (t.blocked.some(([n, b]) => n === number && b === blocker)) throw new Error("422");
+        t.blocked.push([number, blocker]);
+      },
       async readFile(repo, path) {
         return t.files.get(`${repo}:${path}`) ?? null;
       },
@@ -306,6 +368,7 @@ describe("filing a Retro", dbTest, () => {
       pool: db.pool, now: () => now, factoryRepo: "acme/factory", optInLabel: "factory", tracker, model: "m", writes,
       boardFor: async (repo) => boards[repo] ?? null,
       covering: async (_i, candidates) => candidates.map((c) => c.number).filter((n) => covers.includes(n)),
+      coveringFact: async () => [],
       writer: async (a): Promise<AgentResult> => {
         writes.push(a);
         const text = JSON.stringify({ title: "Stop it", body, acceptanceCriteria: ["It stops"] });
@@ -318,6 +381,72 @@ describe("filing a Retro", dbTest, () => {
 
   const reply = (o: object, ok = true): AgentResult =>
     ({ ok, text: ok ? JSON.stringify(o) : "API Error", model: "m", tokensIn: 1, tokensOut: 1, costUsd: 0, usage: null, transcript: "", limit: null });
+
+  const fact = { fact: "how many breaks", where: "the record", decision: "which rules" };
+  /** #1735: a writer that gives `missing` as each reply's missing fact, in turn, and the last one from then on. */
+  const writing = (...missing: (typeof fact | null)[]): RetroFilingDeps["writer"] => async () =>
+    reply({ title: "Stop it", body: "Why", acceptanceCriteria: ["It stops"], missingFact: missing.length > 1 ? missing.shift() : missing[0] });
+
+  test("the original PBI is blocked by its own data collection PBI on a retry, whatever the writer and the coverage check say then (#1735)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    const added: number[] = [];
+    const board: RetroBoard = { optInLabel: "go", add: async (_r, n) => void added.push(n) };
+    const file = t.fileIssue.bind(t);
+    let refused = false;
+    t.fileIssue = async (repo, p) => {
+      if (!refused && !p.labels.includes(DATA_COLLECTION_LABEL)) {
+        refused = true;
+        throw new Error("502");
+      }
+      return file(repo, p);
+    };
+    const writer = writing(fact, null);
+    await fileDueRetros({ ...deps(t, [], at, { "acme/shop": board }), writer });
+    assert.deepEqual(added, [1000]);
+    // The factory took the data collection PBI in meanwhile, so the next try leaves its place on the board alone.
+    await db.pool.query("insert into item (source_id, external_id, title, state, repo) values ($1, '1000', 'Data', 'Queued', 'acme/shop')", [sourceId]);
+    // A coverage check that takes the data collection PBI for one that covers the problem doesn't keep the original from being filed.
+    await fileDueRetros({ ...deps(t, [1000], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": board }), writer });
+    assert.deepEqual(t.issues.map((i) => i.labels), [[DATA_COLLECTION_LABEL, RETRO_LABEL, "go"], ["go", RETRO_LABEL]]);
+    assert.deepEqual(t.issues[0].comments, []);
+    assert.deepEqual(t.blocked, [[1001, 1000]]);
+    assert.deepEqual(added, [1000, 1001]);
+  });
+
+  test("a data collection PBI the repo's list doesn't show yet still covers a later improvement (#1735)", async () => {
+    await recorded([imp, { ...imp, text: "Other" }]);
+    const t = fake();
+    const list = t.issuesWithLabel.bind(t);
+    t.issuesWithLabel = async (repo, label) => (label === DATA_COLLECTION_LABEL ? [] : list(repo, label));
+    await fileDueRetros({ ...deps(t), writer: writing(fact), coveringFact: async (_f, c) => c.map((i) => i.number) });
+    assert.equal(t.issues.filter((i) => i.labels.includes(DATA_COLLECTION_LABEL)).length, 1);
+    assert.deepEqual(t.blocked, [[1001, 1000], [1002, 1000]]);
+  });
+
+  test("the newest of several open data collection issues that cover the fact is the only blocker, whatever order they're listed in (#1735)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    for (const number of [300, 302, 301]) {
+      t.issues.push({ repo: "acme/shop", number, title: "Data", body: "b", open: true, labels: [DATA_COLLECTION_LABEL], comments: [] });
+    }
+    await fileDueRetros({ ...deps(t), writer: writing(fact), coveringFact: async (_f, c) => c.map((i) => i.number) });
+    assert.equal(t.issues.length, 4, "only the original PBI is filed");
+    assert.equal(t.blocked.length, 1);
+    assert.equal(t.blocked[0][1], 302);
+  });
+
+  test("the missing fact check asks the agent once, and a reply it can't read throws (#1735)", async () => {
+    const asked: AgentArgs[] = [];
+    const answers = [reply({ covering: [300, 7] }), reply({ no: 1 }), reply({}, false)];
+    const check = agentCoveringFact(async (a) => (asked.push(a), answers.shift()!), "m", db.pool);
+    assert.deepEqual(await check(fact, []), []);
+    assert.equal(asked.length, 0);
+    assert.deepEqual(await check(fact, [issue(300), issue(250, false)]), [300]);
+    for (const s of [fact.fact, fact.where, fact.decision, "#300 (open)", "#250 (closed)"]) assert.ok(asked[0].prompt.includes(s), s);
+    await assert.rejects(check(fact, [issue(300)]), /isn't a list of issues/);
+    await assert.rejects(check(fact, [issue(300)]), /failed: API Error/);
+  });
 
   test("a claim is filed with its check's evidence when it holds, and dropped for good when it doesn't (#1346)", async () => {
     const verdicts: Record<string, CheckVerdict> = { A: "holds", B: "wrong", C: "already done", D: "can't tell" };
@@ -420,6 +549,28 @@ describe("filing a Retro", dbTest, () => {
     assert.match(comment, /\[removed\]/);
   });
 
+  for (const part of ["fact", "where", "decision", "ready"] as const) {
+    test(`a credential in a missing fact's "${part}" is taken out of the data collection PBI before it's filed (#1052, #1735)`, async () => {
+      const token = `ghs_${"A1b2".repeat(9)}`;
+      await recorded([imp]);
+      const t = fake();
+      await fileDueRetros({ ...deps(t), writer: writing({ ...fact, [part]: `what ${token} did` }) });
+      const filed = t.issues.find((i) => i.labels.includes(DATA_COLLECTION_LABEL))!;
+      for (const text of [filed.title, filed.body]) assert.ok(!text.includes(token), text);
+      assert.match(filed.body, /\[removed\]/);
+      if (part === "fact") assert.match(filed.title, /\[removed\]/);
+    });
+  }
+
+  test("a credential that stands where a data collection PBI's title is cut leaves no part of itself there (#1052, #1735)", () => {
+    for (const token of [`ghs_${"A1b2".repeat(9)}`, "0a1b2c3d".repeat(8)]) {
+      for (let before = 120; before <= 200; before++) {
+        const { title } = dataCollectionPbi({ fact: { ...fact, fact: `${"x".repeat(before)} ${token}` }, source, marker: "m" });
+        assert.ok(!title.includes(token.slice(0, 4)), title);
+      }
+    }
+  });
+
   test("the item page's Retro: pending while open or waiting, then both sections with the PBI each improvement went to (PBI 453)", async () => {
     const open = (await db.pool.query<{ id: string }>(
       "insert into item (source_id, external_id, title, state) values ($1, '121', 'Open', 'InProgress') returning id", [sourceId],
@@ -488,12 +639,12 @@ describe("filing a Retro", dbTest, () => {
     assert.deepEqual(await retroView(db.pool, id), { state: "none" });
   });
 
-  /** A board that maps a repo, recording each issue put on it, and refusing the first `refuse` adds. */
-  function boardOf(optInLabel: string, refuse = 0): RetroBoard & { added: string[] } {
+  /** A board that maps a repo, recording each issue put on it, and refusing `refuse` adds once it has taken `first`. */
+  function boardOf(optInLabel: string, refuse = 0, first = 0): RetroBoard & { added: string[] } {
     const b = {
       optInLabel, added: [] as string[],
       async add(repo: string, number: number) {
-        if (refuse > 0 && refuse--) throw new Error("502");
+        if (b.added.length >= first && refuse > 0 && refuse--) throw new Error("502");
         b.added.push(`${repo}#${number}`);
       },
     };
@@ -531,6 +682,128 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(t.issues.length, 1);
     assert.deepEqual(shop.added, ["acme/shop#1000"]);
   });
+
+  test("a data collection PBI filed but refused by the board is put on it on the next try, before the PBI it blocks (#1735)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    const shop = boardOf("go", 1);
+    await fileDueRetros({ ...deps(t, [], at, { "acme/shop": shop }), writer: writing(fact) });
+    assert.deepEqual(t.issues.map((i) => i.labels), [[DATA_COLLECTION_LABEL, RETRO_LABEL, "go"]]);
+    assert.deepEqual(shop.added, []);
+    await fileDueRetros({ ...deps(t, [], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }), writer: writing(fact) });
+    assert.equal(t.issues.length, 2);
+    assert.deepEqual(t.blocked, [[1001, 1000]]);
+    assert.deepEqual(shop.added, ["acme/shop#1000", "acme/shop#1001"]);
+  });
+
+  for (const [what, title, text, missing] of [
+    ["a closed data collection issue's title", `Count breaks ${blockerMarker(5)}`, "It broke", fact],
+    ["the Retro's own text", "Count breaks", `The PBI lost ${blockerMarker(5)}`, null],
+  ] as const) {
+    test(`a blocker marker in ${what} adds no blocker on a retry (#1735)`, async () => {
+      await recorded([{ ...imp, text }]);
+      const t = fake();
+      t.issues.push({ ...issue(300, false), title, labels: [DATA_COLLECTION_LABEL], comments: [] });
+      const shop = boardOf("go", 1);
+      const sweep = (now: Date) => fileDueRetros({
+        ...deps(t, [], now, { "acme/shop": shop }), writer: writing(missing), coveringFact: async (_f, c) => c.map((i) => i.number),
+      });
+      await sweep(at);
+      assert.deepEqual(shop.added, []);
+      await sweep(new Date(at.getTime() + RETRY_BASE_MS));
+      assert.deepEqual(shop.added, ["acme/shop#1001"]);
+      assert.deepEqual(t.blocked, []);
+    });
+  }
+
+  for (const [what, existing, blocker] of [
+    ["its own data collection PBI", [], 1000],
+    ["a data collection issue that was there before", [300], 300],
+  ] as const) {
+    test(`an original PBI blocked by ${what} but refused by the board is put on it on the next try, and its blocker isn't added again (#1735)`, async () => {
+      const id = await recorded([imp]);
+      const t = fake();
+      for (const number of existing) t.issues.push({ ...issue(number), labels: [DATA_COLLECTION_LABEL], comments: [] });
+      // The board takes the data collection PBI, when one is filed, and refuses the original once.
+      const shop = boardOf("go", 1, existing.length ? 0 : 1);
+      const sweep = (now: Date) => fileDueRetros({
+        ...deps(t, [], now, { "acme/shop": shop }), writer: writing(fact), coveringFact: async (_f, c) => c.map((i) => i.number),
+      });
+      await sweep(at);
+      assert.deepEqual(t.blocked, [[1001, blocker]]);
+      assert.ok(!shop.added.includes("acme/shop#1001"));
+      await sweep(new Date(at.getTime() + RETRY_BASE_MS));
+      assert.deepEqual(t.issues.map((i) => i.number), [blocker, 1001], "no issue is filed twice");
+      assert.deepEqual(t.blocked, [[1001, blocker]]);
+      assert.deepEqual(shop.added, [...(existing.length ? [] : ["acme/shop#1000"]), "acme/shop#1001"]);
+      const { rows } = await db.pool.query<{ filed_at: Date | null }>("select filed_at from retro where item_id = $1", [id]);
+      assert.ok(rows[0].filed_at);
+    });
+  }
+
+  for (const [what, there, added] of [
+    ["the same blocker under the repo's name in another case", { repo: "Acme/Shop", number: 1000 }, []],
+    ["another repo's issue with the blocker's number", { repo: "acme/other", number: 1000 }, [[1001, 1000]]],
+  ] as const) {
+    test(`a retry that finds ${what} adds ${added.length ? "the blocker" : "none"} (#1735)`, async () => {
+      await recorded([imp]);
+      const t = fake();
+      const shop = boardOf("go");
+      const add = t.addBlockedBy.bind(t);
+      t.addBlockedBy = async () => { throw new Error("502"); };
+      await fileDueRetros({ ...deps(t, [], at, { "acme/shop": shop }), writer: writing(fact) });
+      assert.deepEqual(shop.added, ["acme/shop#1000"]);
+      t.addBlockedBy = add;
+      t.blockedBy = async () => [there];
+      await fileDueRetros({ ...deps(t, [], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }), writer: writing(fact) });
+      assert.deepEqual(t.blocked, added);
+      assert.deepEqual(shop.added, ["acme/shop#1000", "acme/shop#1001"]);
+    });
+  }
+
+  for (const boarded of [true, false]) {
+    test(`a data collection PBI that closed before the next try, ${boarded ? "on the board" : "refused by it"}, is linked, blocks nothing and isn't put on the board then (#1735)`, async () => {
+      await recorded([imp]);
+      const t = fake();
+      const shop = boardOf("go", boarded ? 0 : 1);
+      const file = t.fileIssue.bind(t);
+      t.fileIssue = async (repo, p) => {
+        if (!p.labels.includes(DATA_COLLECTION_LABEL)) throw new Error("502");
+        return file(repo, p);
+      };
+      await fileDueRetros({ ...deps(t, [], at, { "acme/shop": shop }), writer: writing(fact) });
+      const before = boarded ? ["acme/shop#1000"] : [];
+      assert.deepEqual(t.issues.map((i) => i.number), [1000]);
+      assert.deepEqual(shop.added, before);
+      t.fileIssue = file;
+      t.issues[0].open = false;
+      await fileDueRetros({ ...deps(t, [], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }), writer: writing(fact) });
+      assert.deepEqual(t.issues.map((i) => i.number), [1000, 1001]);
+      const { body } = t.issues[1];
+      assert.ok(body.includes("https://github.com/acme/shop/issues/1000 (closed)"), body);
+      assert.ok(!body.includes("blocks this until it closes") && blockerIn(body, body.match(/<!-- factory-retro \S+ -->/)![0]) === null, body);
+      assert.deepEqual(t.blocked, []);
+      assert.deepEqual(shop.added, [...before, "acme/shop#1001"]);
+    });
+  }
+
+  for (const [what, covering] of [
+    ["an open issue", {}],
+    ["one closed as not planned", { open: false, closedAs: "not_planned" }],
+  ] as const) {
+    test(`a data collection PBI the board refused is put on it on the next try when ${what} then covers the problem (#1735)`, async () => {
+      const id = await recorded([imp]);
+      const t = fake();
+      const shop = boardOf("go", 1);
+      await fileDueRetros({ ...deps(t, [], at, { "acme/shop": shop }), writer: writing(fact) });
+      t.issues.push({ ...issue(900), ...covering, comments: [] });
+      await fileDueRetros({ ...deps(t, [900], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }), writer: writing(fact) });
+      assert.deepEqual(t.issues.map((i) => [i.number, i.comments.length]), [[1000, 0], [900, 1]]);
+      assert.deepEqual(shop.added, ["acme/shop#1000"]);
+      const { rows } = await db.pool.query<{ filed_at: Date | null }>("select filed_at from retro where item_id = $1", [id]);
+      assert.ok(rows[0].filed_at);
+    });
+  }
 
   test("a covered problem only gets a comment, and puts nothing on the board", async () => {
     await recorded([imp]);
@@ -827,6 +1100,82 @@ describe("filing a Retro", dbTest, () => {
     assert.ok(d.writes[1].prompt.includes(JSON.stringify(body)), "the failed draft goes back with its reasons");
     assert.equal(t.issues.length, 1);
     assert.ok(t.issues[0].body.startsWith(body));
+  });
+
+  test("a draft that goes back files one data collection PBI, for the fact the second draft names (#538, #1735)", async () => {
+    await recorded([{ ...imp, about: "process" }]);
+    const t = fake();
+    const bad = `Why\n\n${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> A lease lasts two minutes.\n\n**After**\n\n> A lease lasts one.`;
+    const drafts = [{ body: bad, missingFact: { ...fact, fact: "the first fact" } }, { body: "Why", missingFact: fact }];
+    await fileDueRetros({ ...deps(t), writer: async () => reply({ title: "Stop it", acceptanceCriteria: ["It stops"], ...drafts.shift() }) });
+    assert.equal(drafts.length, 0, "the first draft goes back once");
+    assert.deepEqual(t.issues.map((i) => i.title), [`Record ${fact.fact}`, "Stop it"]);
+    assert.deepEqual(t.blocked, [[t.issues[1].number, t.issues[0].number]]);
+  });
+
+  const NAMES_LINE = "- [ ] The item names the plan task or spec section it implements.\n";
+  /** #1735: files a process problem whose writer gives these facts in turn, in a factory repo with `dor`, and answers what it was asked. */
+  async function filesFact(t: Fake, dor: string, facts: object[]): Promise<string[]> {
+    await recorded([{ ...imp, about: "process" }]);
+    t.files.set("acme/factory:.factory/dor.md", dor);
+    const prompts: string[] = [];
+    await fileDueRetros({
+      ...deps(t),
+      writer: async (a) => {
+        prompts.push(a.prompt);
+        return reply({ title: "Stop it", body: "It implements spec §6.", acceptanceCriteria: ["It stops"], missingFact: facts.length > 1 ? facts.shift() : facts[0] });
+      },
+    });
+    return prompts;
+  }
+  const dataPbi = (t: Fake) => t.issues.find((i) => i.labels.includes(DATA_COLLECTION_LABEL))!;
+  const faultsOf = (body: string) => authoringFaults(body, { criteria: [{ index: 1, text: NAMES_LINE.slice(6).trim(), run: null }] }, undefined);
+
+  for (const ready of ["It implements spec §6.", "It implements Task 9 of the plan.", 'It implements spec section "Retro PBIs".']) {
+    test(`a data collection PBI names what it implements when the Definition of Ready asks for it: ${ready} (#1735)`, async () => {
+      const t = fake();
+      const prompts = await filesFact(t, NAMES_LINE, [{ ...fact, ready }]);
+      assert.equal(prompts.length, 1);
+      assert.ok(dataPbi(t).body.includes(ready), dataPbi(t).body);
+      assert.deepEqual(await faultsOf(dataPbi(t).body), []);
+    });
+  }
+
+  for (const ready of [undefined, "It implements what #426 asks."]) {
+    test(`a missing fact whose data collection PBI would name nothing it implements goes back once before either is filed: ${ready} (#1735)`, async () => {
+      const t = fake();
+      const prompts = await filesFact(t, NAMES_LINE, [{ ...fact, ready }, { ...fact, ready: "It implements spec §6." }]);
+      assert.equal(prompts.length, 2);
+      assert.ok(prompts[1].includes('put it right in \\"ready\\" of \\"missingFact\\"'), prompts[1]);
+      assert.equal(t.issues.length, 2);
+      assert.deepEqual(await faultsOf(dataPbi(t).body), []);
+    });
+  }
+
+  test("a missing fact that still names nothing it implements is filed from the second draft as written (#538, #1735)", async () => {
+    const t = fake();
+    assert.equal((await filesFact(t, NAMES_LINE, [fact])).length, 2);
+    assert.equal(t.issues.length, 2);
+  });
+
+  test("a missing fact doesn't go back in a repo whose Definition of Ready asks for no such name, nor once its data collection PBI is filed (#1735)", async () => {
+    const t = fake();
+    assert.equal((await filesFact(t, "- [ ] Testable.\n", [fact])).length, 1);
+    assert.ok(!dataPbi(t).body.includes("Definition of Ready"));
+    const again = fake();
+    const { rows } = await db.pool.query<{ id: string }>("select id from retro");
+    assert.equal(rows.length, 1);
+    await db.pool.query("delete from retro_filing");
+    await db.pool.query("update retro set filed_at = null, filing_due_at = $1", [at]);
+    again.files.set("acme/factory:.factory/dor.md", NAMES_LINE);
+    again.issues.push({ ...issue(400, true, dataMarker(rows[0].id, 0)), repo: "acme/factory", labels: [DATA_COLLECTION_LABEL, RETRO_LABEL], comments: [] });
+    let asked = 0;
+    await fileDueRetros({
+      ...deps(again),
+      writer: async () => (asked++, reply({ title: "Stop it", body: "It implements spec §6.", acceptanceCriteria: ["It stops"], missingFact: fact })),
+    });
+    assert.equal(asked, 1);
+    assert.deepEqual(again.blocked, [[again.issues[1].number, 400]]);
   });
 
   test("a retro PBI for another repo is held to the factory's rules on the factory's main, not that repo's (#538)", async () => {

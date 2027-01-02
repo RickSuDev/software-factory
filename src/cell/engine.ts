@@ -14,7 +14,7 @@ import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./alre
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { checkoutFiles, dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
-import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
+import { RED_ANSWER_SCHEMA, redAnswer, redAnswerQuestion, redEvidence, redPassRefusal } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -49,8 +49,9 @@ import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, typ
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
+import { docsToCompareBrief } from "./docs-to-compare.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
-import type { Git } from "./git.ts";
+import { headFromFiles, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
@@ -2417,7 +2418,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // claim there, so a call whose answer nobody reads, as the Definition of Done judge's, must not get it.
   // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
   // to send a note. A resumed session has read that already.
-  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote"> = {}): Promise<AgentResult> => {
+  // #1714: and it holds the schema of Red's structured answer, which each call of Red's session asks the SDK for.
+  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote" | "answerSchema"> = {}): Promise<AgentResult> => {
     // #1556: every call can read the repo's issues, and its brief says so. A resumed session has heard it already.
     const { readIssue, searchIssues } = api;
     const issues = readIssue && searchIssues ? { read: readIssue, search: searchIssues } : undefined;
@@ -2532,7 +2534,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #756: a stage with a time limit gives its agent that long from the call's start. A call that ends without success
   // leaves the attempt what's known of why, so a failed attempt's reason says it: an exit code before any message, or
   // the agent's last message. A call stopped at the limit leaves the limit.
-  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus">): Promise<AgentResult> => {
+  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus" | "answerSchema">): Promise<AgentResult> => {
     const stage = sop.stages.find((x) => x.id === stageId);
     const minutes = stage ? timeoutMinutes(stage) : null;
     let r: AgentResult;
@@ -3608,17 +3610,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)));
-      const undone = await keepLock("red", `red(${tag}): step definitions`, sessionReport(said));
-      // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
-      // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
-      // That holds for one that also edited a locked file, so its ending is read first, and the question says the edit was undone.
-      const titles = [...(await features(dir)).values()].filter((text) => featureTags(text).includes(tag)).flatMap(scenarioTitles);
-      const asked = redEndQuestion(said.ok ? said.text : said.lastMessage ?? "", titles);
+      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)), undefined, undefined, { answerSchema: RED_ANSWER_SCHEMA });
+      // #1714: the answer of the session's last turn. One that asks the owner, or names results the agent couldn't read,
+      // goes to Needs input, so a FEATURE CHANGE line in any turn asks for nothing of its own: the question holds
+      // the summary, and each such line of an earlier turn.
+      const answer = redAnswer(said.answer);
+      const asked = answer && redAnswerQuestion(answer, said.earlierResults);
+      const undone = await keepLock("red", `red(${tag}): step definitions`, asked ? "" : sessionReport(said));
+      // #820: such an agent never passes Red, whatever the report holds. Its work is pushed for the next claim. That holds
+      // for one that also edited a locked file, and the question says the edit was undone.
       if (asked) {
         await push();
         throw new Blocked([asked, ...undone].join("\n\n"));
       }
+      if (!answer) return [`Red's agent gave no answer the factory could read, with its summary, couldNotReadResults and question, so Red can't pass${said.ok ? "" : `: ${said.text.slice(0, 500)}`}`, ...undone];
       if (undone.length) return undone;
       const parse = await bdd("parse");
       if (parse.code !== 0) return [failedRun("bdd.parse", config.bdd.parse, parse)];
@@ -4012,6 +4017,29 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     );
   };
 
+  // #787: every path the branch changes against the base. Self-review's brief and the risk classifier both need the list,
+  // so it's kept for as long as HEAD and the base stay at the two commits it was read at, and a run starts one git
+  // process for it (PBI 1136). When the checkout's files don't give both commits, git is asked each time.
+  let listedAt: { head: string; base: string; files: string[] } | null = null;
+  const branchFiles = async (): Promise<string[]> => {
+    const head = headFromFiles(dir);
+    const base = refFromFiles(dir, `refs/remotes/origin/${ctx.base}`);
+    if (listedAt && listedAt.head === head && listedAt.base === base) return listedAt.files;
+    const files = await changedFiles(dir, `origin/${ctx.base}...HEAD`);
+    listedAt = head && base ? { head, base, files } : null;
+    return files;
+  };
+
+  // #787: the docs the self-reviewer compares with the code. Each round reads the diff again, since a fix pass may have
+  // edited another doc. A diff git can't list leaves the reviewer to list it, rather than failing the review.
+  const docsNote = async () => {
+    const changed = await branchFiles().catch((e: unknown) => {
+      console.error("listing the diff's files for self-review's brief failed, so it names none:", e);
+      return null;
+    });
+    return docsToCompareBrief(changed, [ctx.title, ...ctx.acceptanceCriteria, ctx.itemBody ?? ""].join("\n\n"));
+  };
+
   // #1699: the newest commit since `from` on the branch's own line that changes a file other than a locked feature file,
   // empty when none does. It goes by the paths, not the message, so an agent's message can't pass for the factory's.
   const lastFix = async (from: string): Promise<string> => {
@@ -4108,7 +4136,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       reviewRounds++;
       // PBI 614: nor for a rewrite of a commit already on GitHub, such as a reworded message, since no fix may make one.
       const pushed = pushedReviewNote("hold open");
-      const r = await say("self-review", brief(await promptOf("self-review"), item(), understandNote(), `The base is \`origin/${ctx.base}\`.`, suiteNote, locked, pushed, await missingNote("reviewer"), rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
+      const r = await say("self-review", brief(await promptOf("self-review"), item(), understandNote(), `The base is \`origin/${ctx.base}\`.`, await docsNote(), suiteNote, locked, pushed, await missingNote("reviewer"), rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
       const verdicts = parseJudgement(r.text, pr);
       await sendPolicyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
@@ -4161,7 +4189,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const shadowTier = async (): Promise<{ tier: Tier; reasons: string[] }> => {
     const range = `origin/${ctx.base}...HEAD`;
     try {
-      const files = await changedFiles(dir, range);
+      const files = await branchFiles();
       const diff = (await run("git", ["diff", "--no-renames", range], { cwd: dir, maxBuffer: 64 * 1024 * 1024 })).stdout;
       return await classifyRisk(diff, files, {
         sop, config, risk: policies.risk, dodVerdicts, signal: abort.signal, effort,

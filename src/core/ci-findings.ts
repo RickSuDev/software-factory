@@ -25,6 +25,19 @@ export function ciSharedWithBase(f: CiFailure, onBase: CiCheck[] | null): boolea
   return sharedWithBase(f.checks.flatMap((c) => c.failingTests), baseTests);
 }
 
+/** #907: flaky failures have named fewer failing tests than this, so a failure naming this many is charged with no re-run. */
+const CHARGE_AT_ONCE_TESTS = 3;
+
+/**
+ * #907: how many tests the failed checks on a commit name as failing, each counted once over all of them, when that's
+ * enough to charge the failure with no re-run. 0 when it isn't, so the failed checks get their one re-run. A check
+ * whose log names no test, or couldn't be read, adds none.
+ */
+export function testsToChargeAtOnce(checks: CiCheck[] | null): number {
+  const tests = new Set((checks ?? []).filter((c) => c.conclusion === "failure").flatMap((c) => c.failingTests ?? []));
+  return tests.size >= CHARGE_AT_ONCE_TESTS ? tests.size : 0;
+}
+
 /** Tests as a failing-tests line lists them, each in double quotes. */
 export const quoted = (tests: string[]) => tests.map((t) => `"${t}"`).join(", ");
 

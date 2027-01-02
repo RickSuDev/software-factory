@@ -16,6 +16,7 @@
 // The shapes follow src/api/shapes.ts, with each time as an ISO string and each Map as an object.
 // Run detail's address in the SPA is /runs/{id}, Activity's /activity and the Phase 0 report's /phase0. Floor is /.
 // This file is free of React and of the "@/" alias, so the BFF's and the tests' Node code can import its types.
+import type { WaitReason } from "../../src/core/wait-reasons.ts";
 import type { Shell } from "./shell.ts";
 
 export type Call = Shell["call"];
@@ -36,6 +37,10 @@ export type ClaimKey = {
   bug: boolean;
   /** PBI 1080: the items marked Start now that depend on it, so it counts as Start now too. */
   startNowFrom?: { id: string; externalId: string }[];
+  /** #1734: whether it counts as Start now, by its own mark or one of `startNowFrom`. */
+  startNow?: boolean;
+  /** #1734: where the claim order puts it: 0 among the bug items, 1 among the data collection items, 2 among the rest. */
+  place?: number;
 };
 
 /**
@@ -152,10 +157,12 @@ export type ProductionLineRow = Named & ItemPr & {
   resumes_at?: string | null;
   /** PBI 329: an answered row's last decision, approve, changes or answer, which words its label. Null for a Queued row. */
   decision?: string | null;
-  /** PBI 491: true on a row the claim can take next, from the claim's own list. Only such a row is marked first as a bug item. */
+  /** PBI 491: true on a row the claim can take next, from the claim's own list. Only such a row is marked first as a bug item, or right after the bugs (#1734). */
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
+  /** #893: on a Queued row a tick didn't claim after its CI wait ended: when it ended, and each reason at the latest tick. */
+  ci_overdue?: { since: string; reasons: string[] };
   /** #1733: whether the item's own issue carries the "data-collection" label, so the row is marked. */
   data_collection?: boolean;
 };
@@ -174,10 +181,19 @@ export type CheckVerdict =
   | { outcome: "unreadable" }
   | { outcome: "error" };
 
+/** What came of a split check (#597). */
+export type SplitCheckOutcome =
+  | { outcome: "proposed"; children: string[] }
+  | { outcome: "rejected"; reason: string }
+  | { outcome: "no split" }
+  | { outcome: "no answer" };
+
 export type ReadinessCheck = {
   kind?: "judge" | "split"; model: string;
   /** The effort the call ran at, null on a check from before PBI 319, which ran at medium. */
   effort?: string | null; tokensIn: number; tokensOut: number; costUsd: number; ranAt: string; verdict?: CheckVerdict; child?: string;
+  /** None on a judge call, a call that rewrote a body, and a split check from before #597. */
+  split?: SplitCheckOutcome;
 };
 
 export type ItemDurations = {
@@ -229,6 +245,10 @@ export type ItemData = {
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
   openDependencies?: OpenDependency[];
   durations?: ItemDurations;
+  /** #603: the newest reasons that held the item while it was ready for the stage `before`, oldest first. `to` is null while one still does. */
+  waits?: { before: string; reason: WaitReason; from: string; to: string | null }[];
+  /** #603: for each stage, how many waits are recorded, those `waits` leaves out included, and how long the ended ones lasted. */
+  waitTotals?: { before: string; count: number; endedMs: number }[];
   splitInto?: SplitChild[];
   recheck?: { last: string | null } | null;
   /** PBI 440: a re-queued merged item's feature files that are gone from the branch it waits on, or null. */

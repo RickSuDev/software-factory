@@ -12,14 +12,15 @@ import { formatDuration } from "../../../src/core/durations.ts";
 import { featuresMissingLine, timeSpent, tokens } from "../../../src/http/format.ts";
 import { withEffort } from "../../../src/store/effort.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-change.ts";
+import { WAIT_REASONS } from "../../../src/core/wait-reasons.ts";
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
   runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type OpenDependency, type ReadinessCheck,
-  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type Stage,
+  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type SplitCheckOutcome, type Stage,
 } from "../api.ts";
 import { transcriptPath } from "../routes.ts";
 import { buttonsFor } from "../forms.ts";
-import { claimLines, dependencyNext, recheckLine } from "../lines.ts";
+import { claimLines, dataCollectionLine, dependencyNext, recheckLine } from "../lines.ts";
 import { CheckLink } from "./Floor.tsx";
 import { A, Banner, CostCell, DataCollectionBadge, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
 
@@ -77,6 +78,17 @@ function Verdict({ c }: { c: ReadinessCheck }) {
   );
 }
 
+/** #597: what came of a split check, under its call's name. It isn't a judge's verdict, so the Verdict cell stays empty. */
+function SplitOutcome({ s }: { s: SplitCheckOutcome }) {
+  if (s.outcome === "proposed") {
+    return <div>Proposed children:<ul className="ml-6 list-disc">{s.children.map((title, i) => <li key={i}>{title}</li>)}</ul></div>;
+  }
+  const said = s.outcome === "rejected" ? `Proposal rejected: ${s.reason}`
+    : s.outcome === "no split" ? "No split was proposed"
+    : "The coding model gave no answer";
+  return <div>{said}</div>;
+}
+
 /** PBI 1080: an item marked Start now names each open dependency, down the chain, with whether it starts now or what it waits for. */
 function OpenDependencies({ deps }: { deps: OpenDependency[] }) {
   return (
@@ -127,6 +139,41 @@ function TimeSection({ t }: { t: ItemDurations }) {
           </TableBody>
         </Table>
       ) : <Empty>No stage has run yet.</Empty>}
+    </>
+  );
+}
+
+/**
+ * #603: how long the item waited before each stage while it was ready for it, and each reason that held it with its time.
+ * The stages come in the order the item first waited for them. A wait that still goes on counts up to now. A stage's
+ * total counts every wait, those too old to be listed included.
+ */
+function WaitsSection({ waits, totals, zone, now }: {
+  waits: NonNullable<ItemData["waits"]>; totals: NonNullable<ItemData["waitTotals"]>; zone: string; now: Date;
+}) {
+  const ms = (w: (typeof waits)[number]) => Math.max(0, (w.to ? new Date(w.to) : now).getTime() - new Date(w.from).getTime());
+  const words = (time: number, goesOn: boolean) => `${formatDuration(time)}${goesOn ? " so far" : ""}`;
+  return (
+    <>
+      <H2>Waits between stages</H2>
+      {totals.length ? totals.map((t) => ({ ...t, ws: waits.filter((w) => w.before === t.before) })).map(({ before, count, endedMs, ws }) => (
+        <section key={before}>
+          <h3 className="mt-3 font-semibold">{`Before ${before}`}</h3>
+          <p>{`Waited ${words(ws.filter((w) => !w.to).reduce((sum, w) => sum + ms(w), endedMs), ws.some((w) => !w.to))}`}</p>
+          {count > ws.length && <p>{`Only the newest ${ws.length} of ${count} waits are listed. The time above counts them all.`}</p>}
+          <Table>
+            <Head columns={["Waited on", "From", "To", "Time"]} />
+            <TableBody>
+              {ws.map((w, i) => (
+                <TableRow key={i}>
+                  <TableCell>{WAIT_REASONS[w.reason] ?? w.reason}</TableCell><TableCell><Time at={w.from} zone={zone} /></TableCell>
+                  <TableCell>{w.to ? <Time at={w.to} zone={zone} /> : "still held"}</TableCell><TableCell>{words(ms(w), !w.to)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </section>
+      )) : <Empty>No wait between stages is recorded.</Empty>}
     </>
   );
 }
@@ -367,8 +414,8 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.recheck && <p>{recheckLine(d.recheck.last, zone, true)}</p>}
       {d.featuresMissing && <p>{featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files)}</p>}
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
-      {d.dataCollection && <p><DataCollectionBadge /> Its issue carries the data-collection label.</p>}
-      {d.claim && <p>{claimLines(d.claim)}</p>}
+      {d.dataCollection && <p><DataCollectionBadge /> {dataCollectionLine(d.claim)}</p>}
+      {d.claim && <p>{claimLines(d.claim, d.dataCollection === true)}</p>}
       {d.priority && <PriorityPicker p={d.priority} onSubmit={onSubmit} />}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}
       {d.startNow && d.openDependencies?.length ? <OpenDependencies deps={d.openDependencies} /> : null}
@@ -462,6 +509,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
         </>
       )}
       {d.durations && <TimeSection t={d.durations} />}
+      {d.waits && d.waitTotals && <WaitsSection waits={d.waits} totals={d.waitTotals} zone={zone} now={now} />}
       {d.retro && <RetroSection r={d.retro} />}
       <H2>Policy results</H2>
       {d.policies.length ? (
@@ -488,7 +536,10 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
             {d.readiness.map((k, i) => (
               <TableRow key={i}>
                 <TableCell><Time at={k.ranAt} zone={zone} /></TableCell>
-                <TableCell>{k.kind === "split" ? "Split proposal" : "Judge"}</TableCell>
+                <TableCell className="whitespace-normal">
+                  {k.kind === "split" ? "Split proposal" : "Judge"}
+                  {k.split && <SplitOutcome s={k.split} />}
+                </TableCell>
                 <TableCell>{withEffort(k.model, k.effort)}</TableCell>
                 <TokensCell tokensIn={k.tokensIn} tokensOut={k.tokensOut} />
                 <CostCell usd={k.costUsd} />

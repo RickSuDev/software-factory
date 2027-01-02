@@ -21,6 +21,7 @@ import { join } from "node:path";
 type Read = { denied: boolean; running?: boolean };
 type Args = {
   prompt: string; model: string; cwd: string; agent?: string;
+  answerSchema?: Record<string, unknown>;
   backgroundRun?: (command: string, cwd?: string) => string | void;
   readBackground?: (id: string, offset?: number) => Read | Promise<Read>;
 };
@@ -84,5 +85,7 @@ export async function runAgent(a: Args) {
     run.stderr.resume();
     await new Promise((r) => run.on("exit", r));
   }
-  return { ok: true, text, costUsd: 0, tokensIn: 0, tokensOut: 0, model: a.model, limit: null, usage: null, transcript: "" };
+  return { ok: true, text, costUsd: 0, tokensIn: 0, tokensOut: 0, model: a.model, limit: null, usage: null, transcript: "",
+    // #1714: a call that asks for a structured answer, as Red's does, ends with one that asks nothing.
+    ...(a.answerSchema ? { answer: { summary: text, couldNotReadResults: null, question: null } } : {}) };
 }

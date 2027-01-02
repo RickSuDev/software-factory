@@ -48,6 +48,30 @@ describe("readiness checks", dbTest, () => {
     assert.deepEqual(await readinessChecks(db.pool, id), [failed, child, legacy]);
   });
 
+  test("a split check's outcome reads back as recorded; one with none has no such key (#597)", async () => {
+    await db.pool.query("truncate readiness_check");
+    const id = await item("NotReady");
+    const base = { kind: "split" as const, model: "claude-opus-5-5", effort: "low" as const, tokensIn: 1, tokensOut: 1, costUsd: 0.001 };
+    const at = (minute: number) => new Date(Date.UTC(2026, 10, 9, 10, minute));
+    const checks = [
+      { ...base, ranAt: at(0), split: { outcome: "proposed" as const, children: ["Card <b>payments</b>", "Bank transfers"] } },
+      { ...base, ranAt: at(1), split: { outcome: "rejected" as const, reason: "criterion 4 goes to no child" } },
+      { ...base, ranAt: at(2), split: { outcome: "no split" as const } },
+      { ...base, ranAt: at(3), split: { outcome: "no answer" as const } },
+      { ...base, ranAt: at(4) },
+    ];
+    for (const c of checks) await recordReadinessCheck(db.pool, id, c);
+    assert.deepEqual(await readinessChecks(db.pool, id), checks);
+  });
+
+  test("a proposed title holding a NUL or an unpaired surrogate, which Postgres refuses in jsonb, is stored with U+FFFD in its place (#597)", async () => {
+    await db.pool.query("truncate readiness_check");
+    const id = await item("NotReady");
+    const check = { kind: "split" as const, model: "claude-opus-5-5", effort: "low" as const, tokensIn: 1, tokensOut: 1, costUsd: 0.001, ranAt: new Date("2026-11-09T10:00:00Z") };
+    await recordReadinessCheck(db.pool, id, { ...check, split: { outcome: "proposed", children: ["Card\0payments", "Bank \ud800transfers"] } });
+    assert.deepEqual((await readinessChecks(db.pool, id)).map((c) => c.split), [{ outcome: "proposed", children: ["Card\uFFFDpayments", "Bank \uFFFDtransfers"] }]);
+  });
+
   test("a check missing its model or its effort, or naming either blank, is turned down and nothing is stored (PBI 319)", async () => {
     await db.pool.query("truncate readiness_check");
     const id = await item("Eligible");

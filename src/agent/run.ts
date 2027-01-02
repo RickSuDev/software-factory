@@ -1,5 +1,5 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
-import { createSdkMcpServer, query, tool, type AgentDefinition, type Options, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool, type AgentDefinition, type Options, type SDKMessage, type SDKPartialAssistantMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,8 +14,11 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
+import { apiRates } from "./rates.ts";
+import { NOTHING, spentOn, sum, type Spent } from "./usage-tally.ts";
 import { BACKGROUND_OUTPUT_TOOL, MAX_READ_CHARS, type BackgroundRead } from "../cell/background-runs.ts";
 import { READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL, type IssueReader } from "../cell/issue-tool.ts";
+import { summaryOf } from "../core/transcript.ts";
 import { pipefailed, quotedBody, SHELL_CALL } from "../core/pipefail.ts";
 
 export type AgentResult = {
@@ -27,10 +30,24 @@ export type AgentResult = {
   transcript: string;
   /** The session the call ran in, which a later call can resume (PBI 190). */
   sessionId?: string;
+  /**
+   * #1217: the running total in the session's last result message that gave one. The call's cost and tokens are this and
+   * what its responses used since. For a call that resumed a session the total can include what its earlier calls spent,
+   * which `stageMeter` charges once. `heardIn` is the tokens in of the call's own responses before that result. Absent
+   * when no result gave a total, and the cost and tokens are then the call's own responses' alone.
+   */
+  sessionTotals?: { total: Spent; heardIn: number };
   /** PBI 545: each tool call the agent was denied, as the result message lists them in `permission_denials`. */
   deniedTools?: DeniedCall[];
   /** PBI 545: the agent's last text message, which a call that ran out of turns has besides its error. */
   lastMessage?: string;
+  /**
+   * #1714: the structured answer of the session's last turn, as the SDK gave it, for a call with an `answerSchema`. Null
+   * when that turn gave none, as when the agent ran out of turns or tries, or the session broke off after an earlier
+   * turn's answer. `text` is then the answer's `summary`, as each of `earlierResults` is its turn's. Absent for a call
+   * that asked for none.
+   */
+  answer?: unknown;
   /** #756: the exit code of a Claude Code process that exited non-zero before the call got any message. */
   exitCode?: number;
   /**
@@ -64,6 +81,8 @@ export type AgentArgs = {
    */
   effort: Effort;
   maxTurns?: number; mode: "cell" | "judge"; webTools?: ("WebSearch" | "WebFetch")[]; signal: AbortSignal;
+  /** #1714: the JSON Schema the SDK holds the answer of each of the session's turns to. A call given none ends in plain text. */
+  answerSchema?: Record<string, unknown>;
   /** A session to carry on, by the sessionId an earlier call returned, as when the PR reviewer restates (PBI 190). */
   resume?: string;
   /**
@@ -562,7 +581,10 @@ export function agentOptions(a: AgentArgs): Options {
   if (a.signal.aborted) abortController.abort(a.signal.reason);
   else a.signal.addEventListener("abort", () => abortController.abort(a.signal.reason), { once: true });
 
-  const common: Options = { model: a.model, effort: a.effort, cwd: a.cwd, abortController, maxTurns: a.maxTurns, agent: a.agent, ...(a.resume ? { resume: a.resume } : {}) };
+  const common: Options = { model: a.model, effort: a.effort, cwd: a.cwd, abortController, maxTurns: a.maxTurns, agent: a.agent,
+    // #1217: a response's own output count comes only in its stream events, which foldMessages reads for what no result covers.
+    includePartialMessages: true, ...(a.resume ? { resume: a.resume } : {}),
+    ...(a.answerSchema ? { outputFormat: { type: "json_schema", schema: a.answerSchema } } : {}) };
   if (a.mode === "judge") {
     // The judge reads untrusted item text in the control plane, which holds the App key and the database.
     // Nothing on disk loads, no built-in tool exists, no MCP server from any config starts, and every tool is denied.
@@ -584,11 +606,72 @@ export function agentOptions(a: AgentArgs): Options {
     ...(factoryTools.length ? { mcpServers: { [CI_STATUS_SERVER]: createSdkMcpServer({ name: CI_STATUS_SERVER, tools: factoryTools }) } } : {}) };
 }
 
-/** Folds a call's messages into its result. `onMessage` hears each one's transcript line as it arrives (PBI 209). */
-export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: (line: string) => void): Promise<Omit<AgentResult, "model">> {
+type ResponseUsage = {
+  input_tokens?: number | null; output_tokens?: number | null;
+  cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null;
+  cache_creation?: { ephemeral_1h_input_tokens?: number | null } | null;
+};
+
+/**
+ * #1217: what a call spent: the running total of its last result, and the tokens each response since used, with their
+ * cost at the API rates of its own model, or of `callModel`, the call's, when its own has none. So a call that ends
+ * before its result, or in a turn after one, is charged for that turn too.
+ *
+ * Claude Code sends a response's assistant messages, one per content block, with the usage the response began with,
+ * whose output count is only a placeholder. The count comes at the response's end, in the stream's `message_delta`,
+ * which names no response, so it goes to the one its conversation began last. Each count only grows as a response
+ * streams, so the largest one reported is kept, whichever message brings it. Claude Code sends no stream events for a
+ * subagent's responses, so their output, like that of a response cut off midway, stays uncounted.
+ */
+function callSpend(callModel: string) {
+  const responses = new Map<string, { model?: string; usage: ResponseUsage }>();
+  const streaming = new Map<string | null, string>();
+  const heard = new Map<string, number>();
+  let settled: { total: Spent; heardIn: number } | undefined;
+  const report = (id: string, model: string | undefined, u: ResponseUsage) => {
+    const was = responses.get(id);
+    const most = (k: "input_tokens" | "output_tokens" | "cache_read_input_tokens" | "cache_creation_input_tokens") => Math.max(was?.usage[k] ?? 0, u[k] ?? 0);
+    responses.set(id, { model: model ?? was?.model, usage: {
+      input_tokens: most("input_tokens"), output_tokens: most("output_tokens"),
+      cache_read_input_tokens: most("cache_read_input_tokens"), cache_creation_input_tokens: most("cache_creation_input_tokens"),
+      cache_creation: u.cache_creation ?? was?.usage.cache_creation,
+    } });
+  };
+  return {
+    message(id: string, model: string | undefined, u: ResponseUsage) {
+      report(id, model, u);
+      heard.set(id, spentOn(u, null).tokensIn);
+    },
+    /** A result's running total takes the place of all before it, unless it's zeroed, as a crash's may be. */
+    result(total: Spent) {
+      if (total.tokensIn + total.tokensOut + total.costUsd === 0) return;
+      settled = { total, heardIn: [...heard.values()].reduce((a, b) => a + b, 0) };
+      responses.clear();
+    },
+    event(m: SDKPartialAssistantMessage) {
+      if (m.event.type === "message_start") {
+        const { id, model, usage } = m.event.message;
+        streaming.set(m.parent_tool_use_id, id);
+        report(id, model, usage);
+      } else if (m.event.type === "message_delta") {
+        const id = streaming.get(m.parent_tool_use_id);
+        if (id !== undefined) report(id, undefined, m.event.usage);
+      }
+    },
+    spent() {
+      const { tokensIn, tokensOut, costUsd } = sum([settled?.total ?? NOTHING,
+        ...[...responses.values()].map(({ model, usage }) => spentOn(usage, apiRates(model ?? "") ?? apiRates(callModel)))]);
+      return { tokensIn, tokensOut, costUsd, ...(settled ? { sessionTotals: settled } : {}) };
+    },
+  };
+}
+
+/** Folds the messages of a call to `model` into its result. `onMessage` hears each one's transcript line as it arrives (PBI 209). */
+export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: (line: string) => void, model = ""): Promise<Omit<AgentResult, "model">> {
   const r: Omit<AgentResult, "model"> = { ok: false, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, limit: null, usage: null, transcript: "" };
   const lines: string[] = [];
-  const seen = new Set<string>();
+  const spend = callSpend(model);
+  let spoke = false;
   let gotResult = false;
   // PBI 545: each tool call's input by its id, and the calls denied as the call streams, so a call stopped before its
   // result, as at a time limit, still lists what it was denied. The result's `permission_denials`, when it comes, rules.
@@ -596,6 +679,8 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   const streamed: DeniedCall[] = [];
   try {
     for await (const m of msgs) {
+      // #1217: a stream event is read for its tokens only. The transcript has its text in the assistant messages.
+      if (m.type === "stream_event") { spend.event(m); continue; }
       const line = JSON.stringify(m);
       lines.push(line);
       onMessage?.(line);
@@ -615,38 +700,44 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         r.sessionId = m.session_id;
         // A success with is_error carries an API error, such as the one that follows a rejected usage limit.
         r.ok = m.subtype === "success" && !m.is_error;
-        r.text = m.subtype === "success" ? m.result : m.errors.join("\n");
-        // modelUsage is the run's running total, so the last result holds the whole cost.
+        r.text = m.subtype === "success" ? summaryOf(m.structured_output) ?? m.result : m.errors.join("\n");
+        // #1714: only the last turn's answer counts, so a turn that gives none drops the one before it.
+        delete r.answer;
+        if (r.ok && m.subtype === "success" && m.structured_output !== undefined) r.answer = m.structured_output;
+        // modelUsage is the run's running total, so the last result holds the whole cost. A resumed session's goes on from
+        // the total its earlier calls left (#1217).
         const models = Object.values(m.modelUsage);
-        r.costUsd = models.reduce((s, u) => s + u.costUSD, 0);
-        r.tokensIn = models.reduce((s, u) => s + u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens, 0);
-        r.tokensOut = models.reduce((s, u) => s + u.outputTokens, 0);
+        spend.result({
+          costUsd: models.reduce((s, u) => s + u.costUSD, 0),
+          tokensIn: models.reduce((s, u) => s + u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens, 0),
+          tokensOut: models.reduce((s, u) => s + u.outputTokens, 0),
+        });
         r.deniedTools = (m.permission_denials ?? []).map((d) => ({ tool: d.tool_name, input: d.tool_input }));
         gotResult = true;
-      } else if (m.type === "assistant" && !gotResult) {
+      } else if (m.type === "assistant") {
+        // One response comes as a message per content block, each with the same id and usage, so each id counts once.
+        const u = m.message?.usage;
+        if (u) spend.message(m.message.id, m.message.model, u);
+        if (gotResult) continue;
+        if (u) spoke = true;
         // PBI 545: the agent's last text, so an attempt that didn't finish can give it as its reason.
         for (const b of m.message?.content ?? []) if (b.type === "tool_use") inputs.set(b.id, b.input as Record<string, unknown>);
         const text = (m.message?.content ?? []).flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
         if (text) r.lastMessage = text;
-        // PBI 437: a call aborted before its result still counts the tokens its messages report. One response comes as
-        // a message per content block, each with the same id and usage, so each id counts once.
-        const u = m.message?.usage;
-        if (u && !seen.has(m.message.id)) {
-          seen.add(m.message.id);
-          r.tokensIn += (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
-          r.tokensOut += u.output_tokens ?? 0;
-        }
       }
     }
   } catch (e) {
     // The CLI exits non-zero after an error result, and the SDK throws then. Keep what was folded so far.
     r.ok = false;
+    delete r.answer;
     if (!r.text) r.text = e instanceof Error ? e.message : String(e);
     // #756: the exit code comes from the SDK's throw, never from an agent's message, which may quote one.
     // Only before the agent said anything: no assistant message and no result.
-    const exitCode = !gotResult && seen.size === 0 && e instanceof Error ? exitCodeOf(e.message) : undefined;
+    const exitCode = !gotResult && !spoke && e instanceof Error ? exitCodeOf(e.message) : undefined;
     if (exitCode !== undefined) r.exitCode = exitCode;
   }
+  // PBI 437, #1217: what a call used that no result covers still counts, by the tokens its responses reported.
+  Object.assign(r, spend.spent());
   if (!gotResult && streamed.length) r.deniedTools = streamed;
   // A clean success means the run got past any rejection, such as on overage, so it isn't parked until the reset.
   if (r.ok) r.limit = null;
@@ -935,17 +1026,18 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   const waited = waitOnBackground(ending, q as TaskControls, a, input ? input.send : null,
     () => endAgent(spawned, (q as TaskControls).close?.bind(q), limits).then(() => {}), limits, unheard);
   const msgs = input ? watched(waited, (m) => { if (done(m)) close(); }, close) : waited;
-  const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
+  const r = await foldMessages(msgs, a.onMessage, a.model).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
   if (!r.ok && r.text.startsWith("Claude Code process ") && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;
   if (out.cutOff) {
     // The turn was cut off before its result message, so the call didn't finish whatever its last result said.
     r.ok = false;
+    delete r.answer;
     // #843: a result an earlier turn of the call gave is kept, since the text below replaces it.
     if (out.gaveResult) (r.earlierResults ??= []).push(r.text);
     r.text = `the cell interrupted the call, and ended its agent when its turn hadn't ended ${limits.turnMs / 1000} s later`;
   }
-  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model, ...(out.stopped.length ? { stoppedTasks: out.stopped } : {}),
+  return { ...r, ...(a.answerSchema ? { answer: r.answer ?? null } : {}), transcript: `${brief}\n${r.transcript}`, model: a.model, ...(out.stopped.length ? { stoppedTasks: out.stopped } : {}),
     ...(unheard.length ? { backgroundStopped: unheard } : {}) };
 }
 

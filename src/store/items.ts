@@ -170,6 +170,7 @@ const BUG = `(i.bug_label or exists (select from main_break b where b.bug_item_i
 // with the PR open, but nobody has reviewed it yet. The attempt needn't have passed: address ends it failed when CI
 // fails on a commit it didn't change. Before its PR first opened the run has no pr_number, so an item isn't either.
 // PBI 515: the pr-review after address ends its claim while CI on its fix runs, leaving the item Queued at pr-review.
+// #1763: so does a passed open-pr whose claim ended there.
 // With an address attempt on the run it stays final-stage, as it was while it waited InProgress; a first claim's
 // pr-review after open-pr has none, so it stays outside the group.
 const OWN_FINAL_STAGE = `exists (select from run r where r.item_id = i.id and r.ended_at is null and r.pr_number is not null and r.merge_sha is null

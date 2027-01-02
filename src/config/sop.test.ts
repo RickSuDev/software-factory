@@ -5,11 +5,16 @@ import { loadSop, SopError, stageAfter, timeoutMinutes } from "./sop.ts";
 
 describe("stageAfter", () => {
   const def = loadSop(readFileSync(new URL("../../sop/default.yml", import.meta.url), "utf8"));
-  test("gives the next listed stage, and null for merge, open-pr, pr-review, address and a stage the SOP doesn't list", () => {
+  test("gives the next listed stage, and null for merge, pr-review, address and a stage the SOP doesn't list", () => {
     assert.equal(stageAfter(def, "understand"), "specify");
     assert.equal(stageAfter(def, "specify"), "sign-off");
     assert.equal(stageAfter(def, "self-review"), "open-pr");
-    for (const s of ["merge", "open-pr", "pr-review", "address", "deploy"]) assert.equal(stageAfter(def, s), null, s);
+    assert.equal(stageAfter(def, "open-pr"), "pr-review");
+    for (const s of ["merge", "pr-review", "address", "deploy"]) assert.equal(stageAfter(def, s), null, s);
+  });
+
+  test("gives null for open-pr in an SOP with no pr-review after it (#1763)", () => {
+    assert.equal(stageAfter({ ...def, stages: def.stages.filter((s) => s.id !== "pr-review") }, "open-pr"), null);
   });
 
   test("lists pr-review after open-pr, run by the factory's PR reviewer for at most 5 rounds", () => {

@@ -1691,13 +1691,13 @@ describe("cell API", dbTest, () => {
   });
 
   // Address and PR review wait on CI for their push too, and that CI runs against the red main.
-  for (const [stage, nextStage] of [["address", "address"], ["pr-review", "open-pr"], ["pr-review", "address"]]) {
+  for (const [stage, nextStage] of [["address", "address"], ["pr-review", "open-pr"], ["pr-review", "address"], ["pr-review", "pr-review"], ["open-pr", "pr-review"]]) {
     test(`while main is red, a cell in ${stage} at ${nextStage} is told to stop, and the next claim resumes ${stage}`, async () => {
       const cell = await claimed(nextStage);
       await charged();
       await standingBreak(null);
       const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
-      if (stage === "pr-review") {
+      if (stage !== nextStage) {
         assert.equal((await post("/stage", { stageId: nextStage, attempt: 1, status: "started" })).status, 200);
         assert.equal((await post("/stage", { stageId: nextStage, attempt: 1, status: "passed" })).status, 200);
         await db.pool.query("update run set next_stage = $2 where id = $1", [cell.runId, nextStage]);
@@ -2257,6 +2257,24 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.retry, { stageId: "pr-review", ...carry });
   });
 
+  test("once Open PR passed, a claim at pr-review gets nothing an older PR review attempt left (#1763)", async () => {
+    const cell = await claimed("pr-review");
+    const at = (stage: string, status: string, carry: object | null = null) => db.pool.query(
+      "insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at) values ($1, $2, (select count(*) + 1 from stage_run where run_id = $1 and stage_id = $2), $3, $4, clock_timestamp())",
+      [cell.runId, stage, status, carry && JSON.stringify(carry)]);
+    const context = async () => (await send(cell.runId, cell.token, "GET", "/context")).body;
+    await at("pr-review", "stopped");
+    assert.equal((await context()).resume?.stageId, "pr-review");
+    await at("open-pr", "passed");
+    assert.equal((await context()).resume, null);
+    await at("pr-review", "failed", { tried: 0, findings: ["An older note."] });
+    assert.equal((await context()).retry?.stageId, "pr-review");
+    await at("green", "passed");
+    await at("self-review", "passed");
+    await at("open-pr", "passed");
+    assert.equal((await context()).retry, null);
+  });
+
   test("context hands a stopped Green attempt's briefed findings to the next claim, across every stop, until an attempt briefed with them passes its gate or ends itself (#850)", async () => {
     const cell = await claimed("green");
     const findings = ["The merge check \"merge_check\" failed on the merge of f00d into ba5e"];
@@ -2511,7 +2529,7 @@ describe("cell API", dbTest, () => {
         }
         const ctx = await context();
         assert.deepEqual(ctx.mergeNote, unreadNote);
-        assert.deepEqual(ctx.retry, next === "open-pr" && (ends === "failed" || ends === "stalled") ? { stageId: "open-pr", ...own } : null);
+        assert.deepEqual(ctx.retry, next !== "address" && (ends === "failed" || ends === "stalled") ? { stageId: "open-pr", ...own } : null);
         // The next claim's base merge keeps it, and the PR review that reads it uses it up.
         await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, 'merge', 2, 'passed', clock_timestamp())", [cell.runId]);
         assert.deepEqual((await context()).mergeNote, unreadNote);

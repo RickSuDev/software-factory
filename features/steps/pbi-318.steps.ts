@@ -2,7 +2,7 @@
 //
 // Every scenario runs the engine through PBI 18's harness, with PBI 128's fake repo host, CI, scripted PR reviewer and
 // scripted PR addresser. The run's PR is #57 on acme/app, and the run resumes at "open-pr", as a claim cut short in
-// pr-review does (the cell API's stageAfter leaves the resume pointer there): open-pr updates the open PR, then the PR
+// pr-review did before #1763 moved the resume pointer on to pr-review: open-pr updates the open PR, then the PR
 // review runs in the same cell. The context names the repo's trusted bot as `trustedBot`, so the
 // stage can tell the factory's threads from people's.
 //

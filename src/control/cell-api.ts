@@ -1253,7 +1253,14 @@ const routes: Record<string, Route> = {
     );
     const resumable = (x: { stage_id: string; status: string; superseded: boolean; unpushed: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
       x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && !LEFT_IN_PROGRESS.includes(x.message ?? "") && !x.message?.startsWith(PUSH_WAIT_STOPPED) && (!saysLeaseRanOut(x.message) || x.restarted || x.stage_id === "green");
-    const l = (await lastAt(run.next_stage)).rows[0];
+    // The run's newest attempt at any stage but a claim's base merge.
+    const newest = (await c.query<{ stage_id: string; status: string; retry_carry: { tried: number; findings: string[]; unreadFindings?: string[] } | null }>(
+      "select stage_id, status, retry_carry from stage_run where run_id = $1 and stage_id <> 'merge' order by started_at desc, attempt desc limit 1",
+      [run.run_id])).rows[0];
+    // #1763: once Open PR passed, the PR review starts afresh: a wait, a stop or a carry an older PR review attempt left was
+    // taken up, or dealt with by Green, before that pass.
+    const afterOpenPr = run.next_stage === "pr-review" && newest?.stage_id === "open-pr" && newest.status === "passed";
+    const l = afterOpenPr ? undefined : (await lastAt(run.next_stage)).rows[0];
     // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
     const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(
       `select s.stage_id, s.attempt, s.status, s.answered_at, p.at is not null as ci_pending, p.sha as ci_pending_sha
@@ -1300,20 +1307,20 @@ const routes: Record<string, Route> = {
          order by created_at desc`,
         [x.ended_at, run.source_id, run.item_id],
       )).rows, { restarted: x.restarted, leaseRanOut: saysLeaseRanOut(x.message), rateLimited: x.rate_limited, mainRed: x.main_red });
-    let resume: { stageId: string | null; attempt: number; stop?: ResumeStop } | null = resumable(l) && !ciWait ? { stageId: run.next_stage, attempt: l.attempt } : null;
+    let resume: { stageId: string | null; attempt: number; stop?: ResumeStop } | null = l && resumable(l) && !ciWait ? { stageId: run.next_stage, attempt: l.attempt } : null;
     if (resume && l) {
       const stop = await stopOf(l);
       if (stop) resume.stop = stop;
     }
-    // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
-    // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
-    if (!resume && !ciWait && (run.next_stage === "open-pr" || run.next_stage === "address")) {
-      const newest = await c.query<{ stage_id: string }>(
-        "select stage_id from stage_run where run_id = $1 and stage_id <> 'merge' order by started_at desc, attempt desc limit 1", [run.run_id]);
-      const p = newest.rows[0]?.stage_id === "pr-review" ? (await lastAt("pr-review")).rows[0] : undefined;
+    // PBI 562: pr-review runs while the run is still at address, or at open-pr in a run from before #1763, so a pr-review
+    // attempt a red main stopped leaves the run there. When the run's last attempt is that one, pr-review's addresser
+    // carries on from its work. #1763: so does an open-pr attempt that wrote a stale PR body again for a run at pr-review.
+    const other = run.next_stage === "open-pr" || run.next_stage === "address" ? "pr-review" : run.next_stage === "pr-review" ? "open-pr" : null;
+    if (!resume && !ciWait && other !== null && newest?.stage_id === other) {
+      const p = (await lastAt(other)).rows[0];
       if (p && resumable(p)) {
         const stop = await stopOf(p);
-        resume = { stageId: "pr-review", attempt: p.attempt, ...(stop ? { stop } : {}) };
+        resume = { stageId: other, attempt: p.attempt, ...(stop ? { stop } : {}) };
       }
     }
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
@@ -1328,16 +1335,13 @@ const routes: Record<string, Route> = {
     // run stays at pr-review. Green reads the note in that pass, so a failed Green attempt since hands on its own carry.
     // #1483: so does an open-pr attempt that went back on failed CI before its session, and the run stays at open-pr.
     if ((!retry || run.next_stage === "pr-review" || run.next_stage === "open-pr") && run.next_stage !== null && BACK_TO_GREEN_FROM.has(run.next_stage)) {
-      const latest = await c.query<{ stage_id: string; status: string; retry_carry: { tried: number; findings: string[] } | null }>(
-        `select stage_id, status, retry_carry from stage_run where run_id = $1 and stage_id <> 'merge'
-         order by started_at desc, attempt desc limit 1`,
-        [run.run_id],
-      );
-      const g = latest.rows[0];
+      const g = newest;
       if (g?.stage_id === "green" && g.status === "failed" && g.retry_carry) retry = { stageId: "green", ...g.retry_carry };
       // PBI 365: pr-review runs while the run is still at open-pr or address too, so a feature change request it raised
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
+      // #1763: open-pr writes a stale PR body again while the run is at pr-review, so its carry is read there too.
+      if (run.next_stage === "pr-review" && g?.stage_id === "open-pr" && (g.status === "failed" || g.status === "stopped") && g.retry_carry) retry = { stageId: "open-pr", ...g.retry_carry };
     }
     // #1483: findings an open-pr attempt left with no try spent went to Green, so a Green attempt that started since and
     // passed has acted on them. A carry with a try spent stays, since its findings are about open-pr's own reply.
@@ -1834,7 +1838,7 @@ const routes: Record<string, Route> = {
     // stop_run on the item keeps the claim, as above, so the scheduler fails and holds the item instead of dropping the stop.
     // PBI 515: a stopped attempt whose stage pushed a commit and found CI on it still running ends the claim the same way,
     // through ci_pending, which names the commit and when the stage began waiting on it. The run resumes at that stage,
-    // pr-review included, which no passed stage moves it to. The scheduler claims the item again once that CI finishes,
+    // pr-review included. The scheduler claims the item again once that CI finishes,
     // and the next claim's context hands the cell the wait, so the stage goes on from its CI read.
     // The ci_pending record comes before a restart's or a red main's wrap-up, which would end the claim the same way but
     // through lease_expired, so the next claim would find no wait and run the stage's agent again on a pushed commit.
@@ -2008,7 +2012,7 @@ const routes: Record<string, Route> = {
       const tier = optional(body.tier, (v) => oneOf(v, "tier", ["Low", "Medium", "High"] as const));
       // Run contract 10: /pr starts the review clock. A pr_opened with no /pr before it starts it here instead.
       // Run contract 1: an address run hands the item back here, its work done, so the resume pointer goes back to
-      // open-pr, where an InReview item's pointer stands, instead of reading as a run still headed to address.
+      // open-pr instead of reading as a run still headed to address.
       await c.query(
         `update run set pr_number = $2, pr_url = $3, risk_tier = coalesce($4, risk_tier),
            tier_reasons = coalesce($5, tier_reasons), reviews_seen_at = coalesce(reviews_seen_at, $6), ${PR_RECORDED_AT},

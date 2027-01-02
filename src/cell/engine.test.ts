@@ -1473,14 +1473,15 @@ describe("runCell", () => {
         assert.ok(h.agentCalls.find((a) => a.stage === "green")!.prompt.includes(NOTE), "Green's agent didn't read the note");
       });
 
-      for (const nextStage of ["address", "pr-review"]) {
-        test(`at ${nextStage}, that stage's agent reads the note when the claim also carries Green's findings`, async () => {
+      // #1763: a claim at pr-review that carries Green's findings goes back to Green with no review, so Green reads the note.
+      for (const [nextStage, reader] of [["address", "address"], ["pr-review", "green"]] as const) {
+        test(`at ${nextStage}, ${reader}'s agent reads the note when the claim also carries Green's findings`, async () => {
           const { h } = waiting(nextStage);
           delete h.deps.ctx.ciWait;
           h.deps.ctx.retry = { stageId: "green", tried: 1, findings: ["totals include VAT fails"] };
           h.deps.ctx.mergeNote = [NOTE];
           assert.equal(await h.run(), "done");
-          assert.deepEqual([...new Set(readers(h))], [nextStage]);
+          assert.deepEqual([...new Set(readers(h))], [reader]);
         });
       }
 
@@ -2177,6 +2178,64 @@ describe("runCell", () => {
     await two.run();
     assert.ok(two.started().includes("open-pr"), `the claim ran ${two.started().join(",")}`);
     assert.ok(!two.transitions().some((t) => t.event === "pr_opened"), "the PR isn't handed over with the body that failed");
+  });
+
+  // #1763: Open PR passed in an earlier claim, which ended there, so this one starts at the PR review and resumes no wait.
+  describe("a claim that starts at pr-review after Open PR passed in an earlier one (#1763)", () => {
+    const written = { summary: "## Problem\n\nItem 482 asked for it.", tier: "High" as const, reasons: ["r"], selfReviewRounds: 2, scenarios: [] };
+    const held: CellContext["dodVerdicts"] = [{ index: 1, criterion: "Spec is current.", status: "passed", reason: "" }];
+    const later = (ctx: Partial<CellContext> = {}) => {
+      const h = harness({ nextStage: "pr-review", ctx: { prNumber: 7, prWrittenFrom: written, dodVerdicts: held, ...ctx } });
+      h.deps.policies.dod = policy("dod", "- [ ] Spec is current. `run: true`\n");
+      h.deps.ctx.dodCheckedSha ??= git(h.dir, "rev-parse", "HEAD");
+      return h;
+    };
+    const reviewed = (h: ReturnType<typeof harness>) => h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer").length;
+
+    test("reviews a head the Definition of Done held at with no new CI read, and hands the PR over from what its description was written from", async () => {
+      const h = later();
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(h.started(), ["pr-review"]);
+      assert.deepEqual(h.calls.filter((c) => c.route === "/checks"), []);
+      assert.ok(h.prs.at(-1)!.body.startsWith(written.summary), h.prs.at(-1)!.body);
+      const opened = h.transitions().at(-1);
+      assert.deepEqual([opened.event, opened.tier], ["pr_opened", "High"]);
+    });
+
+    test("reads CI on a head the Definition of Done was never checked at, and a failure goes back to Green with no review", async () => {
+      const h = later({ dodCheckedSha: "a".repeat(40) });
+      const head = git(h.dir, "rev-parse", "HEAD");
+      h.deps.api.checks = async (sha) => (sha === head ? { status: "failure", failedChecks: [{ name: "ci", url: "https://ci/1", log: "x" }] } : { status: "success", failedChecks: [] });
+      await h.run();
+      assert.deepEqual(h.started().slice(0, 2), ["pr-review", "green"]);
+      const green = h.calls.findIndex((c) => c.route === "/stage" && c.body.stageId === "green");
+      assert.ok(!h.calls.slice(0, green).some((c) => c.route === "/repo/postReview"), "the failed head was reviewed");
+    });
+
+    test("goes back to Green with no PR review attempt on a head an earlier claim saw CI fail on", async () => {
+      const h = later();
+      h.deps.ctx.failedCiHeads = [{ sha: git(h.dir, "rev-parse", "HEAD"), checks: [{ name: "ci", url: "https://ci/1", failingTests: [] }] }] as never;
+      await h.run();
+      assert.equal(h.started()[0], "green");
+      assert.ok(h.agentCalls.find((a) => a.stage === "green")!.prompt.includes("https://ci/1"));
+    });
+
+    test("fails the attempt on a PR that merged while the item waited, with no agent call", async () => {
+      const h = later();
+      h.deps.repoHost.prState = async () => ({ merged: true, mergeSha: "abc1234", open: false, mergeable: null, lastChangesRequestedAt: null });
+      await h.run();
+      assert.equal(reviewed(h), 0);
+      const end = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "pr-review").at(-1)!.body;
+      assert.equal(end.status, "failed");
+      assert.match(end.message, /has already merged as abc1234/);
+    });
+
+    test("starts at Open PR, on its own findings, when Open PR's rewrite of a stale body failed with a try left", async () => {
+      const h = later({ retry: { stageId: "open-pr", tried: 1, findings: ["The body names no log line."] } });
+      await h.run();
+      assert.equal(h.started()[0], "open-pr");
+      assert.ok(h.agentCalls.find((a) => a.stage === "open-pr")!.prompt.includes("The body names no log line."));
+    });
   });
 
   test("stale bodies don't get past PR review's round cap (#1075)", async () => {

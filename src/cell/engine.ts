@@ -2687,9 +2687,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // claim goes back to green, through failedCiHeads or, when the pass came from stale Definition of Done verdicts or a
   // moved head, on the carry itself, and that pass spends them.
   const backStage = ["open-pr", "pr-review", "address"].includes(ctx.nextStage);
-  // PBI 365: pr-review runs while the run stays at open-pr or address, so a claim there may carry pr-review's findings,
+  // PBI 365: pr-review runs while the run stays at address, or at open-pr in a run from before #1763, so a claim there may carry pr-review's findings,
   // the Product Owner's note on a feature change request pr-review's addresser raised.
-  let carry = ctx.retry && (ctx.retry.stageId === ctx.nextStage || ((ctx.retry.stageId === "green" || ctx.retry.stageId === "pr-review") && backStage))
+  // #1763: open-pr runs while the run stays at pr-review when the PR review sent a stale PR body back to it, so a claim at
+  // pr-review may carry open-pr's tries and findings.
+  let carry = ctx.retry && (ctx.retry.stageId === ctx.nextStage || ((ctx.retry.stageId === "green" || ctx.retry.stageId === "pr-review") && backStage)
+    || (ctx.retry.stageId === "open-pr" && ctx.nextStage === "pr-review"))
     ? ctx.retry : null;
   const carriedOver = (stageId: StageId): { spent: number; findings: string[]; unread?: true; unreadFindings?: string[] } => {
     const c = carry?.stageId === stageId ? carry : null;
@@ -4237,8 +4240,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
   };
   const riskOf = async (pr: NonNullable<typeof opened>) => (pr.risk ??= await shadowTier());
+  // #1763: a claim at pr-review that resumes no wait takes them from what the factory last wrote the PR's description from.
   const prOf = (n: number): NonNullable<typeof opened> => {
-    const c = ctx.ciWait && ctx.ciWait.stageId === ctx.nextStage ? ctx.ciWait.pr : undefined;
+    const c = ctx.ciWait && ctx.ciWait.stageId === ctx.nextStage ? ctx.ciWait.pr : ctx.nextStage === "pr-review" ? ctx.prWrittenFrom : undefined;
     if (c) takeResults(c);
     return { number: n, url: `https://github.com/${ctx.repo}/pull/${n}`, summary: c?.summary ?? null, risk: c ? { tier: c.tier, reasons: c.reasons } : null };
   };
@@ -4762,6 +4766,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // only from a review it goes on from at the same head (#1549). At any other head the PR reviewer reads the PR afresh.
   const threads: ReviewThread[] = [];
   let prRounds = 0;
+  // #1763: set when the claim's first stage is the PR review, until that review has looked at whether the head was judged.
+  let headFromEarlierClaim = false;
   let earlierRounds: number | null = null;
   // #1549: the review an earlier claim posted and ended before it had its threads, for this claim's first round to go on from.
   let unfinished: UnfinishedReview | null = null;
@@ -4877,6 +4883,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
       // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
       const waited = takeWait("pr-review");
+      const fromEarlier = headFromEarlierClaim && !waited;
+      headFromEarlierClaim = false;
       if (waited) {
         const { sha, ci } = await ciAfterWait(waited);
         const back = await afterFixCi(sha, ci, attempt);
@@ -4893,6 +4901,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (held.length) return unreviewed(await failOn(held));
         const merged = await push();
         const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
+        if (back) return unreviewed(back);
+      } else if (fromEarlier && ((await git.head()) !== dodSha || dodFindings(dodVerdicts).length)) {
+        // #1763: an earlier claim left the branch at a head the Definition of Done failed at, as when a PR review sent the
+        // item back to Green and that claim ended there, or at one it was never checked at, as the work in progress of a
+        // stopped attempt. The head is judged as any the PR gets, so the PR reviewer never looks at one that doesn't hold.
+        const head = await git.head();
+        const back = await afterFixCi(head, await readCi(head), attempt, "the branch as an earlier claim left it");
         if (back) return unreviewed(back);
       }
       return null;
@@ -5716,6 +5731,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await begin("address");
         throw new AlreadyMerged(`PR #${ctx.prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory has nothing to address on it.`);
       }
+    } else if (ctx.nextStage === "pr-review" && ctx.prNumber !== null && !ciWait) {
+      // #1763: the same holds for a PR merged while its item waited for its PR review. Only the merge is read here: GitHub's
+      // word on conflicts doesn't keep this claim from merging the base.
+      const state = await d.repoHost.prState(ctx.repo, ctx.prNumber, []);
+      if (state.merged) {
+        await begin("pr-review");
+        throw new AlreadyMerged(`PR #${ctx.prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory has nothing to review on it.`);
+      }
     }
 
     // PBI 840: an earlier claim's merge of the base changed a locked feature file, and the claim ended before it asked.
@@ -5804,16 +5827,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       carried = back;
       await atBoundary();
     }
-    // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
-    // The PR is open already. One that address worked on before was handed to people then, so a clean review only hands
-    // it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
+    // #1763: a run resumes at pr-review once Open PR passed, when the claim ended there or during the PR review after it.
+    // PBI 515: it also does after a claim that ended while CI on the head its PR review waited for still ran. The PR is
+    // open already, and a clean review hands it over as one in Open PR's own claim does, which asks people to look, or asks
+    // those who asked for changes when address worked on it before (#1638). One whose wait carries nothing Open PR wrote, on
+    // a PR address worked on, comes from the PR review after address, so it only hands the PR back, as that review does.
     // #1075: an earlier claim's PR review went back to Open PR on a stale PR body, and that claim ended before Open PR
     // wrote a body that passed: Open PR's retry was spent and the item went to Needs input, or a usage limit or a restart
-    // cut the rewrite short. The run's next stage is still pr-review, since only a passed attempt moves it. A clean review
+    // cut the rewrite short. The run's next stage is still pr-review, since a failed attempt doesn't move it. A clean review
     // would hand the PR over with the body that failed, and only Open PR reads the held findings, so the claim starts at
     // Open PR. Open PR checks every line, so a line about the branch that fails there still goes to Green. A pr-review
     // CI wait is taken by PR review first, since that fix's CI decides where the run goes.
-    const staleBody = !mergeHeld && start === "pr-review" && heldBodyFindings.length > 0 && ctx.ciWait?.stageId !== "pr-review";
+    const staleBody = !mergeHeld && start === "pr-review" && (heldBodyFindings.length > 0 || carry?.stageId === "open-pr") && ctx.ciWait?.stageId !== "pr-review";
     if (staleBody) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       bodyBack = true;
@@ -5822,12 +5847,24 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       unreadNote = [...new Set([...takeMergeNote(), ...unreadNote])];
     } else if (start === "pr-review" && !mergeHeld) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
-      opened = prOf(ctx.prNumber);
-      const handBack = async () => { await askPeople(ctx.prNumber!); await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
-      const back = await prReview(opened, addressed(ctx.prNumber) ? handBack : handOverOpened);
-      if (!back) return "done";
-      carried = back;
-      await atBoundary();
+      // #1763: an earlier claim's PR review sent the item back to Green, and that claim ended before Green passed. The head
+      // CI failed on, or the carry of Green's failed attempt, says so, and the claim goes back to Green with no review, as
+      // a claim at Open PR does (PBI 315, PBI 393). PR review's own unread note goes with it.
+      const known = ciWait ? undefined : failedHeads.get(await git.head());
+      if (known) {
+        carried = [...(carry?.stageId === "pr-review" ? carriedOver("pr-review").findings : []), ...backToGreen(known)];
+      } else if (carry?.stageId === "green") {
+        carried = carry.findings;
+      } else {
+        opened = prOf(ctx.prNumber);
+        headFromEarlierClaim = true;
+        const handBack = async () => { await askPeople(ctx.prNumber!); await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
+        const afterAddress = addressed(ctx.prNumber) && ctx.ciWait?.stageId === "pr-review" && !ctx.ciWait.pr;
+        const back = await prReview(opened, afterAddress ? handBack : handOverOpened);
+        if (!back) return "done";
+        carried = back;
+        await atBoundary();
+      }
     }
     // PBI 562: Specify passed in an earlier claim, which ended before it asked for sign-off, as one does while main is
     // red. Its scenarios are on the branch, so this claim asks for the sign-off from them and runs no agent. The base
@@ -5855,7 +5892,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (from <= 1) { await green([...new Set([...takeUnread(), ...carried])]); await atBoundary(); }
       if (from <= 2) { await selfReview(); await atBoundary(); }
       let back = await openPr();
-      // Open-pr passed and pr-review is next, in this cell. A claim ended here resumes at open-pr, as a stop's does.
+      // Open-pr passed and pr-review is next, in this cell. A claim ended here resumes at pr-review (#1763).
       if (!back && reviews) { await atBoundary(); back = await prReview(opened!, handOverOpened); }
       if (!back) return "done";
       carried = back;
@@ -6034,9 +6071,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (e instanceof Stop) return wrapUp();
     // PBI 301: the claim ends at a stage boundary with no attempt open, so there's no work in progress to push. The
     // release sends the item back to Queued until the restart is done, at the stage the run records. That is the next
-    // stage after understand, red, green or self-review passes. After open-pr passes it stays open-pr, and after address
-    // passes it stays address, so the restarted cell runs that stage again before pr-review. Back to green the last
-    // attempt failed, so it stays at open-pr or address. That attempt's failed report recorded the head CI failed on
+    // stage after understand, red, green, self-review or open-pr passes (#1763). After address passes it stays address, so
+    // the restarted cell runs that stage again before pr-review. Back to green the last attempt failed, so it stays at
+    // open-pr, pr-review or address. That attempt's failed report recorded the head CI failed on
     // (PBI 315), so the restarted cell finds it in failedCiHeads and goes back to Green without reading CI on it again.
     if (e instanceof Restarting) {
       await release();

@@ -383,6 +383,8 @@ type Cut = typeof clip;
 const uncut: Cut = (t) => t;
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
 /**
  * The records of the item's runs a Retro cites, in the order they were kept:
  * - Each readiness check, under Readiness, with its verdict and when it ran.
@@ -429,10 +431,10 @@ export async function stageRecords(
   const rows = (await c.query<{
     run_number: number; stage_id: string; attempt: number; status: string; tokens_in: number | null; tokens_out: number | null;
     cost_usd: number | null; message: string | null; started_at: Date; ended_at: Date | null; ci_failure: CiFailure | null;
-    transcript_ref: string | null; branch: string | null;
+    transcript_ref: string | null; branch: string | null; wall_ms: number | null; test_runs: number | null;
   }>(
     `select r.run_number, s.stage_id, s.attempt, s.status, s.tokens_in, s.tokens_out, s.cost_usd::float8 as cost_usd, s.message,
-       s.started_at, s.ended_at, s.ci_failure, s.transcript_ref, r.branch
+       s.started_at, s.ended_at, s.ci_failure, s.transcript_ref, r.branch, s.wall_ms, s.test_runs
      from stage_run s join run r on r.id = s.run_id where r.item_id = $1 order by r.run_number, s.started_at, s.attempt`, [itemId],
   )).rows;
   // #1052: each run's branch commits, read once per run. A failed read throws, so the Retro sends nothing and is tried
@@ -489,7 +491,10 @@ export async function stageRecords(
       }
     }
     const time = `, started ${iso(s.started_at)}${s.ended_at ? `, ended ${iso(s.ended_at)}` : ", not ended"}`;
-    const spent = s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`;
+    const spent = (s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`)
+      // #524: what a Red attempt's record also holds.
+      + (s.wall_ms === null ? "" : `, a wall time of ${count(Math.round(s.wall_ms / 6000) / 10, "minute")}`)
+      + (s.test_runs === null ? "" : `, ${count(s.test_runs, "test run")}`);
     const cut = cutFor(`${name} transcript`);
     const said = s.message ? `. Its last message: ${cut(s.message)}` : "";
     // #1052: a transcript that can't be read throws, so the Retro sends nothing and is tried again, instead of being told none was stored.

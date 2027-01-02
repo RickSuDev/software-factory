@@ -13,7 +13,7 @@ import type { ItemEvent } from "../core/states.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
-import { CLAIM_KEYS, claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { CLAIM_KEYS, claimNext, expireLeases, factoryQueue, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { ciWaits, overdueHeadWait, waitingOnCi } from "../store/ci-wait.ts";
 import { currentWaits } from "../store/ci-wait-overdue.ts";
 import { prGone, type GoneItems } from "../store/pr-gone.ts";
@@ -1004,6 +1004,13 @@ async function startNext(d: TickDeps, result: Tally) {
     [d.now],
   )).rows[0];
   if (counts.resuming) return;
+  // #893: only the report on overdue CI waits needs the order, so it's read while a wait stands, and a failed read costs no claim.
+  if (result.before?.size) {
+    await isolated("reading the claim order", async () => {
+      const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
+      result.order = { queue: ids(await factoryQueue(d.pool)), prWork: ids(await prWork(d.pool)) };
+    });
+  }
 
   // PBI 562: while a break on main stands, its bug item is claimed even with the running count at current WIP, and past
   // review capacity, and no other item is claimed. Once the bug item is running, nothing is claimable, so it's
@@ -1068,7 +1075,9 @@ async function claimFree(
     const outcome = await startOne(d, { only: [lender], skip: tried }, result);
     tried.add(lender);
     if (outcome === "halt") return;
-    if (outcome === "started") free--;
+    if (outcome !== "started") continue;
+    free--;
+    (result.returned ??= []).push(lender);
   }
   const work = free > 0 ? (await lendingWork(d.pool, skip)).filter((w) => !gone.has(w.id)) : [];
   const share = shareSlots(free, work, policy.review_capacity);

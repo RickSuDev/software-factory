@@ -124,17 +124,20 @@ export async function waitEndedAt(w: EndingWait, capMs: number, repoHost: EndRea
   return now >= limit ? limit : null;
 }
 
-/** Keeps the latest tick's reasons for an overdue wait, and logs its one event the first time. */
+/**
+ * Keeps the latest tick's reasons for an overdue wait, and logs its one event the first time. The insert decides which
+ * time is the first, since it waits for another worker's tick that records the same wait at once and then sees its row.
+ */
 export async function recordOverdue(pool: pg.Pool, actor: Actor, w: CurrentWait, o: Overdue, now: Date): Promise<void> {
   await withTx(pool, async (c) => {
-    const again = await c.query("update ci_wait_overdue set reasons = $4 where item_id = $1 and wait_event = $2 and sha = $3", [w.itemId, w.waitEvent, w.sha, o.reasons]);
-    if (again.rowCount) return;
-    await c.query(
+    const began = await c.query(
       `insert into ci_wait_overdue (item_id, wait_event, sha, ended_at, reasons) values ($1, $2, $3, $4, $5)
-       on conflict (item_id) do update set wait_event = excluded.wait_event, sha = excluded.sha, ended_at = excluded.ended_at, reasons = excluded.reasons`,
+       on conflict (item_id) do update set wait_event = excluded.wait_event, sha = excluded.sha, ended_at = excluded.ended_at, reasons = excluded.reasons
+       where ci_wait_overdue.wait_event <> excluded.wait_event or ci_wait_overdue.sha <> excluded.sha`,
       [w.itemId, w.waitEvent, w.sha, o.since, o.reasons],
     );
-    await appendEvent(c, { ...actor, itemId: w.itemId, kind: CI_WAIT_OVERDUE, at: now, payload: { sha: w.sha, endedAt: o.since.toISOString(), reasons: o.reasons } });
+    if (began.rowCount) await appendEvent(c, { ...actor, itemId: w.itemId, kind: CI_WAIT_OVERDUE, at: now, payload: { sha: w.sha, endedAt: o.since.toISOString(), reasons: o.reasons } });
+    else await c.query("update ci_wait_overdue set reasons = $4 where item_id = $1 and wait_event = $2 and sha = $3", [w.itemId, w.waitEvent, w.sha, o.reasons]);
   });
 }
 

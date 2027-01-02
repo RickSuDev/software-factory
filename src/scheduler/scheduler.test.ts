@@ -8,7 +8,7 @@ import { waitingOnCi as itemsOnCi } from "../store/ci-wait.ts";
 import { withTx, withTxOn } from "../store/db.ts";
 import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
-import { expireLeases, transitionItem } from "../store/items.ts";
+import { expireLeases, nextUp, transitionItem } from "../store/items.ts";
 import { clearNoCreditWaits, clearRestartOnStart, clearSubscriptionWaits, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
@@ -262,6 +262,44 @@ describe("scheduler", dbTest, () => {
     const reasonsOf = async (id: string) => (await db.pool.query<{ reasons: string[] }>("select reasons from ci_wait_overdue where item_id = $1", [id])).rows[0]?.reasons;
     const SLOT = "Every WIP slot is taken, by #57";
     const CAPACITY = "The open factory PRs are at review capacity, 1 of 1";
+
+    const inOrder = async () => (await nextUp(db.pool, 5)).map((r) => r.external_id);
+    for (const [why, set, stage, prSet] of [
+      ["with the bug label", "bug_label = true", "address", ""],
+      ["with the data-collection label", "data_collection_label = true", "address", ""],
+      ["of a higher priority", "board_priority = 1", "pr-review", "board_priority = 4"],
+    ] as const) {
+      test(`an item ${why} isn't told that a PR item behind it, claimed into its kept slot, is ahead of it`, async () => {
+        await atAddress("Queued", { open: true, merged: false }, prSet, stage);
+        const id = await atGreen("70", set);
+        assert.deepEqual(await inOrder(), ["70", "57"]);
+        await run();
+        assert.deepEqual(await reasonsOf(id), [SLOT, "The free WIP slot was kept for #57, which has an open factory PR"]);
+      });
+    }
+
+    test("an item that loses its slot to an item ahead of it is told so", async () => {
+      await atAddress("Queued", { open: true, merged: false });
+      const id = await atGreen("70");
+      assert.deepEqual(await inOrder(), ["57", "70"]);
+      await run();
+      assert.deepEqual(await reasonsOf(id), [SLOT, "#57 is ahead of it in the claim order"]);
+    });
+
+    test("a lender claimed into the slot handed back to it isn't called ahead of the items it passed", async () => {
+      const lender = await atAddress("Queued", { open: true, merged: false }, "board_priority = 4");
+      await item("60", "Queued", `board_priority = 5, lent_by = '${lender}', lent_generation = 1, lease_generation = 2, loan_recalled = true`);
+      const plain = await atGreen("70", "bug_label = true");
+      const pr = await atGreen("71", "board_priority = 1");
+      const { number } = await repoHost.openOrUpdatePr({ repo: REPO, branch: "b71", base: "main", title: "t", body: "" });
+      Object.assign(repoHost.prs.find((p) => p.number === number)!, { open: true, merged: false, headSha: "h71" });
+      await db.pool.query("update run set pr_number = $2 where item_id = $1", [pr, number]);
+      await run();
+      assert.equal((await state(lender)).state, "InProgress");
+      const back = "#57 took back the WIP slot it had lent";
+      assert.deepEqual(await reasonsOf(plain), [SLOT, back]);
+      assert.deepEqual(await reasonsOf(pr), [back]);
+    });
 
     test("a wait that can't be read costs the tick its report, not the kill switch", async (t) => {
       const errors = t.mock.method(console, "error", () => {});

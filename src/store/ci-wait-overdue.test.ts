@@ -181,6 +181,17 @@ describe("the record of overdue waits", dbTest, () => {
       for (const reasons of [["first"], ["second"]]) await recordOverdue(pool, actor, w!, { since: at("10:00"), reasons }, at("10:01"));
       assert.deepEqual((await overdueItems(pool)).get(item), { since: at("10:00"), reasons: ["second"] });
       assert.equal((await pool.query("select 1 from event where item_id = $1 and kind = $2", [item, CI_WAIT_OVERDUE])).rowCount, 1);
+
+      // Two workers' ticks that record one wait at once log one event, whether the item has a row of an earlier wait or none.
+      const logged = async (sha: string) =>
+        (await pool.query("select 1 from event where item_id = $1 and kind = $2 and payload->>'sha' = $3", [item, CI_WAIT_OVERDUE, sha])).rowCount;
+      // Open connections, so both records are in flight at once.
+      await Promise.all([1, 2, 3, 4].map(() => pool.query("select pg_sleep(0.1)")));
+      for (const [sha, earlier] of [["c2", true], ["c3", false]] as const) {
+        if (!earlier) await db.pool.query("delete from ci_wait_overdue");
+        await Promise.all(["x", "y"].map((r) => recordOverdue(pool, actor, { ...w!, sha }, { since: at("10:00"), reasons: [r] }, at("10:01"))));
+        assert.equal(await logged(sha), 1, earlier ? "over an earlier wait's row" : "with no row yet");
+      }
     } finally {
       await pool.end();
     }

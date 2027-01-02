@@ -22,11 +22,35 @@ export type Claiming = {
   gone?: GoneItems;
   /** Each item it claimed, in order. */
   claimed: string[];
+  /** The order it claims in, read before its first claim, since a claim changes what the order is read from. */
+  order?: ClaimOrder;
+  /** The lenders it claimed into the slot their borrower handed back, ahead of the claim order. */
+  returned?: string[];
   /** True once a pin or a start failed, which ends the tick's claims. */
   halted: boolean;
   /** The message of the error that ended the tick, if one did. */
   failed?: string;
 };
+
+/** The items by id, in claim order: every one that waits for a claim, and the PR work, which has an order of its own (`prWork`). */
+export type ClaimOrder = { queue: string[]; prWork: string[] };
+
+/**
+ * How an item the tick claimed got a WIP slot that another item didn't: it sorts ahead of it (`order`), it took back
+ * the slot it had lent (`returned`), or the slot was kept for it as PR work, which the other item isn't (`kept`).
+ * `other` is any other way, such as a slot on loan that the other item may not take.
+ */
+export type Via = "order" | "returned" | "kept" | "other";
+
+/** How `claimed` got its slot, as seen by `item`. Two items that are both PR work are compared in the order of the PR work. */
+export function claimedVia(item: string, claimed: string, order: ClaimOrder, returned: string[]): Via {
+  const isPrWork = (id: string) => order.prWork.includes(id);
+  const both = isPrWork(item) && isPrWork(claimed) ? order.prWork : order.queue;
+  const at = both.indexOf(claimed);
+  if (at >= 0 && at < both.indexOf(item)) return "order";
+  if (returned.includes(claimed)) return "returned";
+  return isPrWork(claimed) && !isPrWork(item) ? "kept" : "other";
+}
 
 export type ReportDeps = {
   pool: pg.Pool; repoHost: RepoHost; now: Date; killFlag: boolean;
@@ -47,30 +71,39 @@ export type Running = { id: string; ext: string; pr: boolean; lentBy: string | n
 /**
  * Why no WIP slot took an item that could be claimed. An item with an open factory PR (`pr`) keeps a slot of its own, so
  * its reason names who has that slot: the item it's lent to, or else the items running without a PR, which keep no slot
- * themselves, save one on loan from an item that isn't running, which has its lender's. The items the tick claimed first
- * and those a free slot is kept for are reasons beside it, and the PR items running are named only when nothing else is.
+ * themselves, save one on loan from an item that isn't running, which has its lender's. The items the tick claimed
+ * (`claimed`, each with how it got its slot) and those a free slot is kept for are reasons beside it, and the PR items
+ * running are named only when nothing else is. Only an item that sorts ahead of this one is called ahead of it.
  * `prWork` is an item with a PR, or one such an item depends on, which review capacity doesn't hold back. `kept` names the other items a free slot is kept for though they can't be claimed
  * now, such as one in SignOff with its PR open. None when a slot is free for any item and review capacity isn't reached.
  */
 export function slotReasons(
-  item: { id: string; pr: boolean; prWork: boolean }, running: Running[], claimed: string[], policy: { wip: number; openPrs: number; capacity: number },
+  item: { id: string; pr: boolean; prWork: boolean }, running: Running[], claimed: Map<string, Via>, policy: { wip: number; openPrs: number; capacity: number },
   kept: string[] = [],
 ): string[] {
   const out: string[] = [];
   const full = running.length + kept.length >= policy.wip;
-  const first = full ? running.filter((r) => claimed.includes(r.id)) : [];
+  const via = (...how: Via[]) => (full ? running.filter((r) => how.includes(claimed.get(r.id)!)) : []);
+  const [first, returned, keptFor] = [via("order"), via("returned"), via("kept")];
+  const explained = [...first, ...returned, ...keptFor];
   if (item.pr) {
     const lent = full ? running.filter((r) => r.lentBy === item.id) : [];
     if (lent.length) out.push(`Its kept slot is lent to ${names(lent.map((r) => r.ext))}`);
     else if (full) {
       const inLenders = (r: Running) => r.lentBy !== null && !running.some((l) => l.id === r.lentBy);
-      let taker = running.filter((r) => !r.pr && !inLenders(r) && !first.includes(r));
-      if (!taker.length && !first.length && !kept.length) taker = [running.filter((r) => r.lentBy === null), running].find((rs) => rs.length > 0) ?? [];
+      let taker = running.filter((r) => !inLenders(r) && (claimed.has(r.id) ? !explained.includes(r) : !r.pr));
+      if (!taker.length && !explained.length && !kept.length) taker = [running.filter((r) => r.lentBy === null), running].find((rs) => rs.length > 0) ?? [];
       if (taker.length) out.push(`Its kept slot is taken by ${names(taker.map((r) => r.ext))}`);
     }
   } else if (full && running.length) out.push(`${kept.length ? "The other WIP slots are" : "Every WIP slot is"} taken, by ${names(running.map((r) => r.ext))}`);
   if (full && kept.length) out.push(`The free WIP ${kept.length === 1 ? "slot is" : "slots are"} kept for ${names(kept)}, which can't be claimed now`);
   if (first.length) out.push(`${names(first.map((r) => r.ext))} ${first.length === 1 ? "is" : "are"} ahead of it in the claim order`);
+  if (returned.length) out.push(`${names(returned.map((r) => r.ext))} took back the WIP ${returned.length === 1 ? "slot it" : "slots they"} had lent`);
+  for (const pr of [true, false]) {
+    const ids = keptFor.filter((r) => r.pr === pr).map((r) => r.ext);
+    const why = pr ? (ids.length === 1 ? "which has an open factory PR" : "which have open factory PRs") : "which an item with an open factory PR depends on";
+    if (ids.length) out.push(`The free WIP ${ids.length === 1 ? "slot was" : "slots were"} kept for ${names(ids)}, ${why}`);
+  }
   if (!item.prWork && policy.openPrs >= policy.capacity) out.push(`The open factory PRs are at review capacity, ${policy.openPrs} of ${policy.capacity}`);
   return out;
 }
@@ -124,7 +157,8 @@ async function reasonsOf(d: ReportDeps, seen: Claiming, over: CurrentWait[]): Pr
     // needs a free slot, a kept one included, but still goes past review capacity.
     const bug = factory.bugs.includes(i.id);
     const pastLimits = bug ? factory.red !== null : i.start_now && factory.bugs.length === 0;
-    const slots = own.length || pastLimits ? [] : slotReasons({ id: i.id, pr: work.get(i.id) === true, prWork: bug || work.has(i.id) }, running, seen.claimed, { ...policy, openPrs },
+    const claimed = new Map(seen.claimed.map((id) => [id, claimedVia(i.id, id, seen.order ?? { queue: [], prWork: [] }, seen.returned ?? [])]));
+    const slots = own.length || pastLimits ? [] : slotReasons({ id: i.id, pr: work.get(i.id) === true, prWork: bug || work.has(i.id) }, running, claimed, { ...policy, openPrs },
       bug ? [] : empty.filter((k) => k.id !== i.id).map((k) => k.ext));
     const red = factory.red && !bug ? [factory.red] : [];
     const reasons = [...own, ...factory.all, ...red, ...slots];

@@ -1518,7 +1518,9 @@ stateDiagram-v2
 
     naming the item, the commit, when the wait ended and each reason the item wasn't claimed,
 
-    such as its kept slot lent to or taken by a named item, a hold, an open dependency, a pause, a drain, a usage pause, a red <code>main</code>, or an item ahead of it in the claim order.
+    such as its kept slot lent to or taken by a named item, a hold, an open dependency, a pause, a drain, a usage pause, a red <code>main</code>, an item ahead of it in the claim order, a slot kept for a named item's PR work, or a slot a named item took back after lending it.
+
+    An item the tick claimed is called ahead in the claim order only when it sorts ahead, and two items that are both PR work are compared in the order the kept slots are given out.
 
     A limit the item would be claimed past isn't a reason:
 

@@ -7636,6 +7636,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     One that doesn't say when it finished counts from the tick that first saw it finished, and required-check rules that can't be read require nothing, as for a claim.
     Before the limit it answers null while CI on the commit is unfinished or can't be read, whatever freed the item for a claim, and nothing is logged until a later tick.
     A wait that began during the tick is left to the next tick, and a free slot kept for an item that can't be claimed is a reason that names that item.
+    `claimedVia` says how each item the tick claimed got its slot: it's ahead in the claim order, it took back a slot it had lent, or the slot was kept for it as PR work.
+    It reads the claim order `startNext` kept before its first claim, and compares two items that are both PR work by `prWork`'s order.
+    `recordOverdue` lets its insert decide whether a wait is new, so two workers' ticks that record one wait at once log one event.
     The slots and review capacity aren't reasons for an item `startNext` claims past them:
     a Start now item while no standing break has a bug item, and a break's bug item while main is red.
     With main not red, a break's bug item is given the taken slots, but neither a kept free slot nor review capacity.

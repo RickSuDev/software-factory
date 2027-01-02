@@ -154,10 +154,11 @@ function whyLeft(left: Left, i: ReadyItem): WaitReason {
   return i.stillFull && limitApplies && NEEDS_A_SLOT.has(found) ? "wip_limit" : found;
 }
 
-/** #603: what this tick alone found to hold `i`. Its own hold or blocker comes first, since it's held back with or without a free slot. */
+/** #603: what this tick alone found to hold `i`. Its own hold or blocker, or the lack of a Workspace, comes first, since it's held back with or without a free slot. */
 function whyNow(left: Left, i: ReadyItem): WaitReason {
   if (i.held) return "hold";
   if (i.blocked) return "blocker";
+  if (i.unmatched) return "no_workspace";
   const own = left.each.get(i.id);
   if (own) return own;
   const exempt = (left.rest === "red_main" && left.bugs.has(i.id)) || (left.rest === "wip_limit" && left.overLimit.has(i.id));

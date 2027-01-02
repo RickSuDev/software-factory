@@ -9039,7 +9039,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **Why an item waits (#603).**
     `tick` ends by calling `recordWaits` in `src/store/waits.ts`, on every path, the kill switch's included, and when `tickSteps` throws, before the error goes on to the caller.
     It gives each item still Queued, or answered in SignOff or NeedsInput, the reason the tick left it unclaimed, which `whyLeft` in `src/scheduler/scheduler.ts` works out from what the tick noted.
-    An item's own hold comes first, then its blocker, then what the tick passed it over for (`ci`, `rate_limit` or `pr_gone`) or its own failed start (`failed_start`) or a claim of it that threw (`failed_tick`).
+    An item's own hold comes first, then its blocker, then `no_workspace` for an item `WORKSPACE_CLAIMABLE` rules out (#447), then what the tick passed it over for (`ci`, `rate_limit` or `pr_gone`) or its own failed start (`failed_start`) or a claim of it that threw (`failed_tick`).
     Then comes what held every other item: `kill`, `restart`, `drain`, `pause`, `rate_limit`, `usage_pause`, `red_main` or `wip_limit`.
     `red_main` doesn't hold the break's bug item.
     `wip_limit` doesn't hold an item that counts as Start now, unless a standing break has its bug item filed, when nothing goes over the limit.
@@ -9055,7 +9055,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `recordWaits` marks such an item `stillFull`, and `whyLeft` then keeps `wip_limit` over the reasons a tick finds only with a slot to fill:
     `claim_order`, `review_capacity`, and the item's own `ci`, `rate_limit` or `pr_gone`.
     So another item's claim adds no rows to the items left.
-    A hold, a blocker, a failure and whatever stops every claim are recorded all the same, and an item that counts as Start now never keeps `wip_limit` this way.
+    A hold, a blocker, a missing Workspace, a failure and whatever stops every claim are recorded all the same, and an item that counts as Start now never keeps `wip_limit` this way.
     An item with no open wait on `wip_limit` gets the reason the tick found.
     `WAIT_REASONS` in `src/core/wait-reasons.ts` holds the words for each.
     A wait with the same reason before the same stage is left as it is, so ten ticks write one row and a restarted scheduler carries it on.

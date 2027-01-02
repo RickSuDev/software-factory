@@ -9318,7 +9318,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     A claim whose cell fails to start doesn't end a wait on failed starts, so an item whose cell fails to start on every tick has one wait.
 
-    The item's own hold comes first, then its open blocker, whether or not a slot is free.
+    The item's own hold comes first, then its open blocker, then that no Workspace owns or matches an item of a Workspace's repo (#447), whether or not a slot is free.
 
     Then comes what stops every claim: the kill switch, a restart, a drain, a pause, GitHub's rate limit or a usage pause, which a run waiting for its usage reset counts as.
 

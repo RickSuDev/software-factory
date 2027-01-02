@@ -132,6 +132,18 @@ describe("scheduler", dbTest, () => {
       assert.deepEqual(await reasons(other), [["understand", "red_main", true]]);
     });
 
+    test("an item no Workspace matches any more, with or without a free slot (#447)", async () => {
+      const id = await item("1", "Queued");
+      const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('github-repo', gen_random_uuid()::text) returning id")).rows[0].id;
+      await db.pool.query("update item set source_id = $2 where id = $1", [id, source]);
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(id), [["understand", "no_workspace", true]]);
+      await item("2", "InProgress", `lease_generation = 1, lease_owner = 'scheduler', lease_expires = '${later(1000).toISOString()}'`);
+      await run(later(1));
+      assert.deepEqual(await reasons(id), [["understand", "no_workspace", true]]);
+    });
+
     test("review capacity, when a slot stays free", async () => {
       await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
       await prItem("1", "InReview");

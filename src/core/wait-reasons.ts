@@ -9,6 +9,8 @@ export const WAIT_REASONS = {
   restart: "a restart",
   hold: "a hold",
   blocker: "a blocker",
+  /** #447: no Workspace matches the item any more and none owns it, and the poller hasn't withdrawn it yet. */
+  no_workspace: "a Workspace that takes it",
   /** Other items that come first in the claim order took the free slots, or keep them for their PRs. */
   claim_order: "items ahead in the claim order",
   pause: "a pause",

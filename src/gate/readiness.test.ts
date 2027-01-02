@@ -76,6 +76,17 @@ describe("gate", () => {
     }
   });
 
+  test("a credential after an escaped line break or tab is removed from the logged reply (#1817)", async () => {
+    const token = `ghp${"_"}${"a1B2c3D4".repeat(4)}`;
+    for (const escape of ["\\n", "\\t"]) {
+      const s = await setup("- [ ] Has a title\n");
+      const logs: string[] = [];
+      await gate(s.item, s.ctx(`{"index":1,"reason":"quotes:${escape}${token}${escape}twice"}\n{"flags":[]}`, { log: (l) => logs.push(l) }));
+      assert.equal(logs.length, 1);
+      assert.ok(logs[0].endsWith(`\n{"index":1,"reason":"quotes:${escape}[removed]${escape}twice"}\n{"flags":[]}`), logs[0]);
+    }
+  });
+
   test("a reply whose answers all have a valid status isn't logged, nor is one that leaves a line out (#1817)", async () => {
     for (const reply of [passAll(1), '{"index":1,"status":"failed","reason":"no"}\n{"index":1,"scenario":true}\n{"flags":[]}', '{"flags":[]}']) {
       const s = await setup("- [ ] Has a title\n");

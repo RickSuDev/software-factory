@@ -14636,7 +14636,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   A <code>dor.md</code> line whose answer has no valid status still fails,
 
-  and the worker's log then holds the judge's whole reply with its credentials removed.
+  and the worker's log then holds the judge's whole reply with its credentials removed,
+
+  also one that follows an escaped line break or tab.
 
   When the judge's answer doesn't say whether it had doubts, or can't be read,
 

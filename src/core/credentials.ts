@@ -33,3 +33,36 @@ const SHAPES: [RegExp, string][] = [
 export function removeCredentials(text: string): string {
   return SHAPES.reduce((t, [shape, as]) => t.replace(shape, as), text);
 }
+
+/** A JSON escape at any depth of nesting, or a run of backslashes that starts none, or else one UTF-16 unit. */
+const JSON_UNIT = /\\+(?:u[0-9a-fA-F]{4}|["/bfnrt])?|[^]/g;
+const ESCAPED: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+/** The one character a JSON_UNIT match stands for. */
+function readUnit(unit: string): string {
+  if (unit[0] !== "\\") return unit;
+  const escape = unit.replace(/^\\+/, "");
+  if (escape.length === 5) return String.fromCharCode(parseInt(escape.slice(1), 16));
+  return ESCAPED[escape] ?? (escape || "\\");
+}
+
+/**
+ * #1817: `text`, which holds JSON as it was written, with each credential replaced by REMOVED and all else kept as is.
+ * The shapes are matched against what the escapes stand for: in the raw text, a token after a line break stands against
+ * the `n` of `\n`, where no shape's `\b` matches.
+ */
+export function removeCredentialsFromJson(text: string): string {
+  return SHAPES.reduce((t, [shape, as]) => {
+    // Each unit reads as one character, so a match's place in `read` is its place in `units`.
+    const units = t.match(JSON_UNIT) ?? [];
+    const read = units.map(readUnit).join("");
+    const out: string[] = [];
+    let from = 0;
+    for (const m of read.matchAll(shape)) {
+      // A shape's only group is the lead its replacement keeps as `$1`.
+      out.push(units.slice(from, m.index + (m[1]?.length ?? 0)).join(""), as.replace("$1", ""));
+      from = m.index + m[0].length;
+    }
+    return out.length === 0 ? t : out.join("") + units.slice(from).join("");
+  }, text);
+}

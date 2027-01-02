@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { removeCredentials } from "./credentials.ts";
+import { removeCredentials, removeCredentialsFromJson } from "./credentials.ts";
 
 test("a password in a URL is removed, and its scheme and host stay", () => {
   assert.equal(removeCredentials("psql postgres://me:pw@host/db"), "psql postgres://[removed]@host/db");
@@ -30,4 +30,34 @@ test("a long dotted text comes back unchanged, without a scan of the rest from e
   const text = "a.".repeat(500_000);
   const result = runInNewContext("removeCredentials(text)", { removeCredentials, text }, { timeout: 60_000 });
   assert.ok(result === text);
+});
+
+// #1817: the shapes as they stand in JSON text, each after an escape whose last letter would touch it.
+const hex = "0123456789abcdef".repeat(4);
+const SECRETS = [
+  `ghp${"_"}${"a1B2c3D4".repeat(4)}`, `github${"_pat_"}${"a1B2c3D4".repeat(4)}`, `sk-${"ant-"}${"a1B2c3D4".repeat(4)}`,
+  `01234567-89ab-cdef-0123-456789abcdef.3.${hex}`, hex,
+];
+
+test("a credential after a JSON escape is removed, and the rest stays as written", () => {
+  for (const secret of SECRETS) {
+    for (const escape of ["\\n", "\\t", "\\r", "\\b", "\\f", "\\u000a", "\\\\n", '\\"', " "]) {
+      const json = (s: string) => `{"index":1,  "reason":"caf\\u00e9 \\/ ${escape}${s}${escape}next \\\\ end"}\nprose`;
+      assert.equal(removeCredentialsFromJson(json(secret)), json("[removed]"));
+    }
+  }
+});
+
+test("a credential with a lead or in a URL is removed from JSON up to the next escape", () => {
+  const cases = [
+    ["x\\nAccountKey=abc+/=\\nnext", "x\\nAccountKey=[removed]\\nnext"],
+    ["\\tAuthorization:\\tBasic\\tabc=\\\"\\nnext", "\\tAuthorization:\\tBasic\\t[removed]\\\"\\nnext"],
+    ["\\nBearer\\tabcdefgh.ijk\\nnext", "\\nBearer\\t[removed]\\nnext"],
+    ["\\nhttps:\\/\\/me:pw@host\\/a\\nhttps://you:pw@host", "\\nhttps:\\/\\/[removed]@host\\/a\\nhttps://[removed]@host"],
+  ];
+  for (const [text, clean] of cases) assert.equal(removeCredentialsFromJson(text), clean);
+});
+
+test("JSON with no credential comes back unchanged", () => {
+  for (const text of ["", '{"reason":"a \\u00e9 \\\\ \\n \\/ \\"b\\" 😀"}', "C:\\new\\", "\\u12"]) assert.equal(removeCredentialsFromJson(text), text);
 });

@@ -4,7 +4,7 @@ import type { AgentArgs, AgentResult, JudgeSpend } from "../agent/run.ts";
 import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind, SplitCheckOutcome } from "../store/readiness-checks.ts";
 import type { ReadinessRecord } from "../store/readiness-records.ts";
 import { hasInvalidStatus, jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
-import { removeCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { tmpdir } from "node:os";
 import { authoringFaults, RULES_LINE, rulesOnMain, type RulesFile } from "./authoring.ts";
@@ -246,7 +246,7 @@ async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, 
     { verdict: (j) => j.verdict, child: subject === owner ? undefined : subject.title, ranAt });
   if (hasInvalidStatus(reply, dor)) {
     const of = subject === owner ? `item ${owner.externalId}` : `a proposed child of item ${owner.externalId}`;
-    (ctx.log ?? console.error)(`readiness: the judge answered a dor.md line of ${of} with no valid status. Its reply:\n${removeCredentials(reply)}`);
+    (ctx.log ?? console.error)(`readiness: the judge answered a dor.md line of ${of} with no valid status. Its reply:\n${removeCredentialsFromJson(reply)}`);
   }
   return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable", reply, ranAt };
 }

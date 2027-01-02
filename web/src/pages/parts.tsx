@@ -59,6 +59,11 @@ export function Standing({ k, waiting = false }: { k: ClaimKey | undefined; wait
   );
 }
 
+/** The badge on an item whose own issue carries the "data-collection" label (#1733). It says nothing about the claim order. */
+export function DataCollectionBadge() {
+  return <Badge variant="secondary">data collection</Badge>;
+}
+
 /** A banner: the factory's state, or something that needs attention. Its whole text is what it says. */
 export function Banner({ children, id, done }: { children: ReactNode; id?: string; done?: boolean }) {
   return (

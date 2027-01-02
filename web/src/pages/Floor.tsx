@@ -16,7 +16,7 @@ import { drainDone } from "../drain-done.ts";
 import { FLOOR_KINDS } from "../forms.ts";
 import { runPath } from "../routes.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, overdueLine, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
-import { A, Banner, CostCell, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, Standing, WaitsOnOwner } from "./parts.tsx";
+import { A, Banner, CostCell, DataCollectionBadge, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, Standing, WaitsOnOwner } from "./parts.tsx";
 
 export { submitFloorControls } from "../forms.ts";
 
@@ -93,6 +93,7 @@ function LineRow({ r, now, k }: { r: ProductionLineRow; now: Date; k: ClaimKey |
       <TableCell className="whitespace-normal">
         <ItemName r={r} pr={r} /><PartOfLink p={r.partOf} />
         {r.badges.map((b) => <span key={b}> <Badge variant="secondary">{b}</Badge></span>)}
+        {r.data_collection && <> <DataCollectionBadge /></>}
         <Standing k={k} waiting={r.claimable === true} />
         {r.waitsOn.length > 0 && <> <span className="text-muted-foreground">{blockedReason(r.waitsOn)}</span></>}
         {r.ci_overdue && <> <span className="text-muted-foreground">{overdueLine(r.ci_overdue, now)}</span></>}

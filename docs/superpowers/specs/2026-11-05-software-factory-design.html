@@ -1965,6 +1965,8 @@ stateDiagram-v2
 
     what it spent and its last message,
 
+    a Red attempt's wall time and number of test runs (#524),
+
     and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
 
     each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
@@ -2254,11 +2256,25 @@ stateDiagram-v2
 
     The worker prints one line as it starts saying it checks each claim before it's filed, which is the change's live evidence.
 
-    Another agent call on the coding model writes a retro PBI's title,
+    A claim that holds is written up as a retro PBI before it is filed.
+
+    Another agent call on the coding model writes its title,
 
     body and acceptance criteria against that repo's Definition of Ready,
 
     its <code>.factory/dor.md</code> or the factory's default from <code>main</code>.
+
+    When the PBI changes any of the factory's own rules, that call adds an entry for each to its <code>## Changes the factory's rules</code> section,
+
+    with the Before read from the file on main.
+
+    Before the PBI is filed, the factory holds each entry to main as the readiness check does,
+
+    and an entry that fails goes back to that call once with the reason.
+
+    A PBI whose entries still fail is filed as written, and its readiness check fails it as before.
+
+    A PBI that names no plan task or spec section it implements goes back the same way, in a repo whose Definition of Ready asks for one (#538).
 
     A retro PBI for the factory's own repo is written with the factory's rules as <code>main</code> holds them when it is filed (PBI 752):
 
@@ -2270,7 +2286,7 @@ stateDiagram-v2
 
     A spec that can't be read from <code>main</code> fails that filing with an error naming the spec's path,
 
-    and a writer reply that still holds a "To be filled in" placeholder isn't filed.
+    and a writer reply that still holds a "To be filled in" placeholder isn't filed, on either draft.
 
     The factory adds the problem's text,
 
@@ -2592,6 +2608,24 @@ stateDiagram-v2
 
       plus stubs for the entry points the When steps call.
 
+      Before the agent starts, the factory puts a red brief in its prompt.
+
+      The brief lists the item's scenarios by feature file path and scenario name,
+
+      the steps in those scenarios that have no matching step definition as a dry run of <code>bdd.run</code> reports them,
+
+      and the path of each existing step-definition file.
+
+      It also gives one command that runs only the item's scenarios,
+
+      and the agent runs tests with that command,
+
+      never the full suite.
+
+      Each Red attempt's record holds its input token count,
+
+      wall time and number of test runs.
+
       A stub returns an empty or default value and holds no behaviour,
 
       so the When runs and the Then fails.
@@ -2859,7 +2893,8 @@ stateDiagram-v2
 
       or no approval after 5 rounds,
 
-      goes to Needs input</td></tr>
+      goes to Needs input,
+      once the fixes made so far are pushed to the item's branch</td></tr>
 
       <tr><td class="num">7</td>
 
@@ -4968,6 +5003,24 @@ Feature: Export invoices to CSV
 
     CI runs the full suite on the pushed commit.
 
+    The red brief gives Red's agent the same command (#524).
+
+    The dry run behind the brief is <code>bdd.run</code> with <code>--dry-run --tags "&lt;tag&gt;"</code> added,
+
+    run as each attempt starts,
+
+    so a retry's brief leaves out a step the attempt before it defined.
+
+    The brief names each of the item's scenarios <code>bdd.run</code> leaves out,
+
+    since that dry run doesn't read their steps.
+
+    When the dry run fails, the agent still starts:
+
+    the brief then gives the dry run's error in place of the undefined steps,
+
+    and the factory finds the step-definition files by their text.
+
     Red's stage on Run detail names the command it ran.
 
     Red reads only the report that run writes during the attempt (#820).
@@ -5369,10 +5422,7 @@ Feature: Export invoices to CSV
     A unit test, <code>src/docs-guidance.test.ts</code>, fails when either file lacks its part, and names the file.
     A heading or a checkbox line inside a code block, an HTML comment or an HTML block counts as missing.
     It checks that the guidance is there, not that a commit followed it.
-    CI doesn't run it on a branch that changes only <code>CLAUDE.md</code>, which is on the list of files CI may skip its tests for.
-    The merge check runs it before the merge when the PR is behind main.
-    Otherwise a section dropped that way first fails the test in CI's run on main.
-    Taking <code>CLAUDE.md</code> off the list in <code>.github/workflows/ci.yml</code> closes that gap, and is left to the owner, since no factory cell may change that file.
+    CI runs it on a branch that changes only <code>CLAUDE.md</code> too, since <code>CLAUDE.md</code> isn't on the list of files CI may skip its tests for.
     <span class="tag call">My call</span></li>
 
     <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
@@ -7646,9 +7696,15 @@ Feature: Export invoices to CSV
 
     and the next poll gates it and asks again (PBI 143).
 
+    The worker's log gives the run's own reason, so a request that is too long doesn't read as an outage (#538).
+
     Before a new split is saved or filed,
 
-    the readiness judge checks each proposed child,
+    each child is held to <code>main</code> and to what it implements,
+
+    and one that fails goes back to the coding model once before the judge is asked about it (#538).
+
+    Then the readiness judge checks each proposed child,
 
     as the issue it would be filed as,
 
@@ -7665,6 +7721,8 @@ Feature: Export invoices to CSV
     criteria and needs stay as proposed.
 
     A child that still fails,
+
+    either check,
 
     or that the judge flags,
 
@@ -7707,6 +7765,8 @@ Feature: Export invoices to CSV
     edits the issue and gates it again at once,
 
     and that result stands.
+
+    A rewritten body that still fails the check before Readiness after it went back is dropped, the issue isn't edited, and the worker's log says why (#538).
 
     It edits only an issue its own App opened,
 
@@ -7774,7 +7834,11 @@ Feature: Export invoices to CSV
 
     such as a Before that isn't on <code>main</code> word for word
 
-    or a heading that names no spec section or policy file.
+    or a heading that names no spec section or policy file,
+
+    nor one that names nothing it implements where <code>dor.md</code> asks for it,
+
+    once the rewrite has gone back to the coding model with the reason and still fails (#538).
 
     A proposal nobody accepted stays until the text changes.
 
@@ -7861,6 +7925,36 @@ Feature: Export invoices to CSV
     <li><b>Changing the factory's own rules.</b>
 
     An item says it changes the factory's own rules under the heading <code>## Changes the factory's rules</code> (PBI 395).
+
+    When the factory writes an item itself, as a retro PBI, a split's child or a proposed rewrite,
+
+    it decides whether the item changes any of the factory's own rules,
+
+    and for each one it does, it adds an entry to that section with the Before read from the file on main.
+
+    Before the item goes to Readiness, the factory holds the section to main as the readiness check does.
+
+    An entry that fails sends the item back to its writer with the reason and uses no readiness round.
+
+    The same check holds the item to the Definition of Ready's criterion that it names the plan task or spec section it implements,
+
+    and an item that names neither goes back to its writer the same way.
+
+    A section or task the item only says is unchanged doesn't count as one it names (#538).
+
+    One it names beside words that say something else is unchanged does count, and so does one whose wording could mean either.
+
+    So does one it says it implements as it stands.
+
+    The request to write an item lists which changes are changes to the factory's rules, with #426 as its example,
+
+    and holds the rules as <code>main</code> has them (#538).
+
+    A retro PBI's request does so for the factory's own repo, and a split's or a rewrite's for a repo whose <code>dor.md</code> has a line about the factory's rules.
+
+    A heading in the section that isn't a <code>###</code> entry, and a section with no entry, fail the check too.
+
+    An item goes back once each time it is written.
 
     Each rule it changes gets a <code>### Spec §N</code> heading,
 
@@ -8990,6 +9084,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     "Production Line" shows such an item as waiting on CI.</li>
 
+    <li><b>Data collection items.</b>
+
+    An item is a data collection item when its GitHub issue carries the <code>data-collection</code> label, in any letter case (#1733).
+
+    The poller reads the label on every poll, as it reads <code>bug</code>, and records on the item whether it is there.
+
+    Once a poll finds the label gone, the item is an ordinary item again.
+
+    Only the item's own label counts: an item that depends on a data collection item, or that one depends on, isn't one for that.
+
+    The label doesn't change the claim order.</li>
+
   </ul>
 
   <p><b>Formula first.</b>
@@ -9183,6 +9289,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       A split child shows "part of #N",
 
       linking to its parent's Run detail.
+
+      A "Production Line" row has a "data collection" badge when the item's own issue carries the <code>data-collection</code> label,
+
+      and no other row has one (#1733).
 
       A Split parent shows in neither list,
 
@@ -9623,6 +9733,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       An item Failed after <code>dod_failed</code> shows under its state when it was last re-checked,
 
       or that it hasn't been re-checked yet (PBI 369).
+
+      An item whose own issue carries the <code>data-collection</code> label shows a "data collection" badge under its state,
+
+      and no other item does (#1733).
 
       An item whose readiness check read a "Changes the factory's rules" section shows a Rule changes section (PBI 395):
 
@@ -11590,6 +11704,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     which names the attempt and carries its message,
     so its history says the push failed rather than that a lease ran out,
     and its WIP slot is free at the next tick.
+    The push of self-review's fixes before its question is the exception (#1699):
+    when it fails, the cell still asks the question,
+    which says whether the fixes are on the branch,
+    and the item goes to Needs input.
+    That failure doesn't count towards the three in a row below.
     A push GitHub declines every time,
     as a rule requiring signed commits does,
     would otherwise loop through claim, stage and failed push.
@@ -13357,6 +13476,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
       It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      An ended Red attempt's <code>test_runs</code> is how many commands its agent ran that execute scenarios or unit tests,
+
+      a dry run not counted,
+
+      and its <code>wall_ms</code> is its wall time in milliseconds on the cell's clock.
+
+      Each is null on an attempt whose cell never reported it:
+
+      any other stage's attempt,
+
+      a Red attempt the control plane ended, as when it stalled, its cell's lease ran out or its item left InProgress,
+
+      and one that ended before the columns existed (#524).
 
       A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
 

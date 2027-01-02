@@ -127,6 +127,13 @@ export function deniedToolsOf(v: unknown): { tool: string; input: Record<string,
     : isObject(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [text(k, 1000), capped(y)])) : x;
   return v.slice(0, 50).map((d) => ({ tool: text(d.tool as string, 200), input: capped(d.input) as Record<string, unknown> }));
 }
+/** #524: an ended Red attempt's `testRuns` or `wallMs`, a whole number the int column holds. Null when the report gives
+ * none or is another stage's, and anything else is turned down. */
+export function redFigureOf(stageId: string, status: string, v: unknown, name: string): number | null {
+  if (v === undefined) return null;
+  if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 2 ** 31 - 1) throw new BadRequest(`${name} must be a whole number of 0 or more`);
+  return stageId === "red" && status !== "started" ? v as number : null;
+}
 /** #820: a Red attempt's `redEvidence`, the report its real run wrote and each expected scenario's verdict, at most 500
  * scenarios with names cut to 1,000 characters, each NUL or unpaired surrogate replaced by U+FFFD. Anything else is turned down. */
 export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: string; verdict: string }[] } {
@@ -1751,6 +1758,8 @@ const routes: Record<string, Route> = {
     const finished = body.finished === undefined ? null : body.finished;
     const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
     const redEvidence = body.redEvidence === undefined ? null : JSON.stringify(redEvidenceOf(body.redEvidence));
+    const testRuns = redFigureOf(stageId, status, body.testRuns, "testRuns");
+    const wallMs = redFigureOf(stageId, status, body.wallMs, "wallMs");
     // #1292: read before anything is written, so a malformed list changes nothing.
     const briefed = briefedFindingsOf(status, body.briefedFindings);
     const unreadNote = unreadNoteOf(status, stageId, body.unreadNote);
@@ -1768,7 +1777,7 @@ const routes: Record<string, Route> = {
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
       bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom, mergeRequest,
-      evidenceBack, evidenceLine, evidenceJudged, redEvidence, unreadNote === null ? null : JSON.stringify(unreadNote)];
+      evidenceBack, evidenceLine, evidenceJudged, redEvidence, unreadNote === null ? null : JSON.stringify(unreadNote), testRuns, wallMs];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
@@ -1779,14 +1788,14 @@ const routes: Record<string, Route> = {
          merge_request = coalesce($26::jsonb, merge_request),
          evidence_back = coalesce($27::jsonb, evidence_back), evidence_line = coalesce($28, evidence_line),
          evidence_judged = coalesce($29, evidence_judged), red_evidence = coalesce($30::jsonb, red_evidence),
-         unread_note = coalesce($31::jsonb, unread_note)
+         unread_note = coalesce($31::jsonb, unread_note), test_runs = coalesce($32, test_runs), wall_ms = coalesce($33, wall_ms)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, merge_request, evidence_back, evidence_line, evidence_judged, red_evidence, unread_note)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb, $28, $29, $30::jsonb, $31::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, merge_request, evidence_back, evidence_line, evidence_judged, red_evidence, unread_note, test_runs, wall_ms)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb, $28, $29, $30::jsonb, $31::jsonb, $32, $33)`,
         values,
       );
     }

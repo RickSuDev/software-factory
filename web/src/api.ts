@@ -153,6 +153,8 @@ export type ProductionLineRow = Named & ItemPr & {
   waiting_on_ci?: boolean;
   /** #893: on a Queued row a tick didn't claim after its CI wait ended: when it ended, and each reason at the latest tick. */
   ci_overdue?: { since: string; reasons: string[] };
+  /** #1733: whether the item's own issue carries the "data-collection" label, so the row is marked. */
+  data_collection?: boolean;
 };
 
 export type Stage = {
@@ -219,6 +221,8 @@ export type ItemData = {
   unlocked?: { reason: string; by: string | null; at: string } | null;
   moveEnded?: { control: "Move up" | "Move down"; at: string } | null;
   claim?: ClaimKey | null;
+  /** #1733: whether the item's own issue carries the "data-collection" label. */
+  dataCollection?: boolean;
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
   openDependencies?: OpenDependency[];
   durations?: ItemDurations;

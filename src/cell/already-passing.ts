@@ -3,7 +3,7 @@
 // scenario to fail on a Then, or to pass when it's tagged @regression, so the check makes each tag say what the run
 // showed. A scenario that can't be run, as one whose steps aren't defined yet, goes by a line of the agent's message.
 import { AstBuilder, compile, GherkinClassicTokenMatcher, Parser } from "@cucumber/gherkin";
-import { IdGenerator, type Examples, type FeatureChild, type GherkinDocument, type Scenario, type Tag } from "@cucumber/messages";
+import { IdGenerator, type Examples, type FeatureChild, type GherkinDocument, type Pickle, type Scenario, type Tag } from "@cucumber/messages";
 import { REGRESSION_TAG, type Results, type ScenarioResult } from "../bdd/messages.ts";
 
 /** A scenario, or an outline with all its rows, as its feature file writes it. */
@@ -25,6 +25,12 @@ export type Word = { passes: boolean; why: string };
 
 const parse = (text: string, newId = IdGenerator.incrementing()): GherkinDocument =>
   new Parser(new AstBuilder(newId), new GherkinClassicTokenMatcher()).parse(text);
+
+/** The pickles of one feature file, a scenario each and one for each row of an outline. It throws when the text doesn't parse. */
+export function featurePickles(path: string, text: string): readonly Pickle[] {
+  const newId = IdGenerator.incrementing();
+  return compile(parse(text, newId), path, newId);
+}
 
 /** Each scenario of a feature with whether a rule or the feature above it carries @regression. */
 function scenariosOf(doc: GherkinDocument): { scenario: Scenario; inherited: boolean }[] {

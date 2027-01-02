@@ -69,6 +69,8 @@ export type ProductionLineRow = Issue & ItemPr & {
   waiting_on_ci?: boolean;
   /** #893: on a Queued row a tick didn't claim after its CI wait ended: when it ended, and what held the item back at the latest tick. */
   ci_overdue?: { since: Date; reasons: string[] };
+  /** #1733: whether the item's own issue carries the "data-collection" label, so the row is marked. */
+  data_collection?: boolean;
 };
 
 /** #1623: a Not ready item on hold, which Floor's on-hold line counts and links to in place of a "Waiting on you" row. */

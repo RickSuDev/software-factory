@@ -329,23 +329,79 @@ describe("watchCell (PBI 719)", () => {
     }
   });
 
+  const PIECE = 16_384;
+  const FIRST = "2026-12-11T05:00:00.000000001Z ";
+  const INNER = "2026-12-11T05:00:00.000000002Z ";
+  const OWN = "2026-12-11T04:59:59.123456789Z ";
+  /** `text` as `docker logs --timestamps` prints it: a timestamp before each 16 KiB piece, decoded as the watch does. */
+  const logged = (text: string | Buffer, inner = INNER): string => {
+    const bytes = Buffer.from(text as string);
+    const pieces: Buffer[] = [];
+    for (let at = 0; at === 0 || at < bytes.length; at += PIECE) {
+      pieces.push(Buffer.from(at === 0 ? FIRST : inner), bytes.subarray(at, at + PIECE));
+    }
+    return Buffer.concat(pieces).toString("utf8");
+  };
+  const watched = async (...chunks: string[]): Promise<string> =>
+    (await watchCell("abc123", stub(() => "1\n").run, async (_args, onOut) => { for (const c of chunks) onOut(c); }))!.output;
+
   test("a timestamp Docker prints inside a long line is taken out, so it splits no credential (#1803)", async () => {
-    const { run } = stub(() => "1\n");
     const token = `ghp_${"Q".repeat(36)}`;
-    const first = "2026-12-11T05:00:00.000000001Z ";
-    for (const inner of ["2026-12-11T05:00:00.000000002Z ", "2026-12-11T05:00:00.000000002+01:00 "]) {
-      for (const lead of ["x".repeat(16_000), "x".repeat(33_000)]) {
-        const line = `${first}${lead} ${token.slice(0, 30)}${inner}${token.slice(30)} end`;
+    for (const inner of [INNER, "2026-12-11T05:00:00.000000002+01:00 "]) {
+      // The token crosses the end of the line's first piece, and of its third, past the length where a line is cut.
+      for (const pieces of [1, 3]) {
+        const line = logged(`${"x".repeat(pieces * PIECE - 31)} ${token} end`, inner);
         const from = line.indexOf("ghp_");
         // Whole, then in two chunks split at each place in the token and the timestamp, with and without the line's end.
         for (let at = from; at <= line.length; at++) {
           for (const end of ["\n", ""]) {
-            const said = (await watchCell("abc123", run, async (_args, onOut) => { onOut(line.slice(0, at)); onOut(line.slice(at) + end); }))!.output;
+            const said = await watched(line.slice(0, at), line.slice(at) + end);
             assert.match(cellExitDetail({ code: 1, output: said }), /x \[removed\] end$/, `split at ${at - from}`);
           }
         }
       }
     }
+  });
+
+  test("a line keeps the timestamps the cell printed, wherever it's split into chunks (#1803)", async () => {
+    for (const text of [`${OWN}boom`, `a ${OWN}to ${OWN}end`, `${OWN}${OWN}end`, `é ${OWN}end`]) {
+      const line = logged(text);
+      for (let at = 0; at <= line.length; at++) {
+        for (const end of ["\n", ""]) assert.equal(await watched(line.slice(0, at), line.slice(at) + end), `${text}\n`, `split at ${at}`);
+      }
+    }
+  });
+
+  test("a line over 16 KiB loses Docker's timestamps and keeps the cell's own around them (#1803)", async () => {
+    for (const text of [
+      // Before the first piece's end, right up to it, across it, right after it, and later in the second piece.
+      `${OWN}${"x".repeat(PIECE)}`,
+      `${"x".repeat(PIECE - OWN.length)}${OWN}end`,
+      `${"x".repeat(PIECE - 10)}${OWN}end`,
+      `${"x".repeat(PIECE)}${OWN}end`,
+      `${"x".repeat(PIECE + 500)}${OWN}end`,
+      // Docker counts bytes: 16 KiB is half as many of these characters.
+      `${"é".repeat(PIECE / 2 - 50)} ${OWN}${"é".repeat(100)}end`,
+    ]) {
+      const line = logged(text);
+      assert.equal(await watched(`${line}\n`), `${text}\n`);
+      assert.equal(await watched(...line.match(/.{1,1000}/gs)!), `${text}\n`);
+    }
+  });
+
+  test("the cell's own timestamps past a long unfinished line's cut stay (#1803)", async () => {
+    const text = `${"x".repeat(2 * PIECE + 5_000)}${OWN}end`;
+    assert.equal(await watched(...logged(text).match(/.{1,1000}/gs)!), `${text.slice(-32_000)}\n`);
+  });
+
+  test("bytes that aren't UTF-8 hide none of Docker's timestamps, even after one of the cell's own (#1803)", async () => {
+    const token = `ghp_${"Q".repeat(36)}`;
+    const head = Buffer.concat([Buffer.alloc(8_000, 0xff), Buffer.from(OWN)]);
+    const bytes = Buffer.concat([head, Buffer.from(`${"x".repeat(PIECE - head.length - 31)} ${token} end`)]);
+    assert.match(cellExitDetail({ code: 1, output: await watched(`${logged(bytes)}\n`) }), /x \[removed\] end$/);
+    // A character Docker itself cut in two.
+    const cut = await watched(`${logged(`${"x".repeat(PIECE - 1)}é end`)}\n`);
+    assert.match(cut, /x\uFFFD+ end\n$/);
   });
 
   test("mergeLogs keeps a line's text after its timestamp, spaces and all", () => {

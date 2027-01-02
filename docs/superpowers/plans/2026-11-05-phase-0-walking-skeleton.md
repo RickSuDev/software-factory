@@ -8463,6 +8463,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       keeps the last 100 lines of each stream,
       each cut to its last 32,000 characters once its credentials are removed (#1803),
       and without the timestamps Docker prints inside a line over 16 KiB, before each piece it keeps of it, since one could split a credential,
+      while a timestamp the cell printed itself, one that doesn't follow a full 16 KiB piece, stays
+      (in a line with bytes that aren't UTF-8 the pieces can't be measured exactly, so some of the cell's own may go too),
       and resolves with `{ code, output }`, the two streams merged by timestamp,
       or null when `docker wait` fails.
       `exited` returns what the watch saw, or null while the cell runs.

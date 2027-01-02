@@ -243,11 +243,45 @@ const STAMP = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}(?:Z|[+-]\d\d:\d\d) /g;
 const WHOLE_STAMP = new RegExp(`^${STAMP.source}$`);
 const STAMPS = ["2026-01-01T00:00:00.000000000Z ", "2026-01-01T00:00:00.000000000+00:00 "];
 
+/** How many bytes of a line Docker keeps in one piece. */
+const DOCKER_PIECE_BYTES = 16_384;
+
 /**
- * #1803: `line` with only its first timestamp. Docker keeps a line over 16 KiB in pieces and prints a timestamp before
- * each one, in the middle of the line, where it would split a credential in two.
+ * #1803: reads one line as it arrives, and gives it back without the timestamps Docker put inside it. Docker keeps a line
+ * over 16 KiB in pieces of that size and prints a timestamp before each one, where it would split a credential in two. So
+ * only a timestamp that follows a full piece is Docker's. Any other is text the cell printed, and stays.
  */
-const oneStamp = (line: string): string => line.replace(STAMP, (stamp: string, at: number) => (at === 0 ? stamp : ""));
+function lineWithoutInnerStamps(): (text: string) => string {
+  let begun = false;
+  // The bytes since Docker's last timestamp. A byte that isn't valid UTF-8 arrives as U+FFFD, which counts as three, so
+  // the count can be too high but never too low.
+  let bytes = 0;
+  let inexact = false;
+  const count = (text: string) => {
+    bytes += Buffer.byteLength(text);
+    inexact ||= text.includes("\uFFFD");
+  };
+  return (text) => {
+    let out = "";
+    let from = 0;
+    for (const m of text.matchAll(STAMP)) {
+      const before = text.slice(from, m.index);
+      count(before);
+      out += before;
+      from = m.index + m[0].length;
+      if (!begun && m.index === 0) out += m[0];
+      else if (bytes < DOCKER_PIECE_BYTES) {
+        count(m[0]);
+        out += m[0];
+      } else if (!inexact) bytes = 0;
+      // With an inexact count this one may be the cell's own, with Docker's still to come, so the count isn't started
+      // again and each later timestamp in the line goes too.
+    }
+    count(text.slice(from));
+    begun ||= text !== "";
+    return out + text.slice(from);
+  };
+}
 
 /** How many of the last characters of `line` may be the start of a timestamp whose rest is still to come. */
 function startedStamp(line: string): number {
@@ -275,19 +309,24 @@ function clipLine(line: string, remove: (text: string) => string): string {
 function lineTail() {
   const lines: string[] = [];
   let partial = "";
+  // The start of a timestamp whose rest is still to come, set aside so a credential before it still counts as unfinished.
+  let held = "";
+  let read = lineWithoutInnerStamps();
   return {
     push(chunk: string) {
-      const parts = (partial + chunk).split("\n");
-      // A timestamp that has only begun to arrive is set aside, so a credential before it still counts as unfinished.
-      const line = oneStamp(parts.pop()!);
-      const end = line.length - startedStamp(line);
-      partial = clipLine(line.slice(0, end), removeEndedCredentials) + line.slice(end);
-      for (const l of parts) {
-        lines.push(clipLine(oneStamp(l), removeCredentialsFromJson));
+      const parts = (held + chunk).split("\n");
+      const rest = parts.pop()!;
+      for (const part of parts) {
+        lines.push(clipLine(partial + read(part), removeCredentialsFromJson));
         if (lines.length > TAIL_LINES) lines.shift();
+        partial = "";
+        read = lineWithoutInnerStamps();
       }
+      const end = rest.length - startedStamp(rest);
+      held = rest.slice(end);
+      partial = clipLine(partial + read(rest.slice(0, end)), removeEndedCredentials);
     },
-    text: () => lines.map((l) => `${l}\n`).join("") + (partial ? `${partial}\n` : ""),
+    text: () => lines.map((l) => `${l}\n`).join("") + (partial + held ? `${partial}${held}\n` : ""),
   };
 }
 

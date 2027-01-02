@@ -2794,7 +2794,11 @@ stateDiagram-v2
 
       The changed files are those the item's branch changed since its base, less any it deleted.
 
-      A check that fails without naming a violation goes back to Green with its rule and its output.
+      A failed check lists its first 50 violations, each message cut to 300 characters, and says how many more there are,
+
+      so one mechanical mistake can't fill Green's prompt.
+
+      A check that fails without naming a violation goes back to Green with its rule and the end of its output.
 
       The attempt hands failures back at most 3 times, each in the agent's own session with the stage's time limit,
 
@@ -11979,6 +11983,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The cell sends the report no second time.
     It reports the attempt failed instead,
     without what was turned down,
+    though with the attempt's wall time, its count of test runs and its runs of the project-wide checks (#534),
     and blocks the item with a question that names the report and the status and quotes the cell API's reason.
     The item leaves InProgress at once,
     so its WIP slot goes to the next item at the next tick rather than at lease expiry,

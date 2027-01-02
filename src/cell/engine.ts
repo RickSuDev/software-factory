@@ -3730,10 +3730,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const began = d.now().getTime();
     const out: string[] = [];
     for (const c of projectChecks) {
+      const failures: { output: string; why: string }[] = [];
       for (const command of checkCommands(c.command, files)) {
         const r = await exec(command);
-        if (r.code !== 0 || r.stopped) out.push(checkFinding(c, r.all, dir, failedRun("its command", c.command, r)));
+        if (r.code !== 0 || r.stopped) failures.push({ output: r.all, why: failedRun("its command", c.command, r) });
       }
+      if (failures.length) out.push(checkFinding(c, failures, dir));
     }
     if (current) (current.projectChecks ??= []).push({ result: out.length ? "failed" : "passed", ms: Math.max(0, d.now().getTime() - began) });
     return out;
@@ -6092,7 +6094,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (r) {
       await failedReport(api.stage({ stageId: r.stageId, attempt: r.attempt, status: "failed", model: r.model, effort: r.effort, tokensIn: r.tokensIn, tokensOut: r.tokensOut,
         costUsd: r.costUsd, message: e.message, failureReason: failureReason({ error: e.message, message: r.failureReason }), ...(r.usage ? { usage: r.usage } : {}),
-        ...(r.testRuns === undefined ? {} : { testRuns: r.testRuns }), ...(r.wallMs === undefined ? {} : { wallMs: r.wallMs }) }),
+        ...(r.testRuns === undefined ? {} : { testRuns: r.testRuns }), ...(r.wallMs === undefined ? {} : { wallMs: r.wallMs }),
+        ...(r.projectChecks ? { projectChecks: r.projectChecks } : {}) }),
       `${r.stageId} attempt ${r.attempt}'s failed report`);
     } else if (current) {
       const what = `${current.stageId} attempt ${current.attempt}'s failed report`;

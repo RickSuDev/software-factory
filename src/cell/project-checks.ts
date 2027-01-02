@@ -20,19 +20,23 @@ export function projectRulesNote(checks: ProjectCheck[]): string {
 
 const quoted = (path: string) => `'${(path.startsWith("-") ? `./${path}` : path).replaceAll("'", "'\\''")}'`;
 
-/** The most characters of file paths one run of a check's command gets, since Linux caps one argument at 128 KiB. */
-const PATHS_CHARS = 60_000;
+/** The most bytes one run of a check's command takes with its file paths, since Linux caps one argument at 128 KiB. */
+const COMMAND_BYTES = 60_000;
 
 /** A check's command with `files` as its arguments, split into several commands when they're too long for one. */
 export function checkCommands(command: string, files: string[]): string[] {
   const out: string[] = [];
   let line = command;
+  let bytes = Buffer.byteLength(command);
   for (const f of files.map(quoted)) {
-    if (line !== command && line.length + f.length > PATHS_CHARS) {
+    const more = Buffer.byteLength(f) + 1;
+    if (line !== command && bytes + more > COMMAND_BYTES) {
       out.push(line);
       line = command;
+      bytes = Buffer.byteLength(command);
     }
     line += ` ${f}`;
+    bytes += more;
   }
   return line === command ? out : [...out, line];
 }
@@ -48,15 +52,33 @@ export function violationsIn(output: string, dir: string): { file: string; line:
   });
 }
 
+/** The most violations one finding lists, and the most characters of each one's message, since a finding goes into a prompt. */
+export const VIOLATIONS_LISTED = 50;
+const MESSAGE_CHARS = 300;
+
+/** A message cut to MESSAGE_CHARS characters, never through the middle of one. */
+const shortened = (s: string) => {
+  const kept = [...s.slice(0, 2 * MESSAGE_CHARS)].slice(0, MESSAGE_CHARS).join("");
+  return kept.length < s.length ? `${kept}…` : kept;
+};
+
 /**
- * A failed check's finding: each violation on a line of its own with the rule, its file and line, or, when the output
- * names none, `why` the command failed.
+ * A failed check's one finding, whatever the number of its commands that failed: each violation on a line of its own
+ * with the rule, its file and line, up to VIOLATIONS_LISTED and then how many more there are. A command whose output
+ * names none adds `why` it failed, the first such command only.
  */
-export function checkFinding(check: ProjectCheck, output: string, dir: string, why: string): string {
-  const found = violationsIn(output, dir);
-  return found.length
-    ? `The project-wide check \`${check.command}\` failed:\n${found.map((v) => `  - ${check.rule}: ${v.file}:${v.line}${v.message ? `: ${v.message}` : ""}`).join("\n")}`
-    : `The project-wide check "${check.rule}" failed without naming a violation: ${why}`;
+export function checkFinding(check: ProjectCheck, failures: { output: string; why: string }[], dir: string): string {
+  const named = failures.map((f) => ({ why: f.why, found: violationsIn(f.output, dir) }));
+  const found = named.flatMap((n) => n.found);
+  const unnamed = named.find((n) => !n.found.length);
+  if (!found.length) return `The project-wide check "${check.rule}" failed without naming a violation: ${unnamed?.why ?? "it gave no reason"}`;
+  const more = found.length - VIOLATIONS_LISTED;
+  return [
+    `The project-wide check \`${check.command}\` failed:`,
+    ...found.slice(0, VIOLATIONS_LISTED).map((v) => `  - ${check.rule}: ${v.file}:${v.line}${v.message ? `: ${shortened(v.message)}` : ""}`),
+    ...(more > 0 ? [`  - and ${more} more, which the command lists when you run it on the changed files`] : []),
+    ...(unnamed ? [`  - it also failed without naming a violation: ${unnamed.why}`] : []),
+  ].join("\n");
 }
 
 /** What Green's agent is told, in the same attempt, of the checks that failed on its commit `sha`. */

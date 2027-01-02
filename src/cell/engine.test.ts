@@ -4693,6 +4693,15 @@ describe("runCell", () => {
     assert.equal(ends()[0].projectChecks.length, 4);
   });
 
+  test("a Green report the cell API turns down keeps its project-wide checks on the failed report after it (#534)", async () => {
+    const { h, ends } = checkedGreen(["BAD\n", "good\n"], "s-1");
+    refusing(h, (b) => b.stageId === "green" && b.status === "passed");
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(ends().map((e) => e.status), ["passed", "failed"]);
+    assert.deepEqual(ends()[1].projectChecks.map((r: { result: string }) => r.result), ["failed", "passed"]);
+    assert.deepEqual(ends()[1].projectChecks, ends()[0].projectChecks);
+  });
+
   test("a path an earlier Green attempt left uncommitted fails the retry that leaves it as it was (PBI 535)", async () => {
     let calls = 0;
     const h = harness({ nextStage: "green", script: greenLeaves((cwd) => {

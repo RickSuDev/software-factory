@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fullAddresses, isSpaCode } from "../../scripts/spa-address-lint.ts";
-import { checkCommands, checkFinding, projectChecksText, projectRulesNote } from "./project-checks.ts";
+import { checkCommands, checkFinding, projectChecksText, projectRulesNote, VIOLATIONS_LISTED } from "./project-checks.ts";
 
 const check = { rule: "No BAD", command: "npm run check" };
 
@@ -28,15 +28,41 @@ test("no file runs no command, and too many files for one command run several th
   assert.deepEqual(commands.flatMap((c) => c.split(" ").slice(1)), files.map((f) => `'${f}'`));
 });
 
+test("a command's length is counted in bytes, so paths outside ASCII still start", () => {
+  const files = Array.from({ length: 1200 }, (_, i) => `${"漢".repeat(40)}${i}`);
+  const commands = checkCommands("true", files);
+  assert.ok(commands.every((c) => Buffer.byteLength(c) <= 60_000));
+  assert.equal(commands.flatMap((c) => c.split(" ").slice(1)).length, files.length);
+  for (const c of commands) execFileSync("sh", ["-c", c]);
+});
+
 test("a finding names each violation in a file the checkout holds, and otherwise says why the command failed", () => {
   const dir = mkdtempSync(join(tmpdir(), "project-checks-"));
   try {
     mkdirSync(join(dir, "src"));
     writeFileSync(join(dir, "src", "a.ts"), "");
-    assert.equal(checkFinding(check, `noise\nsrc/a.ts:3: bad\n./src/a.ts:4:7: worse\n${dir}/src/a.ts:5: worst\n`, dir, "x"),
+    assert.equal(checkFinding(check, [{ output: `noise\nsrc/a.ts:3: bad\n./src/a.ts:4:7: worse\n${dir}/src/a.ts:5: worst\n`, why: "x" }], dir),
       "The project-wide check `npm run check` failed:\n  - No BAD: src/a.ts:3: bad\n  - No BAD: src/a.ts:4: worse\n  - No BAD: src/a.ts:5: worst");
-    assert.equal(checkFinding(check, "node:internal/modules:1: boom", dir, "its command exited 1: boom"),
+    assert.equal(checkFinding(check, [{ output: "node:internal/modules:1: boom", why: "its command exited 1: boom" }], dir),
       'The project-wide check "No BAD" failed without naming a violation: its command exited 1: boom');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a finding lists a bounded number of violations over all the check's commands, and says how many more there are", () => {
+  const dir = mkdtempSync(join(tmpdir(), "project-checks-"));
+  try {
+    writeFileSync(join(dir, "a.ts"), "");
+    const output = (n: number) => Array.from({ length: n }, (_, i) => `a.ts:${i + 1}: bad`).join("\n");
+    const lines = (...ns: number[]) => checkFinding(check, ns.map((n) => ({ output: output(n), why: "no reason" })), dir).split("\n");
+    assert.equal(lines(VIOLATIONS_LISTED).length, 1 + VIOLATIONS_LISTED);
+    assert.equal(lines(VIOLATIONS_LISTED).at(-1), `  - No BAD: a.ts:${VIOLATIONS_LISTED}: bad`);
+    assert.equal(lines(VIOLATIONS_LISTED, 2500).length, 2 + VIOLATIONS_LISTED);
+    assert.match(lines(VIOLATIONS_LISTED, 2500).at(-1)!, /^ {2}- and 2500 more,/);
+    assert.equal(lines(1, 0).at(-1), "  - it also failed without naming a violation: no reason");
+    const [, long] = checkFinding(check, [{ output: `a.ts:1: x${"😀".repeat(5000)}`, why: "" }], dir).split("\n");
+    assert.equal(long, `  - No BAD: a.ts:1: x${"😀".repeat(299)}…`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

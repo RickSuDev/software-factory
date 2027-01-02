@@ -8616,7 +8616,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A turn that hasn't ended 20 seconds after the interrupt is cut off: the cell ends the agent's process and every command it started,
 
-    and the call fails, saying so, with the tokens its messages reported and the cost those tokens come to, as §12 says (#1217).
+    and the call fails, saying so, with the tokens its responses reported and the cost those tokens come to, as §12 says (#1217).
 
     A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
 
@@ -14113,11 +14113,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   A call that ends before one, because its time limit passed, its process died, the cell cut it off or the factory stopped it,
 
-  is charged for the tokens its messages reported, at the prices of the model that wrote each message,
+  is charged for the tokens its responses reported, at the prices of the model that wrote each response,
 
   with tokens read from or written to the prompt cache at their own prices (#1217).
 
-  So an attempt's cost counts the same way whether it passes, fails or is stopped.
+  So an attempt's cost counts whether it passes, fails or is stopped.
+
+  For a call with no final result that cost is a lower bound,
+
+  since Claude Code doesn't report the output of a response cut off midway, the output of a subagent's responses,
+
+  or a subagent's response that calls no tool.
 
   The factory holds those prices itself, so a model it has no price for adds tokens and no cost.
 

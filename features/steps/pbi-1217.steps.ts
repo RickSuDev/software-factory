@@ -8,7 +8,8 @@
 //
 // - "Reports N tokens in and M tokens out" is two model responses that share them, each message naming the call's model.
 //   The first response comes as two messages with one id and one usage, as the SDK sends one message per content block,
-//   so it counts once. The tokens in are new ones, unless the step says they're from the prompt cache.
+//   so it counts once. As in the pinned CLI's stream, those messages say 1 token out, and the response's own count comes
+//   in the message_delta that ends it. The tokens in are new ones, unless the step says they're from the prompt cache.
 // - "Gives its final result" ends the stream with a result message that holds the tokens and the cost.
 // - "The stage's time limit passed": address has a 30-minute limit, and the cell's clock moves past it once the messages
 //   have come. The engine then aborts the call, and the stream fails, as the SDK's does.
@@ -126,6 +127,17 @@ function assistant(id: string, model: string, content: object, usage: object): S
   return { type: "assistant", message: { id, type: "message", role: "assistant", model, content: [content], stop_reason: null, usage }, ...ids } as unknown as SDKMessage;
 }
 
+/** One response as the pinned CLI streams it: its messages hold the usage it began with, and its message_delta the tokens out. */
+function response(id: string, model: string, texts: string[], usage: { output_tokens: number }): SDKMessage[] {
+  const begun = { ...usage, output_tokens: 1 };
+  const event = (e: object) => ({ type: "stream_event", event: e, ...ids }) as unknown as SDKMessage;
+  return [
+    event({ type: "message_start", message: { id, type: "message", role: "assistant", model, content: [], usage: begun } }),
+    ...texts.map((text) => assistant(id, model, { type: "text", text }, begun)),
+    event({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: usage.output_tokens } }),
+  ];
+}
+
 /** The messages that report a call's tokens: two responses, the first in two messages with the same id and usage. */
 function spending(s: Spend, call: string, model: string): SDKMessage[] {
   const usage = (tokensIn: number, tokensOut: number) => ({
@@ -135,9 +147,8 @@ function spending(s: Spend, call: string, model: string): SDKMessage[] {
   const first = usage(half(s.tokensIn), half(s.tokensOut));
   const rest = usage(s.tokensIn - half(s.tokensIn), s.tokensOut - half(s.tokensOut));
   return [
-    assistant(`${call}-1`, model, { type: "text", text: "I'm reading the findings." }, first),
-    assistant(`${call}-1`, model, { type: "text", text: "I'm changing the branch." }, first),
-    assistant(`${call}-2`, model, { type: "text", text: "I'm checking my change." }, rest),
+    ...response(`${call}-1`, model, ["I'm reading the findings.", "I'm changing the branch."], first),
+    ...response(`${call}-2`, model, ["I'm checking my change."], rest),
   ];
 }
 

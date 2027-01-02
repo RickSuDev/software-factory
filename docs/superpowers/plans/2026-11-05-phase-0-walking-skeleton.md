@@ -6828,9 +6828,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `SDKResultMessage`),
     and PBI 11's usage-limit scenario expects it after a rejection.
     A stream with no `result` gives `ok: false`.
-  - `transcript` is the JSONL of every message,
+  - `transcript` is the JSONL of every message but the `stream_event` ones (#1217),
     for Blob upload.
-    `foldMessages(msgs, onMessage)` tells `onMessage` of each message's line,
+    `foldMessages(msgs, onMessage)` tells `onMessage` of each such message's line,
     without its newline,
     as the message arrives,
     and `runAgent` passes `AgentArgs.onMessage` through,
@@ -6909,11 +6909,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so the call still ends with its result message and the stage's meter counts its cost and tokens.
     A call still going at 5 minutes is aborted on a signal of its own,
     so the run's abort stays for stops and lost leases.
-    `foldMessages` counts a result-less call's tokens from its assistant messages' usage, once per message id,
+    `foldMessages` counts a result-less call's tokens from its responses' usage, once per message id,
     and since #1217 its cost too: `responseCost` in `src/agent/prices.ts` prices each response's tokens
     at its own model's input, output, cache read and cache write prices,
     and gives 0 for a model the table has no price for.
     A result's cost and tokens, when one comes, replace both.
+    The assistant messages hold the usage a response began with, whose output count is only a placeholder,
+    so `agentOptions` sets `includePartialMessages` and `foldMessages` takes each response's output
+    from the `message_delta` of its `stream_event` messages,
+    which it leaves out of the transcript and `onMessage`.
+    Claude Code sends no such event for a subagent's responses, and none ends a response cut off midway,
+    so the output of both is left out, and so is a subagent response that calls no tool, which sends no message at all.
     Once the call is over and every run it started has ended,
     `ask` makes a next call, resuming the session,
     whose prompt is `backgroundRunResult`'s:
@@ -6954,7 +6960,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and adds it to a "Claude Code process ..." failure whenever the process dies.
     The call returns its result message's cost, tokens and session, and lists the commands it stopped in `stoppedTasks`.
     A turn that hasn't ended 20 s after the interrupt is cut off: the call returns `ok: false`,
-    saying the cell ended its agent, with the tokens its messages reported and their cost by `responseCost` (#1217).
+    saying the cell ended its agent, with the tokens its responses reported and their cost by `responseCost` (#1217).
     The next call, which resumes that session, gets `stoppedTasksNote` after `interruptedNote`, naming each command the cell stopped.
     A call the cell didn't interrupt still returns only once its tasks have ended.
     Since #1247 `runAgent` reads such a call's messages through `waitOnBackground`,

@@ -1,5 +1,5 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
-import { createSdkMcpServer, query, tool, type AgentDefinition, type Options, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool, type AgentDefinition, type Options, type SDKMessage, type SDKPartialAssistantMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +14,7 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
-import { responseCost } from "./prices.ts";
+import { responseCost, type ResponseUsage } from "./prices.ts";
 import { BACKGROUND_OUTPUT_TOOL, MAX_READ_CHARS, type BackgroundRead } from "../cell/background-runs.ts";
 import { READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL, type IssueReader } from "../cell/issue-tool.ts";
 import { pipefailed, quotedBody, SHELL_CALL } from "../core/pipefail.ts";
@@ -563,7 +563,9 @@ export function agentOptions(a: AgentArgs): Options {
   if (a.signal.aborted) abortController.abort(a.signal.reason);
   else a.signal.addEventListener("abort", () => abortController.abort(a.signal.reason), { once: true });
 
-  const common: Options = { model: a.model, effort: a.effort, cwd: a.cwd, abortController, maxTurns: a.maxTurns, agent: a.agent, ...(a.resume ? { resume: a.resume } : {}) };
+  const common: Options = { model: a.model, effort: a.effort, cwd: a.cwd, abortController, maxTurns: a.maxTurns, agent: a.agent,
+    // #1217: a response's own output count comes only in its stream events, which foldMessages reads for a cut-off call.
+    includePartialMessages: true, ...(a.resume ? { resume: a.resume } : {}) };
   if (a.mode === "judge") {
     // The judge reads untrusted item text in the control plane, which holds the App key and the database.
     // Nothing on disk loads, no built-in tool exists, no MCP server from any config starts, and every tool is denied.
@@ -585,11 +587,56 @@ export function agentOptions(a: AgentArgs): Options {
     ...(factoryTools.length ? { mcpServers: { [CI_STATUS_SERVER]: createSdkMcpServer({ name: CI_STATUS_SERVER, tools: factoryTools }) } } : {}) };
 }
 
+/**
+ * #1217: the tokens each of a call's responses used, and what they cost, for a call that ends before its result. Claude
+ * Code sends a response's assistant messages, one per content block, with the usage the response began with, whose
+ * output count is only a placeholder. The count comes at the response's end, in the stream's `message_delta`, which
+ * names no response, so it goes to the one its conversation began last. Each count only
+ * grows as a response streams, so the largest one reported is kept, whichever message brings it. Claude Code sends no
+ * stream events for a subagent's responses, so their output, like that of a response cut off midway, stays uncounted.
+ */
+function responseSpend() {
+  const responses = new Map<string, { model?: string; usage: ResponseUsage }>();
+  const streaming = new Map<string | null, string>();
+  const report = (id: string, model: string | undefined, u: ResponseUsage) => {
+    const was = responses.get(id);
+    const most = (k: "input_tokens" | "output_tokens" | "cache_read_input_tokens" | "cache_creation_input_tokens") => Math.max(was?.usage[k] ?? 0, u[k] ?? 0);
+    responses.set(id, { model: model ?? was?.model, usage: {
+      input_tokens: most("input_tokens"), output_tokens: most("output_tokens"),
+      cache_read_input_tokens: most("cache_read_input_tokens"), cache_creation_input_tokens: most("cache_creation_input_tokens"),
+      cache_creation: u.cache_creation ?? was?.usage.cache_creation,
+    } });
+  };
+  return {
+    report,
+    event(m: SDKPartialAssistantMessage) {
+      if (m.event.type === "message_start") {
+        const { id, model, usage } = m.event.message;
+        streaming.set(m.parent_tool_use_id, id);
+        report(id, model, usage);
+      } else if (m.event.type === "message_delta") {
+        const id = streaming.get(m.parent_tool_use_id);
+        if (id !== undefined) report(id, undefined, m.event.usage);
+      }
+    },
+    total() {
+      const t = { tokensIn: 0, tokensOut: 0, costUsd: 0 };
+      for (const { model, usage: u } of responses.values()) {
+        t.tokensIn += (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+        t.tokensOut += u.output_tokens ?? 0;
+        t.costUsd += responseCost(model, u);
+      }
+      return t;
+    },
+  };
+}
+
 /** Folds a call's messages into its result. `onMessage` hears each one's transcript line as it arrives (PBI 209). */
 export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: (line: string) => void): Promise<Omit<AgentResult, "model">> {
   const r: Omit<AgentResult, "model"> = { ok: false, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, limit: null, usage: null, transcript: "" };
   const lines: string[] = [];
-  const seen = new Set<string>();
+  const spend = responseSpend();
+  let spoke = false;
   let gotResult = false;
   // PBI 545: each tool call's input by its id, and the calls denied as the call streams, so a call stopped before its
   // result, as at a time limit, still lists what it was denied. The result's `permission_denials`, when it comes, rules.
@@ -597,6 +644,8 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   const streamed: DeniedCall[] = [];
   try {
     for await (const m of msgs) {
+      // #1217: a stream event is read for its tokens only. The transcript has its text in the assistant messages.
+      if (m.type === "stream_event") { spend.event(m); continue; }
       const line = JSON.stringify(m);
       lines.push(line);
       onMessage?.(line);
@@ -629,15 +678,11 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         for (const b of m.message?.content ?? []) if (b.type === "tool_use") inputs.set(b.id, b.input as Record<string, unknown>);
         const text = (m.message?.content ?? []).flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
         if (text) r.lastMessage = text;
-        // PBI 437: a call aborted before its result still counts the tokens its messages report. One response comes as
-        // a message per content block, each with the same id and usage, so each id counts once.
+        // One response comes as a message per content block, each with the same id and usage, so each id counts once.
         const u = m.message?.usage;
-        if (u && !seen.has(m.message.id)) {
-          seen.add(m.message.id);
-          r.tokensIn += (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
-          r.tokensOut += u.output_tokens ?? 0;
-          // #1217: and their cost, at the response's own model's prices. A result's cost, when it comes, replaces it.
-          r.costUsd += responseCost(m.message.model, u);
+        if (u) {
+          spoke = true;
+          spend.report(m.message.id, m.message.model, u);
         }
       }
     }
@@ -647,9 +692,11 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
     if (!r.text) r.text = e instanceof Error ? e.message : String(e);
     // #756: the exit code comes from the SDK's throw, never from an agent's message, which may quote one.
     // Only before the agent said anything: no assistant message and no result.
-    const exitCode = !gotResult && seen.size === 0 && e instanceof Error ? exitCodeOf(e.message) : undefined;
+    const exitCode = !gotResult && !spoke && e instanceof Error ? exitCodeOf(e.message) : undefined;
     if (exitCode !== undefined) r.exitCode = exitCode;
   }
+  // PBI 437, #1217: a call that ends before its result still counts the tokens its responses reported, and their cost.
+  if (!gotResult) Object.assign(r, spend.total());
   if (!gotResult && streamed.length) r.deniedTools = streamed;
   // A clean success means the run got past any rejection, such as on overage, so it isn't parked until the reset.
   if (r.ok) r.limit = null;

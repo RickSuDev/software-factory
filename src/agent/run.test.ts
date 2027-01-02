@@ -201,6 +201,53 @@ test("a call that ends before its result costs what its responses' tokens cost a
   assert.equal(done.costUsd, 0.42);
 });
 
+/** #1217: a response as the pinned CLI streams it: the assistant messages carry the placeholder count of message_start. */
+function streamed(id: string, output: number | null, parent: string | null = null, blocks = 1): object[] {
+  const event = (e: object) => ({ type: "stream_event", event: e, parent_tool_use_id: parent, ...ids });
+  const begun = { id, model: "claude-opus-5-5", usage: { input_tokens: 0, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 0, output_tokens: 1 } };
+  return [event({ type: "message_start", message: begun }),
+    ...Array.from({ length: blocks }, () => ({ type: "assistant", parent_tool_use_id: parent, message: { ...begun, content: [{ type: "text", text: "working" }] }, ...ids })),
+    ...(output === null ? [] : [event({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: output } }), event({ type: "message_stop" })])];
+}
+
+test("a call that ends before its result counts each response's output from its message_delta, not the placeholder (#1217)", async () => {
+  const r = await fold(...streamed("m1", 10_000, null, 2), ...streamed("m2", 500));
+  assert.equal(r.tokensIn, 100_000);
+  assert.equal(r.tokensOut, 10_500);
+  assert.ok(Math.abs(r.costUsd - (0.02 + 0.21)) < 1e-9, String(r.costUsd));
+  // An assistant message that comes after the delta, with the placeholder, doesn't undo the count.
+  const [start, message, delta] = streamed("m1", 10_000);
+  assert.equal((await fold(start!, delta!, message!)).tokensOut, 10_000);
+});
+
+test("a response cut off midway counts its input once, whether or not an assistant message came (#1217)", async () => {
+  for (const blocks of [0, 1]) {
+    const r = await fold(...streamed("m1", 10_000), ...streamed("m2", null, null, blocks));
+    assert.equal(r.tokensIn, 100_000);
+    assert.equal(r.tokensOut, 10_001);
+  }
+});
+
+test("a message_delta counts for the response of its own conversation when two stream at once (#1217)", async () => {
+  const [a, b] = [streamed("m1", 10_000), streamed("m2", 500, "toolu_1")];
+  // The first conversation's delta comes after the second one has begun.
+  const r = await fold(a[0]!, b[0]!, a[1]!, b[1]!, a[2]!);
+  assert.equal(r.tokensIn, 100_000);
+  assert.equal(r.tokensOut, 10_001);
+});
+
+test("a result's tokens and cost replace those the stream events gave, and no stream event is in the transcript (#1217)", async () => {
+  const heard: string[] = [];
+  const r = await foldMessages(stream(...streamed("m1", 10_000), result("success", false, { "claude-opus-5-5": usage(0.42, 7, 9) })) as never, (l) => heard.push(l));
+  assert.deepEqual([r.tokensIn, r.tokensOut, r.costUsd], [7, 9, 0.42]);
+  assert.deepEqual(heard.map((l) => JSON.parse(l).type), ["assistant", "result"]);
+  assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
+});
+
+test("every call asks for the stream events that carry its output counts (#1217)", () => {
+  for (const mode of ["judge", "cell"] as const) assert.equal(agentOptions({ ...base, mode }).includePartialMessages, true, mode);
+});
+
 const base = { prompt: "p", model: "claude-haiku-5-5", effort: "medium" as const, cwd: ".", signal: new AbortController().signal };
 
 test("a call's interrupt signal interrupts the query, which still ends with its result and cost (PBI 437)", async () => {

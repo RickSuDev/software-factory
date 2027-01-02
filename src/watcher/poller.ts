@@ -9,6 +9,8 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
 import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, offBoardQuestion, olderCiFailedQuestion, pendingCiAnswer, pendingCiShaOf } from "../core/questions.ts";
+import type { DataWait } from "../core/data-wait.ts";
+import { readAmount } from "../core/enough-data.ts";
 import { withdrawalDetail } from "../core/issue-close.ts";
 import { mergeEvent, type ItemEvent, type ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
@@ -22,6 +24,7 @@ import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
 import { askAgain, heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
+import { blockerWaits, dropReopened, startCount, uncounted, type CommitMemo, type CountingDeps, type RunningCode } from "../store/data-count.ts";
 import { appendEvent } from "../store/events.ts";
 import { answeredOnHead, rerunNotShown, unfinishedOnHead, type AnsweredCi } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
@@ -85,6 +88,13 @@ export type PollDeps = {
    * Unset, nothing is filed.
    */
   flakyTracker?: FlakyTracker;
+  /**
+   * #1731: the factory as it runs now, whose commit says whether a data collection PBI's merge is in the code that runs.
+   * Unset, no counting starts in the poll.
+   */
+  factory?: RunningCode;
+  /** #1731: whether that commit holds each merge, kept across polls so GitHub isn't asked on every one. Unset, each poll asks afresh. */
+  commitMemo?: CommitMemo;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */
@@ -127,7 +137,7 @@ export function criteriaHash(criteria: string[]): string {
 
 /**
  * SHA-256 of what the readiness check judges about the item itself. A NotReady item is re-gated when a person edits
- * it. Its open dependencies aren't judged (PBI 237): the scheduler skips a Queued item whose `blocked_by` isn't empty.
+ * it. Its dependencies aren't judged (PBI 237): the scheduler skips a Queued item with an open one, or one short of its data (#1731).
  */
 export function readinessItemHash(fi: FactoryItem): string {
   // A field that only orders the claims, such as Priority when the repo doesn't judge it (PBI 320), doesn't re-gate.
@@ -170,6 +180,9 @@ export const DATA_COLLECTION_LABEL = "data-collection";
 export function carriesDataCollection(labels: string[]): boolean {
   return carries(labels, DATA_COLLECTION_LABEL);
 }
+
+/** #1731: whether an item collects data and its "Enough data" section gives no amount, which Run detail says. */
+const noDataAmount = (fi: FactoryItem): boolean => carriesDataCollection(fi.labels) && readAmount(fi.body) === null;
 
 const carries = (labels: string[], label: string) => labels.some((l) => l.toLowerCase() === label);
 
@@ -429,10 +442,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       fetched.set(ext, fi);
       if (fi) {
         await pool.query(
-          `update item set repo = $3, board_priority = ${priorityRead("$4", "$6")}, bug_label = $5, data_collection_label = $7 where source_id = $1 and external_id = $2
+          `update item set repo = $3, board_priority = ${priorityRead("$4", "$6")}, bug_label = $5, data_collection_label = $7, no_data_amount = $8 where source_id = $1 and external_id = $2
              and (repo is distinct from $3 or board_priority is distinct from ${priorityRead("$4", "$6")} or bug_label is distinct from $5
-               or data_collection_label is distinct from $7)`,
-          [sourceId, ext, fi.repo, boardPriority(fi.fields), carriesBug(fi.labels), began, carriesDataCollection(fi.labels)],
+               or data_collection_label is distinct from $7 or no_data_amount is distinct from $8)`,
+          [sourceId, ext, fi.repo, boardPriority(fi.fields), carriesBug(fi.labels), began, carriesDataCollection(fi.labels), noDataAmount(fi)],
         );
       }
     }
@@ -503,10 +516,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     fetched.set(fi.externalId, fi);
     const id = await upsertItem(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
     await pool.query(
-      `update item set board_priority = ${priorityRead("$2", "$4")}, bug_label = $3, data_collection_label = $5
+      `update item set board_priority = ${priorityRead("$2", "$4")}, bug_label = $3, data_collection_label = $5, no_data_amount = $6
        where id = $1 and (board_priority is distinct from ${priorityRead("$2", "$4")} or bug_label is distinct from $3
-         or data_collection_label is distinct from $5)`,
-      [id, boardPriority(fi.fields), carriesBug(fi.labels), began, carriesDataCollection(fi.labels)],
+         or data_collection_label is distinct from $5 or no_data_amount is distinct from $6)`,
+      [id, boardPriority(fi.fields), carriesBug(fi.labels), began, carriesDataCollection(fi.labels), noDataAmount(fi)],
     );
     if (!unread.has(id)) await returnWithdrawn(pool, id);
   });
@@ -594,6 +607,35 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     if (row.run_id) await clearMergeWithheld(pool, row.run_id);
   });
 
+  // 2b. #1731: the count of each data collection PBI that is Done starts once the factory runs its merge, whether or not an
+  //     item waits for it yet. None with a merge to look for starts when what the factory runs isn't known.
+  //     First the count of each one that was closed before it was finished, and is open again, goes.
+  //     The time is read as each count starts, since the items move on while the poll's reads and judge calls run.
+  const now = () => deps.clock?.now() ?? new Date();
+  await each([sourceId], () => "dropping the counts of reopened data collection items", () => dropReopened(pool, (p) => {
+    const fi = onBoard?.get(p.externalId);
+    return fi !== undefined && !fi.closed && fi.repo?.toLowerCase() === p.repo;
+  }));
+  const counting: CountingDeps | undefined = deps.factory && { pool, sourceId, repoHost, factory: deps.factory, now, memo: deps.commitMemo ?? new Map() };
+  if (counting) {
+    w.step("starting the counts of collected data");
+    await each(await uncounted(pool, sourceId), (p) => `starting the count of data collection item ${p.externalId}`, (p) => startCount(counting, p));
+  }
+  // #1731: a Done one is listed no more, so its own section is read here from the board, for its Run detail.
+  const collected = (await pool.query<{ external_id: string }>("select external_id from item where source_id = $1 and state = 'Done' and data_collection_label", [sourceId])).rows;
+  for (const { external_id } of collected) if (onBoard?.has(external_id)) await itemOf(external_id);
+  const waitOf = blockerWaits(pool, now, counting);
+  // What blocks an item: its open dependencies, and the closed data collection PBIs whose data isn't all in (#1731).
+  const blocking = async (fi: FactoryItem): Promise<{ open: string[]; waits: DataWait[] }> => {
+    const blockers = await adapter.blockers(fi.externalId, fi.repo);
+    const waits: DataWait[] = [];
+    for (const b of blockers) {
+      const wait = await waitOf({ ...b, repo: b.repo ?? fi.repo ?? "" });
+      if (wait) waits.push(wait);
+    }
+    return { open: blockers.filter((b) => b.open).map((b) => b.externalId), waits };
+  };
+
   w.step("checking the items the factory holds");
   // 3. Items the factory holds. listEligible can't see one that lost its label or closed, so each is read back.
   //    A PR closes before its item moves, so a failed close is retried by the next poll. An Eligible or NotReady item
@@ -641,7 +683,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     }
     // Every active item's dependencies are read, an InReview or InProgress one's included, since a final-stage item
     // lends its group and priority to the items it depends on (PBI 320).
-    await pool.query("update item set blocked_by = $2 where id = $1", [row.id, await adapter.openDependencies(fi.externalId, fi.repo)]);
+    const { open, waits } = await blocking(fi);
+    await pool.query("update item set blocked_by = $2, waits_for_data = $3 where id = $1", [row.id, open, JSON.stringify(waits)]);
   });
 
   w.step("reading the issues of Failed items");
@@ -693,7 +736,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     return factoryFiles.get(path)!;
   });
   // An item in an unknown repo fails the gate on that alone, and its host may have no dependencies to read.
-  const depsOf = async (fi: FactoryItem) => ((await readinessOf(fi)).repoKnown ? adapter.openDependencies(fi.externalId, fi.repo) : []);
+  const depsOf = async (fi: FactoryItem) => ((await readinessOf(fi)).repoKnown ? blocking(fi) : { open: [], waits: [] });
   await each(await items(pool, sourceId, ["NotReady"]), (row) => `re-gating item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     if (!fi || !eligible(fi)) return;
@@ -731,11 +774,11 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     // An oversized item whose split the coding model didn't answer (a usage limit, a timeout) still owes a proposal.
     // It stays Eligible, like a failed judge run, so the next poll gates it and asks again.
     if (splitUnanswered(out.split)) throw new Error("the coding model gave no answer for the item's split proposal");
-    // A queued item goes in blocked by its open dependencies, so no claim takes it before step 3 reads them next poll.
-    const blockedBy = out.ready ? await depsOf(fi) : [];
+    // A queued item goes in blocked by its open dependencies and the data it waits for (#1731), so no claim takes it before step 3 reads them next poll.
+    const blocked = out.ready ? await depsOf(fi) : { open: [], waits: [] };
     await move(pool, row.id, out.ready ? "ready" : "readiness_failed", async (c) => {
-      await c.query("update item set readiness_policy_sha = $2, readiness_item_hash = $3, blocked_by = $4, rule_changes = $5 where id = $1",
-        [row.id, r.sha, readinessItemHash(out.item ?? fi), blockedBy, JSON.stringify(out.ruleChanges ?? [])]);
+      await c.query("update item set readiness_policy_sha = $2, readiness_item_hash = $3, blocked_by = $4, rule_changes = $5, waits_for_data = $6 where id = $1",
+        [row.id, r.sha, readinessItemHash(out.item ?? fi), blocked.open, JSON.stringify(out.ruleChanges ?? []), JSON.stringify(blocked.waits)]);
       for (const v of out.results) {
         await c.query(
           `insert into policy_result (item_id, run_id, file, source, checked_sha, criterion_index, criterion, status, reason)

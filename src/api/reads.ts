@@ -5,6 +5,7 @@ import type { LiveEvidenceOverdue } from "../scheduler/live-evidence.ts";
 import type pg from "pg";
 import type { RepoHost } from "../adapters/types.ts";
 import { classify, REGRESSION_TAG } from "../bdd/messages.ts";
+import type { DataWait } from "../core/data-wait.ts";
 import { itemDurations, type Move, type QuestionSpan, type StageSpan } from "../core/durations.ts";
 import type { ItemState } from "../core/states.ts";
 import { FEATURE_CHANGE } from "../control/decisions.ts";
@@ -17,7 +18,7 @@ import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
 import { itemPrs } from "../store/item-prs.ts";
 import { issueRepos } from "../store/issues.ts";
-import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, LEFT_IN_PROGRESS_SAID, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
+import { ANSWERED, CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, LEFT_IN_PROGRESS_SAID, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -219,7 +220,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   ];
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,
-    badges: badges(r), waitsOn: r.blocked_by, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
+    badges: badges(r), waitsOn: r.blocked_by, waitsForData: r.waits_for_data, partOf: part(r.id), resumes_at: r.resumes_at, decision: r.decision,
     data_collection: dataCollection.has(r.id),
     ...(overdue.has(r.id) ? { ci_overdue: overdue.get(r.id)! } : onCi.has(r.id) ? { waiting_on_ci: true } : {}),
   });
@@ -359,7 +360,8 @@ export async function featureChangeDecision(pool: pg.Pool, id: string): Promise<
 /**
  * Where an item stands, for Run detail in the API (redesign step 8b): an operator's override
  * buttons, or null for anyone else, its Start now with its open dependencies (PBI 1080) and a Move the board's order
- * ended, which anyone sees, its claim key, whether its issue carries the "data-collection" label (#1733),
+ * ended, which anyone sees, its claim key, whether its issue carries the "data-collection" label (#1733) and names no
+ * amount of data, what a queued item waits on (#1731),
  * a Split parent's children and a Failed item's last re-check. `repoHost` is the one Floor reads CI with, so a dependency
  * the scheduler passes over while CI on its commit runs says so, as Floor's row for it does (PBI 515).
  */
@@ -367,8 +369,11 @@ export async function itemStanding(
   pool: pg.Pool, id: string, state: string, canOperate: boolean, now = new Date(),
   repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile">>,
 ) {
-  const { held, dataCollection } = (await pool.query<{ held: boolean; dataCollection: boolean }>(
-    `select held, data_collection_label as "dataCollection" from item where id = $1`, [id],
+  const { held, dataCollection, noDataAmount, queued, waitsOn, waitsForData } = (await pool.query<{
+    held: boolean; dataCollection: boolean; noDataAmount: boolean; queued: boolean; waitsOn: string[]; waitsForData: DataWait[];
+  }>(
+    `select i.held, i.data_collection_label as "dataCollection", i.no_data_amount as "noDataAmount", i.state = 'Queued' or ${ANSWERED} as queued,
+       i.blocked_by as "waitsOn", i.waits_for_data as "waitsForData" from item i where i.id = $1`, [id],
   )).rows[0];
   // An active Start now shows to anyone who opens the page (PBI 265).
   const startNow = (await pool.query<{ reason: string; by: string | null }>(
@@ -413,6 +418,10 @@ export async function itemStanding(
     moveEnded,
     claim,
     dataCollection,
+    noDataAmount,
+    // #1731: only an item waiting to be claimed is held back by them. The columns keep what was read of any other.
+    waitsOn: queued ? waitsOn : [],
+    waitsForData: queued ? waitsForData : [],
     splitInto: (await splitChildren(pool, [id])).get(id) ?? [],
     recheck: await recheckOf(pool, id, state),
     featuresMissing: await featuresMissingOf(pool, id, state),

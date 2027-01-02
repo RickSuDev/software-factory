@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { next, overrideTo, type ItemEvent, type ItemState } from "../core/states.ts";
+import type { DataWait } from "../core/data-wait.ts";
 import type { CellExit } from "../scheduler/launcher.ts";
 import { transitionLine } from "../control/console-log.ts";
 import { settleFinalStage, type FinalStage } from "../control/retro.ts";
@@ -309,9 +310,15 @@ const ORDER = orderBy(true);
 // final-stage group doesn't split them: one whose first PR review waits on CI keeps its place among those at address.
 const PR_ORDER = orderBy(false);
 
+/**
+ * #1731: nothing blocks the item, as the last poll read it: it has no open dependency, and no closed data collection PBI
+ * it depends on is short of the data it asks for.
+ */
+export const UNBLOCKED = `(cardinality(i.blocked_by) = 0 and i.waits_for_data = '[]'::jsonb)`;
+
 // The claim order, shared by claimNext and Floor's "Production Line", so the preview can't drift from what's claimed.
 // The bug item of a break that still stands comes first, so the factory fixes main before it builds anything else
-// (PBI 255). None of the overrides above gets an item past a hold, an open blocker or the readiness gate: they only
+// (PBI 255). None of the overrides above gets an item past a hold, an open blocker, data it waits for (#1731) or the readiness gate: they only
 // order the items that are claimable anyway.
 // $1 is the items passed over while CI on their stage's commit still runs (PBI 515), which the claim's order skips.
 // $2 is `bugOnly` (PBI 562): while main is red, only the bug item of a break that still stands is claimable.
@@ -323,7 +330,7 @@ const PR_ORDER = orderBy(false);
 // hand back (PBI 712) and so can't be in a slot whose loan may be recalled.
 // $7 is `startNowFromOnly` (PBI 1080): only an item that counts as Start now through another item marked Start now.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
-     where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($1::uuid[])) and (not $2 or ${MAIN_BREAK_BUG})
+     where not i.held and ${UNBLOCKED} and not (i.id = any($1::uuid[])) and (not $2 or ${MAIN_BREAK_BUG})
        and ($3::uuid[] is null or i.id = any($3::uuid[]))
        and (not $4 or ${COUNTS_START_NOW}) and (not $6 or not ${COUNTS_START_NOW}) and (not $7 or cardinality(k.sn_from) > 0)
        and (not $5 or not exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'open-pr'))
@@ -559,11 +566,12 @@ export const OPEN_FACTORY_PR = `(i.state in ('Queued', 'InProgress', 'SignOff', 
  * on the other. A dependency keeps one only while it can be claimed. `ready` is an item with work to do now, or
  * once CI on its commit finishes: Queued, or SignOff or NeedsInput with an answer. One that isn't waits on a person.
  * PBI 583: an item waiting off the board keeps no slot, so the slot it held goes to the next claim. Its PR still counts.
+ * #1731: nor does one that waits for data, which may take days to come in.
  */
 export async function prWork(c: pg.Pool | pg.PoolClient): Promise<{ id: string; pr: boolean; keeps: boolean; ready: boolean }[]> {
   return (await c.query<{ id: string; pr: boolean; keeps: boolean; ready: boolean }>(
     `${CLAIM_KEYS} select i.id, ${OPEN_FACTORY_PR} as pr,
-       i.state <> 'InProgress' and not i.held and i.off_board_from is null and (case when ${OPEN_FACTORY_PR}
+       i.state <> 'InProgress' and not i.held and i.off_board_from is null and i.waits_for_data = '[]'::jsonb and (case when ${OPEN_FACTORY_PR}
          then not exists (select from item d where d.source_id = i.source_id and d.external_id = any(i.blocked_by)
            and d.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview', 'FeatureChangeRequest'))
          else cardinality(i.blocked_by) = 0 and (i.state = 'Queued' or ${ANSWERED}) end) as keeps,
@@ -594,9 +602,9 @@ export async function mainIsRed(c: pg.Pool | pg.PoolClient): Promise<boolean> {
  * nextUp first, then the rest of these. `resumes_at` is the stage the item's open run resumes at, or null without one.
  * `decision` is an answered row's last answer, approve, changes or answer, and null for a Queued row.
  */
-export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[]; resumes_at: string | null; decision: string | null }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[]; resumes_at: string | null; decision: string | null }>(
-    `${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state, i.held, i.blocked_by,
+export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[]; waits_for_data: DataWait[]; resumes_at: string | null; decision: string | null }[]> {
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState; held: boolean; blocked_by: string[]; waits_for_data: DataWait[]; resumes_at: string | null; decision: string | null }>(
+    `${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state, i.held, i.blocked_by, i.waits_for_data,
        (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) as resumes_at,
        (case when i.state <> 'Queued' then ${LATEST_DECISION} end) as decision
      from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
@@ -609,6 +617,8 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  */
 export type OpenDependency = {
   id: string | null; external_id: string; title: string | null; state: ItemState | null; held: boolean; answered: boolean; waitsOn: string[];
+  /** #1731: the closed data collection PBIs it waits on whose data isn't all in. */
+  waitsForData: DataWait[];
 };
 
 /**
@@ -631,7 +641,8 @@ export async function openDependencies(c: pg.Pool | pg.PoolClient, itemId: strin
      nearest as (select id, min(depth) as depth from dep group by id)
      select i.id, i.external_id, i.title, i.state, i.held, ${ANSWERED} as answered,
        array(select x from unnest(i.blocked_by) with ordinality as b(x, n)
-         where not exists (select from item d where d.source_id = i.source_id and d.external_id = b.x and d.state = 'Done') order by b.n) as "waitsOn"
+         where not exists (select from item d where d.source_id = i.source_id and d.external_id = b.x and d.state = 'Done') order by b.n) as "waitsOn",
+       i.waits_for_data as "waitsForData"
      from nearest n join item i on i.id = n.id
      order by n.depth, i.backlog_rank nulls last, i.id`,
     [itemId],
@@ -642,7 +653,7 @@ export async function openDependencies(c: pg.Pool | pg.PoolClient, itemId: strin
      order by b.n`,
     [itemId],
   )).rows;
-  return [...held, ...outside.map((o) => ({ id: null, external_id: o.external_id, title: null, state: null, held: false, answered: false, waitsOn: [] }))];
+  return [...held, ...outside.map((o) => ({ id: null, external_id: o.external_id, title: null, state: null, held: false, answered: false, waitsOn: [], waitsForData: [] }))];
 }
 
 /**
@@ -652,7 +663,7 @@ export async function openDependencies(c: pg.Pool | pg.PoolClient, itemId: strin
  * CLAIM_KEYS), then answered SignOff and NeedsInput items before Queued ones, then the lowest queue key: the latest
  * Move up or Move down's, or else the oldest issue, then the backlog rank for items with no issue time (PBI 265, PBI
  * 514). Held items and
- * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
+ * items with an open dependency, or one short of its data (#1731), are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
  * With `only`, only those items can be claimed (PBI 711). With `bugOnly`, only the bug item of a standing break is
  * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712). With `noOpenPr`, no item

@@ -118,7 +118,7 @@ describe("pollOnce", dbTest, () => {
       throw new Error(`the poll read the board again for item ${ext}`);
     };
     const asked: [string, string | null | undefined][] = [];
-    fake.adapter.openDependencies = async (ext, repo) => {
+    fake.adapter.blockers = async (ext, repo) => {
       asked.push([ext, repo]);
       return [];
     };
@@ -138,7 +138,7 @@ describe("pollOnce", dbTest, () => {
     // The issue is unchanged, so only the board read finds it, and both copies are on it.
     fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [], board: [first, clash] });
     const asked: [string, string | null | undefined][] = [];
-    fake.adapter.openDependencies = async (ext, repo) => {
+    fake.adapter.blockers = async (ext, repo) => {
       asked.push([ext, repo]);
       return [];
     };
@@ -159,7 +159,7 @@ describe("pollOnce", dbTest, () => {
     // Both copies changed since the cursor, so the listing holds both, as the board does.
     fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [first, clash], board: [first, clash] });
     const asked: [string, string | null | undefined][] = [];
-    fake.adapter.openDependencies = async (ext, repo) => {
+    fake.adapter.blockers = async (ext, repo) => {
       asked.push([ext, repo]);
       return [];
     };
@@ -204,6 +204,82 @@ describe("pollOnce", dbTest, () => {
       return { ...l, items: l.items.filter((i) => kept.has(i.externalId)), board: onBoard, since };
     };
   }
+
+  test("a poll drops the count of a data collection PBI its board read gives as open, unless it's Done (#1731)", async () => {
+    const [reopened, shut, done] = [await held("Failed"), await held("Failed"), await held("Done")];
+    const all = [reopened.ext, shut.ext, done.ext];
+    await fake.closeAs(shut.ext, "completed");
+    for (const ext of all) await db.pool.query("insert into data_count (source_id, repo, external_id, since) values ($1, lower($2), $3, now())", [sourceId, REPO, ext]);
+    boardReads(() => wholeBoard(all));
+    for (let pass = 0; pass < 2; pass++) {
+      await poll();
+      const left = (await db.pool.query<{ external_id: string }>("select external_id from data_count where source_id = $1", [sourceId])).rows.map((r) => r.external_id);
+      assert.deepEqual(left.sort(), [shut.ext, done.ext].sort());
+    }
+  });
+
+  test("a data collection PBI that reaches Done while a poll runs counts from then, and its dependent waits for the data (#1731)", async () => {
+    const pbi = await held("Accepted");
+    await fake.seed({ externalId: pbi.ext, repo: REPO, labels: ["factory", "data-collection"], body: "## Enough data\n\n1 finished items" });
+    await db.pool.query("update item set repo = $2, data_collection_label = true where id = $1", [pbi.id, REPO]);
+    const dependent = await held("Queued");
+    fake.setDependencies(dependent.ext, [pbi.ext]);
+    let at = new Date("2026-12-05T12:00:00Z");
+    const doneAt = new Date(at.getTime() + 60_000);
+    const blockers = fake.adapter.blockers.bind(fake.adapter);
+    // The outbox moves the PBI to Done and closes its issue just before this poll first reads it as a blocker.
+    fake.adapter.blockers = async (ext, repo) => {
+      if (ext === dependent.ext && at < doneAt) {
+        await db.pool.query("update item set state = 'Done' where id = $1", [pbi.id]);
+        await db.pool.query("insert into event (item_id, actor, actor_id, kind, payload, at) values ($1, 'system', 'unit', 'transition', $2, $3)",
+          [pbi.id, JSON.stringify({ from: "Accepted", to: "Done" }), doneAt]);
+        await fake.closeAs(pbi.ext, "completed");
+        at = new Date(doneAt.getTime() + 1);
+      }
+      return blockers(ext, repo);
+    };
+    const clock = { now: () => at } as NonNullable<Parameters<typeof pollOnce>[0]["clock"]>;
+    for (let pass = 0; pass < 2; pass++) {
+      await pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, clock, factory: { repo: REPO, commit: async () => ({ sha: "run" }) } });
+      const r = (await db.pool.query("select blocked_by, waits_for_data from item where id = $1", [dependent.id])).rows[0];
+      assert.deepEqual(r, { blocked_by: [], waits_for_data: [{ externalId: pbi.ext, repo: REPO, have: 0, need: 1, what: "finished items" }] });
+    }
+  });
+
+  test("a data collection PBI that closes between two dependents' reads in one poll frees neither (#1731)", async () => {
+    const pbi = await held("Done");
+    await fake.seed({ externalId: pbi.ext, repo: REPO, labels: ["factory", "data-collection"], body: "## Enough data\n\n20 red attempts" });
+    const dependents = [await held("Queued"), await held("Queued")];
+    for (const d of dependents) fake.setDependencies(d.ext, [pbi.ext]);
+    const blockers = fake.adapter.blockers.bind(fake.adapter);
+    const order: string[] = [];
+    fake.adapter.blockers = async (ext, repo) => {
+      if (order.length === 1) await fake.closeAs(pbi.ext, "completed");
+      order.push(ext);
+      return blockers(ext, repo);
+    };
+    await pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, factory: { repo: REPO, commit: async () => ({ sha: "run" }) } });
+    assert.deepEqual([...order].sort(), dependents.map((d) => d.ext).sort());
+    const read = async (ext: string) => (await db.pool.query("select blocked_by, waits_for_data from item where source_id = $1 and external_id = $2", [sourceId, ext])).rows[0];
+    assert.deepEqual(await read(order[0]), { blocked_by: [pbi.ext], waits_for_data: [] });
+    assert.deepEqual(await read(order[1]), { blocked_by: [], waits_for_data: [{ externalId: pbi.ext, repo: REPO, have: 0, need: 20, what: "red attempts" }] });
+  });
+
+  test("each poll reads from the board whether a Done data collection PBI, listed no more, names an amount (#1731)", async () => {
+    const done = await held("Done");
+    await db.pool.query("update item set data_collection_label = true where id = $1", [done.id]);
+    const first = (await fake.adapter.getItem(done.ext))!;
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const read = async (body: string) => {
+      const fi = { ...first, closed: true, labels: ["factory", "data-collection"], body };
+      fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [], board: [fi] });
+      await poll();
+      return (await db.pool.query<{ no_data_amount: boolean }>("select no_data_amount from item where id = $1", [done.id])).rows[0].no_data_amount;
+    };
+    assert.equal(await read("No section here."), true);
+    assert.equal(await read("## Enough data\n\n7 days"), false, "its section was added after it was Done");
+    assert.equal(await read("## Enough data\n\nplenty"), true);
+  });
 
   test("an item a board read leaves out, its issue open and labelled, stays put with its PR open, read directly (PBI 520)", async () => {
     const review = await held("InReview", { pr: true });
@@ -1709,7 +1785,7 @@ describe("pollOnce", dbTest, () => {
 
   test("an item in an unknown repo is told so, even when its host can't list dependencies", async () => {
     const ext = await seed({ repo: "someone/else" });
-    fake.adapter.openDependencies = async () => {
+    fake.adapter.blockers = async () => {
       throw new Error("404 from a repo outside the App's installation");
     };
     await poll();

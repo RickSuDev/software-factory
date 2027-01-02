@@ -5,7 +5,7 @@ import { CLOSE_COMMENT_MS, type IssueClose } from "../../core/issue-close.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
-import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding, LabelChange } from "../types.ts";
+import type { BacklogAdapter, Blocker, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding, LabelChange } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
 import { type PostClient, safePosts } from "./safe-posts.ts";
 
@@ -453,6 +453,22 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     },
   };
 
+  /** Every issue that blocks the item, with what GitHub's dependency read says of each (#1731). */
+  const blockers = async (externalId: string, repo?: string | null): Promise<Blocker[]> => {
+    const at = await issueIn(externalId, repo);
+    const list = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", { ...at, per_page: 100 })).data as RestIssue[];
+    return list.map((b) => {
+      const open = b.state === "open";
+      const closedAs = open ? undefined : CLOSE_REASONS.find((r) => r === b.state_reason);
+      return {
+        externalId: String(b.number), open, ...(closedAs ? { closedAs } : {}), body: b.body ?? "",
+        // A blocker can be in another repo, which its `repository_url` names, as "https://api.github.com/repos/<owner>/<name>".
+        repo: /\/repos\/([^/]+\/[^/]+)$/.exec(b.repository_url ?? "")?.[1] ?? `${at.owner}/${at.repo}`,
+        labels: (b.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? "")),
+      };
+    });
+  };
+
   return {
     capabilities: { webhooks: true },
     splitBoard,
@@ -487,11 +503,10 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     },
 
     async openDependencies(externalId, repo) {
-      const [owner, name] = repo ? repo.split("/") : [];
-      const i = owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
-      const blockers = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", { ...i, per_page: 100 })).data as { number: number; state: string }[];
-      return blockers.filter((b) => b.state === "open").map((b) => String(b.number));
+      return (await blockers(externalId, repo)).filter((b) => b.open).map((b) => b.externalId);
     },
+
+    blockers,
 
     async claim(externalId) {
       await (await app()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/labels", { ...(await issue(externalId)), labels: [CLAIM_MARKER] });

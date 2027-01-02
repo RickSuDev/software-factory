@@ -1,5 +1,6 @@
 // The SPA's sentences (redesign step 8b): the words the retired server-rendered pages put together, kept free of React
 // so Node's tests read them directly. Numbers and times come from src/http/format.ts, as today's pages format them.
+import { waitLine, type DataWait } from "../../src/core/data-wait.ts";
 import { localTime } from "../../src/http/format.ts";
 import type { ActivityData, ClaimKey, MainBreak } from "./api.ts";
 
@@ -69,7 +70,7 @@ export function standing(k: ClaimKey): string {
  * A running item is running whatever its hold, and a Failed one starts only on a re-queue, which clears the hold too.
  * One the factory holds no item for (a null state) waits for its issue to close.
  */
-export function dependencyNext(d: { state: string | null; held: boolean; answered: boolean; waitsOn: string[]; waitingOnCi?: boolean }): string {
+export function dependencyNext(d: { state: string | null; held: boolean; answered: boolean; waitsOn: string[]; waitsForData?: DataWait[]; waitingOnCi?: boolean }): string {
   if (d.state === null) return "waits for its issue to close, the factory doesn't hold it";
   if (d.state === "InProgress") return "is running now";
   if (d.state === "Failed") return "waits for a person to re-queue it";
@@ -79,7 +80,8 @@ export function dependencyNext(d: { state: string | null; held: boolean; answere
   if (d.state === "FeatureChangeRequest") return "waits for the Product Owner to decide its feature change";
   if ((d.state === "SignOff" || d.state === "NeedsInput") && !d.answered) return "waits for its question to be answered";
   if (d.state !== "Queued" && d.state !== "SignOff" && d.state !== "NeedsInput") return `is ${d.state}`;
-  if (d.waitsOn.length) return `waits for ${refs(d.waitsOn)}`;
+  const waits = [...(d.waitsOn.length ? [`waits for ${refs(d.waitsOn)}`] : []), ...(d.waitsForData ?? []).map((w) => waitLine(w).replace(/^W/, "w"))];
+  if (waits.length) return waits.join(", and ");
   return d.waitingOnCi ? "waits for CI on its PR" : "starts now";
 }
 
@@ -134,6 +136,9 @@ export function dataCollectionLine(k: ClaimKey | null | undefined): string {
     : "";
   return `Its issue carries the data-collection label${place}.`;
 }
+
+/** #1731: Run detail's words on a data collection item whose issue doesn't say how much data is enough. */
+export const NO_DATA_AMOUNT = "No amount was read from an \"Enough data\" section of its issue, so an item it blocks waits only until it closes.";
 
 /** The banner for a drain (PBI 316): the cells still running, then, marked ✅, that it's done (#743). With no count, its reason alone. */
 export function drainLine(reason: string, running: number | undefined): string {

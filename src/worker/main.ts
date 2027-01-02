@@ -34,6 +34,7 @@ import { cellDocker } from "../scheduler/cell-docker.ts";
 import { repoHostCacheSource, setupCacheKeeper, type SetupCacheKeeper } from "./setup-cache.ts";
 import { pgCacheStore } from "../store/setup-cache.ts";
 import { repoName } from "../store/runs.ts";
+import type { CommitMemo } from "../store/data-count.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
@@ -593,6 +594,7 @@ function jobs(
   const filesMemo: FilesMemo = new Map();
   const recheckHours: RecheckHoursMemo = new Map();
   const liveEvidence = liveEvidenceMemo();
+  const commitMemo: CommitMemo = new Map();
   const slow = { clock };
   // The default policies come from the commit of `main` the cell image loop last fetched into the checkout, so a merged
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
@@ -691,7 +693,7 @@ function jobs(
     const poll = () => (last = last.catch(() => undefined).then(() => pollOnce({
       pool: d.pool, adapter: s.adapter, repoHost: d.repoHost, judge: d.judge, sourceId: s.id, split, slow, ...(defaults ? { defaults } : {}),
       ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
-      ...(factoryRepo ? { factoryRepo } : {}),
+      ...(factoryRepo ? { factoryRepo } : {}), ...(d.runningFactory ? { factory: d.runningFactory, commitMemo } : {}),
       ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation, ...(s.board ? { board: s.board } : {}) } } : {}),
     })));
     polls.set(s.id, poll);

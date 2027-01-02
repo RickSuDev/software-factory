@@ -5,7 +5,7 @@
 import type pg from "pg";
 import type { WaitReason } from "../core/wait-reasons.ts";
 import { withTx } from "./db.ts";
-import { ANSWERED } from "./items.ts";
+import { ANSWERED, UNBLOCKED } from "./items.ts";
 
 export type { WaitReason };
 
@@ -49,6 +49,7 @@ export async function itemWaits(c: pg.Pool | pg.PoolClient, itemId: string): Pro
 
 /**
  * An item a tick left unclaimed though it's ready for `before`: Queued, or SignOff or NeedsInput with an answer.
+ * `blocked` is set by an open dependency, and by a closed data collection PBI whose data isn't all in (#1731).
  * `stillFull` is set when its open wait before that stage is on the WIP limit and every slot is taken as the tick ends,
  * so the limit that held it holds it still, though a slot may have been free and filled in between.
  */
@@ -68,7 +69,7 @@ export async function recordWaits(pool: pg.Pool, now: Date, why: (i: ReadyItem) 
     const ready = (await c.query<ReadyItem>(
       `select i.*, i.before is not distinct from w.stage_id
            and (select count(*) from item where state = 'InProgress') >= (select current_wip from wip_policy limit 1) as "stillFull"
-       from (select i.id, i.held, cardinality(i.blocked_by) > 0 as blocked, coalesce(
+       from (select i.id, i.held, not ${UNBLOCKED} as blocked, coalesce(
            (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1), 'understand') as before
          from item i where i.state = 'Queued' or ${ANSWERED}) i
        left join item_wait w on w.item_id = i.id and w.to_at is null and w.reason = 'wip_limit'`,

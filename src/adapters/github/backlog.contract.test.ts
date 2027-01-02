@@ -75,6 +75,11 @@ if (process.env.FACTORY_GH_CONTRACT !== "1") {
       const list = (await (await gh()).request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { owner, repo, issue_number: Number(externalId), per_page: 100 })).data as { body: string }[];
       return list.map((c) => c.body);
     },
+    async block(externalId, blocker) {
+      const client = await gh();
+      const { id } = (await client.request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner, repo, issue_number: Number(blocker) })).data as { id: number };
+      await client.request("POST /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", { owner, repo, issue_number: Number(externalId), issue_id: id });
+    },
     };
   });
 }

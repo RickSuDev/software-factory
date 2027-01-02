@@ -55,6 +55,9 @@ test("PBI 1080: an open dependency says whether it starts now or what it waits f
   assert.equal(dependencyNext({ ...d, state: "InProgress" }), "is running now");
   assert.equal(dependencyNext({ ...d, waitsOn: ["14"] }), "waits for #14");
   assert.equal(dependencyNext({ ...d, waitsOn: ["14", "15"] }), "waits for #14 and #15");
+  const waitsForData = [{ externalId: "16", repo: null, have: 3, need: 7, what: "days" }];
+  assert.equal(dependencyNext({ ...d, waitsForData }), "waits for data from #16: 3 of 7 days");
+  assert.equal(dependencyNext({ ...d, waitsOn: ["14"], waitsForData }), "waits for #14, and waits for data from #16: 3 of 7 days");
   assert.equal(dependencyNext({ ...d, state: "InReview" }), "is in review");
   assert.equal(dependencyNext({ ...d, state: "Failed", held: true }), "waits for a person to re-queue it");
   assert.equal(dependencyNext({ ...d, state: "InProgress", held: true }), "is running now");

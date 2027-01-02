@@ -1,7 +1,10 @@
 // #893: who has the WIP slot an item whose CI wait has ended couldn't take.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { claimedVia, slotReasons, type Running, type Via } from "./overdue-ci.ts";
+import { fakeRepoHost } from "../adapters/fake.ts";
+import { overdueItems } from "../store/ci-wait-overdue.ts";
+import { dbTest, startTestDb } from "../store/test-db.ts";
+import { claimedVia, reportOverdueWaits, slotReasons, type Running, type Via } from "./overdue-ci.ts";
 
 const runs = (ext: string, o: Partial<Running> = {}): Running => ({ id: ext, ext, pr: false, lentBy: null, ...o });
 const PR = { id: "a", pr: true, prWork: true };
@@ -69,4 +72,24 @@ test("a free slot kept for an item that can't be claimed names that item, beside
   assert.deepEqual(slotReasons(PR, [runs("3", { pr: true })], NONE, policy, ["5"]), [kept], "a PR item in its own slot took no other");
   assert.deepEqual(slotReasons(NEW, [], NONE, policy, ["5", "6"]), ["The free WIP slots are kept for #5 and #6, which can't be claimed now"]);
   assert.deepEqual(slotReasons(NEW, [], NONE, policy, ["5"]), [], "a slot no item keeps is free too");
+});
+
+test("an overdue item short of its data has that as its reason (#1731)", dbTest, async () => {
+  const db = await startTestDb();
+  try {
+    const id = async (sql: string, args: unknown[] = []) => (await db.pool.query<{ id: string }>(`${sql} returning id`, args)).rows[0]!.id;
+    const source = await id("insert into backlog_source (adapter, url) values ('fake', 'overdue-data')");
+    const repo = await id("insert into repo (host_adapter, url) values ('fake', 'https://github.com/acme/shop')");
+    const item = await id("insert into item (source_id, external_id, title, state, waits_for_data) values ($1, '501', 't', 'Queued', $2)",
+      [source, JSON.stringify([{ externalId: "400", repo: "acme/shop", have: 12, need: 20, what: "red attempts" }])]);
+    await id("insert into run (item_id, repo_id, next_stage) values ($1, $2, 'green')", [item, repo]);
+    const wait = await id("insert into event (item_id, actor, actor_id, kind, payload) values ($1, 'system', 't', 'transition', $2)",
+      [item, { event: "ci_pending", sha: "c1", since: "2026-12-06T09:00:00Z", capMinutes: 60 }]);
+    await reportOverdueWaits(
+      { pool: db.pool, repoHost: fakeRepoHost(), now: new Date("2026-12-06T12:00:00Z"), killFlag: false, hold: null, readsHeld: false },
+      { before: new Set([wait]), claimed: [], halted: false }, { actor: "system", actorId: "t" });
+    assert.deepEqual((await overdueItems(db.pool)).get(item)?.reasons, ["Waits for data from #400: 12 of 20 red attempts"]);
+  } finally {
+    await db.stop();
+  }
 });

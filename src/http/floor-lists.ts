@@ -2,6 +2,7 @@
 // floor() reads the rows from the database. twoLists puts them in order and makes sure no item shows twice. Today's
 // Floor, the SPA's Floor and GET /v1/floor all show what it returns.
 import type { CiFailure, Issue, ItemPr } from "../api/shapes.ts";
+import type { DataWait } from "../core/data-wait.ts";
 import type { MergeWithheld } from "../watcher/merge.ts";
 
 /** "Production Line" holds up to this many rows, the InProgress items included. */
@@ -55,6 +56,8 @@ export type ProductionLineRow = Issue & ItemPr & {
   badges: string[];
   /** The external id of each open dependency it waits on. Empty for an item that waits on none. */
   waitsOn: string[];
+  /** #1731: the closed data collection PBIs it waits on whose data isn't all in, with the count at the last poll. */
+  waitsForData?: DataWait[];
   partOf: PartOf;
   /**
    * The stage a queued row's open run resumes at, or null without one (PBI 329). A queued SignOff or NeedsInput row is
@@ -103,8 +106,8 @@ function once<T extends { id: string }>(rows: T[], taken: Set<string>): T[] {
 /**
  * Puts the rows in their lists, each item once. "Waiting on you" takes every waiting row, oldest first, with any whose
  * time isn't known last. "Production Line" takes every InProgress row, then the queued rows: `claimable` in the claim's
- * own order, each with `claimable` set, then the rest of `queue` that waits on no open dependency, such as a held item, then the rest that waits on
- * one, each in queue order. The queued rows fill what's left of PRODUCTION_LINE_ROWS, and `productionMore` counts the
+ * own order, each with `claimable` set, then the rest of `queue` that waits on no open dependency and no data (#1731), such as a held item, then the rest that
+ * waits on one, each in queue order. The queued rows fill what's left of PRODUCTION_LINE_ROWS, and `productionMore` counts the
  * ones that didn't fit. #893: a row overdue for its CI re-check is there to be seen, so one that wouldn't fit takes the
  * place of the last row that isn't, and the order stays. An item already in "Waiting on you" is left out of "Production Line".
  */
@@ -113,10 +116,11 @@ export function twoLists(input: { waiting: WaitingOnYouRow[]; inProgress: Produc
   const time = (r: WaitingOnYouRow) => r.since?.getTime() ?? Number.POSITIVE_INFINITY;
   const waitingOnYou = once(input.waiting, taken).sort((a, b) => time(a) - time(b));
   const inProgress = once(input.inProgress, taken);
+  const blocked = (r: ProductionLineRow) => r.waitsOn.length > 0 || (r.waitsForData ?? []).length > 0;
   const queued = once([
     ...input.claimable.map((r) => ({ ...r, claimable: true })),
-    ...input.queue.filter((r) => r.waitsOn.length === 0),
-    ...input.queue.filter((r) => r.waitsOn.length > 0),
+    ...input.queue.filter((r) => !blocked(r)),
+    ...input.queue.filter(blocked),
   ], taken);
   const room = Math.max(0, PRODUCTION_LINE_ROWS - inProgress.length);
   const overdue = queued.filter((r) => r.ci_overdue).slice(0, room);

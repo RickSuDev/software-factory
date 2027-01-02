@@ -16,6 +16,7 @@
 // The shapes follow src/api/shapes.ts, with each time as an ISO string and each Map as an object.
 // Run detail's address in the SPA is /runs/{id}, Activity's /activity and the Phase 0 report's /phase0. Floor is /.
 // This file is free of React and of the "@/" alias, so the BFF's and the tests' Node code can import its types.
+import type { DataWait } from "../../src/core/data-wait.ts";
 import type { WaitReason } from "../../src/core/wait-reasons.ts";
 import type { Shell } from "./shell.ts";
 
@@ -50,6 +51,8 @@ export type ClaimKey = {
  */
 export type OpenDependency = {
   id: string | null; external_id: string; title: string | null; state: string | null; held: boolean; answered: boolean; waitsOn: string[];
+  /** #1731: the closed data collection PBIs it waits on whose data isn't all in. */
+  waitsForData?: DataWait[];
   repo: string | null; waitingOnCi?: boolean;
 };
 
@@ -147,6 +150,8 @@ export type ProductionLineRow = Named & ItemPr & {
   badges: string[];
   /** The external id of each open dependency it waits on, with no "#". Empty for an item that waits on none. */
   waitsOn: string[];
+  /** #1731: the closed data collection PBIs it waits on whose data isn't all in, with the count at the last poll. */
+  waitsForData?: DataWait[];
   partOf: PartOf;
   /** PBI 329: the stage a queued row's open run resumes at, or null without one. A queued SignOff or NeedsInput row is an answered one. */
   resumes_at?: string | null;
@@ -253,6 +258,12 @@ export type ItemData = {
   claim?: ClaimKey | null;
   /** #1733: whether the item's own issue carries the "data-collection" label. */
   dataCollection?: boolean;
+  /** #1731: whether that label is there and the last poll read no amount from the issue's "Enough data" section. */
+  noDataAmount?: boolean;
+  /** #1731: the external id of each open dependency an item waiting to be claimed waits on. Empty for any other item. */
+  waitsOn?: string[];
+  /** #1731: the closed data collection PBIs it waits on whose data isn't all in, with the count at the last poll. */
+  waitsForData?: DataWait[];
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
   openDependencies?: OpenDependency[];
   durations?: ItemDurations;

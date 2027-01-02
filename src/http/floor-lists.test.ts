@@ -30,6 +30,14 @@ describe("twoLists", () => {
     assert.equal(productionMore, 0);
   });
 
+  test("lists an item that waits for data after the unblocked ones, in queue order with those waiting on another PBI (#1731)", () => {
+    const short = { ...line("47"), waitsForData: [{ externalId: "12", repo: null, have: 1, need: 2, what: "days" }] };
+    const { productionLine } = twoLists({
+      waiting: [], inProgress: [], claimable: [line("62")], queue: [short, line("46", "Queued", ["12"]), { ...line("70"), waitsForData: [] }, line("62")],
+    });
+    assert.deepEqual(ids(productionLine), ["62", "70", "47", "46"]);
+  });
+
   test("holds 10 rows in all, every InProgress item included, and counts the queued items that didn't fit", () => {
     const inProgress = ["60", "61", "62"].map((id) => line(id, "InProgress"));
     const queue = Array.from({ length: 9 }, (_, i) => line(String(71 + i)));

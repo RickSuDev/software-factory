@@ -397,6 +397,7 @@ A task that touches one of them follows this section and does not restate it.
    A PR item that depends on an item the factory holds keeps no slot,
    so the dependency takes it,
    and a dependency keeps one only while it's claimable.
+   An item whose `waits_for_data` isn't empty keeps none either (#1731).
    `tick` first claims a standing break's bug item into a free slot (PBI 255).
    `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
    the `ready` ones first
@@ -4198,6 +4199,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.data_collection_label`,
     added by `045_item_data_collection_label.sql`,
     holds whether the item's issue carried the `data-collection` label at the last poll that read it (#1733).
+    `item.waits_for_data` and `item.no_data_amount`,
+    added by `047_data_count.sql` (#1731),
+    hold the closed data collection PBIs the item waits on whose data isn't all in, as `DataWait`s,
+    and whether its own issue carries the label and names no readable amount of data.
+  - `data_count`,
+    added by `047_data_count.sql` (#1731),
+    holds when counting started for a data collection PBI, as `since`, by `source_id`, lower-case `repo` and `external_id`.
   - `item_wait(item_id, stage_id, reason, from_at, to_at)`,
     added by `046_item_wait.sql` (#603),
     holds one row per reason that kept a ready item from being claimed, over one unbroken stretch of ticks.
@@ -4330,7 +4338,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     A move that PBI 311's board check ended earlier keeps `cleared_cause = 'board_order'` (migration 016),
     and Run detail still says so.
     It skips `held` items and items with an open dependency,
-    which is any item whose `blocked_by` isn't empty.
+    which is any item whose `blocked_by` isn't empty,
+    and items whose `waits_for_data` isn't empty (#1731).
+    `UNBLOCKED` is that test, which `prWaits` and `headWaits` read too.
     An answered item with a newer open question isn't claimable.
     It moves the claimed item to InProgress through `transitionItem(..., "claimed")`.
   - **Generations.**
@@ -4568,6 +4578,7 @@ export interface BacklogAdapter {
   getItem(externalId: string): Promise<FactoryItem | null>;
   readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true; closedBy?: string; closedAt?: string; comments?: { login: string; body: string; postedAt: string }[] }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), whether it was deleted (PBI 579), and who closed it and when, with the comments around the close when closeComments asks (#879)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
+  blockers(externalId: string, repo?: string | null): Promise<{ externalId: string; repo: string | null; open: boolean; closedAs?: "completed" | "not_planned" | "duplicate"; labels: string[]; body: string }[]>; // every issue that blocks the item, the closed ones included, and openDependencies is the open ones of them (#1731)
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null, mentions?: string[]): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583); mentions: the logins the text mentions on purpose (#1560)
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
@@ -4650,8 +4661,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   so `fake.test.ts` passes it straight to `backlogContract`.
   Its cursor is a change counter,
   so a `listEligible` from the returned cursor sees only items changed since.
-  Its `openDependencies` returns what `setDependencies(externalId, open)` last set for that item,
-  and an empty list before that.
+  Its `blockers` gives the issues `setDependencies(externalId, blockers)` last set for that item,
+  each open until it's closed on the fake board, and an empty list before that,
+  and its `openDependencies` gives the open ones of them (#1731).
   It also exports `fakeRepoHost()`,
   an in-memory `RepoHost` holding PRs,
   checks,
@@ -5018,7 +5030,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   - The backlog adapter reads Project v2 items through GraphQL `node(id:) { ... on ProjectV2 { items } }`.
   - Acceptance criteria come from the list under the `acceptanceCriteriaHeading` heading in the issue body.
   - Dependencies come from `GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by`,
-    filtered to open issues.
+    filtered to open issues for `openDependencies`.
+    `blockers` gives the closed ones too, from the same read (#1731).
   - `comment` stores the `dedupeKey` as an HTML comment,
     `<!-- factory:KEY -->`,
     and checks for it before posting.
@@ -5082,7 +5095,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and when the backlog hands back its `board`,
     each later step looks its items up there,
     not through `getItem`,
-    and passes `openDependencies` the item's repo from it.
+    and passes `blockers` the item's repo from it.
     An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
     An item missing from that read isn't withdrawn on that alone (PBI 520):
     step 3 reads its issue through `readIssue`,
@@ -5166,10 +5179,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so it stays under Waiting on you with a fresh 5-day limit.
     Any other move out of NeedsInput or Abandoned, or to a state other than Queued, InProgress, InReview or NeedsInput, clears both columns.
     A Split parent's child therefore closes only on its own issue's word;
-  - writes `openDependencies` into `item.blocked_by` for every Queued,
+  - reads `blockers` and writes the open ones into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,
     so `claimNext` skips an item while any dependency is open,
-    a reopened one included (Task 5);
+    a reopened one included (Task 5).
+    Each closed one that `dataWait` finds short of its data goes into `item.waits_for_data` (#1731, below).
+    Every adapter has `blockers`, so none can leave that wait out;
   - runs `gate` on every Eligible item;
   - moves each Split parent whose filed children are all Done to Done (PBI 226),
     counting a child whose issue was closed as completed as Done, whatever state the factory holds it in (PBI 426),
@@ -5188,13 +5203,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so a second `pollOnce` with no changes upserts nothing.
   - A paused `backlog_source` is skipped.
   - **Dependencies.**
-    A Queued item whose `openDependencies` returns `["12"]` gets `blocked_by = {12}`,
+    A Queued item whose `blockers` gives the open issue 12 gets `blocked_by = {12}`,
     and the next poll,
     with the list empty,
     clears it.
   - **Gate.**
     An Eligible item that passes `gate` moves to Queued through `ready`,
-    with `item.blocked_by` set to its `openDependencies` in the same write,
+    with `item.blocked_by` set to its open blockers, and `item.waits_for_data` to the data it waits for (#1731), in the same write,
     so a blocked item is never claimable before the next poll reads them (PBI 237).
     One that fails moves to NotReady through `readiness_failed` with a reasons comment.
     The gate's `configValid` comes from `parseRepoConfig` on the repo's `.factory/config.yml` at the default branch.
@@ -8981,7 +8996,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so adding or removing it doesn't re-gate the item.
     The same two writes set `item.data_collection_label` (migration 045) through `carriesDataCollection(labels)`,
     true when the labels include `data-collection` in any case.
-    `CLAIM_KEYS` reads it for `place`,
+    They also set `item.no_data_amount` (migration 047), true when that label is there and `readAmount` reads no amount from the body (#1731).
+    `CLAIM_KEYS` reads `data_collection_label` for `place`,
     which puts the item after the bug items and before every other item (#1734).
     `claimKeys` returns `place`,
     and `sn` as `startNow`,
@@ -9066,6 +9082,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It gives each item still Queued, or answered in SignOff or NeedsInput, the reason the tick left it unclaimed, which `whyLeft` in `src/scheduler/scheduler.ts` works out from what the tick noted.
     An item's own hold comes first, then its blocker, then what the tick passed it over for (`ci`, `rate_limit` or `pr_gone`) or its own failed start (`failed_start`) or a claim of it that threw (`failed_tick`).
     Then comes what held every other item: `kill`, `restart`, `drain`, `pause`, `rate_limit`, `usage_pause`, `red_main` or `wip_limit`.
+    A blocker is an open dependency, or a closed data collection PBI whose data isn't all in yet (#1731), as `UNBLOCKED` in `src/store/items.ts` reads them.
     `red_main` doesn't hold the break's bug item.
     `wip_limit` doesn't hold an item that counts as Start now, unless a standing break has its bug item filed, when nothing goes over the limit.
     For such a Start now item, and for every item with a slot free as the tick began, it's what halted the claims (`rate_limit`, `failed_start`, or `failed_tick` for a tick that threw) if that stopped a claim that could have taken the item, then `review_capacity`, then `failed_tick` for a tick that threw, and otherwise `claim_order`.
@@ -12164,9 +12181,11 @@ from spec §6 rows 1 to 7:
       then the claimable items in the order `nextUp` returns them from the claim's own query,
       then the rest of `factoryQueue`'s queue,
       a held item or one the brake holds back,
-      then each Queued item whose `blocked_by` isn't empty,
+      then each Queued item whose `blocked_by` or `waits_for_data` isn't empty,
       with "Waits on #N" naming every open dependency,
-      as plain `#N` since a blocker may be in another repo.
+      as plain `#N` since a blocker may be in another repo,
+      and `waitLine` from `src/core/data-wait.ts` for each data collection PBI it waits on for data,
+      such as "Waits for data from #1575: 12 of 20 red attempts" (#1731).
       It holds up to 10 rows,
       the InProgress ones included,
       and a line under it says how many more items are queued.
@@ -12333,6 +12352,10 @@ from spec §6 rows 1 to 7:
     it's claimed earlier than that,
     so the page says that instead,
     with its Start now or an item that depends on it as the reason.
+    When `GET /v1/items/{id}` has `noDataAmount` set, the page says that no amount was read (#1731).
+  - **What a queued item waits on (#1731).**
+    Run detail of a Queued or answered item shows `blockedReason` for its `waitsOn` and `waitLine` for each of its `waitsForData`, as Floor does.
+    `itemStanding` leaves both empty for any other item.
 - [ ] **Step 2:
   Run the tests.**
   Expected:
@@ -12736,8 +12759,11 @@ from spec §6 rows 1 to 7:
 - Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`, `features/pbi-752-retro-writer-gets-current-rules.feature`, `features/pbi-538-retro-pbi-rules-section-checked-before-filing.feature` and `features/pbi-1028-retro-comments-on-closed-not-planned-issue.feature`.
 
 **A fix that depends on a fact no record holds waits for a data collection PBI (#1735).**
-The writer's reply gives `missingFact`, `{"fact", "where", "decision"}`, or null when the fix depends on none.
-`parseWrittenPbi` reads a fact that lacks any of the three as no PBI, so that improvement is tried again.
+The writer's reply gives `missingFact`, `{"fact", "where", "decision", "enough"}`, or null when the fix depends on none.
+`parseWrittenPbi` reads a fact that lacks any of the four as no PBI, so that improvement is tried again.
+`enough` is how much data is enough, and one `amountOf` can't read counts as lacking (#1731).
+`AMOUNT_FORMS` tells the writer the three forms and each stage id an amount can use, since it sees stages by names such as "Self Review".
+`dataCollectionPbi` writes it as the one line of a `## Enough data` section.
 It may also give `ready`, what the repo's Definition of Ready asks an item to name, such as the spec section the recording implements, and `dataCollectionPbi` prints it.
 `fileImprovement` runs `authoringFaults` on the body `dataCollectionPbi` builds as well as on the draft, and a fault in either sends the draft back once, with the data collection PBI's reasons naming `ready`.
 It makes that check before `coverFact` weighs the fact against the data collection issues, so a draft can go back even when an existing issue covers the fact.
@@ -12747,7 +12773,8 @@ The second draft is filed as written, its data collection PBI included.
   When the check before filing sent a draft back (#538), it reads `missingFact` from the second draft, the one that is filed.
   It weighs every issue `RetroTracker.issuesWithLabel` gives for `data-collection`, open and closed, and the ones this filing of the Retro made, through `RetroFilingDeps.coveringFact`.
   `agentCoveringFact` asks about all of them in one call on the coding model, with 800 characters of each body, and makes no call when there are none.
-  The newest open one named is the blocker, and when only closed ones are named, the retro PBI links them and has no blocker.
+  The newest open one named is the blocker, and when only closed ones are named, the retro PBI links them.
+  The newest closed one that `dataWait` finds short of its data is then the blocker, and with none short the retro PBI has no blocker (#1731).
   When none is named, it files `dataCollectionPbi` with the `data-collection`, `retro` and opt-in labels, and puts it on the repo's board.
   `dataCollectionPbi` takes credentials out of its title and body with `removeCredentials`, and out of the title before cutting it to 200 characters, so no part of a token is filed (#1052).
   `DATA_COLLECTION_LABEL_DEF` is created first when the repo lacks the label.
@@ -12760,9 +12787,37 @@ The second draft is filed as written, its data collection PBI included.
   A try that finds its own retro PBI reads the blocker from `blockerMarker` with `blockerIn`, and adds it when `RetroTracker.blockedBy` doesn't list it.
   `blockerIn` counts only a marker right after the PBI's own `filingMarker`, so one in the writer's text, a quoted diff or another issue's title adds no blocker.
 - `coveringPrompt` marks each `data-collection` issue and says one that only collects data about a problem doesn't cover it.
-- `CLAUDE.md` tells every session to do the same for an item it files or a decision it makes.
+- `CLAUDE.md` tells every session to do the same for an item it files or a decision it makes, the `## Enough data` section and the closed one that blocks until its data is in included (#1731).
 - The worker prints the line in `src/worker/start-lines/1735.ts` once as it starts, as #1735's live evidence.
 - Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-1735-retro-files-data-collection-pbi.feature`.
+
+**An item blocked by a data collection PBI waits until enough data is in (#1731).**
+- `readAmount` in `src/core/enough-data.ts` reads the amount from a body: the one line of its one `## Enough data` section, outside code blocks and HTML comments.
+  `amountOf` reads the line, which is `<n> <stage> attempts`, `<n> finished items` or `<n> days`, with `n` a whole number above zero and the stage any of `STAGE_IDS` but sign-off, which records no attempt.
+- `pollOnce` takes `PollDeps.factory`, the worker's `runningFactory`, and starts no count without it.
+  Before it checks the items it holds, it calls `startCount` in `src/store/data-count.ts` for each Done item with the label and no `data_count` row.
+  The row is written once `holdsCommit` says the running commit holds every merge of the item in the factory's own repo, a split item's children's included.
+  Its `since` is the clock's time as the row is written, not as the poll began, so what ended before the PBI was Done, its own move to Done included, never counts.
+  `startCount` looks the item up by repo and number on every board, so a PBI another board holds is held to the same rules.
+  With the factory's repo unknown, a PBI with any merge gets no row.
+  `blockerWaits` also calls `startCount` for each blocker closed as completed, so one a person finished by hand, with no item or an Abandoned or Failed one, is counted from then, or from when the running commit holds any merge it has.
+  A PBI that isn't Done on any board loses its row once it's open again, so the next close starts a new count.
+  `blockerWaits` calls `dropCount` for each open blocker.
+  `dropReopened`, before the counts start, does the same for each counted PBI the factory is at work on again or whose issue the board read gives as open.
+  `blockerWaits` works out each blocker once per poll, however many items the blocker holds back.
+  One that closes or reopens while the poll runs is worked out once as open and once as closed, so an item read after the close waits for the data.
+  `PollDeps.commitMemo`, one map for the worker's life, keeps what `holdsCommit` said for each running commit and merge, and a no is asked again after `COMMIT_REREAD_MS` (an hour).
+- `dataWait` gives how much has come in since the row's `since`, or null when the PBI holds nothing back.
+  Attempts are `stage_run` rows of the stage that passed or failed, with a later `ended_at`.
+  A `stopped` one, as when an attempt waits for CI, doesn't count.
+  Finished items are the items with a later `event` that moved them to Done.
+  Days are whole days.
+  With no row, nothing is in.
+- `amountHeldTo` says which issues count at all: closed, as completed or with no reason recorded, with the label and a readable amount.
+- The count is taken at each poll and kept in `item.waits_for_data`, so the claim, Floor and Run detail go by the same one.
+- `overdue-ci.ts` gives `waitLine` as a reason an item wasn't claimed after its CI wait.
+- The worker prints the line in `src/worker/start-lines/1731.ts` once as it starts, as #1731's live evidence.
+- Tests: `src/core/enough-data.test.ts`, `src/store/data-count.test.ts`, `src/watcher/poller.test.ts`, `src/api/reads.test.ts`, `src/scheduler/overdue-ci.test.ts`, `src/http/floor-lists.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/backlog.test.ts` and `features/pbi-1731-blocked-item-waits-for-enough-data.feature`.
 
 **A Retro's claims are checked before they're filed (#1346).**
 A claim, one entry under "What can be improved", that no issue covers is checked by an agent before a retro PBI is written for it.

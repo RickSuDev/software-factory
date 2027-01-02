@@ -5,7 +5,7 @@
 //   PBI 547's and 1028's. The steps here add what the writer says of a missing fact, which data collection issues cover
 //   one, the blockers and the board, and what the scenarios check of both PBIs.
 // - The writer's JSON reply holds "missingFact" beside the title, body and acceptance criteria: {"fact", "where",
-//   "decision"}, or null when the fix depends on no missing fact. `fact` is what to record. A scenario that gives no
+//   "decision", "enough"}, or null when the fix depends on no missing fact. `fact` is what to record. A scenario that gives no
 //   `where` or `decision` gets a fixed one. Which improvement a request is for is read from the improvement's text in it.
 //   "The writer calls the fact F when it is asked again" makes every reply after the first for that improvement say F.
 // - "The original PBI for P" is a filed issue whose body holds filingMarker's marker for P's place in the Retro, the one
@@ -87,6 +87,8 @@ function missingFact(c: Ctx, prompt: string): MissingFact | null {
     fact: n > 1 && c.again ? c.again : first,
     where: c.where.get(first) ?? "the stage attempt's record",
     decision: c.decision.get(first) ?? "how the stage is changed",
+    // #1731: a writer that names a missing fact says how much data is enough too. No scenario here is about the amount.
+    enough: "20 red attempts",
   };
 }
 

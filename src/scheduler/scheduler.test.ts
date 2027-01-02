@@ -122,6 +122,14 @@ describe("scheduler", dbTest, () => {
       assert.deepEqual((await reasons(id)).at(-1), ["address", "pr_gone", true]);
     });
 
+    test("a closed data collection PBI whose data isn't all in (#1731) is a blocker", async () => {
+      const wait = { externalId: "9", repo: null, have: 12, need: 20, what: "red attempts" };
+      const id = await item("1", "Queued", `waits_for_data = '${JSON.stringify([wait])}'`);
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(id), [["understand", "blocker", true]]);
+    });
+
     test("a red main, for every item but the break's bug item", async () => {
       const [bug, other, charged] = [await item("1", "Queued"), await item("2", "Queued"), await item("3", "Failed")];
       await db.pool.query(

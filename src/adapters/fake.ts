@@ -1,16 +1,17 @@
 import { gitHubSquash, type PrCommit } from "../core/skip-ci.ts";
 import { CLAIM_MARKER, OPT_IN_LABEL, type ContractTarget } from "./contract.ts";
-import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CommitStatus, type CloseReason, type DiffRange, type LineComment, type LabelChange, type RepoHost, type ReviewComment } from "./types.ts";
+import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type Blocker, type CiCheck, type CiStatus, type CommitStatus, type CloseReason, type DiffRange, type LineComment, type LabelChange, type RepoHost, type ReviewComment } from "./types.ts";
 
 /**
  * An in-memory backlog for tests. Its cursor is a change counter, so listEligible returns only items changed since the
  * last cursor. It has no webhooks, so parseWebhook ignores everything. Each item fileItem files is listed in `filed`,
  * by external id, once, so a test can read what the factory filed (PBI 255). It records how each issue was closed, as
  * GitHub does (PBI 426): `close`, the factory's own, closes as completed, and a test closes one as a person would with
- * `closeAs`, or reopens one with `reopen`.
+ * `closeAs`, or reopens one with `reopen`. `setDependencies` names all that blocks an item, and one it names that was
+ * never seeded is an open issue off the board (#1731).
  */
 export function fakeBacklog(): ContractTarget & {
-  setDependencies(externalId: string, open: string[]): void;
+  setDependencies(externalId: string, blockers: string[]): void;
   filed: string[];
   closeAs(externalId: string, reason: CloseReason): Promise<void>;
   reopen(externalId: string): Promise<void>;
@@ -48,6 +49,12 @@ export function fakeBacklog(): ContractTarget & {
     labelChanges.set(id, [...(labelChanges.get(id) ?? []), { label, change: on ? "added" : "removed", login, at: new Date().toISOString() }]);
     return true;
   };
+  const blockers = (id: string): Blocker[] => (dependencies.get(id) ?? []).map((externalId) => {
+    const b = items.get(externalId);
+    if (!b) return { externalId, repo: null, open: true, labels: [], body: "" };
+    const reason = b.closed ? closedAs.get(externalId) : undefined;
+    return { externalId, repo: b.repo, open: !b.closed, ...(reason ? { closedAs: reason } : {}), labels: [...b.labels], body: b.body };
+  });
   let lastAutoId = 0;
   const autoId = () => {
     do lastAutoId++;
@@ -77,7 +84,10 @@ export function fakeBacklog(): ContractTarget & {
         return { closed: item.closed, labels: [...item.labels], ...(reason ? { closedAs: reason } : {}) };
       },
       async openDependencies(id) {
-        return [...(dependencies.get(id) ?? [])];
+        return blockers(id).filter((b) => b.open).map((b) => b.externalId);
+      },
+      async blockers(id) {
+        return blockers(id);
       },
       async claim(id) {
         touch(id, (i) => {
@@ -161,8 +171,11 @@ export function fakeBacklog(): ContractTarget & {
     async comments(id) {
       return (comments.get(id) ?? []).map((c) => c.body);
     },
-    setDependencies(id, open) {
-      dependencies.set(id, [...open]);
+    async block(id, blocker) {
+      dependencies.set(id, [...(dependencies.get(id) ?? []), blocker]);
+    },
+    setDependencies(id, on) {
+      dependencies.set(id, [...on]);
     },
     async closeAs(id, reason) {
       touch(id, (i) => {

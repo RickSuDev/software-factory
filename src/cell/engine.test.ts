@@ -4642,6 +4642,57 @@ describe("runCell", () => {
     assert.doesNotMatch(green[0].message ?? "", /uncommitted/);
   });
 
+  /** A Green whose agent commits a file per call, in a repo whose one project-wide check fails on each file holding BAD (#534). */
+  function checkedGreen(texts: string[], sessionId?: string) {
+    const suite: string[] = [];
+    let n = 0;
+    const h = harness({ nextStage: "green", lease: async () => ({ stop: false, restarting: true }), script: (a, stage) => {
+      if (stage !== "green" || a.mode === "judge") return;
+      const text = texts[Math.min(n++, texts.length - 1)]!;
+      if (readFileSync(join(a.cwd, "app.txt"), "utf8") !== text) commitWork(a.cwd, "app.txt", text);
+      return sessionId ? { sessionId } : {};
+    } });
+    h.deps.config.projectChecks = [{ rule: "No BAD", command: "check-bad" }];
+    h.deps.shell = async (command, cwd, ...rest) => {
+      if (command === h.deps.config.bdd.run) suite.push(git(cwd, "rev-parse", "HEAD"));
+      if (!command.startsWith("check-bad")) return sh(command, cwd, ...rest);
+      const bad = command.includes("'app.txt'") && readFileSync(join(cwd, "app.txt"), "utf8").includes("BAD");
+      return bad ? { code: 1, out: "app.txt:1: has BAD\n", all: "app.txt:1: has BAD\n" } : { code: 0, out: "", all: "" };
+    };
+    const own = () => h.agentCalls.filter((c) => c.stage === "green" && c.mode !== "judge");
+    const ends = () => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").map((c) => c.body);
+    return { h, suite, own, ends };
+  }
+
+  test("a failed project-wide check goes back to Green's own session, and the suite waits for the fix (#534)", async () => {
+    const { h, suite, own, ends } = checkedGreen(["BAD\n", "good\n"], "s-1");
+    await h.run();
+    assert.equal(own().length, 2);
+    assert.match(own()[0]!.prompt, /## Project-wide rules[\s\S]*- No BAD: `check-bad`/);
+    assert.equal(own()[1]!.resume, "s-1");
+    assert.match(own()[1]!.prompt, /No BAD: app\.txt:1: has BAD/);
+    assert.ok(!own()[1]!.prompt.includes("## Project-wide rules"), "a resumed session has read its context already");
+    assert.equal(suite.length, 1);
+    assert.deepEqual(ends().map((e) => [e.status, e.projectChecks.map((r: { result: string }) => r.result)]), [["passed", ["failed", "passed"]]]);
+  });
+
+  test("an agent whose session can't be resumed gets its whole brief with the failures (#534)", async () => {
+    const { h, own } = checkedGreen(["BAD\n", "good\n"]);
+    await h.run();
+    assert.equal(own()[1]!.resume, undefined);
+    assert.match(own()[1]!.prompt, /Definition of Done[\s\S]*No BAD: app\.txt:1: has BAD/);
+  });
+
+  test("a Green that keeps breaking a rule fails its attempt after 3 hand-backs, without the suite (#534)", async () => {
+    const { h, suite, own, ends } = checkedGreen(["BAD 1\n", "BAD 2\n", "BAD 3\n", "BAD 4\n", "BAD 5\n"], "s-1");
+    await h.run();
+    assert.equal(own().length, 4);
+    assert.deepEqual(suite, []);
+    assert.equal(ends()[0].status, "failed");
+    assert.match(ends()[0].failureReason, /No BAD: app\.txt:1/);
+    assert.equal(ends()[0].projectChecks.length, 4);
+  });
+
   test("a path an earlier Green attempt left uncommitted fails the retry that leaves it as it was (PBI 535)", async () => {
     let calls = 0;
     const h = harness({ nextStage: "green", script: greenLeaves((cwd) => {

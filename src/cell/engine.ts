@@ -42,8 +42,9 @@ import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-
 import { NetworkError } from "./retry.ts";
 import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
 import { HOW_TO_JUDGE } from "./how-to-judge.ts";
+import { checkCommands, checkFinding, failedChecksNote, PROJECT_CHECK_HAND_BACKS, projectRulesNote } from "./project-checks.ts";
 import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "./review-verdicts.ts";
-import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody, type UsageReport } from "./api-client.ts";
+import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type ProjectChecksRun, type RedEvidence, type StageReport, type TransitionBody, type UsageReport } from "./api-client.ts";
 import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted, testsToChargeAtOnce } from "../core/ci-findings.ts";
@@ -2040,6 +2041,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     startedAt?: number;
     /** #820: a Red attempt's red evidence, the report its real run of bdd.run wrote and each expected scenario's verdict. */
     redEvidence?: RedEvidence;
+    /** #534: each run of the repo's project-wide checks in this Green attempt, in order. */
+    projectChecks?: ProjectChecksRun[];
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
     failure?: FailureDetail;
     /** #1102: when the owner answered, when this attempt's agent was briefed with the question and the answer. */
@@ -2366,6 +2369,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
+      ...(c.projectChecks ? { projectChecks: c.projectChecks } : {}),
       // #524: what a Red attempt cost beside its tokens, so a later Retro can tell whether the red brief helped.
       ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, { bdd: config.bdd.run, test: config.commands.test }),
         ...(c.startedAt === undefined ? {} : { wallMs: Math.max(0, d.now().getTime() - c.startedAt) }) } : {}),
@@ -3716,6 +3720,25 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [];
   };
 
+  // #534: runs each project-wide check the repo defines on the files the branch changed since its base, before the full
+  // suite, and puts the run with its time on the attempt's record. A file the branch deleted is left out, and a branch
+  // that changed no file passes, since a check with no file to read may wait for input. Returns a finding per failed check.
+  const projectChecks = config.projectChecks ?? [];
+  const runProjectChecks = async (): Promise<string[]> => {
+    if (!projectChecks.length) return [];
+    const files = (await changedFiles(dir, `origin/${ctx.base}...HEAD`)).filter((f) => existsSync(join(dir, f)));
+    const began = d.now().getTime();
+    const out: string[] = [];
+    for (const c of projectChecks) {
+      for (const command of checkCommands(c.command, files)) {
+        const r = await exec(command);
+        if (r.code !== 0 || r.stopped) out.push(checkFinding(c, r.all, dir, failedRun("its command", c.command, r)));
+      }
+    }
+    if (current) (current.projectChecks ??= []).push({ result: out.length ? "failed" : "passed", ms: Math.max(0, d.now().getTime() - began) });
+    return out;
+  };
+
   // PBI 535: Green passes only with a clean working tree. What its agent left uncommitted, a modified, deleted, staged
   // or untracked path git doesn't ignore, fails the attempt with one finding that lists every such path, before the
   // gate runs. The engine commits, stages and stashes none of it, so the next attempt's agent finds it where it was and
@@ -3861,12 +3884,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       looksForPass = false;
       if (earlier?.passed) return [];
       if (ranFirst) note(`The claim carried a note no agent had read, so Green's agent ran on it before CI was read. An earlier claim waited on CI for ${ranFirst.sha}.`);
-      if (!waited) {
+      // #534: the agent's call, then the repo's project-wide checks on its commit. Checks that fail go back to the agent in
+      // the same attempt, in its own session, and the full suite doesn't start until they all pass. A commit CI already
+      // runs on passed them before it was pushed.
+      let failed = null as { findings: string[]; sha: string; session?: string } | null;
+      for (let handedBack = 0; !waited; handedBack++) {
         const tree = await treeSnapshot();
         // #1322: every attempt until one passes is told of the send-back, since a retry's findings are its last attempt's.
         const sentBack = evidenceBack?.pending ? evidenceBackNote(evidenceBack, await itemStartLine()) : "";
-        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, await startLineBrief(), ciGateBriefNote(gateChecks, gateCommands()), resumed("green"),
-          earlier ? earlierDodNote(earlier) : owedByStopped && !last.length ? owedNote(briefed) : retryNote(briefed), sentBack));
+        const fixNote = failed ? failedChecksNote(failed.findings, failed.sha) : "";
+        const said: AgentResult = failed?.session ? await say("green", fixNote, undefined, failed.session) : await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, await startLineBrief(), projectRulesNote(projectChecks), ciGateBriefNote(gateChecks, gateCommands()), resumed("green"),
+          earlier ? earlierDodNote(earlier) : owedByStopped && !last.length ? owedNote(briefed) : retryNote(briefed), sentBack, fixNote));
         const named = sentBack ? evidenceLineIn(said.text) : null;
         if (named !== null) {
           evidenceLine = named;
@@ -3884,6 +3912,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           sendMergeAsk();
         }
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi(fix.sha));
+        // An agent that was told of the failures and committed nothing left them as they were.
+        const sha = await git.head();
+        if (failed?.sha === sha) return failed.findings;
+        const broken = await runProjectChecks();
+        if (!broken.length) break;
+        if (handedBack >= PROJECT_CHECK_HAND_BACKS) return broken;
+        const session: string | undefined = said.sessionId ?? failed?.session;
+        failed = { findings: broken, sha, ...(session ? { session } : {}) };
       }
       // A claim that ends while CI on Green's commit still runs carries Green's budget over, as an attempt boundary does
       // (PBI 393). The next claim's attempt reads that CI as this try, so it counts the tries before this one.

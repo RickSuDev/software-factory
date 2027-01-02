@@ -215,7 +215,7 @@ export type StageReport = {
   redEvidence?: RedEvidence;
   /**
    * #534: on a Green attempt, each run of the repo's project-wide checks in order: whether every check passed, and how
-   * long the run took on the cell's clock. Not sent or stored yet.
+   * long the run took on the cell's clock. Left out when the attempt ran none.
    */
   projectChecks?: ProjectChecksRun[];
 };

@@ -20,3 +20,11 @@ ci_pending_minutes: 90
 # #1073: the check, a job in .github/workflows/merge-check.yml, that must pass on GitHub's merge of a PR's head into
 # main's tip before the factory merges a PR that is behind main.
 merge_check: merge-check
+# #534: the fast static checks that hold for the whole repo. Green's brief lists each with its command, and the cell runs
+# each on the files the item's branch changed, passed as arguments, before the full suite. A check exits non-zero when its
+# rule is broken and prints each violation as `<file>:<line>: <message>`.
+project_checks:
+  - rule: The SPA's code names no full web address
+    command: node scripts/spa-address-lint.ts
+  - rule: The prose rules hold in every Markdown and HTML file
+    command: node scripts/prose-lint.mjs

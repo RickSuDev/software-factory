@@ -1995,6 +1995,8 @@ stateDiagram-v2
 
     a Red attempt's wall time and number of test runs (#524),
 
+    how each run of the project-wide checks in a Green attempt went and how long it took (#534),
+
     and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
 
     each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
@@ -2750,13 +2752,27 @@ stateDiagram-v2
 
       <td>Builder agent</td>
 
-      <td>TDD inside each scenario:
+      <td>Green's context lists each project-wide static check the repo defines,
+
+      read from where the checks are defined,
+
+      with its rule in one line and the command that enforces it.
+
+      TDD inside each scenario:
 
       a failing unit test,
 
       the least code that passes it,
 
       then refactor.
+
+      Before the full suite runs, those checks run on the changed files.
+
+      Each violation goes back to Green in the same attempt with its rule, file and line,
+
+      and the full suite starts only once every check passes.
+
+      The stage record shows whether the checks passed and how long they took.
 
       Exits only when every scenario and the full unit suite pass,
 
@@ -2773,6 +2789,18 @@ stateDiagram-v2
       The engine leaves those changes in the worktree as they are, neither committed nor stashed.
 
       A file the engine's own commands left uncommitted before Green's agent began, such as <code>bdd.run</code>'s report, counts only when the agent changed it.
+
+      The project-wide checks are the <code>project_checks</code> of the repo's <code>.factory/config.yml</code> (#534).
+
+      The changed files are those the item's branch changed since its base, less any it deleted.
+
+      A check that fails without naming a violation goes back to Green with its rule and its output.
+
+      The attempt hands failures back at most 3 times, each in the agent's own session with the stage's time limit,
+
+      and fails on them when they still stand after that, or when the agent commits nothing more.
+
+      A claim that only reads CI on a commit Green already pushed doesn't run the checks again.
 
       When a <code>dod.md</code> line names a CI check, CI runs Green's gate instead of the cell (PBI 550).
 
@@ -8322,7 +8350,10 @@ failed_recheck_hours: 8         # optional: how often an item that failed on mai
 command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
 live_evidence_hours: 24         # optional: the hours the factory waits for an item's live evidence
 ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks
-merge_check: merge-check        # optional: the GitHub check that must pass on the merged result of a PR behind its base</pre>
+merge_check: merge-check        # optional: the GitHub check that must pass on the merged result of a PR behind its base
+project_checks:                 # optional: fast static checks that hold for the whole repo, run before the full suite
+  - rule: The web code names no full web address
+    command: npm run check:address</pre>
 
   <ul>
 
@@ -8732,6 +8763,22 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     and the readiness check's failed line names <code>merge_check</code> (#1073).
 
     <span class="tag call">My call</span></li>
+
+    <li><b>Project-wide checks.</b>
+
+    <code>project_checks</code> lists the repo's fast static checks, each a <code>rule</code> in one line and the <code>command</code> that enforces it (#534).
+
+    The cell runs the command with the changed files' paths as its arguments.
+
+    A check exits non-zero when its rule is broken, and prints each violation as <code>&lt;file&gt;:&lt;line&gt;: &lt;message&gt;</code>.
+
+    With no key, Green's context has no "Project-wide rules" block and no check runs.
+
+    An entry without a one-line rule and a one-line command makes the config invalid,
+
+    and the readiness check's failed line names <code>project_checks</code>.
+
+    This repo defines two: the SPA's code names no full web address, and the prose rules hold in every Markdown and HTML file.</li>
 
     <li><b>Pending-CI cap.</b>
 
@@ -13659,6 +13706,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       red_evidence,
 
+      project_checks,
+
       understand_notes.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
@@ -13690,6 +13739,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       a Red attempt the control plane ended, as when it stalled, its cell's lease ran out or its item left InProgress,
 
       and one that ended before the columns existed (#524).
+
+      An ended Green attempt's <code>project_checks</code> lists each run of the repo's project-wide checks in order,
+
+      as <code>[{ result, ms }]</code>, with <code>result</code> passed or failed and <code>ms</code> its time on the cell's clock.
+
+      It is null for an attempt that ran none, and for any other stage's attempt (#534).
 
       A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
 

@@ -678,6 +678,23 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(await figures("green", 1), { test_runs: null, wall_ms: null });
   });
 
+  test("an ended Green attempt keeps its runs of the project-wide checks, another stage's has none, and a malformed list is turned down (#534)", async () => {
+    const cell = await claimed("green");
+    const stage = (body: object) => send(cell.runId, cell.token, "POST", "/stage", body);
+    const kept = async (stageId: string) =>
+      (await db.pool.query("select project_checks from stage_run where run_id = $1 and stage_id = $2 and attempt = 1", [cell.runId, stageId])).rows[0].project_checks;
+    const projectChecks = [{ result: "failed", ms: 4000 }, { result: "passed", ms: 3000 }];
+    await stage({ stageId: "green", attempt: 1, status: "started" });
+    assert.equal(await kept("green"), null);
+    for (const bad of ["passed", [{ result: "red", ms: 1 }], [{ result: "passed" }], [{ result: "passed", ms: -1 }], [null]]) {
+      assert.equal((await stage({ stageId: "green", attempt: 1, status: "failed", projectChecks: bad })).status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await stage({ stageId: "green", attempt: 1, status: "failed", projectChecks })).status, 200);
+    assert.deepEqual(await kept("green"), projectChecks);
+    await stage({ stageId: "self-review", attempt: 1, status: "failed", projectChecks });
+    assert.equal(await kept("self-review"), null);
+  });
+
   test("a denied call whose input holds a NUL is still recorded (#545)", async () => {
     const cell = await claimed("address");
     const deniedTools = [{ tool: "Bash", input: { command: "printf 'a\u0000b'" } }];

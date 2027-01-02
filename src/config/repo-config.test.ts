@@ -186,3 +186,17 @@ describe("commandTimeoutLine (#1031)", () => {
     assert.match(commandTimeoutLine(own), / 90 minutes /);
   });
 });
+
+describe("project_checks (#534)", () => {
+  test("each check's rule and command in order, and nothing when the key is missing", () => {
+    const c = parseRepoConfig(`${valid}project_checks:\n  - rule: " No address "\n    command: npm run check:address\n  - rule: A header\n    command: npm run check:header\n`);
+    assert.deepEqual(c.projectChecks, [{ rule: "No address", command: "npm run check:address" }, { rule: "A header", command: "npm run check:header" }]);
+    assert.ok(!("projectChecks" in parseRepoConfig(valid)));
+  });
+
+  for (const bad of ["npm run check", "[npm run check]", "[{ rule: A header }]", '[{ rule: "", command: x }]', '[{ rule: "a\\nb", command: x }]', "[null]"]) {
+    test(`${bad} makes the config invalid, naming the key`, () => {
+      assert.throws(() => parseRepoConfig(`${valid}project_checks: ${bad}\n`), (e: unknown) => e instanceof ConfigError && e.key === "project_checks");
+    });
+  }
+});

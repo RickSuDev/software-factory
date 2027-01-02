@@ -53,7 +53,7 @@ export type RepoConfig = {
    * behind its base merges as before.
    */
   mergeCheck?: string;
-  /** #534: `project_checks`, the repo's project-wide checks in order, each a `rule` and a `command`. Not read yet. */
+  /** #534: `project_checks`, the repo's project-wide checks in order, each a `rule` and a `command`. Unset without the key. */
   projectChecks?: ProjectCheck[];
 };
 
@@ -205,6 +205,20 @@ function mergeCheck(doc: Record<string, unknown>): { mergeCheck?: string } {
 }
 
 /**
+ * #534: `project_checks`, or nothing when the key is missing. Each entry needs a one-line `rule` and a one-line `command`,
+ * since Green's brief lists a check on one line. Anything else makes the config invalid, so no check is dropped silently.
+ */
+function projectChecks(doc: Record<string, unknown>): { projectChecks?: ProjectCheck[] } {
+  const v = doc.project_checks;
+  if (v === undefined) return {};
+  const line = (x: unknown): x is string => typeof x === "string" && x.trim() !== "" && !/[\r\n]/.test(x.trim());
+  if (!Array.isArray(v) || !v.every((c) => line(c?.rule) && line(c?.command))) {
+    throw new ConfigError("project_checks", "project_checks must be a list of checks, each with a rule and a command, one line each");
+  }
+  return { projectChecks: v.map((c) => ({ rule: c.rule.trim(), command: c.command.trim() })) };
+}
+
+/**
  * Only `merge_check` from config.yml (#1073), null when it's missing or wrong or the repo has no config. The poller reads
  * it alone at the tip of the PR's base: a config wrong elsewhere fails the readiness check, and shouldn't change how a
  * PR already in review merges.
@@ -268,5 +282,6 @@ export function parseRepoConfig(yamlText: string | null): RepoConfig {
     liveEvidenceHours: liveEvidence(d),
     ciPendingMinutes: ciPending(d),
     ...mergeCheck(d),
+    ...projectChecks(d),
   };
 }

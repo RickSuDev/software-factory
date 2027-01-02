@@ -30,6 +30,7 @@ import { ctx as shared, freePort, openOnBff, startBff, stopBff, type Seen } from
 import { ctx as pageCtx } from "./pbi-19.steps.ts";
 import { ctx as scriptCtx, tail } from "./pbi-5.steps.ts";
 import { load, long } from "./pbi-8.steps.ts";
+import { fullAddresses, isSpaCode } from "../../scripts/spa-address-lint.ts";
 
 const repo = process.cwd();
 const WEB = "web";
@@ -397,12 +398,9 @@ Then("it names no address on port {int} or {int}", function (p1: number, p2: num
 Then("it names no address with a scheme and host of its own", function () {
   const src = source(this);
   assertIsTheSpa(src);
-  const allowed = /^(https?:\/\/(ui\.shadcn\.com|www\.w3\.org|json\.schemastore\.org)\b)/;
-  const hits: string[] = [];
-  for (const [file, text] of src) {
-    if (!isCode(file) && file !== "index.html") continue;
-    for (const m of text.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`)<>]+/g)) if (!allowed.test(m[0])) hits.push(`${file}: ${m[0]}`);
-  }
+  // #534: the rule is the project-wide check's, which Green's cell runs on the files a branch changed.
+  const hits = [...src].filter(([file]) => isSpaCode(`${WEB}/${file}`))
+    .flatMap(([file, text]) => fullAddresses(text).map((x) => `${file}:${x.line}: ${x.address}`));
   assert.deepEqual(hits, [], "the SPA names addresses with a scheme and host");
 });
 

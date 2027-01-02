@@ -41,6 +41,8 @@
 // stage_run row, has nothing to look back on: it still closes at its final stage, but no Retro is queued for it. A Retro
 // queued for such an item before this rule is settled by the next sweep with no agent call: recorded as done with no
 // body and marked filed, so nothing is filed or commented on, and the item page shows its Retro as none.
+import { projectChecksText } from "../cell/project-checks.ts";
+import type { ProjectChecksRun } from "../cell/api-client.ts";
 import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
@@ -435,9 +437,10 @@ export async function stageRecords(
     run_number: number; stage_id: string; attempt: number; status: string; tokens_in: number | null; tokens_out: number | null;
     cost_usd: number | null; message: string | null; started_at: Date; ended_at: Date | null; ci_failure: CiFailure | null;
     transcript_ref: string | null; branch: string | null; wall_ms: number | null; test_runs: number | null;
+    project_checks: ProjectChecksRun[] | null;
   }>(
     `select r.run_number, s.stage_id, s.attempt, s.status, s.tokens_in, s.tokens_out, s.cost_usd::float8 as cost_usd, s.message,
-       s.started_at, s.ended_at, s.ci_failure, s.transcript_ref, r.branch, s.wall_ms, s.test_runs
+       s.started_at, s.ended_at, s.ci_failure, s.transcript_ref, r.branch, s.wall_ms, s.test_runs, s.project_checks
      from stage_run s join run r on r.id = s.run_id where r.item_id = $1 order by r.run_number, s.started_at, s.attempt`, [itemId],
   )).rows;
   // #1052: each run's branch commits, read once per run. A failed read throws, so the Retro sends nothing and is tried
@@ -497,7 +500,9 @@ export async function stageRecords(
     const spent = (s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`)
       // #524: what a Red attempt's record also holds.
       + (s.wall_ms === null ? "" : `, a wall time of ${count(Math.round(s.wall_ms / 6000) / 10, "minute")}`)
-      + (s.test_runs === null ? "" : `, ${count(s.test_runs, "test run")}`);
+      + (s.test_runs === null ? "" : `, ${count(s.test_runs, "test run")}`)
+      // #534: how a Green attempt's project-wide checks went, so the Retro can tell whether a full suite run was saved.
+      + (s.project_checks?.length ? `, ${projectChecksText(s.project_checks)}` : "");
     const cut = cutFor(`${name} transcript`);
     const said = s.message ? `. Its last message: ${cut(s.message)}` : "";
     // #1052: a transcript that can't be read throws, so the Retro sends nothing and is tried again, instead of being told none was stored.

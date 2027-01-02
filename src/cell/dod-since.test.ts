@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
-import { changedSince, MAX_PROMPT_DIFF, passedAt, sinceNote, wholeBranch, wholeNote, type NewestVerdict } from "./dod-since.ts";
+import { changedSince, MAX_PROMPT_DIFF, mergedTree, passedAt, sinceNote, wholeBranch, wholeNote, type NewestVerdict } from "./dod-since.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -77,6 +77,17 @@ describe("changedSince", () => {
     assert.match(since!.changes!.diff!, /^\+limit$/m);
   });
 
+  test("a text conflict committed with git's markers as they are gives null, so the line is judged whole", async () => {
+    const { dir, git, commit, onBase } = repo();
+    const passed = commit("shared.txt", "the item's\n");
+    onBase("shared.txt", "the base's\n");
+    const tip = git("rev-parse", "origin/main");
+    // Merged by commit, as the check merges, so both trees hold the same marker labels.
+    const { tree } = await mergedTree(dir, passed, tip);
+    const head = git("commit-tree", tree, "-p", passed, "-p", tip, "-m", "merge with the markers left in");
+    assert.equal(await changedSince(dir, tip, passed, head), null);
+  });
+
   test("a base commit the branch doesn't hold yet changes nothing", async () => {
     const { dir, commit, onBase } = repo();
     const passed = commit("a.txt", "first\n");
@@ -104,6 +115,14 @@ test("a diff too long for a prompt is named by the command that gives it", async
     assert.ok(note.length < 2000 && note.includes(changes.command), note.slice(0, 2000));
     assert.match(git(...changes.command.split(" ").slice(1)), /big\.txt/);
   }
+});
+
+test("sinceNote explains the conflict markers only when a merge of the base conflicted", () => {
+  const note = (conflicted: boolean) => sinceNote({ sha: "abc1234", changes: { diff: "-<<<<<<< ours\n+settled\n", command: "git diff a b" }, conflicted });
+  const explained = /conflicted with the item's work\. The diff starts from git's own merge, so the conflict markers it removes show both sides/;
+  assert.match(note(true), explained);
+  assert.doesNotMatch(note(false), /conflicted|conflict markers/);
+  for (const n of [note(true), note(false)]) assert.match(n, /^\+settled$/m);
 });
 
 test("passedAt rests only on a pass on the same text", () => {

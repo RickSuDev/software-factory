@@ -1375,6 +1375,10 @@ A task that touches one of them follows this section and does not restate it.
       and a prompt about lines `aboutBody` names alone holds no diff.
       A diff longer than `MAX_PROMPT_DIFF`, 400,000 characters, could overrun the model's context,
       so the prompt gives the git command that prints it instead, for the judge to run.
+      When git can't read the whole branch diff, the check goes on:
+      the cell logs the error, and the prompt tells the judge to read the changes with `git diff <base>...<head>`.
+      When a merge of the base conflicted since the pass,
+      the prompt says the diff starts from git's own merge, so the conflict markers it removes show both sides.
       The newest verdicts come from `/context`'s `newestDodVerdicts` and from the claim's own checks.
       The worker prints the line in `src/worker/start-lines/1577.ts` as it starts, as #1577's live evidence.
     - **Commands.**

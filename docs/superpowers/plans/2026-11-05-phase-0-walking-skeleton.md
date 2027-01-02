@@ -1900,8 +1900,9 @@ A task that touches one of them follows this section and does not restate it.
       The control plane writes readiness rows itself,
       and the cell sends its rows through `POST /policy-results` (Task 12).
     - **Re-gating.**
-      `readinessSha(texts)` (Task 9) is the SHA-256 over every file the readiness check reads:
+      `readinessSha(texts)` (Task 9) is the SHA-256 over every policy and config file the readiness check reads:
       the five policy files and `.factory/config.yml`.
+      The shipped scenarios it may also read don't count (#540).
       Each file contributes its raw text as read,
       or the default's text when the repo has none,
       prefixed with its length in UTF-8 bytes and a colon,
@@ -6480,9 +6481,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `READINESS_VERSION` stays 4,
     so an item NotReady before PBI 439 gets a proposal once a person edits it.
   - **Readiness checks (PBI 132).**
-    The gate's two AI calls,
-    the judge and the split proposal for an oversized item,
-    each go through one `recorded` helper.
+    The gate's judge check and its split proposal for an oversized item each go through one `recorded` helper.
+    A judge check that takes several AI calls goes through it once, with their spend summed (#540).
     It takes the time from `ctx.now` before the call and passes a `spent` callback:
     the judge's own,
     and for the split,

@@ -28,8 +28,9 @@ export type SplitCheckOutcome =
   | { outcome: "no answer" };
 
 /**
- * One readiness gate AI call: which call, what it spent and when it ran. A failed call records what it spent before
- * failing. `kind` defaults to judge. A judge call recorded since PBI 348 has its `verdict`, and `child` is the title of
+ * One judge check or split call of the readiness gate: which it was, what it spent and when it ran. A judge check that
+ * takes several AI calls has their spend summed (#540). A failed call records what it spent before failing. `kind`
+ * defaults to judge. A judge call recorded since PBI 348 has its `verdict`, and `child` is the title of
  * the proposed split child it judged, when the call is recorded against that child's parent. A split call has neither,
  * and neither does a check recorded before PBI 348. `split` is a split check's outcome (#597). A judge call, a call that
  * rewrote a body and a split check recorded before #597 have none.

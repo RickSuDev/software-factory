@@ -8132,6 +8132,8 @@ Feature: Export invoices to CSV
 
     So a team that loosens a rule or fixes a broken file doesn't have to touch each item.
 
+    A change to the shipped scenarios alone re-checks no item (#540).
+
     A run already started keeps the files from its pinned commit.
 
     The readiness check also rests on the factory's own logic:
@@ -13922,13 +13924,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       split.
 
-      One row per readiness gate AI call,
+      One row per judge check or split call of the readiness gate (<code>kind</code> is <code>judge</code> or <code>split</code>),
 
-      the judge's or the split proposal's (<code>kind</code> is <code>judge</code> or <code>split</code>),
+      written whether it answered or failed (PBI 132).
 
-      written whether the call answered or failed (PBI 132).
+      A judge check that takes several AI calls, as when the shipped scenarios don't fit in one, has one row with their tokens and cost summed (#540).
 
-      A judge call's <code>verdict</code> is what it decided,
+      A judge check's <code>verdict</code> is what it decided,
 
       as JSON:
 
@@ -13956,7 +13958,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       or no answer from the coding model.
 
-      It is null on a judge call,
+      It is null on a judge check,
 
       on a call that rewrote a body,
 
@@ -13990,9 +13992,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and the table turns down a passed row with no <code>criteria</code>.
 
-      <code>checked_at</code> is the <code>ran_at</code> of the check's judge call,
+      <code>checked_at</code> is the <code>ran_at</code> of its <code>judge</code> row in <code>readiness_check</code>,
 
-      when it made one.
+      when it has one.
 
       <code>other_failures</code> holds each engine rule and flag that failed beside the <code>dor.md</code> lines.</td></tr>
 
@@ -14638,13 +14640,19 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   The readiness gate runs before any run exists,
 
-  so each of its AI calls,
+  so each judge check,
 
-  the judge's and the split proposal's for an oversized item,
+  and each split call for an oversized item,
 
   is a <code>readiness_check</code> row against the item,
 
-  marked with which call it was.
+  marked with which of the two it was.
+
+  A judge check can take several AI calls when it reads the shipped scenarios,
+
+  and its one row holds their tokens and cost summed,
+
+  those of a failed call included (#540).
 
   A call that fails on a usage limit,
 

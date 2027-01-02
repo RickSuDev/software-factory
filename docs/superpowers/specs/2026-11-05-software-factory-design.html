@@ -6832,6 +6832,30 @@ Feature: Export invoices to CSV
 
     or the commit it passed at is no longer in the branch's history.</li>
 
+    <li><b>When an earlier pass can't be rested on.</b>
+
+    The judge also reads the whole branch diff from the start when git can't compare the commit the line passed at with the branch head,
+
+    or when a merge of the base conflicted since that pass and the conflict may have been settled with nothing to show.
+
+    Git leaves no conflict markers for some conflicts,
+
+    such as one over a file one side deleted,
+
+    so how they were settled may not show in what changed since.
+
+    The same holds when the head still has git's own conflicted merge,
+
+    markers and all.
+
+    This applies whatever else changed since the pass.
+
+    A line with a <code>ci:</code> check that is judged because its check is missing or cancelled never rests on an earlier verdict either.
+
+    When git can't read the whole branch diff,
+
+    the prompt tells the judge to read it with git itself (#1577).</li>
+
     <li><b>Commands.</b>
 
     Only <code>dod.md</code> may hold a line with <code>run: &lt;command&gt;</code> in backticks.

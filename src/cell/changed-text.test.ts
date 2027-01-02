@@ -115,6 +115,63 @@ test("wording the Before quotes from main, whole or in part, is replaced on purp
   assert.deepEqual(await changedIn(history, "A lease lasts", "A lease lasts ten minutes."), [["A lease lasts ten minutes.", "A lease lasts five minutes."]]);
 });
 
+test("wording main both moved and reworded is replaced on purpose when the Before quotes it", async () => {
+  const old = "A lease lasts ten minutes.";
+  const now = "Each lease now lasts five minutes.";
+  const then = `<p>Start. ${old} The cell stops. End.</p>`;
+  const moved = `<p>Start. The cell stops. ${now} End.</p>`;
+  assert.deepEqual(await changedIn([`<p>Start. The cell stops. ${old} End.</p>`, `<p>Start. ${now} The cell stops. End.</p>`], now, old), []);
+  assert.deepEqual(await changedIn([then, moved], now, old), []);
+  // Quoted only in part, by words that are new.
+  assert.deepEqual(await changedIn([then, moved], "now lasts five minutes", old), []);
+  // An unrelated new sentence stands where it stood.
+  assert.deepEqual(await changedIn([then, `<p>Start. Retries stop. The cell stops. ${now} End.</p>`], now, old), []);
+  // It went where main removed an unrelated sentence.
+  assert.deepEqual(await changedIn([`<p>Start. ${old} The cell stops. Retries follow. End.</p>`, moved], now, old), []);
+  // It was merged with its neighbour on the way.
+  const merged = "Soon the owner is told by a comment on the issue and every waiting item waits.";
+  assert.deepEqual(await changedIn(["<p>Start. The owner is told by comment. The item waits. Mid. End.</p>", `<p>Start. Mid. ${merged} End.</p>`], merged, "The owner is told by comment. The item waits."), []);
+});
+
+test("a sentence main removed is still reported when the Before quotes a moved sentence that isn't its rewording", async () => {
+  const old = "A lease lasts ten minutes.";
+  const then = `<p>Start. ${old} The cell stops. End.</p>`;
+  // Not quoted, and quoted only by words main held before.
+  const moved = "<p>Start. The cell stops. Each lease now lasts five minutes. End.</p>";
+  assert.deepEqual(await changedIn([then, moved], "Start.", old), [[old, null]]);
+  assert.deepEqual(await changedIn([then, moved], "minutes", old), [[old, null]]);
+  // About something else.
+  assert.deepEqual(await changedIn([then, "<p>Start. The cell stops. The owner gets a comment. End.</p>"], "The owner gets a comment.", old), [[old, null]]);
+  // The rewording of its neighbour, which moved too.
+  const told = "Now the owner is told at once by the cell.";
+  const gone = "The owner is told of retries.";
+  assert.deepEqual(await changedIn([`<p>Start. The owner is told at once. ${gone} Mid. End.</p>`, `<p>Start. Mid. ${told} End.</p>`], told, gone), [[gone, null]]);
+  // A sentence main only moved isn't new.
+  const kept = "The lease of a worker lasts some minutes.";
+  assert.deepEqual(await changedIn([`<p>Start. ${kept} ${old} The cell stops. It waits. End.</p>`, `<p>Start. The cell stops. It waits. ${kept} End.</p>`], kept, old), [[old, null]]);
+});
+
+test("a split sentence is quoted with both halves, however much main added to either", async () => {
+  const s = "The reviewer reads the pull request against the rubric, and ends with its verdict on each open thread.";
+  const [one, two] = ["The reviewer reads the pull request against the rubric", "It ends with its verdict on each open thread"];
+  const more = "together with the title, body, linked issue, owner's answers, signed scenarios, earlier rounds, failing checks and every note left since";
+  for (const now of [`${one}, ${more}. ${two}.`, `${one}. ${two}, ${more}.`, `${one}, ${more}. ${two}, ${more}.`]) {
+    assert.deepEqual(await changedIn([`<p>Start. ${s} End.</p>`, `<p>Start. ${now} End.</p>`], "Start.", `Go. ${s}`), [[s, now]]);
+    // An unrelated sentence main removed beside it doesn't claim a half.
+    assert.deepEqual(await changedIn([`<p>Start. ${s} Retries stop. End.</p>`, `<p>Start. ${now} End.</p>`], "Start.", `Go. ${s}`), [[s, now]]);
+  }
+  const short = "The item is told and waits.";
+  const split = "The item is told at once. It waits until someone replies to the comment.";
+  assert.deepEqual(await changedIn([`<p>Start. ${short} End.</p>`, `<p>Start. ${split} End.</p>`], "Start.", `Go. ${short}`), [[short, split]]);
+});
+
+test("a new sentence beside a reworded one isn't quoted as its other half", async () => {
+  const old = "A lease lasts ten minutes.";
+  for (const beside of ["Ten retries follow.", "The owner gets a comment."]) {
+    assert.deepEqual(await changedIn([`<p>Start. ${old} End.</p>`, `<p>Start. A lease lasts five minutes. ${beside} End.</p>`], "Start.", `Go. ${old}`), [[old, "A lease lasts five minutes."]]);
+  }
+});
+
 test("new text, text main still holds and text main put back haven't changed", async () => {
   assert.deepEqual(await changedIn(["<p>A one. B two.</p>", "<p>A one. B three.</p>"], "A one.", "A *one*. New `one`."), []);
   assert.deepEqual(await changedIn(["<p>A one.</p>", "<p>A two.</p>", "<p>A <i>one</i>.</p>"], "A one.", "A one. More."), []);

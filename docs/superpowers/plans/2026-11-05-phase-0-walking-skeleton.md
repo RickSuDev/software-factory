@@ -6048,6 +6048,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     It counts as merged only when that sentence says more than half of what it adds to its neighbour, function words left out, and says more of it than the sentence that stands in its own place.
     So a word or two shared with a reworded neighbour doesn't make a removed sentence a merged one, and a sentence reworded where it stood keeps its own rewording.
     Where a new sentence stands in the place of a merged one, a Before that quotes either replaces it on purpose.
+    So does a Before that quotes a new sentence of `main` standing elsewhere, as when `main` both moved and reworded the approved one (`quotedElsewhere`).
+    That sentence must hold at least two of the approved one's content words and half of them, be more like it than what stands in its place, and not be the rewording of another sentence.
+    When `main` split a sentence, its current wording holds both halves, however many words `main` added to either:
+    a neighbour is the other half when it says what the wording so far leaves out, and no other sentence is as like it.
     `changedTextBlock` puts each changed sentence under ``## Owner-approved text `main` has changed since``, beside `main`'s current wording or with the word that `main` removed it,
     and tells the agent to keep `main`'s newer words there and add only what the After adds.
     With no changed sentence there is no such block.

@@ -1,7 +1,7 @@
 // #1713: which sentences of an item's approved Before and After texts have changed on `main` since. Plain code, no AI call.
 //
 // A sentence has changed when `main` held it earlier, in the spec section or policy file its heading names, and no longer
-// does, unless the Before quotes the wording `main` holds in its place now: that one the item replaces on purpose. Each
+// does, unless the Before quotes the wording `main` holds in its place now, or has moved elsewhere: that one the item replaces on purpose. Each
 // text is read as prose, so markup and line breaks don't count. What stands in its place comes from lining up the
 // newest version of `main` that held the sentence with what `main` holds now.
 import { execFile } from "node:child_process";
@@ -70,8 +70,10 @@ function settle(c: Compared, source: string | null, newest: boolean): void {
   const line = lineUp(held, c.now);
   for (const s of here) {
     const places = placesNow(held, c.now, line, s);
-    const onPurpose = places.length > 0 && places.every((p) => p.main.some((m) => holds(c.before.join(" "), m)
-      || c.before.some((b) => holds(m, b) && !holds(text, b))));
+    // The Before quotes a sentence of `main` whole, or a part of it this version didn't hold.
+    const quoted = (m: string) => holds(c.before.join(" "), m) || c.before.some((b) => holds(m, b) && !holds(text, b));
+    const onPurpose = (places.length > 0 && places.every((p) => p.main.some(quoted)))
+      || quotedElsewhere(held, c.now, line, s, places.map((p) => p.wording), quoted);
     if (!onPurpose) c.found.set(s, unique(places.map((p) => p.wording)).join(" ") || null);
   }
 }
@@ -136,6 +138,8 @@ function lineUp(then: string[], now: string[]): Line {
 function placesNow(then: string[], now: string[], { same, next }: Line, quote: string): { main: string[]; wording: string }[] {
   const at = quotedAt(then.join(" "), quote);
   const taken = new Set([...same, ...next]);
+  // A sentence `main` only moved is as it was, so nothing else went into it.
+  const kept = new Set([...same, ...now.flatMap((s, j) => (then.includes(s) ? [j] : []))]);
   const out: { main: string[]; wording: string }[] = [];
   for (let i = 0, start = 0; i < then.length; start += then[i]!.length + 1, i++) {
     if (start + then[i]!.length <= at || start >= at + quote.length) continue;
@@ -143,15 +147,26 @@ function placesNow(then: string[], now: string[], { same, next }: Line, quote: s
     let j = same[i]!;
     let own = j;
     if (j < 0) {
-      own = next[i]! >= 0 ? next[i]! : elsewhere(words, now, new Set(same), taken);
+      own = next[i]! >= 0 ? next[i]! : elsewhere(words, now, kept, taken);
       j = mergedInto(then, now, { same, next }, i, own) ?? own;
     }
     if (j < 0) continue;
     let [lo, hi] = [j, j + 1];
     if (same[i]! < 0) {
       const of = (x: number, y: number) => alike(words, wordsOf(now.slice(x, y).join(" ")));
-      while (hi < now.length && !taken.has(hi) && of(lo, hi + 1) > of(lo, hi)) hi++;
-      while (lo > 0 && !taken.has(lo - 1) && of(lo - 1, hi) > of(lo, hi)) lo--;
+      // Another sentence has x in its place, and not only because nothing more alike stood there.
+      const others = (x: number) => same.includes(x) || then.some((t, k) => k !== i && next[k] === x && alike(wordsOf(t), wordsOf(now[x]!)) >= alike(words, wordsOf(now[x]!)));
+      // A sentence that says what the wording so far leaves out is the rest of it, however much `main` added to that half.
+      const rest = (x: number) => {
+        const sofar = wordsOf(now.slice(lo, hi).join(" "));
+        const left = new Set(content([...words]).filter((w) => !sofar.has(w)));
+        const told = wordList(now[x]!);
+        if (!says(told, left, sofar)) return false;
+        // A lone word with no subject before it opens another thought, as in "Ten retries follow", and carries nothing on.
+        return left.size > 1 || told.slice(0, told.findIndex((w) => left.has(w))).some((w) => JOINING_WORDS.has(w) || !FUNCTION_WORDS.has(w));
+      };
+      while (hi < now.length && !others(hi) && (of(lo, hi + 1) > of(lo, hi) || rest(hi))) hi++;
+      while (lo > 0 && !others(lo - 1) && (of(lo - 1, hi) > of(lo, hi) || rest(lo - 1))) lo--;
     }
     out.push({ main: unique([j, own]).filter((x) => x >= 0).map((x) => now[x]!), wording: now.slice(lo, hi).join(" ") });
   }
@@ -210,6 +225,29 @@ function mergedInto(then: string[], now: string[], { same, next }: Line, i: numb
     if (part > ownPart && part > most) [best, most] = [next[k]!, part];
   }
   return best;
+}
+
+/**
+ * Whether the Before quotes a new sentence of `main` that says what `quote` did, though it doesn't stand in its place, as
+ * when `main` both moved and reworded it. It holds at least two of the quote's content words and half of them, and is more
+ * like the quote than `wordings`, what was found in its place. It isn't the rewording of another sentence of `then`:
+ * one at least as like it counts as its source, unless it also says what the quote adds to that one.
+ */
+function quotedElsewhere(then: string[], now: string[], { same }: Line, quote: string, wordings: string[], quoted: (m: string) => boolean): boolean {
+  const words = wordsOf(quote);
+  const own = new Set(content([...words]));
+  return now.some((m, j) => {
+    if (same.includes(j) || then.includes(m) || !quoted(m)) return false;
+    const told = wordsOf(m);
+    const n = shared(own, told);
+    const score = alike(words, told);
+    if (n < 2 || 2 * n < own.size || wordings.some((w) => alike(words, wordsOf(w)) >= score)) return false;
+    return !then.some((t, k) => {
+      if (same[k]! >= 0 || holds(t, quote) || holds(quote, t)) return false;
+      const other = wordsOf(t);
+      return alike(other, told) >= score && !says(wordList(m), new Set([...own].filter((w) => !other.has(w))), other);
+    });
+  });
 }
 
 /** The new sentence a sentence with nothing in its place was moved to or merged into, or -1 for none. */

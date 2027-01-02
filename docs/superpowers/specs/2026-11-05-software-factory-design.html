@@ -5837,7 +5837,11 @@ Feature: Export invoices to CSV
 
     The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
 
-    The times it holds now come from CI's run 53055341531, on <code>main</code> at 839f5d8 on 2026-12-31.
+    The file names the CI run its times came from (#1636).
+
+    The script writes nothing without that run's URL, or when a scenario failed in the run.
+
+    The unit tests fail when the file names no GitHub Actions run of this repo.
 
     A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.
 

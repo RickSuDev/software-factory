@@ -69,7 +69,7 @@ const AFTERS: Record<string, string> = {
   "§7": "Claiming. The scheduler takes a lease on the item and the cell renews it every 30 seconds.",
   "policy/dor.md": "The item fits one Sprint and has a Size of 8 or less.",
 };
-const OWNER = "olive";
+export const OWNER = "olive";
 const VIEWER = "vic";
 
 export type Role = "viewer" | "operator" | "owner";
@@ -412,7 +412,7 @@ export async function openPage(world: object, login: string): Promise<void> {
 }
 
 /** Sends an approval of the item's rule changes to the API as `login`, with the hash of those the API shows them. */
-async function postApproval(world: object, login: string): Promise<number> {
+export async function postApproval(world: object, login: string): Promise<number> {
   const c = ctx(world);
   await user(login, roleOf(c, login));
   const shown = await callApi(api(world).app, pool(), login, "GET", `/v1/items/${item(world).id}`);

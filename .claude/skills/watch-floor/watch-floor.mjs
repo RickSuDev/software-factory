@@ -277,43 +277,47 @@ export function restartDone(floor, to) {
 
 /** How long cells may hold a Prepare restart the script posted before it withdraws it (#1621). */
 const WITHDRAW_AFTER_MS = 60 * 60_000;
-/** The factory's controls that Resume lifts along with Prepare restart (setOverride in src/store/overrides.ts). */
-const LIFTED_BY_RESUME = ["pause", "drain", "kill", "restart"];
 
 /**
  * Waits until no cell runs under Prepare restart, and answers how the wait ended: {} once none does, { stop } with a
  * STOP line's text, or { held, minutes } when it withdrew the Prepare restart an hour after it was posted, naming the
  * items whose cells still ran (#1621). reason is the one the script posted it with, null when it adopted one already in
- * force, which it never withdraws since the owner may have posted it. withdraw asks for Resume, which lifts Drain,
- * Pause and the kill switch too, so the wait goes on while any control but the script's own is in force.
+ * force, which it never withdraws since the owner may have posted it. withdraw clears only the one the script posted, so
+ * whatever else the owner has in force, or sets while it runs, stays. It fails with a 409 when that one is gone already.
  * A withdrawal that got no answer or a 5xx may still have gone through. The wait counts it as done only when the very next
- * poll shows Prepare restart cleared. After a later poll somebody else may have cleared it, so it ends on a STOP line.
- * When the time runs out before the Floor answers again, the STOP line says the withdrawal may have gone through.
+ * poll shows the script's Prepare restart cleared. After a later poll somebody else may have cleared it, so it ends on a
+ * STOP line. When the time runs out before the Floor answers again, the STOP line says the withdrawal may have gone through.
  */
 export async function waitForCells({ reason, floor, withdraw, say, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const since = now();
   let failed = null; // the error of the last withdrawal that failed
+  let lost = false; // whether any withdrawal may have gone through without the script learning it
   let unsure = null; // a withdrawal that may have gone through, until the Floor answers: { held, minutes, error, poll }
-  let others = []; // the owner's controls in force at the last answer
   for (let i = 0; ; i++) {
     const f = await floor();
+    // The owner may have a Prepare restart in force too, so the script knows its own by its reason. Once only the owner's
+    // is left, the wait goes on as under one it adopted.
+    const own = reason !== null && !!f?.factory.some((o) => o.kind === "restart" && o.reason === reason);
+    if (f && !own && unsure?.poll === i - 1) return { held: unsure.held, minutes: unsure.minutes };
     if (f && !f.restart) {
-      if (unsure?.poll === i - 1) return { held: unsure.held, minutes: unsure.minutes };
       const by = unsure
         ? `by Resume, a worker restart or the script's own withdrawal after ${unsure.minutes} minutes, which got no good answer (${unsure.error}) while ${unsure.held.join(", ")} held it`
         : "by Resume or a worker restart";
       return { stop: `Prepare restart was cleared during the drain, ${by}; cells may be claiming again, so nothing was restarted` };
     }
-    if (f) unsure = null; // Prepare restart is still on, so that withdrawal didn't go through
+    if (f) unsure = null; // a Prepare restart is still on, so cells don't claim again, whichever one it is
     if (f?.restart.running === 0) return {};
-    if (f) others = f.factory.filter((o) => LIFTED_BY_RESUME.includes(o.kind) && !(o.kind === "restart" && o.reason === reason)).map((o) => o.kind);
-    const due = reason !== null && now() - since >= WITHDRAW_AFTER_MS;
-    if (f && due && !others.length) {
+    if (own && now() - since >= WITHDRAW_AFTER_MS) {
       const held = f.productionLine.filter((r) => r.state === "InProgress").map((r) => `#${r.external_id}${r.stage ? ` (${r.stage})` : ""}`);
       const minutes = Math.floor((now() - since) / 60_000);
       // The Floor reads its count and its rows apart, so a cell that ends in between leaves no row to name.
       if (held.length) {
         try { await withdraw(); return { held, minutes }; } catch (e) {
+          // Cleared between the Floor's answer and the withdrawal. Asking again would only be refused again.
+          if (e.status === 409) {
+            const by = lost ? "by Resume, a worker restart or an earlier withdrawal of the script's own that got no good answer" : "by Resume or a worker restart";
+            return { stop: `Prepare restart was already cleared when the script asked to withdraw it after ${minutes} minutes, ${by}, with ${held.join(", ")} still running; cells may be claiming again, so nothing was restarted` };
+          }
           // A lost answer, an ended session or a 5xx may pass, so a later poll asks again. Any other answer is a refusal.
           if (e.status && e.status !== 401 && e.status < 500) {
             return { stop: `the withdrawal failed (${e.message}) after ${minutes} minutes, with ${held.join(", ")} still running; nothing was restarted and Prepare restart is still on` };
@@ -321,7 +325,7 @@ export async function waitForCells({ reason, floor, withdraw, say, now = Date.no
           if (!failed) say(`the withdrawal of Prepare restart got no good answer (${e.message}); asking again`);
           failed = e.message;
           // A 401 is turned away before it changes anything.
-          if (e.status !== 401) unsure = { held, minutes, error: e.message, poll: i };
+          if (e.status !== 401) { lost = true; unsure = { held, minutes, error: e.message, poll: i }; }
         }
       }
     }
@@ -330,9 +334,7 @@ export async function waitForCells({ reason, floor, withdraw, say, now = Date.no
       if (unsure) {
         return { stop: `${running}; the withdrawal after ${unsure.minutes} minutes got no good answer (${unsure.error}) while ${unsure.held.join(", ")} held the restart, and the Floor hasn't answered since, so Prepare restart may be off and cells may be claiming again; nothing was restarted` };
       }
-      const why = failed ? `the withdrawal failed (${failed}); ` : "";
-      const kept = due && others.length ? `, since withdrawing it would lift the owner's ${others.join(", ")} too` : "";
-      return { stop: `${running}; ${why}Prepare restart is left on${kept}` };
+      return { stop: `${running}; ${failed ? `the withdrawal failed (${failed}); ` : ""}Prepare restart is left on` };
     }
     await sleep(30_000);
   }
@@ -348,10 +350,11 @@ export function floorSession({ jar, signIn, call }) {
     floor: async () => {
       try { return await call(jar ??= await signIn(), "/bff/v1/floor"); } catch (e) { if (e.status === 401 || !e.status) jar = null; return null; }
     },
-    override: async (kind, reason) => {
+    // more holds what a kind needs besides its reason, as withdraw_restart does (src/api/main.ts).
+    override: async (kind, reason, more = {}) => {
       try {
         return await call(jar ??= await signIn(), "/bff/v1/overrides", {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, reason }),
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, reason, ...more }),
         });
       } catch (e) { if (e.status === 401) jar = null; throw e; }
     },
@@ -404,7 +407,8 @@ async function restart() {
 
   const end = await waitForCells({
     reason, floor, say,
-    withdraw: () => override("resume", "Withdrawing the watch-floor skill's own Prepare restart, which running cells held for an hour (watch-floor)."),
+    // Not resume, which also lifts any Drain, Pause or kill switch the owner sets before it arrives.
+    withdraw: () => override("withdraw_restart", "Running cells held the watch-floor skill's Prepare restart for an hour (watch-floor).", { restart: reason }),
   });
   if (end.stop) stop(end.stop, 5);
   if (end.held) {

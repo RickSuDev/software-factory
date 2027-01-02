@@ -11685,11 +11685,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     It never withdraws a Prepare restart that was already in force when it started, since the owner may have posted it.
 
-    Withdrawing uses Resume, which also lifts Drain, Pause and the kill switch,
-
-    so it leaves its own on while the owner has any of those, or a Prepare restart too, in force.
-
     It then gives up after 120 minutes.
+
+    Withdrawing clears only the Prepare restart the skill posted.
+
+    Unlike Resume, it lifts no Drain, Pause, kill switch or other Prepare restart, even one the owner sets at the same moment.
 
     The skill lists priorities from the factory's database,
 

@@ -15,7 +15,8 @@
 // that has passed to a file before a wait ends, and the fake Floor reads it there.
 //
 // The fake Floor is the BFF and Keycloak in one HTTP server. It answers as the real one does (src/api/main.ts,
-// src/api/reads.ts, src/store/overrides.ts): Resume lifts Prepare restart, Drain and Pause alike, an item whose cell has
+// src/api/reads.ts, src/store/overrides.ts): Resume lifts Prepare restart, Drain and Pause alike, a withdrawal
+// clears only the Prepare restart posted with the reason it gives, an item whose cell has
 // ended its claim is back in the queue, and a restarted worker clears Prepare restart.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
@@ -154,8 +155,8 @@ async function startFloor(c: Ctx, clockFile: string, aspireFile: string): Promis
     };
   };
   const override = (body: string): { status: number; error?: string } => {
-    const { kind, reason } = JSON.parse(body) as { kind?: string; reason?: string };
-    if (!kind || !["resume", ...LIFTED_BY_RESUME].includes(kind) || !reason?.trim()) {
+    const { kind, reason, restart } = JSON.parse(body) as { kind?: string; reason?: string; restart?: string };
+    if (!kind || !["resume", "withdraw_restart", ...LIFTED_BY_RESUME].includes(kind) || !reason?.trim()) {
       return { status: 400, error: "an override needs a kind that fits its scope and a reason" };
     }
     if (kind === "resume") {
@@ -163,6 +164,14 @@ async function startFloor(c: Ctx, clockFile: string, aspireFile: string): Promis
       if (c.refuses) return { status: 403, error: "you can't override the factory" };
       for (const k of LIFTED_BY_RESUME) c.inForce.delete(k);
       return { status: 201 };
+    }
+    if (kind === "withdraw_restart") {
+      const found = restart !== undefined && c.inForce.get("restart") === restart;
+      c.withdrawals.push({ minute: minute(), taken: found && !c.refuses });
+      if (c.refuses) return { status: 403, error: "you can't override the factory" };
+      if (!found) return { status: 409, error: "no Prepare restart you posted with that reason is in force" };
+      c.inForce.delete("restart");
+      return { status: 200 };
     }
     if (kind === "restart") {
       c.posted = true;

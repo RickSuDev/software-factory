@@ -142,22 +142,65 @@ describe("watch-floor --restart, the wait for the cells", () => {
     assert.deepEqual((await wait((m) => shown(m < 60 ? 1 : 0))).end, {});
   });
 
-  // Resume lifts every one of these, and a second Prepare restart is the owner's own.
-  for (const kind of ["drain", "pause", "kill", "restart"]) {
-    test(`never withdraws while the owner's ${kind} is in force`, async () => {
-      const { end, asked } = await wait((m) => shown(1, [{ kind: "restart", reason: OURS }, ...(m >= 30 ? [{ kind, reason: "the owner's" }] : [])]));
-      assert.deepEqual(asked, []);
-      assert.match(end.stop!, new RegExp(`Prepare restart is left on.*owner's ${kind}`));
+  // The withdrawal clears only the script's own request, so none of these holds it up, and a second restart is the owner's.
+  for (const kind of ["drain", "pause", "kill", "restart", "wip"]) {
+    test(`withdraws its own at the hour while the owner's ${kind} is in force`, async () => {
+      const { end, asked } = await wait(() => shown(1, [{ kind: "restart", reason: OURS }, { kind, reason: "the owner's" }]));
+      assert.deepEqual(asked, [60]);
+      assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+    });
+
+    test(`lifts no ${kind} the owner sets after the Floor's answer and before the withdrawal`, async () => {
+      let ms = 0;
+      const ours = { kind: "restart", reason: OURS }, owners = { kind, reason: "the owner's" };
+      let inForce = [ours];
+      const { floor, override } = floorSession({
+        jar: "s", signIn: async () => "s",
+        call: async (_jar, path, init) => {
+          if (path.endsWith("/floor")) {
+            const answer = shown(1, inForce);
+            if (ms === 60 * 60_000) inForce = [...inForce, owners];
+            return answer;
+          }
+          // As src/api/main.ts answers: withdraw_restart clears the one it names, and resume would clear them all.
+          const sent = JSON.parse((init as { body: string }).body) as { kind: string; restart?: string };
+          inForce = sent.kind === "resume" ? [] : inForce.filter((o) => !(sent.kind === "withdraw_restart" && o.kind === "restart" && o.reason === sent.restart));
+          return { ok: true };
+        },
+      });
+      const end = await waitForCells({
+        reason: OURS, floor, withdraw: () => override("withdraw_restart", "r", { restart: OURS }),
+        say: () => {}, now: () => ms, sleep: async (n: number) => { ms += n; },
+      });
+      assert.deepEqual(end.held, ["#1379 (self_review)"]);
+      assert.deepEqual(inForce, [owners]);
     });
   }
 
-  test("withdraws once the owner's control is gone", async () => {
-    const { asked } = await wait((m) => shown(1, [{ kind: "restart", reason: OURS }, ...(m < 75 ? [{ kind: "pause", reason: "r" }] : [])]));
-    assert.deepEqual(asked, [75]);
+  test("counts a lost withdrawal as done when the next poll shows only the owner's Prepare restart", async () => {
+    const { end } = await wait((m) => shown(1, [{ kind: "restart", reason: m > 60 ? "the owner's" : OURS }]), () => fail());
+    assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
   });
 
-  test("still withdraws under a WIP pin, which Resume doesn't lift", async () => {
-    assert.deepEqual((await wait(() => shown(1, [{ kind: "restart", reason: OURS }, { kind: "wip", reason: "r" }]))).asked, [60]);
+  test("goes on under the owner's Prepare restart once its own is cleared, and never withdraws that one", async () => {
+    const at = (ends: number) => (m: number) => shown(m < ends ? 1 : 0, [{ kind: "restart", reason: m > 10 ? "the owner's" : OURS }]);
+    const ended = await wait(at(90));
+    assert.deepEqual([ended.end, ended.asked], [{}, []]);
+    const held = await wait(at(250));
+    assert.deepEqual(held.asked, []);
+    assert.match(held.end.stop!, /after 120 minutes; Prepare restart is left on/);
+  });
+
+  test("asks once and stops when Prepare restart is already gone as it withdraws", async () => {
+    const { end, asked } = await wait(() => shown(1), () => fail(409));
+    assert.deepEqual(asked, [60]);
+    assert.match(end.stop!, /already cleared when the script asked to withdraw it after 60 minutes, by Resume or a worker restart, with #1379/);
+  });
+
+  test("says an earlier lost withdrawal may have cleared it when a later one finds it gone", async () => {
+    const { end, asked } = await wait(() => shown(1), (m) => fail(m > 60 ? 409 : 502));
+    assert.deepEqual(asked, [60, 60.5]);
+    assert.match(end.stop!, /or an earlier withdrawal of the script's own/);
   });
 
   test("waits for the Floor to name an item before it withdraws", async () => {
@@ -185,8 +228,8 @@ describe("watch-floor --restart, the wait for the cells", () => {
   });
 
   test("never claims a clearing that comes after the Floor showed the failed withdrawal hadn't gone through", async () => {
-    const ours = { kind: "restart", reason: OURS };
-    const { end, asked, minute } = await wait((m) => shown(1, m >= 90 ? [] : m > 60 ? [ours, { kind: "drain", reason: "r" }] : [ours]), () => fail(502));
+    // With no item to name, the script doesn't ask again.
+    const { end, asked, minute } = await wait((m) => (m > 60 && m < 90 ? { ...shown(1), productionLine: [] } : shown(1, m >= 90 ? [] : undefined)), () => fail(502));
     assert.deepEqual(asked, [60]);
     assert.equal(minute, 90);
     assert.match(end.stop!, /cleared during the drain, by Resume or a worker restart;/);
@@ -216,7 +259,7 @@ describe("watch-floor --restart, the wait for the cells", () => {
       },
     });
     const end = await waitForCells({
-      reason: OURS, floor, withdraw: () => override("resume", "r"),
+      reason: OURS, floor, withdraw: () => override("withdraw_restart", "r", { restart: OURS }),
       say: () => {}, now: () => ms, sleep: async (n: number) => { ms += n; },
     });
     assert.deepEqual(posted, [60, 60.5]);
@@ -232,7 +275,7 @@ describe("watch-floor --restart, the wait for the cells", () => {
   // The withdrawal at minute 60 or at the last poll loses its answer, and the time runs out before the Floor answers again.
   for (const [when, at, minutes] of [
     ["the Floor stays silent to the end", (m: number) => (m > 60 ? null : shown(1)), 60],
-    ["it was sent at the last poll", (m: number) => shown(1, [{ kind: "restart", reason: OURS }, ...(m < 120 ? [{ kind: "drain", reason: "r" }] : [])]), 120],
+    ["it was sent at the last poll", (m: number) => (m < 120 ? { ...shown(1), productionLine: [] } : shown(1)), 120],
   ] as const) {
     test(`says at the limit that an unanswered withdrawal may have gone through when ${when}`, async () => {
       const { end, asked, minute } = await wait(at, () => fail());

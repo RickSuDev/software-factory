@@ -21,4 +21,4 @@ export function floorSession(deps: {
   jar: unknown;
   signIn: () => Promise<unknown>;
   call: (jar: unknown, path: string, init?: object) => Promise<unknown>;
-}): { floor: () => Promise<FloorView | null>; override: (kind: string, reason: string) => Promise<unknown> };
+}): { floor: () => Promise<FloorView | null>; override: (kind: string, reason: string, more?: object) => Promise<unknown> };

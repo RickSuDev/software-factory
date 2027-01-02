@@ -2,7 +2,7 @@
 // stage (#1340), or closed without a merge while they waited at address or pr-review (#596).
 import type pg from "pg";
 import type { RepoHost } from "../adapters/types.ts";
-import { ANSWERED } from "./items.ts";
+import { ANSWERED, UNBLOCKED } from "./items.ts";
 import { repoName } from "./runs.ts";
 
 /** What the worker prints as it starts, the live evidence for a claim the scheduler rarely has to pass over. */
@@ -28,7 +28,7 @@ export async function prWaits(c: pg.Pool | pg.PoolClient): Promise<PrWait[]> {
      from item i
      join lateral (select * from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
      join repo on repo.id = r.repo_id
-     where (i.state = 'Queued' or ${ANSWERED}) and not i.held and cardinality(i.blocked_by) = 0
+     where (i.state = 'Queued' or ${ANSWERED}) and not i.held and ${UNBLOCKED}
        and r.pr_number is not null and r.merge_sha is null`,
   )).rows;
   return rows.map((r) => ({ itemId: r.id, repo: repoName(r.repo_url), pr: r.pr_number, stage: r.next_stage }));

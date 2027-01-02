@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { RateLimitHold } from "../adapters/github/rate-limit.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { PENDING_CI_CAP_MS } from "../core/ci-wait.ts";
+import { waitLine, type DataWait } from "../core/data-wait.ts";
 import { currentWaits, recordOverdue, waitEndedAt, waitLimit, type CurrentWait } from "../store/ci-wait-overdue.ts";
 import { answeredCi, capsOf, waitingOnCi } from "../store/ci-wait.ts";
 import type { Actor } from "../store/events.ts";
@@ -141,12 +142,13 @@ async function reasonsOf(d: ReportDeps, seen: Claiming, over: CurrentWait[]): Pr
   const empty = (await d.pool.query<{ id: string; ext: string }>(
     "select id, external_id as ext from item where id = any($1::uuid[]) and state <> 'InProgress' order by external_id",
     [(seen.kept ?? []).filter((id) => !seen.claimed.includes(id))])).rows;
-  const items = (await d.pool.query<{ id: string; held: boolean; blocked_by: string[]; start_now: boolean }>(
-    `${CLAIM_KEYS} select i.id, i.held, i.blocked_by, k.sn as start_now from item i join claim_key k on k.id = i.id where i.id = any($1::uuid[])`, [over.map((w) => w.itemId)])).rows;
+  const items = (await d.pool.query<{ id: string; held: boolean; blocked_by: string[]; waits_for_data: DataWait[]; start_now: boolean }>(
+    `${CLAIM_KEYS} select i.id, i.held, i.blocked_by, i.waits_for_data, k.sn as start_now from item i join claim_key k on k.id = i.id where i.id = any($1::uuid[])`, [over.map((w) => w.itemId)])).rows;
   return new Map(items.map((i) => {
     const own: string[] = [];
     if (i.held) own.push("The item is on Hold");
     if (i.blocked_by.length) own.push(`The item waits on ${names(i.blocked_by)}, still open`);
+    own.push(...i.waits_for_data.map(waitLine));
     const gone = seen.gone?.get(i.id);
     if (gone) own.push(gone === "merged" ? "The item's PR has merged, and the factory hasn't moved the item on yet" : "The item's PR was closed without a merge");
     // While GitHub's reads are held back, every item waiting on CI is passed over unread, which the hold's reason says.

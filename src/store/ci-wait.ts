@@ -6,7 +6,7 @@ import type { RepoHost } from "../adapters/types.ts";
 import { ciPendingCapMs } from "../config/repo-config.ts";
 import { cancelledWaitEnds, NONE_AFTER_MS, PENDING_CI_CAP_MS, type CarriedRerun } from "../core/ci-wait.ts";
 import { pendingCiNames } from "../core/questions.ts";
-import { ANSWERED } from "./items.ts";
+import { ANSWERED, UNBLOCKED } from "./items.ts";
 import { repoName, runBranch } from "./runs.ts";
 
 /** #725: the branch a factory PR merges into, whose rules name the checks it requires. */
@@ -239,7 +239,7 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
      join lateral (select id, repo_id, pr_number, next_stage, started_at from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
      left join lateral (select at, payload from event e where e.item_id = i.id and e.kind = 'transition' order by e.at desc, e.id desc limit 1) e on true
      join repo on repo.id = r.repo_id
-     where (i.state = 'Queued' or ${ANSWERED}) and not i.held and cardinality(i.blocked_by) = 0
+     where (i.state = 'Queued' or ${ANSWERED}) and not i.held and ${UNBLOCKED}
        and ($1::uuid is null or i.id = $1) and r.next_stage = 'address' and r.pr_number is not null`,
     [only ?? null, CONTEXT_FAILED],
   )).rows;

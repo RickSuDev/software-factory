@@ -1,0 +1,145 @@
+// #1731: when a data collection PBI's count starts, and what it counts.
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { amountHeldTo, dataWait, startCount, uncounted, type CountingDeps, type DataIssue } from "./data-count.ts";
+import { withTx } from "./db.ts";
+import { claimNext, factoryQueue, prWork } from "./items.ts";
+import { dbTest, startTestDb } from "./test-db.ts";
+
+const REPO = "acme/factory";
+const T0 = new Date("2026-12-05T12:00:00Z");
+const later = (ms: number) => new Date(T0.getTime() + ms);
+const closed = (externalId: string, line: string, more: Partial<DataIssue> = {}): DataIssue =>
+  ({ externalId, repo: REPO, open: false, closedAs: "completed", labels: ["Data-Collection"], body: `## Enough data\n\n${line}\n`, ...more });
+
+test("amountHeldTo holds only to a closed, completed data collection issue with an amount", () => {
+  assert.equal(amountHeldTo(closed("1", "7 days"))?.need, 7);
+  assert.equal(amountHeldTo(closed("1", "7 days", { closedAs: undefined }))?.need, 7, "a close with no recorded reason counts as completed");
+  for (const other of [{ open: true }, { closedAs: "not_planned" as const }, { closedAs: "duplicate" as const }, { labels: [] }, { body: "" }]) {
+    assert.equal(amountHeldTo(closed("1", "7 days", other)), null, JSON.stringify(other));
+  }
+});
+
+describe("the count of a data collection PBI", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  let source: string;
+  let repos: Record<string, string>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+  beforeEach(async () => {
+    await db.pool.query("truncate item, backlog_source, repo cascade");
+    source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    repos = {};
+    for (const r of [REPO, "acme/shop"]) {
+      repos[r] = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('fake', $1) returning id", [`https://github.com/${r}`])).rows[0].id;
+    }
+  });
+
+  async function item(ext: string, state: string, merge?: string, repo = REPO): Promise<string> {
+    const id = (await db.pool.query<{ id: string }>(
+      "insert into item (source_id, external_id, title, state, repo, data_collection_label) values ($1, $2, $2, $3, $4, true) returning id", [source, ext, state, repo],
+    )).rows[0].id;
+    if (merge) {
+      await db.pool.query(
+        "insert into run (item_id, run_number, next_stage, config_sha, sop_version, scenarios_sha, repo_id, merge_sha) values ($1, 1, 'green', 'c', 's', 'x', $2, $3)", [id, repos[repo], merge]);
+    }
+    return id;
+  }
+  /** A factory running `sha`, or nothing it can tell, over the commits `holds` lists. */
+  const deps = (sha: string | null, holds: string[] = [], now = T0): CountingDeps => ({
+    pool: db.pool, sourceId: source, now, factory: { repo: "Acme/Factory", commit: async () => (sha ? { sha } : null) },
+    repoHost: { holdsCommit: async (_r, _s, ancestor) => holds.includes(ancestor) },
+  });
+  const since = async (ext: string) =>
+    (await db.pool.query<{ since: Date }>("select since from data_count where external_id = $1", [ext])).rows[0]?.since;
+  const start = (d: CountingDeps, externalId: string, closedToo = false, repo = REPO) => startCount(d, { externalId, repo }, closedToo);
+
+  test("starts only once the PBI is Done and the running commit holds its merge, and never again", async () => {
+    const id = await item("400", "Accepted", "m1");
+    await start(deps("run", ["m1"]), "400", true);
+    assert.equal(await since("400"), undefined, "it isn't Done");
+    await db.pool.query("update item set state = 'Done' where id = $1", [id]);
+    await start(deps("old"), "400");
+    await start(deps(null), "400");
+    assert.equal(await since("400"), undefined, "the running commit doesn't hold the merge, or isn't known");
+    assert.deepEqual(await uncounted(db.pool, source), [{ externalId: "400", repo: REPO }]);
+    await start(deps("run", ["m1"]), "400");
+    assert.deepEqual(await since("400"), T0);
+    assert.deepEqual(await uncounted(db.pool, source), []);
+    await start(deps("m1", [], later(1000)), "400");
+    assert.deepEqual(await since("400"), T0);
+  });
+
+  test("a split PBI waits for each child's merge, and one in another repo for no commit", async () => {
+    const parent = await item("400", "Done");
+    await item("401", "Done", "m1");
+    await item("402", "Done", "m2");
+    for (const [n, ext] of ["401", "402"].entries()) {
+      await db.pool.query("insert into split_child (parent_id, position, external_id, title, url) values ($1, $2, $3, 't', 'u')", [parent, n, ext]);
+    }
+    await start(deps("run", ["m1"]), "400");
+    assert.equal(await since("400"), undefined);
+    await start(deps("run", ["m1", "m2"]), "400");
+    assert.deepEqual(await since("400"), T0);
+    await item("500", "Done", "m9", "acme/shop");
+    await start(deps(null), "500", false, "acme/shop");
+    assert.deepEqual(await since("500"), T0);
+  });
+
+  test("one a person finished by hand starts once its issue is closed as completed", async () => {
+    await item("400", "Abandoned");
+    for (const ext of ["400", "999"]) {
+      await start(deps("run"), ext);
+      assert.equal(await since(ext), undefined);
+      await start(deps("run"), ext, true);
+      assert.deepEqual(await since(ext), T0);
+    }
+  });
+
+  test("counts nothing before it starts, then attempts, finished items and days after it", async () => {
+    const id = await item("400", "Done", "m1");
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const attempt = (stage: string, n: number, ended: Date | null) => db.pool.query(
+      "insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at) values ($1, $2, $3, 'passed', $4, $5)", [run, stage, n, T0, ended]);
+    await attempt("red", 1, T0);
+    await attempt("red", 2, later(1));
+    await attempt("red", 3, null);
+    await attempt("green", 1, later(1));
+    const have = async (line: string, now = later(1000)) => (await dataWait(db.pool, closed("400", line), now))?.have;
+    assert.equal(await have("9 red attempts"), 0);
+    await start(deps("m1"), "400");
+    assert.equal(await have("9 red attempts"), 1);
+    assert.equal(await have("1 red attempts"), undefined);
+
+    const moved = (itemId: string, to: string, at: Date) => db.pool.query(
+      "insert into event (item_id, actor, actor_id, kind, payload, at) values ($1, 'system', 'unit', 'transition', $2, $3)", [itemId, JSON.stringify({ from: "Accepted", to }), at]);
+    await moved(id, "Done", T0);
+    const other = await item("401", "Done");
+    await moved(other, "Done", later(1));
+    await moved(other, "Done", later(2));
+    await moved(await item("402", "Abandoned"), "Abandoned", later(1));
+    assert.equal(await have("9 finished items"), 1, "an item counts once");
+
+    assert.equal(await have("7 days", later(7 * 86_400_000 - 1)), 6);
+    assert.equal(await have("7 days", later(7 * 86_400_000)), undefined);
+  });
+
+  test("an item short of its data isn't claimed, and one with a PR keeps no slot for it", async () => {
+    const id = await item("501", "Queued");
+    await db.pool.query(
+      "insert into run (item_id, run_number, next_stage, config_sha, sop_version, scenarios_sha, repo_id, pr_number) values ($1, 1, 'address', 'c', 's', 'x', $2, 7)", [id, repos[REPO]]);
+    const wait = { externalId: "400", repo: REPO, have: 1, need: 2, what: "red attempts" };
+    await db.pool.query("update item set waits_for_data = $2 where id = $1", [id, JSON.stringify([wait])]);
+    const claim = () => withTx(db.pool, (c) => claimNext(c, "scheduler", T0));
+    assert.deepEqual((await factoryQueue(db.pool)).map((r) => r.waits_for_data), [[wait]]);
+    assert.equal((await prWork(db.pool))[0].keeps, false);
+    assert.equal(await claim(), null);
+    await db.pool.query("update item set waits_for_data = '[]' where id = $1", [id]);
+    assert.equal((await prWork(db.pool))[0].keeps, true);
+    assert.equal((await claim())?.itemId, id);
+  });
+});

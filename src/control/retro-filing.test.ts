@@ -98,13 +98,14 @@ describe("where a retro PBI goes and what it says", () => {
 
   test("a missing fact is read from the reply, and one that lacks a part makes it unreadable (#1735)", () => {
     const ok = { title: "t", body: "b", acceptanceCriteria: ["c"] };
-    const fact = { fact: "how many\nbreaks", where: "the record", decision: "which rules" };
+    const fact = { fact: "how many\nbreaks", where: "the record", decision: "which rules", enough: "20 red attempts" };
     assert.deepEqual(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: fact }))?.missingFact, { ...fact, fact: "how many breaks" });
     assert.deepEqual(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: null })), ok);
     const ready = (v: unknown) => parseWrittenPbi(JSON.stringify({ ...ok, missingFact: { ...fact, ready: v } }))?.missingFact?.ready;
     assert.equal(ready(" It implements\nspec §6. "), "It implements spec §6.");
     for (const none of [undefined, null, " ", 6]) assert.equal(ready(none), undefined, String(none));
-    for (const broken of ["a fact", {}, { ...fact, where: " " }, { fact: "x", where: "y" }]) {
+    // #1731: nor is an amount that is missing or in another form ever filed.
+    for (const broken of ["a fact", {}, { ...fact, where: " " }, { fact: "x", where: "y" }, { ...fact, enough: undefined }, { ...fact, enough: "a few weeks" }]) {
       assert.equal(parseWrittenPbi(JSON.stringify({ ...ok, missingFact: broken })), null, JSON.stringify(broken));
     }
   });
@@ -382,7 +383,7 @@ describe("filing a Retro", dbTest, () => {
   const reply = (o: object, ok = true): AgentResult =>
     ({ ok, text: ok ? JSON.stringify(o) : "API Error", model: "m", tokensIn: 1, tokensOut: 1, costUsd: 0, usage: null, transcript: "", limit: null });
 
-  const fact = { fact: "how many breaks", where: "the record", decision: "which rules" };
+  const fact = { fact: "how many breaks", where: "the record", decision: "which rules", enough: "20 red attempts" };
   /** #1735: a writer that gives `missing` as each reply's missing fact, in turn, and the last one from then on. */
   const writing = (...missing: (typeof fact | null)[]): RetroFilingDeps["writer"] => async () =>
     reply({ title: "Stop it", body: "Why", acceptanceCriteria: ["It stops"], missingFact: missing.length > 1 ? missing.shift() : missing[0] });
@@ -762,7 +763,7 @@ describe("filing a Retro", dbTest, () => {
   }
 
   for (const boarded of [true, false]) {
-    test(`a data collection PBI that closed before the next try, ${boarded ? "on the board" : "refused by it"}, is linked, blocks nothing and isn't put on the board then (#1735)`, async () => {
+    test(`a data collection PBI that closed before the next try, ${boarded ? "on the board" : "refused by it"}, is linked, blocks until its data is in and isn't put on the board then (#1735, #1731)`, async () => {
       await recorded([imp]);
       const t = fake();
       const shop = boardOf("go", boarded ? 0 : 1);
@@ -781,8 +782,8 @@ describe("filing a Retro", dbTest, () => {
       assert.deepEqual(t.issues.map((i) => i.number), [1000, 1001]);
       const { body } = t.issues[1];
       assert.ok(body.includes("https://github.com/acme/shop/issues/1000 (closed)"), body);
-      assert.ok(!body.includes("blocks this until it closes") && blockerIn(body, body.match(/<!-- factory-retro \S+ -->/)![0]) === null, body);
-      assert.deepEqual(t.blocked, []);
+      assert.ok(!body.includes("blocks this until it closes") && blockerIn(body, body.match(/<!-- factory-retro \S+ -->/)![0]) === 1000, body);
+      assert.deepEqual(t.blocked, [[1001, 1000]]);
       assert.deepEqual(shop.added, [...before, "acme/shop#1001"]);
     });
   }
@@ -1111,6 +1112,23 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(drafts.length, 0, "the first draft goes back once");
     assert.deepEqual(t.issues.map((i) => i.title), [`Record ${fact.fact}`, "Stop it"]);
     assert.deepEqual(t.blocked, [[t.issues[1].number, t.issues[0].number]]);
+  });
+
+  test("of several closed data collection issues, the newest still short of its data blocks the retro PBI (#1731)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    const closed = (number: number, closedAs: "completed" | "not_planned", enough: string) => t.issues.push({
+      ...issue(number, false, `## Enough data\n\n${enough}\n`), closedAs, labels: [DATA_COLLECTION_LABEL], comments: [],
+    });
+    closed(400, "completed", "20 red attempts");
+    closed(401, "completed", "7 days");
+    closed(402, "completed", "a while");
+    closed(403, "not_planned", "7 days");
+    await fileDueRetros({ ...deps(t), writer: writing(fact), coveringFact: async () => [400, 401, 402, 403] });
+    const filed = t.issues.at(-1)!;
+    assert.deepEqual(t.blocked, [[filed.number, 401]]);
+    for (const n of [400, 401, 402, 403]) assert.ok(filed.body.includes(`/issues/${n} (closed)`), `${n} isn't linked`);
+    assert.ok(filed.body.includes("/issues/401 blocks this until the data it asks for is in, which was 0 of 7 days when this was filed:"), filed.body);
   });
 
   const NAMES_LINE = "- [ ] The item names the plan task or spec section it implements.\n";

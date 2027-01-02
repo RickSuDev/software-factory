@@ -335,6 +335,22 @@ describe("parseGitHubWebhook", () => {
 });
 
 describe("githubBacklog: one board read per poll (PBI 470)", () => {
+  test("blockers reads closed blockers too, each with its repo, close reason, labels and body (#1731)", async () => {
+    const data = [
+      { number: 90, state: "closed", state_reason: "completed", body: "## Enough data", labels: [{ name: "data-collection" }, "factory"], repository_url: "https://api.github.com/repos/acme/other" },
+      { number: 91, state: "closed", state_reason: null, body: null },
+      { number: 92, state: "open", state_reason: "reopened", labels: [] },
+    ];
+    const client = { async request() { return { data }; }, async graphql() { return {}; } };
+    const board = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client } as never, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap });
+    assert.deepEqual(await board.blockers!("5", "acme/shop"), [
+      { externalId: "90", repo: "acme/other", open: false, closedAs: "completed", labels: ["data-collection", "factory"], body: "## Enough data" },
+      { externalId: "91", repo: "acme/shop", open: false, labels: [], body: "" },
+      { externalId: "92", repo: "acme/shop", open: true, labels: [], body: "" },
+    ]);
+    assert.deepEqual(await board.openDependencies("5", "acme/shop"), ["92"]);
+  });
+
   type Node = { id: string; number: number; repo: string; labels?: string[]; /** Left out of what the board's search finds. */ unlisted?: boolean };
   /** An org board of `nodes`, 100 a page, counting each page asked for, each REST call, and answering `noProject` on that page. */
   type Field = { id: string; name: string; options?: { id: string; name: string }[] };

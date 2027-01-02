@@ -44,8 +44,9 @@
 //
 // #1735: when the writer says the fix depends on a fact no record holds, the retro PBI waits for that fact. Every issue
 // of the repo with the `data-collection` label, open or closed, whoever filed it, is weighed first, with those this
-// filing made. An open one that covers the fact blocks the retro PBI, and a closed one is linked and blocks nothing. When
-// none does, the factory files a data collection PBI, which says what to record, and blocks the retro PBI by it. Each
+// filing made. An open one that covers the fact blocks the retro PBI. When only closed ones do, the retro PBI links them,
+// and (#1731) the newest whose data isn't all in blocks it until it is. When none does, the factory files a data
+// collection PBI, which says what to record and how much data is enough, and blocks the retro PBI by it. Each
 // holds a marker, and the retro PBI's names its blocker, so a try that stopped partway is gone on with: neither is filed
 // twice, and a missing blocker is added. The retro PBI goes on the board only once its blocker is there.
 //
@@ -59,6 +60,8 @@ import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import type { CloseReason } from "../adapters/types.ts";
+import type { DataWait } from "../core/data-wait.ts";
+import { AMOUNT_FORMS, amountOf, ENOUGH_DATA_HEADING } from "../core/enough-data.ts";
 import { fenced } from "../core/fence.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { issueUrl } from "../core/links.ts";
@@ -67,6 +70,7 @@ import { authoringFaults, PLACEHOLDER, rulesOnMain, rulesPart, type RulesFile } 
 import { parseRuleChanges, SPEC_PATH } from "../gate/rule-changes.ts";
 import { loadPolicy, type DefaultPolicies, type Policy, type Verdict } from "../policy/policy.ts";
 import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
+import { dataWait } from "../store/data-count.ts";
 import { currentEffort } from "../store/effort.ts";
 import { repoName } from "../store/runs.ts";
 import { checkClaim, codeOnce, type CheckAgent, type CheckCode, type Checked, type CheckVerdict } from "./retro-check.ts";
@@ -480,10 +484,11 @@ export function writerPrompt(p: { source: RetroSource; imp: RetroImprovement; re
     "",
     "Say also whether the fix depends on a fact that no record holds, such as how often the problem happens when nothing counts it.",
     'Most fixes depend on none, and then "missingFact" is null. Name a fact only when the fix can\'t be chosen, or shown to be worth making, without it.',
-    'When it does depend on one, "missingFact" says what to record, where to record it, and which decision needs it. The factory then files a separate PBI that collects the fact and blocks this one by it, so this PBI\'s own criteria don\'t ask for the recording.',
+    'When it does depend on one, "missingFact" says what to record, where to record it, which decision needs it, and how much data is enough to decide. The factory then files a separate PBI that collects the fact and blocks this one by it, so this PBI\'s own criteria don\'t ask for the recording.',
     "",
     'Reply with one JSON object and nothing else, in this shape: {"title": "...", "body": "...", "acceptanceCriteria": ["...", "..."], "missingFact": null}.',
-    'With a missing fact, "missingFact" is {"fact": "what to record", "where": "where to record it", "decision": "the decision that needs it", "ready": "what the Definition of Ready asks every item to name"}, each a short phrase.',
+    'With a missing fact, "missingFact" is {"fact": "what to record", "where": "where to record it", "decision": "the decision that needs it", "enough": "how much data is enough", "ready": "what the Definition of Ready asks every item to name"}, each a short phrase.',
+    `"enough" is ${AMOUNT_FORMS}, with your own number. This PBI waits until that much has been recorded, so ask for no more than the decision needs. An amount in another form can't be read.`,
     'The factory writes the PBI that collects the fact from those alone, and it must pass the Definition of Ready above too. So "ready" says, in a sentence or two about the recording and not about the fix, whatever that Definition of Ready asks an item to name, such as "It implements spec §N" with the section\'s real number. Leave "ready" out when it asks for nothing of the kind.',
     "The title says the change to make. The body says why, and what to change, in Markdown without an acceptance criteria section. Each acceptance criterion is one testable statement, and there is at least one.",
     ISSUE_REFERENCE_RULE,
@@ -497,15 +502,18 @@ export type WrittenPbi = { title: string; body: string; acceptanceCriteria: stri
 function parseMissingFact(v: unknown): MissingFact | null | undefined {
   if (v === undefined || v === null) return null;
   if (typeof v !== "object") return undefined;
-  const { fact, where, decision, ready } = v as Record<string, unknown>;
+  const { fact, where, decision, ready, enough } = v as Record<string, unknown>;
   const line = (x: unknown) => (typeof x === "string" ? x.trim().replace(/\s+/g, " ") : "");
-  const out = { fact: line(fact), where: line(where), decision: line(decision), ...(line(ready) ? { ready: line(ready) } : {}) };
+  // #1731: an amount in none of the three forms would let the fix start with no data in, so it's never filed.
+  if (!amountOf(line(enough))) return undefined;
+  const out = { fact: line(fact), where: line(where), decision: line(decision), enough: line(enough), ...(line(ready) ? { ready: line(ready) } : {}) };
   return out.fact && out.where && out.decision ? out : undefined;
 }
 
 /**
  * The PBI in the writer's reply, or null when the reply isn't one. #1735: a missing fact given without what to record,
- * where or which decision needs it makes the reply unreadable, so the fix isn't filed as if it depended on nothing.
+ * where or which decision needs it, or (#1731) with no readable amount of data that is enough, makes the reply
+ * unreadable, so the fix isn't filed as if it depended on nothing.
  */
 export function parseWrittenPbi(text: string): WrittenPbi | null {
   const o = jsonObject(text);
@@ -528,8 +536,15 @@ export function holdsPlaceholder(w: WrittenPbi): boolean {
   return parseRuleChanges(w.body).some((c) => isPlaceholder(c.before) || isPlaceholder(c.after));
 }
 
-/** #1735: the data collection issues that cover the fact a retro PBI depends on: the open one that blocks it, or the closed ones. */
-export type FactCover = { blocker: number } | { closed: RetroIssue[] };
+/**
+ * #1735: the data collection issues that cover the fact a retro PBI depends on: the open one that blocks it, or the
+ * closed ones. #1731: with closed ones, `wait` is how far the data of the newest one still short of it is, which blocks it.
+ */
+export type FactCover = { blocker: number } | { closed: RetroIssue[]; wait?: DataWait };
+
+/** The issue that must block the retro PBI, or null when none must. */
+const blockerOf = (c: FactCover | undefined): number | null =>
+  !c ? null : "blocker" in c ? c.blocker : c.wait ? Number(c.wait.externalId) : null;
 
 /** #1735: the lines of a retro PBI that name the data it depends on, and the issue that collects it. */
 function factPart(repo: string, fact: MissingFact | undefined, cover: FactCover | undefined): string[] {
@@ -540,7 +555,12 @@ function factPart(repo: string, fact: MissingFact | undefined, cover: FactCover 
     "", "## The data it depends on", "", ...needs,
     ...("blocker" in cover
       ? [`${link(cover.blocker)} collects the data this needs, and blocks this until it closes.`]
-      : ["These data collection issues covered it and are closed, so nothing blocks this:", "", ...cover.closed.map((i) => `- ${link(i.number)} (closed): ${i.title}`)]),
+      : [
+        cover.wait
+          ? `These data collection issues covered it and are closed. ${link(Number(cover.wait.externalId))} blocks this until the data it asks for is in, which was ${cover.wait.have} of ${cover.wait.need} ${cover.wait.what} when this was filed:`
+          : "These data collection issues covered it and are closed, so nothing blocks this:",
+        "", ...cover.closed.map((i) => `- ${link(i.number)} (closed): ${i.title}`),
+      ]),
   ];
 }
 
@@ -553,7 +573,7 @@ const DATA_TITLE_CHARS = 200;
  * token cut in half no longer matches and its first half would be filed.
  */
 export function dataCollectionPbi(p: { fact: MissingFact; source: RetroSource; marker: string }): { title: string; body: string } {
-  const { fact, where, decision, ready } = p.fact;
+  const { fact, where, decision, ready, enough } = p.fact;
   const title = removeCredentials(`Record ${fact}`);
   return {
     title: title.length > DATA_TITLE_CHARS ? `${title.slice(0, DATA_TITLE_CHARS - 1)}…` : title,
@@ -564,6 +584,8 @@ export function dataCollectionPbi(p: { fact: MissingFact; source: RetroSource; m
       `- Where to record it: ${where}`,
       `- The decision that needs it: ${decision}`,
       ...(ready ? [`- For this repo's Definition of Ready: ${ready}`] : []),
+      // #1731: an item it blocks waits until this much is recorded.
+      ...(enough ? ["", `## ${ENOUGH_DATA_HEADING}`, "", enough] : []),
       "",
       "## Acceptance criteria",
       "",
@@ -607,7 +629,7 @@ export function retroPbiBody(p: {
     ...(earlier.length ? ["", "Earlier retro PBIs for this problem, closed since:", "", ...earlier] : []),
     "",
     p.marker,
-    ...(p.cover && "blocker" in p.cover ? [blockerMarker(p.cover.blocker)] : []),
+    ...(blockerOf(p.cover) !== null ? [blockerMarker(blockerOf(p.cover)!)] : []),
   ].join("\n");
 }
 
@@ -881,14 +903,22 @@ async function ensureBoarded(d: RetroFilingDeps, repo: string, board: RetroBoard
 /**
  * #1735: what covers the fact a retro PBI depends on. `own` is the data collection PBI an earlier try filed for this
  * improvement, and it counts whatever the writer says now. Otherwise the repo's data collection issues and those in
- * `collecting` are weighed: the newest open one that covers the fact, else every closed one. When none covers it, a data
- * collection PBI is filed, put on the board and added to `collecting`. Undefined when the fix depends on no missing fact.
+ * `collecting` are weighed: the newest open one that covers the fact, else every closed one. #1731: of closed ones, the
+ * newest whose data isn't all in still blocks. When none covers it, a data collection PBI is filed, put on the board and
+ * added to `collecting`. Undefined when the fix depends on no missing fact.
  */
 async function coverFact(
   d: RetroFilingDeps, p: { repo: string; board: RetroBoard | null; source: RetroSource; fact: MissingFact | undefined; own: RetroIssue | undefined; marker: string; collecting: RetroIssue[] },
 ): Promise<FactCover | undefined> {
   const { repo, board, fact, own } = p;
-  if (own) return own.open ? { blocker: own.number } : { closed: [own] };
+  const closedCover = async (closed: RetroIssue[]): Promise<FactCover> => {
+    for (const i of closed) {
+      const wait = await dataWait(d.pool, { ...i, externalId: String(i.number) }, d.now());
+      if (wait) return { closed, wait };
+    }
+    return { closed };
+  };
+  if (own) return own.open ? { blocker: own.number } : closedCover([own]);
   if (!fact) return undefined;
   const listed = await d.tracker.issuesWithLabel(repo, DATA_COLLECTION_LABEL);
   const known = [...listed, ...p.collecting.filter((i) => i.repo === repo && !listed.some((x) => x.number === i.number))];
@@ -896,7 +926,7 @@ async function coverFact(
   const covered = known.filter((i) => covering.has(i.number)).sort((a, b) => b.number - a.number);
   const open = covered.find((i) => i.open);
   if (open) return { blocker: open.number };
-  if (covered.length) return { closed: covered };
+  if (covered.length) return closedCover(covered);
   await ensureLabel(d.tracker, repo, DATA_COLLECTION_LABEL_DEF);
   await ensureLabel(d.tracker, repo, RETRO_LABEL_DEF);
   const { title, body } = dataCollectionPbi({ fact, source: p.source, marker: p.marker });
@@ -1003,7 +1033,8 @@ async function fileImprovement(
   });
   if (!board) console.warn(`No backlog board maps ${repo}, so retro PBI ${repo}#${number} is on no board and the factory won't pick it up.`);
   // #1735: blocked before it goes on the board, so the factory never takes it in while its blocker is missing.
-  if (cover && "blocker" in cover) await ensureBlocked(d.tracker, repo, number, cover.blocker);
+  const blocker = blockerOf(cover);
+  if (blocker !== null) await ensureBlocked(d.tracker, repo, number, blocker);
   // An add that fails leaves the improvement unhandled: the next try finds the issue by its marker and adds it then.
   await board?.add(repo, number);
   return { repo, action: "filed", number };

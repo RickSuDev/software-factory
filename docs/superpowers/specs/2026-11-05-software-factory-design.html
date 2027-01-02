@@ -1277,6 +1277,8 @@ stateDiagram-v2
 
     so neither waits on the other.
 
+    Nor does an item that waits for a data collection PBI's data (#1731).
+
     While the open factory PRs are below <code>review_capacity</code>,
 
     the slots not kept for PR items take work as usual,
@@ -1518,7 +1520,7 @@ stateDiagram-v2
 
     naming the item, the commit, when the wait ended and each reason the item wasn't claimed,
 
-    such as its kept slot lent to or taken by a named item, a hold, an open dependency, a pause, a drain, a usage pause, a red <code>main</code>, an item ahead of it in the claim order, a slot kept for a named item's PR work, or a slot a named item took back after lending it.
+    such as its kept slot lent to or taken by a named item, a hold, an open dependency, data it waits for, a pause, a drain, a usage pause, a red <code>main</code>, an item ahead of it in the claim order, a slot kept for a named item's PR work, or a slot a named item took back after lending it.
 
     An item the tick claimed is called ahead in the claim order only when it sorts ahead, and two items that are both PR work are compared in the order the kept slots are given out.
 
@@ -2324,9 +2326,13 @@ stateDiagram-v2
 
     which stays closed.
 
-    The writer also says whether the fix depends on a fact that no record holds, and then what to record, where, and which decision needs it (#1735).
+    The writer also says whether the fix depends on a fact that no record holds, and then what to record, where, which decision needs it, and how much data is enough (#1735, #1731).
 
     A reply that names a fact and leaves one of those out counts as one that can't be read.
+
+    So does one whose amount of data is in none of the three forms §6 gives.
+
+    The data collection PBI's body holds the amount under <code>## Enough data</code>.
 
     For the data collection PBI it also gives whatever the repo's Definition of Ready asks an item to name, such as the spec section the recording implements, and that PBI's body says it.
 
@@ -2342,7 +2348,9 @@ stateDiagram-v2
 
     The newest open one that does blocks the retro PBI, whose body links it.
 
-    When only closed ones do, whatever they were closed as, the retro PBI links them and nothing blocks it.
+    When only closed ones do, the retro PBI links them, and the newest whose data isn't all in blocks it until it is (#1731).
+
+    One closed as not planned or as a duplicate, one that names no amount, and one whose data is all in block nothing.
 
     When none does, the factory first files a data collection PBI in the same repo, with the <code>data-collection</code>, <code>retro</code> and opt-in labels, and puts it on the same board.
 
@@ -2352,7 +2360,7 @@ stateDiagram-v2
 
     The retro PBI is then filed, blocked by the data collection PBI, and put on the board last, so the factory never takes it in while its blocker is missing.
 
-    It is free to start once the data collection PBI closes, by the rule every blocked item follows.
+    It is free to start once the data collection PBI has closed and the data it asks for is in, by the rule §6 gives for every item blocked by one.
 
     The check for issues that cover a problem is told which ones carry the <code>data-collection</code> label, and that one which only collects data about a problem doesn't cover it.
 
@@ -4589,7 +4597,9 @@ stateDiagram-v2
 
       When an open one covers the fact, the problem's PBI is blocked by that one.
 
-      When only a closed one covers it, the problem's PBI links it and isn't blocked.</td>
+      When only a closed one covers it, the problem's PBI links it and is blocked by it until the amount of data it asks for is in.
+
+      A closed one blocks nothing when that data is already in, when it names no amount, or when it was closed as not planned.</td>
       
       <td>Retry.
 
@@ -7269,6 +7279,32 @@ Feature: Export invoices to CSV
 
         and the scheduler takes it up only once they close (PBI 237).
 
+        One of them that is a data collection PBI, an issue with the <code>data-collection</code> label, can hold the item for longer (#1731):
+
+        when it closes as completed, or with no reason recorded, the item still waits until the amount of data it asks for is in.
+
+        The PBI gives that amount in a <code>## Enough data</code> section with one line, a whole number above zero and what it counts:
+
+        <code>20 red attempts</code>, where the word before "attempts" is the id of any stage that runs attempts, <code>10 finished items</code> or <code>7 days</code>.
+
+        Sign-off runs no attempt, so a line that names it is in none of the forms.
+
+        Counting starts at the first poll that finds the PBI Done and the factory running a commit that holds its merge, since attempts by older code record nothing new.
+
+        A PBI whose merge is in another repo than the factory's own is held to no commit, as that code never runs in the factory.
+
+        A PBI that a person finished by hand, closed as completed while the factory holds no item for it or has withdrawn it, starts counting at the first poll that reads it as a blocker.
+
+        Attempts count when they end after that, whichever item they were on and whether they passed or failed,
+
+        finished items count when they reach Done after that, and days count from it.
+
+        Each poll counts again, so the item is claimable from the first poll that finds enough.
+
+        A PBI with no such section, or with a line in another form, holds the item only until it closes, and so does one closed as not planned or as a duplicate.
+
+        An item with two blockers waits until both let it go, Start now gets no item past the wait, and removing the dependency on GitHub frees the item at the next poll, whatever the count.
+
         When the caller knows the factory's App lacks a permission it needs on the repo,
 
         each one it lacks fails the item,
@@ -9376,15 +9412,19 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       with each check's URL and failing tests (PBI 292).
 
-      Then come the queued items that wait on no open dependency,
+      Then come the queued items that wait on no open dependency and no data,
 
       in the order the claim takes them,
 
       read from the claim's own query,
 
-      then the Queued items blocked by open dependencies,
+      then the Queued items blocked by open dependencies or short of data they wait for,
 
       each naming the issues it waits on.
+
+      An item that waits for the data of a closed data collection PBI says how far the count was at the last poll,
+
+      such as "Waits for data from #1575: 12 of 20 red attempts" (#1731).
 
       The gate no longer turns an item away for an open dependency,
 
@@ -9903,6 +9943,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       When it's claimed earlier than that, because it counts as Start now or an unfinished bug item depends on it,
 
       the page says so and why instead: its Start now, or an item that depends on it.
+
+      When the last poll that read its issue found no amount of data in an "Enough data" section, the page says that no amount was read (#1731).
+
+      The page of an item that waits to be claimed names each open dependency it waits on,
+
+      and how far the count is for each data collection PBI whose data it waits for, in the words its "Production Line" row uses (#1731).
 
       An item whose readiness check read a "Changes the factory's rules" section shows a Rule changes section (PBI 395):
 
@@ -13463,7 +13509,23 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       priority_set_at (when the owner last set the item's priority on its page,
 
-      null when nobody has, #755)</td></tr>
+      null when nobody has, #755),
+
+      waits_for_data (each closed data collection PBI the item waits on whose data isn't all in, with the count at the last poll, #1731),
+
+      no_data_amount (whether the item collects data and its issue names no readable amount, #1731)</td></tr>
+
+      <tr><td>data_count</td>
+
+      <td>source_id,
+
+      repo,
+
+      external_id,
+
+      since (when counting started for that data collection PBI, #1731).
+
+      What has come in since is counted from <code>stage_run</code> and <code>event</code> at each poll</td></tr>
 
       <tr><td>run</td>
 
@@ -14048,6 +14110,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     </tbody>
 
   </table></div>
+
+  <p><b>Collected data.</b>
+
+  Collected data is kept in the factory's database, so the count of it and any later decision read it with a query (#1731).
+
+  Long text of collected data, such as a transcript, goes to blob storage, with a database row pointing to it.
+
+  An issue holds the conclusion and the query behind it, never the only copy of the data.</p>
 
   <p>Transcripts are large,
 

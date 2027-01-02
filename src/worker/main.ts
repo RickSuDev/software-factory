@@ -691,7 +691,7 @@ function jobs(
     const poll = () => (last = last.catch(() => undefined).then(() => pollOnce({
       pool: d.pool, adapter: s.adapter, repoHost: d.repoHost, judge: d.judge, sourceId: s.id, split, slow, ...(defaults ? { defaults } : {}),
       ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
-      ...(factoryRepo ? { factoryRepo } : {}),
+      ...(factoryRepo ? { factoryRepo } : {}), ...(d.runningFactory ? { factory: d.runningFactory } : {}),
       ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation, ...(s.board ? { board: s.board } : {}) } } : {}),
     })));
     polls.set(s.id, poll);

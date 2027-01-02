@@ -15,6 +15,7 @@ import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { drainDone } from "../drain-done.ts";
 import { FLOOR_KINDS } from "../forms.ts";
 import { runPath } from "../routes.ts";
+import { waitLine } from "../../../src/core/data-wait.ts";
 import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, overdueLine, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
 import { A, Banner, CostCell, DataCollectionBadge, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, Standing, WaitsOnOwner } from "./parts.tsx";
 
@@ -96,6 +97,7 @@ function LineRow({ r, now, k }: { r: ProductionLineRow; now: Date; k: ClaimKey |
         {r.data_collection && <> <DataCollectionBadge /></>}
         <Standing k={k} waiting={r.claimable === true} dataCollection={r.data_collection === true} />
         {r.waitsOn.length > 0 && <> <span className="text-muted-foreground">{blockedReason(r.waitsOn)}</span></>}
+        {(r.waitsForData ?? []).map((w) => <span key={`${w.repo}#${w.externalId}`}> <span className="text-muted-foreground">{waitLine(w)}.</span></span>)}
         {r.ci_overdue && <> <span className="text-muted-foreground">{overdueLine(r.ci_overdue, now)}</span></>}
       </TableCell>
       <TableCell>{busy ? r.state : queuedState(r)}</TableCell>

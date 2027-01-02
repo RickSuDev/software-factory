@@ -1,5 +1,6 @@
 // The shapes the API's reads answer in (2026-11-07 design §05): the rows behind the Floor, Run detail, the Phase 0
 // report and the activity log, as src/api/reads.ts builds them and the SPA (web/src/api.ts) shows them.
+import type { DataWait } from "../core/data-wait.ts";
 import type { ItemDurations } from "../core/durations.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { RetroView } from "../control/retro-filing.ts";
@@ -80,6 +81,8 @@ export type RunDetail = {
   openDependencies?: {
     id: string | null; external_id: string; title: string | null; state: string | null; held: boolean; answered: boolean; waitsOn: string[];
     repo: string | null; waitingOnCi?: boolean;
+    /** #1731: the closed data collection PBIs it waits on whose data isn't all in. */
+    waitsForData?: DataWait[];
   }[];
   /** PBI 358: the item's active Unlock scenarios override, with its reason, who set it and when, or null. */
   unlocked?: { reason: string; by: string | null; at: Date } | null;
@@ -89,6 +92,12 @@ export type RunDetail = {
   claim?: ClaimKey | null;
   /** #1733: whether the item's own issue carries the "data-collection" label. */
   dataCollection?: boolean;
+  /** #1731: whether that label is there and the last poll read no amount from the issue's "Enough data" section. */
+  noDataAmount?: boolean;
+  /** #1731: the external id of each open dependency an item waiting to be claimed waits on. Empty for any other item. */
+  waitsOn?: string[];
+  /** #1731: the closed data collection PBIs it waits on whose data isn't all in, with the count at the last poll. */
+  waitsForData?: DataWait[];
   /** The viewer's IANA time zone, from their browser's `tz` cookie (PBI 189). Defaults to UTC. */
   zone?: string;
   /** The time now, for how long a running attempt has taken so far (PBI 189). Defaults to the real time. */

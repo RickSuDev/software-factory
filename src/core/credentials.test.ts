@@ -6,6 +6,7 @@ import { removeCredentials } from "./credentials.ts";
 test("a password in a URL is removed, and its scheme and host stay", () => {
   assert.equal(removeCredentials("psql postgres://me:pw@host/db"), "psql postgres://[removed]@host/db");
   assert.equal(removeCredentials("mongodb+srv://me:pw@host"), "mongodb+srv://[removed]@host");
+  assert.equal(removeCredentials("redis://:pw@host"), "redis://[removed]@host");
 });
 
 test("a password in a URL is removed however long its scheme is", () => {

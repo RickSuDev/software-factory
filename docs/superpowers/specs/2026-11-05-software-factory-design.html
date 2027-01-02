@@ -1967,6 +1967,8 @@ stateDiagram-v2
 
     and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
 
+    and each step the cell ran itself after an agent call, as a factory step with its name, start time, duration and result, or that it didn't finish (#1575),
+
     each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
 
     each CI failure an attempt was sent back to fix,
@@ -2021,7 +2023,9 @@ stateDiagram-v2
 
     and when neither the PR nor the branch lists them, the records say they're unknown.
 
-    The call is told that a finding about what an attempt did must agree with that attempt's transcript digest.
+    The call is told that a finding about what an attempt did must agree with that attempt's transcript digest,
+
+    and that a factory step is the cell's own work, which can name what a delay after the agent's last message went on (#1575).
 
     Each review finding on its own with its verdict isn't kept apart by the factory yet,
 
@@ -13929,6 +13933,50 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   with the transcript as far as it got (PBI 209).</p>
 
+  <p><b>The transcript records the cell's own steps (#1575).</b>
+
+  Once a stage's agent call has finished,
+
+  the cell goes on with work of its own,
+
+  and it writes an entry to the attempt's transcript when each such step starts and another when it ends.
+
+  A step is a command the cell runs, such as one of the gate, bdd, setup or the Definition of Done,
+
+  a commit,
+
+  a push,
+
+  or a request to the cell API for the stage.
+
+  A start entry holds the step's name and start time.
+
+  An end entry holds its name, its end time, how long it took and whether it passed or failed.
+
+  A command's name is the command that ran,
+
+  and a request's is its method and route, such as <code>GET /ci-checks</code>.
+
+  A command passes when it exits 0 within its time limit,
+
+  so Red's run of its failing scenarios reads as failed while the attempt passes.
+
+  The entries change neither which steps run nor how an attempt ends.
+
+  Lease checks and renewals, progress reports and the uploads of the transcript so far get no entries,
+
+  nor does a command or request made while an agent's call is running, or before the attempt's first one.
+
+  The final uploads and the report that ends the attempt come too late to be recorded.
+
+  A start entry goes out with the next upload of the transcript so far, with or without a new message,
+
+  so a cell that dies during a step leaves it behind.
+
+  No entry holds a credential:
+
+  tokens, an authorization header's value and a URL's password are replaced with <code>[removed]</code> before the entry is written.</p>
+
   <p><b>A transcript reads as a conversation (PBI 326).</b>
 
   Run detail links each stored transcript to the attempt's transcript page,
@@ -13960,6 +14008,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and each call's final result shows its cost,
 
   its tokens and how it ended.
+
+  Each step the cell ran itself after a call shows in its place, marked as a factory step and not as the agent's,
+
+  with its name, start time, duration and whether it passed or failed,
+
+  or as not finished, with no duration, when the transcript holds no end for it (#1575).
 
   Everything from the transcript shows as text,
 

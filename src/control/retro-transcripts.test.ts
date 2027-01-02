@@ -77,6 +77,19 @@ describe("transcriptDigest", () => {
     });
   });
 
+  test("a step the cell ran itself is a factory step with its result, duration and name, or says it didn't finish (#1575)", () => {
+    const step = (id: string, name: string) => ({ type: "factory_step", id, kind: "command", name });
+    const jsonl = [
+      { ...step("step-1", "npm test"), event: "start", startedAt: "2027-01-02T08:19:20.000Z" },
+      { ...step("step-1", "npm test"), event: "end", endedAt: "2027-01-02T08:26:20.000Z", durationMs: 420_000, result: "passed" },
+      { ...step("step-2", "npm run lint https://me:pw@host"), event: "start", startedAt: "2027-01-02T08:26:20.000Z" },
+    ].map((l) => JSON.stringify(l)).join("\n");
+    assert.deepEqual(transcriptDigest(jsonl).entries, [
+      { kind: "factory step", text: "passed in 7m 0s: npm test", at: "2027-01-02T08:19:20.000Z" },
+      { kind: "factory step", text: `didn't finish: npm run lint https://${REMOVED}@host`, at: "2027-01-02T08:26:20.000Z" },
+    ]);
+  });
+
   test("a long transcript is cut to the limit and keeps its first and last entries, in order", () => {
     const lines = Array.from({ length: 1000 }, (_, i) => assistant([{ type: "text", text: `${i === 0 ? "FIRST" : i === 999 ? "LAST" : "mid"} ${"x".repeat(500)}` }]));
     const d = transcriptDigest(lines.join("\n"));

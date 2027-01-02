@@ -41,6 +41,8 @@
 // stage_run row, has nothing to look back on: it still closes at its final stage, but no Retro is queued for it. A Retro
 // queued for such an item before this rule is settled by the next sweep with no agent call: recorded as done with no
 // body and marked filed, so nothing is filed or commented on, and the item page shows its Retro as none.
+import { stepReader, type Step } from "../core/factory-steps.ts";
+import { timeSpent } from "../http/format.ts";
 import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
@@ -64,7 +66,7 @@ export type RetroRecord = {
   stage: string; record: string; detail?: string;
   /**
    * #1052: a stage attempt's transcript digest, when its transcript is stored: each agent message's text and each tool
-   * call's command, in order, each with its time. Cut to TRANSCRIPT_DIGEST_LIMIT, keeping the first and last entries.
+   * call's command, and (#1575) each step the cell ran itself after an agent call, in order, each with its time. Cut to TRANSCRIPT_DIGEST_LIMIT, keeping the first and last entries.
    */
   digest?: DigestEntry[];
   /** #1052: each commit the item's branch gained between two stage attempts, with whether it merged the base. */
@@ -88,7 +90,7 @@ export type RetroRecord = {
 export type ClosedHow = { event: string; from: string; to: string; at: Date; by: "person" | "bot" | "factory"; login?: string; comment?: string };
 
 /** #1052: one entry of a transcript digest. `at` is the entry's time as an ISO string, or null when the line had none. */
-export type DigestEntry = { kind: "agent message" | "tool call"; text: string; at: string | null };
+export type DigestEntry = { kind: "agent message" | "tool call" | "factory step"; text: string; at: string | null };
 
 /** #1052: a commit a record lists: its sha, its subject, and whether it merged the base branch into the item's branch. */
 export type RecordCommit = { sha: string; subject: string; mergedBase: boolean };
@@ -612,15 +614,27 @@ export function transcriptDigest(jsonl: string, limit = TRANSCRIPT_DIGEST_LIMIT)
  * #1052: every entry of a stored transcript's digest, uncut: each agent message's text and each tool call's command, in
  * order, each with its time. A Bash call is its command, and any other tool call its name and input. Each text has its
  * credentials removed (removeCredentials), and is then cut to ENTRY_MAX characters, unless `cut` says otherwise.
+ * #1575: a step the cell ran itself is a `factory step` at its start time, whose text says how long it took and whether
+ * it passed or failed, or that it didn't finish, and then its name.
  */
 export function transcriptEntries(jsonl: string, cut: Cut = clip): DigestEntry[] {
   const all: DigestEntry[] = [];
+  const readStep = stepReader();
+  // A step's text waits until every line is read, since its end line comes after its start.
+  const steps: { entry: DigestEntry; step: Step }[] = [];
   for (const line of jsonl.split("\n")) {
     if (!line.trim()) continue;
     let m: { type?: unknown; timestamp?: unknown; message?: { content?: unknown } };
     try {
       m = JSON.parse(line);
     } catch {
+      continue;
+    }
+    const step = readStep(m);
+    if (step) {
+      const entry: DigestEntry = { kind: "factory step", text: "", at: new Date(step.startedAt).toISOString() };
+      all.push(entry);
+      steps.push({ entry, step });
       continue;
     }
     if (m?.type !== "assistant" || !Array.isArray(m.message?.content)) continue;
@@ -638,6 +652,10 @@ export function transcriptEntries(jsonl: string, cut: Cut = clip): DigestEntry[]
         all.push({ kind: "tool call", text: cut(text, ENTRY_MAX), at });
       }
     }
+  }
+  for (const { entry, step } of steps) {
+    const ended = step.durationMs === null ? "didn't finish" : `${step.result} in ${timeSpent(new Date(0), new Date(step.durationMs))}`;
+    entry.text = cut(`${ended}: ${removeCredentials(step.name)}`, ENTRY_MAX);
   }
   return all;
 }
@@ -805,6 +823,7 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     "Still list a problem in the factory's process, such as a stage that cost a retry, even when a later record shows the item's code fixed.",
     "",
     "A stage attempt's record holds its transcript digest when its transcript was stored: what the agent said and the commands it ran, in order, each with its time. When the record says entries were left out of the middle, the attempt did more than its digest shows, so never say it skipped something because the digest doesn't show it.",
+    "A digest entry marked factory step is work the factory's cell did itself after an agent call, such as a command, a commit, a push or a cell API request, not something the agent did. Its time is when it started, and its text says how long it took and whether it passed or failed, or that it didn't finish. Use these to name the step behind a delay after the agent's last message.",
     "A finding about what an attempt did must agree with that attempt's transcript digest, so never say an attempt ran or skipped a command its digest shows otherwise.",
     "A record of the commits the branch gained between two attempts says which of them merged the base. Never call a base merge a fix, or a fix a base merge.",
     "Never quote a credential, such as a token, key or password, from a record. Where a record shows [removed], a credential was taken out.",

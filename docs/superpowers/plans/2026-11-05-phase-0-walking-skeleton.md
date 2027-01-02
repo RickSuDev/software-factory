@@ -9521,6 +9521,15 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `close()` stops the uploads,
   and `end` waits for `meter.settled()` before its own uploads,
   so the complete transcript lands last at the same path (PBI 209).
+  The meter's `step(kind, name, run, passed?)` runs a step of the cell's own and writes a start line and an end line of it to the open attempt's transcript (#1575).
+  `src/core/factory-steps.ts` gives the lines' shape: type `factory_step`, the step's `id`, `kind` and `name`, then `startedAt`, or `endedAt`, `durationMs` and `result`.
+  It records a step only once one of the attempt's agent calls has ended and while none is running, on the cell's clock `d.now`, and hands back what the step answers or throws unchanged.
+  A line written counts as new to the next upload, so a cell that dies in a step leaves the step's start in the stored transcript.
+  `runCell` puts through it its `shell`, which runs every gate, bdd, setup and Definition of Done command, each `git.commitAll`, each shared push and side-ref push, and each cell API request in `REQUEST_STEPS`.
+  That list leaves out `lease`, `upload` and `stage`, which are the background renewals and uploads, the progress reports and the attempt's own start and end.
+  A command passes when it exits 0 and the cell didn't stop it at its limit, and any other step when it doesn't throw.
+  `stepName` takes credentials out of a name before it's written: what `removeCredentials` finds, and an authorization header's whole value whatever its scheme.
+  The worker prints the line in `src/worker/start-lines/1575.ts` once as it starts, as #1575's live evidence.
   Before the first stage of a claim that needs the base,
   `runCell` calls `git.fetchBase(ctx.base)` once and merges the commit it returns with `git.mergeAt`.
   A claim needs it when `ctx.prNumber` is set,
@@ -10774,6 +10783,12 @@ from spec §6 rows 1 to 7:
   and a task that isn't a subagent's, such as a background shell's, doesn't show,
   and each call's final result shows how it ended,
   its cost and its tokens as Run detail formats them.
+  A step the cell ran itself (#1575) shows where its start line stands as an element with `data-entry="factory-step"`,
+  labelled "Factory step",
+  with its name,
+  start time,
+  duration and "passed" or "failed",
+  or "not finished" and no duration when the transcript holds no end line for it.
   A line that isn't a JSON object shows as itself,
   and no other message shows.
   A text longer than 10 lines or 1,000 characters shows its head and a `<details>` that opens to the rest (`clip`).
@@ -12232,6 +12247,8 @@ from spec §6 rows 1 to 7:
   Since PBI 917 it also gives each review round's findings and each feature change request.
   #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
   `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.
+  Each step the cell ran itself (#1575) is a `factory step` entry at its start time, whose text is its result, its duration and its name, such as `passed in 7m 0s: npm test`, or `didn't finish: npm test`.
+  The digest's limits and credential removal apply to it as to any entry, and the prompt says such a step is the cell's work and not the agent's.
   Each entry is cut to 2,000 characters, and a digest over its limit keeps entries from its start up to half the limit and from its end for the rest, and its record's detail counts those left out.
   A digest's size counts each entry as the prompt lists it: its time, kind and quoted text.
   Every digest of an item shares `RETRO_DIGESTS_LIMIT` (160,000 characters), so an item with many attempts still gets a prompt within the model's context window: `digestLimits` keeps a digest that needs no more than an equal share whole and splits the rest equally among the larger ones, each up to `TRANSCRIPT_DIGEST_LIMIT` (40,000).

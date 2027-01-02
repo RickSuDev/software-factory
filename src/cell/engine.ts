@@ -57,6 +57,7 @@ import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 import { approvedTextBlock, missingApprovedText, missingTextBlock, wordForWordNote } from "./approved-text.ts";
 import { isRulesFile } from "../gate/rule-changes.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
+import { STEP_TYPE, stepName, type StepKind, type StepLine } from "../core/factory-steps.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { issueBrief, itemData, SPECIFY_POINTS_ASK, UNDERSTAND_POINTS_ASK, uncoveredPoints, type RedMainCheck } from "./item-data.ts";
 
@@ -1142,6 +1143,12 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * agent's turn has ended, and each time is reported as progress when one is due, so an agent that ended its turn to wait
  * for a build isn't failed as stalled. `now`, the cell's clock, spaces those reports; every other report is spaced by
  * Date.now(), so a CI wait on a fast clock doesn't report on each poll.
+ *
+ * #1575: step() runs a step of the cell's own, and writes its start and its end to the open attempt's transcript as
+ * src/core/factory-steps.ts gives them, timed by `now`. It does so only after one of the attempt's agent calls has
+ * ended and while none runs, so a command or request a running agent asked for, which its own messages show, gets no
+ * entry. A start entry counts as new to the uploads, so a cell that dies in a step leaves it behind. `passed` reads the
+ * answer, for a step that fails without throwing. What the step answers or throws comes back as it was.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
   now: () => number = () => Date.now()): {
@@ -1149,6 +1156,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
   working<T>(step: () => Promise<T>): Promise<T>;
+  step<T>(kind: StepKind, name: string, run: () => Promise<T>, passed?: (r: T) => boolean): Promise<T>;
   settled(): Promise<void>;
 } {
   let open: MeteredStage | null = null;
@@ -1159,6 +1167,9 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<void> = Promise.resolve();
   let busy = false;
+  // #1575: whether one of the open attempt's agent calls has ended, and how many steps it has recorded.
+  let asked = false;
+  let steps = 0;
   // PBI 739: the open attempt's progress report in flight, and when its last one went, by Date.now(), or null before its first.
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
@@ -1207,6 +1218,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       open = stage;
       running = calls;
       fresh = false;
+      asked = false;
+      steps = 0;
       reportedAt = null;
       openedAt = Date.now();
       sentAtCell = null;
@@ -1252,6 +1265,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       } }).finally(() => {
         clearInterval(t);
         calls.delete(lines);
+        if (open === stage) asked = true;
       });
       stage.costUsd += r.costUsd;
       stage.tokensIn += r.tokensIn;
@@ -1272,11 +1286,58 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       t.unref?.();
       return step().finally(() => clearInterval(t));
     },
+    async step(kind, name, run, passed = () => true) {
+      const stage = open;
+      if (!stage || !asked || running.size > 0) return run();
+      // A step that ends after its attempt closed writes nothing: the attempt's transcript has gone out by then.
+      const write = (line: StepLine) => {
+        if (open !== stage) return;
+        stage.transcript += `${JSON.stringify(line)}\n`;
+        fresh = true;
+      };
+      const head = { type: STEP_TYPE, id: `step-${++steps}`, kind, name: stepName(name) } as const;
+      const from = now();
+      write({ ...head, event: "start", startedAt: new Date(from).toISOString() });
+      let result: "passed" | "failed" = "failed";
+      try {
+        const r = await run();
+        if (passed(r)) result = "passed";
+        return r;
+      } finally {
+        const to = now();
+        write({ ...head, event: "end", endedAt: new Date(to).toISOString(), durationMs: Math.max(0, to - from), result });
+      }
+    },
     async settled() {
       await inflight;
       await reporting;
     },
   };
+}
+
+/**
+ * #1575: the cell API requests that are steps, by the name their entries give them. The lease and the uploads run in
+ * the background. `stage` is an attempt's own report: its start and its end stand outside the record, and one sent
+ * between them only reports progress. The issue reads are an agent's, made while its call runs.
+ */
+const REQUEST_STEPS: Record<Exclude<keyof CellApi, "lease" | "upload" | "stage" | "readIssue" | "searchIssues">, string> = {
+  transition: "POST /transition", policyResults: "POST /policy-results", pr: "POST /pr", checks: "GET /checks",
+  pendingChecks: "GET /pending-checks", ciChecks: "GET /ci-checks", rerunFailedChecks: "POST /rerun-checks",
+  fileFlaky: "POST /flaky", itemNote: "POST /item-note", release: "POST /release", prText: "GET /pr-text",
+};
+
+/** #1575: `target` with each method `wrap` gives a runner for run through it. Methods are looked up when called. */
+function stepping<T extends object>(target: T, wrap: (method: string, args: unknown[]) => ((run: () => Promise<unknown>) => Promise<unknown>) | null): T {
+  return new Proxy(target, {
+    get(t, key, receiver) {
+      const v = Reflect.get(t, key, receiver);
+      if (typeof v !== "function" || typeof key !== "string") return v;
+      return (...args: unknown[]) => {
+        const through = wrap(key, args);
+        return through ? through(async () => v.apply(t, args)) : v.apply(t, args);
+      };
+    },
+  });
 }
 
 export type { CiCheck };
@@ -1822,7 +1883,12 @@ const ciShaOf = (finding: string): string | undefined => /^CI failed on ([0-9a-f
 const plainCi = (f: CiFailure): CiFailure => ({ sha: f.sha, checks: f.checks, ...(f.rerunNotes ? { rerunNotes: f.rerunNotes } : {}) });
 
 export async function runCell(d: CellDeps): Promise<Outcome> {
-  const { api, ctx, git, dir, config, policies } = d;
+  const { ctx, dir, config, policies } = d;
+  // #1575: each commit, each cell API request and, below, each command and push goes through the meter's step(), which
+  // records it in the attempt's transcript once the stage's agent has finished.
+  const api = stepping(d.api, (method) => Object.hasOwn(REQUEST_STEPS, method)
+    ? (run) => meter.step("request", REQUEST_STEPS[method as keyof typeof REQUEST_STEPS], run) : null);
+  const git = stepping(d.git, (method, [msg]) => method === "commitAll" ? (run) => meter.step("commit", String(msg), run) : null);
   // #1404: the coding model the cell read with its context, as it started, stands in for the SOP's `models.coding` on
   // every call of every stage until the cell ends, whatever the setting says meanwhile. None set, it's the SOP's.
   const sop = withCodingModel(d.sop, ctx.codingModel);
@@ -1834,7 +1900,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const ciCapMs = ciCapMinutes * 60_000;
   // PBI 739: a command the engine runs inside an attempt, its gate's, Red's bdd run or a Definition of Done line's, is
   // the attempt's progress while it runs, so a long one under the repo's limit isn't failed as stalled.
-  const shell: Shell = (command, cwd, limitMs, signal, onOutput) => meter.working(() => (d.shell ?? sh)(command, cwd, limitMs, signal, onOutput));
+  const shell: Shell = (command, cwd, limitMs, signal, onOutput) => meter.step("command", command,
+    () => meter.working(() => (d.shell ?? sh)(command, cwd, limitMs, signal, onOutput)), (r) => r.code === 0 && !r.stopped);
   const exec = (command: string, cwd = dir, signal?: AbortSignal, onOutput?: OnOutput) => shell(command, cwd, limitMinutes * 60_000, signal, onOutput);
   // PBI 636: the record of the background runs this cell's agents start, which an attempt reads its own runs' output from.
   const backgroundRuns = new BackgroundRuns();
@@ -2100,10 +2167,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // branch on GitHub points at afterwards, which is HEAD, or the merge of HEAD and the branch's new commits on GitHub.
   // The step is told the last tip the engine knows, so it never puts back a commit someone removed from the branch, and
   // a remote commit it merged in becomes that tip even when its second push fails.
-  const sharedPush = (f: RetryFence) => pushBranch({
+  const sharedPush = (f: RetryFence) => meter.step("branch-push", `push to ${ctx.branch}`, () => pushBranch({
     git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
-  });
+  }));
   // #1132: takes any skip-CI marker, and (#1560) the @ of any tag such as `@ac-1`, out of the messages of the commits a
   // push would add, and returns HEAD, whose SHA then differs from the one before. It runs before every push, and right
   // after each stage's commit, so the SHAs the stage's checks and review record are the ones GitHub gets.
@@ -3889,7 +3956,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (keep) {
       if (pushedTip) review.tip = pushedTip;
       review.ref = await guard()
-        .then(() => keepReviewed({ git, branch: ctx.branch, attempt: review.attempt, sha: review.sha, fence: { signal: fence.signal, beforeRetry: guard } }))
+        .then(() => meter.step("branch-push", "push the reviewed commit to its side ref", () =>
+          keepReviewed({ git, branch: ctx.branch, attempt: review.attempt, sha: review.sha, fence: { signal: fence.signal, beforeRetry: guard } })))
         .catch((again: unknown) => { console.error("keeping self-review's reviewed commit for its retry failed, so the retry reviews again:", again); return undefined; });
     }
     if (!review.ref && current) delete current.passedReview;

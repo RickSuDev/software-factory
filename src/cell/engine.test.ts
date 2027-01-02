@@ -539,6 +539,63 @@ describe("stageMeter", () => {
   });
 });
 
+describe("stageMeter's steps of the cell's own (#1575)", () => {
+  const args: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+  const agent = async (): Promise<AgentResult> => ({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: '{"said":1}\n' });
+  const T0 = Date.parse("2027-01-02T08:19:20Z");
+  const lines = (transcript: string) => transcript.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  test("a step after an agent call writes its start and its end, and hands back its answer", async () => {
+    let clock = T0;
+    const meter = stageMeter(agent, undefined, undefined, () => clock);
+    meter.open("green", 1);
+    await meter.ask(args);
+    assert.equal(await meter.step("command", "npm test", async () => { clock += 7 * 60_000; return 3; }, (r) => r === 0), 3);
+    const head = { type: "factory_step", id: "step-1", kind: "command", name: "npm test" };
+    assert.deepEqual(lines(meter.close()!.transcript), [{ said: 1 },
+      { ...head, event: "start", startedAt: "2027-01-02T08:19:20.000Z" },
+      { ...head, event: "end", endedAt: "2027-01-02T08:26:20.000Z", durationMs: 420_000, result: "failed" }]);
+  });
+
+  test("a step that throws is recorded as failed, and its error comes back as it was", async () => {
+    const meter = stageMeter(agent);
+    meter.open("green", 1);
+    await meter.ask(args);
+    const refused = new Error("refused");
+    await assert.rejects(meter.step("request", "POST /pr", async () => { throw refused; }), (e) => e === refused);
+    assert.equal(lines(meter.close()!.transcript).at(-1)?.result, "failed");
+  });
+
+  test("no step is recorded before the attempt's first call, while a call runs or with no attempt open", async () => {
+    let inCall: Promise<unknown> | undefined;
+    const meter = stageMeter(async () => { inCall = meter.step("command", "during", async () => 1); await inCall; return agent(); });
+    assert.equal(await meter.step("command", "closed", async () => 1), 1);
+    meter.open("red", 1);
+    await meter.step("command", "before", async () => 1);
+    await meter.ask(args);
+    assert.equal(await inCall, 1);
+    assert.deepEqual(lines(meter.close()!.transcript), [{ said: 1 }]);
+    // The next attempt starts with no call of its own.
+    meter.open("red", 2);
+    await meter.step("command", "before again", async () => 1);
+    assert.equal(meter.close()!.transcript, "");
+  });
+
+  test("a step that ends after its attempt closed leaves only its start", async () => {
+    const meter = stageMeter(agent);
+    meter.open("green", 1);
+    await meter.ask(args);
+    let finish = () => {};
+    const step = meter.step("command", "npm test", () => new Promise<void>((r) => { finish = r; }));
+    const closed = meter.close()!;
+    meter.open("green", 2);
+    finish();
+    await step;
+    assert.deepEqual(lines(closed.transcript).slice(1).map((l) => l.event), ["start"]);
+    assert.equal(meter.close()!.transcript, "");
+  });
+});
+
 describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () => {
   type Line = (l: string) => void;
   /** An agent whose calls each wait for `finish`, telling onMessage of the lines `say` hands them first. */

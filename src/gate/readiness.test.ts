@@ -403,6 +403,25 @@ describe("gate's readiness checks (PBI 132)", () => {
     }
   });
 
+  test("hands the reply of a check that passed to keepPass, after recording it, and no other reply (#526)", async () => {
+    for (const [reply, want] of [[passAll(1), ["recorded", passAll(1)]], ["I am not sure", ["recorded"]],
+      [JSON.stringify({ index: 1, status: "failed", reason: "no" }) + "\n" + JSON.stringify({ flags: [] }), ["recorded"]],
+      [passAll(1).replace(/"flags":\s*\[\]/, '"flags":["needs a credential"]'), ["recorded"]]] as const) {
+      const s = await setup("- [ ] Has a title\n");
+      const seen: string[] = [];
+      await gate(s.item, s.ctx("", { judge: async (_i, _d, spent) => { spent?.(spend); return reply; },
+        recordCheck: async () => { seen.push("recorded"); }, keepPass: async (_i, r) => { seen.push(r); } }));
+      assert.deepEqual(seen, want, reply);
+    }
+  });
+
+  test("a dor.md with no line to judge keeps no pass, since the engine fails the item (#526, #528)", async () => {
+    const s = await setup("Items must be small.\n");
+    const kept: string[] = [];
+    await gate(s.item, s.ctx(passAll(0), { keepPass: async (_i, r) => { kept.push(r); } }));
+    assert.deepEqual(kept, []);
+  });
+
   test("records a split run that threw as a split check of nothing", async () => {
     const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: ["one", "two"] });
     const checks: ReadinessCheck[] = [];
@@ -911,6 +930,16 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     const hash = ruleChangesHash(parseRuleChanges(s.item.body));
     const approved = await gate(s.item, s.ctx(reply(["§6"], { index: 2, reason: "Not approved." }), { factoryRules, ruleApproval: hash }));
     assert.equal(approved.ready, true);
+  });
+
+  test("#526: a check the engine passes on the rules line counts as passed, and one whose Before is off main doesn't", async () => {
+    const failedLine = reply(["§6"], { index: 2, reason: "The owner hasn't approved this change yet." });
+    for (const [before, judged, want] of [["A lease lasts ten minutes.", failedLine, [failedLine]], ["A lease lasts two hours.", reply(["§6"]), []]] as const) {
+      const s = await setup(DOR, { body: body(before) });
+      const kept: string[] = [];
+      await gate(s.item, s.ctx(judged, { factoryRules, keepPass: async (_i, r) => { kept.push(r); } }));
+      assert.deepEqual(kept, want, before);
+    }
   });
 
   test("#857: a rule the judge names only in words, the spec by its path or a policy file in another case still fails the rules line of an item whose section misses it", async () => {

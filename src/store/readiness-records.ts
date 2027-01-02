@@ -89,8 +89,11 @@ export function readinessEntries<R extends { checkedAt: Date }>(calls: StoredRea
   return [...entries, ...left.map((record) => ({ at: record.checkedAt, record }))].sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
-/** One readiness check of the item for its page: its record, or null and the verdict its judge call kept, if any. */
-export type JudgedCheck = { at: Date; record: ReadinessRecord | null; verdict?: CheckVerdict };
+/**
+ * One readiness check of the item for its page: its record, or null and the verdict its judge call kept, if any.
+ * `noJudgeCall` marks one with no judge call on record, such as a check skipped because nothing had changed (#526).
+ */
+export type JudgedCheck = { at: Date; record: ReadinessRecord | null; verdict?: CheckVerdict; noJudgeCall?: true };
 
 /** The most readiness checks the item page shows. An item can be checked on every poll, so it can have far more. */
 export const JUDGED_SHOWN = 50;
@@ -104,7 +107,9 @@ export async function judgedChecks(c: pg.Pool | pg.PoolClient, itemId: string, c
   const shown = all.slice(-JUDGED_SHOWN);
   const records = await recordsOf(c, shown.flatMap((e) => e.record ?? []));
   return {
-    judged: shown.map(({ at, call, record }) => ({ at, record: (record && records.get(record.id)) ?? null, ...(call?.verdict ? { verdict: call.verdict } : {}) })),
+    judged: shown.map(({ at, call, record }) => ({
+      at, record: (record && records.get(record.id)) ?? null, ...(call?.verdict ? { verdict: call.verdict } : {}), ...(call ? {} : { noJudgeCall: true as const }),
+    })),
     judgedOlder: all.length - shown.length,
   };
 }

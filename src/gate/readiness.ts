@@ -29,10 +29,16 @@ export type GateContext = {
   /** Records each judge or split call's spend for the item, even when the call failed (PBI 132). */
   recordCheck?: (item: FactoryItem, check: ReadinessCheck) => Promise<void>;
   /**
+   * #526: keeps the judge's `reply` on `item` once the check has passed: every line and engine rule held, or only the
+   * owner's approval of its rule changes is missing. Called after the judge's call is recorded, never for a proposed child.
+   */
+  keepPass?: (item: FactoryItem, reply: string) => Promise<void>;
+  /**
    * #528: saves what each check of the item judged and why, as soon as the check has decided, so a later step that
    * fails doesn't lose it. A save that throws fails the gate, so the item is never ready on a record that isn't saved.
-   * `judged` is true when the judge answered. A check that asked no judge can repeat on every poll, as when its comment
-   * can't be posted, so the caller may leave out one that says the same as the record before it. It's required, since a
+   * `judged` is true when `judge` gave a reply. A check that asked no judge can repeat on every poll, as when its comment
+   * can't be posted, so the caller may leave out one that says the same as the record before it, and one whose `judge`
+   * gave a kept reply too (#526). It's required, since a
    * gate that saved nothing could pass an item that has no record.
    */
   saveRecord: (item: FactoryItem, record: ReadinessRecord, judged: boolean) => Promise<void>;
@@ -508,6 +514,9 @@ export function gate(item: FactoryItem, ctx: GateContext): Promise<GateResult> {
   return gateOnce(item, ctx, true);
 }
 
+/** True for the verdict that says the item waits for the owner to approve its rule changes, which no check failed (PBI 395). */
+const waitsForOwner = (v: Verdict) => v.index === 0 && v.criterion === APPROVAL_CRITERION;
+
 async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean): Promise<GateResult> {
   let results = engineRules(item, ctx);
   let oversized = false;
@@ -530,7 +539,11 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
   // #528: a dor.md with no line judges nothing, and a passed record has to hold what was judged. This engine rule comes
   // after the judge, unlike engineRules, so an oversized item still gets its split proposed (#202).
   if (ctx.dor && ctx.dor.criteria.length === 0) results = [...results, engine("dor.md has no \"- [ ]\" line to judge the item against")];
-  await ctx.saveRecord(item, readinessRecord(item, ctx.dor, results, basis, checkedAt ?? nowOf(ctx)), basis !== null && "reply" in basis);
+  // #526: kept once every engine rule has had its say, and before the record is saved, so a save that fails doesn't pay
+  // for the same answer again on the next poll.
+  const judged = basis !== null && "reply" in basis ? basis : null;
+  if (judged && results.every((r) => r.status === "passed" || waitsForOwner(r))) await ctx.keepPass?.(item, judged.reply);
+  await ctx.saveRecord(item, readinessRecord(item, ctx.dor, results, basis, checkedAt ?? nowOf(ctx)), judged !== null);
   // PBI 143: an oversized item gets a proposed split, posted as its own comment, once per item text and split prompt.
   // PBI 144: when splits are filed, a split already kept for this text is the one filed, so the coding model isn't
   // asked again and a filing that stopped partway is finished with the same children, after a restart too. A kept
@@ -581,7 +594,7 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
     const lines = failedLines(failed);
     const noSplit = split && !split.proposed ? `\nThe judge found the item too big for one Sprint, but a split couldn't be proposed because ${split.reason}.\n` : "";
     // An item that waits only for the owner's approval of its rule changes passed every check (PBI 395).
-    const waitsOnly = failed.every((r) => r.criterion === APPROVAL_CRITERION);
+    const waitsOnly = failed.every(waitsForOwner);
     const body = waitsOnly
       ? `The factory can't start this item yet. It passed every readiness check, and it changes the factory's own rules:\n\n${lines}\n${noSplit}`
       : `The factory can't start this item yet. It failed these readiness checks:\n\n${lines}\n${noSplit}${proposed ? `\n${PROPOSED_NOTE}\n` : ""}`;

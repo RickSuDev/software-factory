@@ -400,7 +400,7 @@ describe("the Retro queue", dbTest, () => {
       model: "haiku", effort: "medium", tokensIn: 1, tokensOut: 0, costUsd: 0, ranAt: new Date("2026-12-05T10:00:00Z"), verdict: { outcome: "error" },
     });
     assert.deepEqual((await stageRecords(db.pool, id)).filter((r) => r.stage === "Readiness").map((r) => r.detail), [
-      'judged the item at 2026-12-05T09:00:00.000Z: verdict: failed. Failed besides its dor.md lines: 1) "Flag: needs a real credential"; 2) "The item is closed". '
+      'checked the item at 2026-12-05T09:00:00.000Z with no judge call on record: verdict: failed. Failed besides its dor.md lines: 1) "Flag: needs a real credential"; 2) "The item is closed". '
         + 'Definition of Ready lines judged: 1) "Has a Size": passed, because "Size is 3". '
         + 'Acceptance criteria judged, with whether each can become a scenario: 1) "The total shows": yes, because "A test can read it". No open questions',
       "judged the item at 2026-12-05T10:00:00.000Z: error",
@@ -430,11 +430,11 @@ describe("the Retro queue", dbTest, () => {
     assert.ok(short.length > 0 && full.length > 1, `${short.length} short and ${full.length} in full`);
     const counted = 400 - short.length - full.length;
     const last = new Date(Date.UTC(2026, 11, 1, 0, (counted - 1) * 5)).toISOString();
-    assert.equal(records[0].detail, `${counted} older checks from 2026-12-01T00:00:00.000Z to ${last}, only counted here to keep these records within their size: ${counted} x judged the item, failed`);
+    assert.equal(records[0].detail, `${counted} older checks from 2026-12-01T00:00:00.000Z to ${last}, only counted here to keep these records within their size: ${counted} x checked the item with no judge call on record, failed`);
     // Every other check is listed by its number, oldest first, and only the newest ones are in full.
     assert.deepEqual(records.slice(1), [...short, ...full]);
     assert.deepEqual(records.slice(1).map((r) => r.record), Array.from({ length: 400 - counted }, (_, i) => `Readiness check ${counted + i + 1}`));
-    assert.match(short[0].detail!, /^at 2026-12-.*Z: judged the item, failed\. The rest of this check was left out/);
+    assert.match(short[0].detail!, /^at 2026-12-.*Z: checked the item with no judge call on record, failed\. The rest of this check was left out/);
 
     // The record asked for whole is in full, even one that's only counted otherwise, and the rest stay bounded.
     const withOld = await readinessOf(id, "Readiness check 3");
@@ -473,7 +473,7 @@ describe("the Retro queue", dbTest, () => {
     assert.deepEqual(full.map((r) => r.record), ["Readiness check 2"]);
     assert.ok(full[0].detail!.includes(long));
     assert.ok(records.length < 300, `${records.length} records`);
-    assert.match(records[0].detail!, /1 x judged the item, failed; \d+ x judged the item, error; \d+ x a split check, no answer$|1 x judged the item, failed; \d+ x a split check, no answer; \d+ x judged the item, error$/);
+    assert.match(records[0].detail!, /1 x checked the item with no judge call on record, failed; \d+ x judged the item, error; \d+ x a split check, no answer$|1 x checked the item with no judge call on record, failed; \d+ x a split check, no answer; \d+ x judged the item, error$/);
   });
 
   test("no text of a readiness check brings a credential into the Retro's prompt (#528)", async () => {

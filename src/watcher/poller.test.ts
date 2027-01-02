@@ -15,8 +15,10 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts";
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
+import { stageRecords } from "../control/retro.ts";
+import { readinessChecks } from "../store/readiness-checks.ts";
 import { RULE_CHANGE_APPROVED } from "../store/rule-changes.ts";
-import { readinessRecords } from "../store/readiness-records.ts";
+import { judgedChecks, readinessRecords } from "../store/readiness-records.ts";
 import { criteriaHash, pollOnce, readinessFingerprint, REQUEUED_FOR_ADDRESS, REQUEUED_FOR_GREEN } from "./poller.ts";
 
 const REPO = "octo/repo";
@@ -561,6 +563,145 @@ describe("pollOnce", dbTest, () => {
     assert.equal(r.state, "Eligible");
     const checks = (await db.pool.query("select model, effort, tokens_in, tokens_out, cost_usd::float8 as cost from readiness_check where item_id = $1", [r.id])).rows;
     assert.deepEqual(checks, [{ model: "claude-haiku-4-5", effort: "xhigh", tokens_in: 900, tokens_out: 0, cost: 0.0012 }]);
+  });
+
+  const spent = { model: "claude-haiku-4-5", effort: "low" as const, tokensIn: 1, tokensOut: 1, costUsd: 0.001 };
+  /** #526: `judge`, reporting what each call spent as the real one does, so the gate records each check. */
+  const metered = async (item: FactoryItem, dor: Policy, report?: (s: typeof spent) => void) => {
+    report?.(spent);
+    return judge(item, dor);
+  };
+
+  /** Polls once with item `ext` back at the gate, while each query whose text matches `broken` fails. Gives what was logged as an error. */
+  async function gateAgain(ext: string, broken?: RegExp): Promise<string[]> {
+    await db.pool.query("update item set state = 'Eligible' where external_id = $1", [ext]);
+    const logged: string[] = [];
+    const error = console.error;
+    const query = db.pool.query;
+    console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+    if (broken) {
+      db.pool.query = ((...args: unknown[]) =>
+        typeof args[0] === "string" && broken.test(args[0]) ? Promise.reject(new Error("connection lost")) : Reflect.apply(query, db.pool, args)) as typeof query;
+    }
+    try {
+      await pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: metered, sourceId });
+    } finally {
+      db.pool.query = query;
+      console.error = error;
+    }
+    return logged;
+  }
+
+  test("a judged field's change asks the judge again, and one that only orders the claims doesn't (#526)", async () => {
+    const ext = await seed({ fields: { Size: "3", Priority: "2" }, orderOnly: ["Priority"] });
+    const set = async (fields: Record<string, string>) => fake.seed({ ...(await fake.adapter.getItem(ext))!, fields });
+    await gateAgain(ext);
+    await gateAgain(ext);
+    assert.equal(judged.length, 1, "nothing changed");
+    await set({ Size: "3", Priority: "1" });
+    await gateAgain(ext);
+    assert.equal(judged.length, 1, "Priority isn't judged");
+    await set({ Size: "5", Priority: "1" });
+    await gateAgain(ext);
+    assert.equal(judged.length, 2, "Size is judged");
+  });
+
+  test("a pass that follows a failed read of the stored one is kept, so the next check is skipped (#526)", async () => {
+    const ext = await seed();
+    await gateAgain(ext);
+    const logged = await gateAgain(ext, /from readiness_check/);
+    assert.equal(judged.length, 2, "the judge is asked when the stored pass can't be read");
+    assert.ok(logged.some((l) => l.includes(`couldn't tell whether item ${ext} changed`) && l.includes("connection lost")), logged.join("\n"));
+    await gateAgain(ext);
+    assert.equal(judged.length, 2, "nothing changed since the pass that followed the failed read");
+    assert.equal((await row(ext)).state, "Queued");
+  });
+
+  test("a pass that can't be kept is logged, and the item still goes on to Queued (#526)", async () => {
+    const ext = await seed();
+    const logged = await gateAgain(ext, /^update readiness_check/);
+    assert.equal((await row(ext)).state, "Queued");
+    assert.ok(logged.some((l) => l.includes(`couldn't keep what item ${ext}'s passing check judged`) && l.includes("connection lost")), logged.join("\n"));
+    await gateAgain(ext);
+    assert.equal(judged.length, 2, "the next check asks the judge");
+  });
+
+  test("an item back at the gate with everything the judge reads unchanged keeps its pass, and a change to any of it asks again (#526)", async () => {
+    const logic = { judgePrompt: "Judge it.", version: 1, splitPrompt: "Split it." };
+    const ext = await seed();
+    const again = async (l = logic) => {
+      await db.pool.query("update item set state = 'Eligible' where external_id = $1", [ext]);
+      await pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: metered, sourceId, logic: l });
+      assert.equal((await row(ext)).state, "Queued");
+      return judged.length;
+    };
+    assert.equal(await again(), 1);
+    assert.equal(await again(), 1, "nothing changed");
+    assert.equal(await again({ ...logic, splitPrompt: "Split it well." }), 1, "the judge never reads the split prompt");
+    assert.equal(await again({ ...logic, version: 2 }), 2, "a raised readiness version");
+    assert.equal(await again({ ...logic, version: 2, judgePrompt: "Judge it well." }), 3, "a new judge prompt");
+    assert.equal(await again({ ...logic, version: 2, judgePrompt: "Judge it well." }), 3, "nothing changed since the newest pass");
+    const checks = (await db.pool.query("select 1 from readiness_check where item_id = $1", [(await row(ext)).id])).rowCount;
+    assert.equal(checks, 3, "a skipped check is no check on record");
+  });
+
+  test("a skipped check saves no readiness record that repeats the newest one, and a save that failed is made good with no second judge call (#526, #528)", async () => {
+    const ext = await seed();
+    const records = async () => (await readinessRecords(db.pool, (await row(ext)).id)).map((r) => [r.verdict, r.criteria.map((c) => c.result)]);
+    await gateAgain(ext, /insert into readiness_record/);
+    assert.equal((await row(ext)).state, "Eligible", "an item never queues on a record that isn't saved");
+    assert.deepEqual(await records(), []);
+    await gateAgain(ext);
+    assert.equal((await row(ext)).state, "Queued");
+    const saved = await records();
+    assert.deepEqual(saved.map(([v]) => v), ["passed"]);
+    await gateAgain(ext);
+    assert.deepEqual(await records(), saved);
+    assert.equal(judged.length, 1);
+  });
+
+  /** What the Retro and the item page say of each of the item's checks: how it was checked, its verdict, and whether no judge call is on record. */
+  async function checksShown(id: string): Promise<{ retro: string[]; page: [string | undefined, boolean][] }> {
+    const retro = (await stageRecords(db.pool, id)).filter((r) => r.stage === "Readiness")
+      .map((r) => r.detail!.replace(/ at \S+Z/, "").split(". ")[0]);
+    const { judged: shown } = await judgedChecks(db.pool, id, await readinessChecks(db.pool, id));
+    return { retro, page: shown.map((c) => [c.record?.verdict, c.noJudgeCall ?? false]) };
+  }
+
+  test("a check skipped after the owner's approval isn't shown as one more judged check (#526)", async () => {
+    const text = "A lease lasts ten minutes.";
+    const ext = await seed({
+      body: `Shorter leases.\n\n## Changes the factory's rules\n\n### Spec §6\n\n**Before**\n> ${text}\n\n**After**\n> A lease lasts five minutes.\n`,
+      acceptanceCriteria: ["A lease lasts five minutes"],
+    });
+    const spec = `<html><body><section id="s06"><h2><span class="n">06</span>S</h2><p>${text}</p></section></body></html>`;
+    const factoryRepo = { readFile: async (_ref: string, path: string) => (path.endsWith(".html") ? spec : null) };
+    const poll = () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: metered, sourceId, factoryRepo });
+    await poll();
+    const { id } = await row(ext);
+    const changes = (await db.pool.query("select rule_changes from item where id = $1", [id])).rows[0].rule_changes;
+    await db.pool.query("insert into event (item_id, actor, actor_id, kind, payload) values ($1, 'system', 'x', $2, $3)",
+      [id, RULE_CHANGE_APPROVED, JSON.stringify({ rulesHash: ruleChangesHash(changes) })]);
+    await db.pool.query("update item set state = 'Eligible' where id = $1", [id]);
+    await poll();
+    assert.equal(judged.length, 1);
+    assert.deepEqual(await checksShown(id), {
+      retro: ["judged the item: verdict: failed", "checked the item with no judge call on record: verdict: passed"],
+      page: [["failed", false], ["passed", true]],
+    });
+  });
+
+  test("a check that an engine rule failed asked no judge, so the pass before it still counts (#526)", async () => {
+    const ext = await seed();
+    await gateAgain(ext);
+    commit("c2", { ...files, ".factory/config.yml": "bdd: none\n" });
+    await gateAgain(ext);
+    assert.equal((await row(ext)).state, "NotReady");
+    commit("c3", files);
+    await gateAgain(ext);
+    assert.equal((await row(ext)).state, "Queued");
+    assert.equal(judged.length, 1);
+    assert.deepEqual((await checksShown((await row(ext)).id)).page, [["passed", false], ["failed", true], ["passed", true]]);
   });
 
   test("an oversized item whose split got no answer stays Eligible, and the next poll asks again and posts it", async () => {

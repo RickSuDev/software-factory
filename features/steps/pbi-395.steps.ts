@@ -52,6 +52,7 @@ import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, underTestI
 import type { FactoryRepo } from "../../src/watcher/poller.ts";
 import { baseFiles, ctx as pollCtx, poll, polled } from "./pbi-12.steps.ts";
 import { ctx as itemCtx, type Item } from "./pbi-131.steps.ts";
+import { scriptedJudge } from "./pbi-132.steps.ts";
 import { ctx as commentCtx } from "./pbi-149.steps.ts";
 import { text } from "./pbi-189.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
@@ -69,7 +70,7 @@ const AFTERS: Record<string, string> = {
   "§7": "Claiming. The scheduler takes a lease on the item and the cell renews it every 30 seconds.",
   "policy/dor.md": "The item fits one Sprint and has a Size of 8 or less.",
 };
-const OWNER = "olive";
+export const OWNER = "olive";
 const VIEWER = "vic";
 
 export type Role = "viewer" | "operator" | "owner";
@@ -297,8 +298,14 @@ Given("the readiness judge passes every line and finds the item changes no facto
   judge(this, []);
 });
 
-Given("the readiness judge fails line {int} because {string} and finds the item changes spec section {string}", function (n: number, reason: string, a: string) {
+Given("the readiness judge fails line {int} because {string} and finds the item changes spec section {string}", long, async function (n: number, reason: string, a: string) {
   judge(this, [a], { index: n, reason });
+  // An item already checked is judged again only when something the judge reads has changed (#526), so someone edits its
+  // body outside the rules section, which leaves the changes the owner approves as they were.
+  const c = ctx(this);
+  if (!c.fake) return;
+  c.lead = `${LEAD}Renewals are fast.\n`;
+  await board(this);
 });
 
 Given("the readiness judge fails line {int} because {string} and finds the item changes no factory rule", function (n: number, reason: string) {
@@ -335,6 +342,8 @@ export async function board(world: object): Promise<void> {
     p.extIds = [it.ext];
     p.deps = { factoryRepo: factoryRepo(c) };
     p.lastLine ??= { rules: [] };
+    // The judge reports what each call spent, as the real one does, so each check is on record and a pass is kept (#526).
+    p.metered ??= scriptedJudge({ costUsd: 0.001 });
   }
   await c.fake.seed({
     externalId: it.ext, title: it.title, body: body(c), acceptanceCriteria: c.criteria ?? CRITERIA, labels: ["factory"], status: "Backlog", rank: 1,
@@ -412,7 +421,7 @@ export async function openPage(world: object, login: string): Promise<void> {
 }
 
 /** Sends an approval of the item's rule changes to the API as `login`, with the hash of those the API shows them. */
-async function postApproval(world: object, login: string): Promise<number> {
+export async function postApproval(world: object, login: string): Promise<number> {
   const c = ctx(world);
   await user(login, roleOf(c, login));
   const shown = await callApi(api(world).app, pool(), login, "GET", `/v1/items/${item(world).id}`);

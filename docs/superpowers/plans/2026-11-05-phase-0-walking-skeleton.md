@@ -5170,7 +5170,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     SignOff and NeedsInput item,
     so `claimNext` skips an item while any dependency is open,
     a reopened one included (Task 5);
-  - runs `gate` on every Eligible item;
+  - runs `gate` on every Eligible item, without asking the judge again while nothing it reads has changed since the item's last passing check (#526);
   - moves each Split parent whose filed children are all Done to Done (PBI 226),
     counting a child whose issue was closed as completed as Done, whatever state the factory holds it in (PBI 426),
     and keeps the children it finds for a Split parent with none kept in `split_child`,
@@ -6584,8 +6584,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     which rejects a passed record with no criteria entries, as does a check constraint on `readiness_record`,
     the table migration `046_readiness_record.sql` adds.
     A save that throws fails the gate, so the item stays Eligible.
-    `saveRecord` also hears whether the judge answered.
-    When no judge was asked, the poller passes `skipRepeat`,
+    `saveRecord` also hears whether the gate got a judge's reply.
+    When no judge was asked, or the reply was the one kept from the last passing check (#526), the poller passes `skipRepeat`,
     and a record that holds the same as the item's newest one, all but `checkedAt`, isn't saved again.
     So an item whose readiness comment can't be posted, which stays Eligible and is checked on every poll, gains one record and not one a poll.
     A check the judge answered always saves its record, since each is a separate answer with its own cost.
@@ -6614,6 +6614,30 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     each NUL or unpaired surrogate in a title is stored as U+FFFD,
     and `readinessChecks` leaves a null one off the check it returns.
     The worker prints the line in `src/worker/start-lines/597.ts` as it starts, as #597's live evidence.
+  - **Repeat readiness checks (#526).**
+    `judgedSha(item, dor, logic)` in `src/watcher/poller.ts` is the SHA-256 of what the judge reads:
+    the item's title, body, criteria and `judgedFields`, the text of the `dor.md` in use, the judge's prompt and `READINESS_VERSION`.
+    The split prompt isn't in it, since the judge never reads it.
+    Once every verdict passed, the one on a `dor.md` with no line included, or only the `rule change approval` verdict failed, the gate hands the judge's reply to `ctx.keepPass`,
+    and the poller keeps it with the sha on that check's row through `keepPassedCheck`.
+    The gate does so before it saves the readiness record, so a save that fails doesn't pay for the same answer again.
+    `oncePerPass` wraps the judge the poller gives the gate.
+    When `lastPassedCheck`, which reads the item's newest `judge` row with no `child`, gives the same sha,
+    it returns the kept reply and logs "skipped the readiness check of item N: nothing it reads has changed since its last passing check".
+    The gate then runs as usual on that reply, so the engine rules, the rule changes' Before, the owner's approval and an unanswered split still apply.
+    A skip reports no spend, so it records no judge call.
+    Its readiness record is saved only when it differs from the item's newest one, as once the owner has approved.
+    Such a record has no `call` in its `ReadinessEntry`, as one from a check that an engine rule failed first has none,
+    so the Retro says the item was checked "with no judge call on record" and not judged,
+    and `judgedChecks` gives it `noJudgeCall`, which the item page shows.
+    A check that an engine rule failed first writes no `judge` row, so the pass before it still counts.
+    A newest row with no sha, as for a check that failed, threw or ran before #526, has the judge asked.
+    So does a sha or a row that can't be worked out or read, which is logged.
+    When only the read failed, a pass that follows is kept with its sha as usual.
+    A pass that can't be kept is logged and changes nothing else.
+    Migration `047_readiness_check_judged.sql` adds the nullable `judged_sha text` and `reply text` columns,
+    and lets `factory_app` update those two alone.
+    The worker prints the line in `src/worker/start-lines/526.ts` as it starts, as #526's live evidence.
   - **Validate everything at readiness.**
     The caller also runs `loadPolicy` on `scenarios`,
     `pr-review` and `risk`.
@@ -12040,6 +12064,7 @@ from spec §6 rows 1 to 7:
       a table of the `dor.md` lines, a table of the acceptance criteria, and the open questions or "No open questions".
       A check with no record shows its judge call's verdict and says that what it judged wasn't recorded,
       or that nothing was judged when the call failed.
+      A check whose record has no judge call (`noJudgeCall`) says "No judge call is on record for this check." (#526).
       `GET /v1/items/{id}` answers the newest 50 (`JUDGED_SHOWN`), calls without a record included, as `judged`, and the number of older ones as `judgedOlder`, both from `judgedChecks`.
       It lists the checks from `recordHeads`, which holds only each record's id, time and verdict, and reads whole only the records it answers.
       When there are older ones, a line above the records says how many aren't shown;
@@ -12649,7 +12674,7 @@ from spec §6 rows 1 to 7:
 - The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
-  `stageRecords` gives each readiness check with its whole readiness record, or its verdict and that what it judged wasn't recorded, within the limits below (#528), each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  `stageRecords` gives each readiness check with its whole readiness record, or its verdict and that what it judged wasn't recorded, within the limits below (#528), and "checked the item ... with no judge call on record" in place of "judged the item" for a record with no judge call, such as a skipped check's (#526), each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
   #528: `readinessInputs` bounds what the readiness checks take in the prompt, since an item can be checked on every poll.
   The check given whole and the newest one with a readiness record are always in full, and their sizes come out of `RETRO_READINESS_LIMIT` (60,000 characters) first.
   The others are in full, newest first, until one doesn't fit.

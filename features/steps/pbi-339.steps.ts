@@ -11,8 +11,8 @@
 //
 // Each readiness check is the real poller, pollOnce, checking the item, with a fake judge that answers the result the
 // step names: one JSON line per dor.md line, passed with no reason or failed with its reason, then the flags line with the flags it
-// raised. Before each check the item is put back to Eligible, as a person's edit or a changed policy would, since the
-// poller checks an Eligible item. The policy results the check records are stamped with the time the step names, so
+// raised. Before each check a person edits the item's body and the item is put back to Eligible, as that edit would, since
+// the poller checks an Eligible item and asks the judge only when what it reads changed since the item passed (#526). The policy results the check records are stamped with the time the step names, so
 // the checks run in the feature's order on the feature's clock.
 //
 // The contract these steps read:
@@ -132,6 +132,11 @@ async function check(world: object, n: string, when: string, a: Answer): Promise
   assert.ok(it, `no item ${n} was set up`);
   // The poller checks an Eligible item, so an item an earlier check turned away or queued comes up for a check again.
   await pool().query("update item set state = 'Eligible' where id = $1", [it.id]);
+  // The judge is asked again only when something it reads has changed since the item last passed (#526), so a person
+  // edits the item's body before each check.
+  const onBoard = await c.fake!.adapter.getItem(n);
+  assert.ok(onBoard, `item ${n} isn't on the board`);
+  await c.fake!.seed({ ...onBoard, body: `${onBoard.body}\nEdited before the check at ${when}.`, updatedAt: new Date().toISOString() });
   const before = (await pool().query<{ id: string }>("select id from policy_result where item_id = $1", [it.id])).rows.map((r) => r.id);
   let asked = 0;
   await pollOnce({

@@ -36,6 +36,7 @@ import { recordReadinessCheck, type ReadinessCheck } from "../../src/store/readi
 import { ctx as itemCtx, open, type Item } from "./pbi-131.steps.ts";
 import { text } from "./pbi-189.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 type Result = { line: string; result: "passed" | "failed"; reason: string };
 /** One scripted judge reply: each line's result (a line not named passes) and its flags, or a reply with no verdict. */
@@ -267,7 +268,7 @@ async function runGate(world: object, answer: (subject: FactoryItem) => Reply, s
     return d;
   };
   const gctx: GateContext = {
-    readinessSha: "pbi-348", dor: policy, dodExists: true, configValid: true, repoKnown: true, adapter: quietAdapter,
+    readinessSha: "pbi-348", dor: policy, dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord, adapter: quietAdapter,
     now,
     judge: async (fi, _dor, spent) => {
       subject = fi.title;

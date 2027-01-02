@@ -2705,7 +2705,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 157's own scenarios run their first, second and third workers in a worker host, `features/fixtures/pbi-157-worker-host.ts`, started as a nested run with an IPC channel.
   Each worker's proxy, board view, launcher, readiness judge, the repo host and the egress set-up stay in the test process, and the host's workers call them over the channel.
   Each worker's fake clock in the test process is a stand-in that moves the host's clock on, then its own timers.
-  PBI 376's "first-keeps-working" fault, `features/fixtures/pbi-376-first-keeps-working.ts`, is set in the host.
+  PBI 376's "first-keeps-working" fault, `features/fixtures/pbi-376-first-keeps-working.ts`, is set in the host,
+  and so is #392's "first-notices-late".
   Other features' scenarios that run PBI 157's steps reach into a worker's own objects, so their workers still run in the test process.
   PBI 376's first @ac-4 scenario still starts the three faults' runs ahead, and now waits for all three before it finishes, so no nested run outlives the scenario that started it.
   `npm run bdd` names a directory to cucumber-js in `BDD_RUN_MEMORY`, as `<its pid>:<directory>`,
@@ -2755,6 +2756,14 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so every tick of the standby failed on pinning it.
   `rehome` now holds each copy it moves,
   and the scheduler never claims a held item.
+  #392 makes that race happen in every run, so a lost hold fails a scenario.
+  Under `PBI376_FAULT=first-notices-late`, the worker host keeps the lock loss from the first worker (`features/fixtures/pbi-392-first-notices-late.ts`)
+  until its board poll has taken in and queued a copy of the item queued after the loss, and has no change left to list.
+  The fault is an order of events, with no number of seconds in it.
+  Each run under it notes for its report that the first worker took in the copy before it heard of its lost lock.
+  #392's scenarios run the takeover scenario 3 times under the fault, where it passes,
+  and again with the hold taken out through `PBI392_NO_HOLD`, which `features/support/copy-hold.ts` reads, where it times out.
+  `PBI392_NO_HOLD_RUN` limits that to one run, which `isCountedRun` in `src/bdd/counted-run.ts` tells, as it does for #571's fault.
   PBI 571 lets a run leave notes for its report:
   each line of a run's output that holds `bdd:repeat note: ` gives the rest of the line as a note,
   and a passed run's notes follow its "run <i> of <n> passed" line,
@@ -4138,6 +4147,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.data_collection_label`,
     added by `045_item_data_collection_label.sql`,
     holds whether the item's issue carried the `data-collection` label at the last poll that read it (#1733).
+  - `item_wait(item_id, stage_id, reason, from_at, to_at)`,
+    added by `046_item_wait.sql` (#603),
+    holds one row per reason that kept a ready item from being claimed, over one unbroken stretch of ticks.
+    `stage_id` is the stage the item waited for, `understand` for one that has never run.
+    `to_at` is null while the reason still holds the item, and a unique index allows an item one such row.
   - `ci_wait_overdue`,
     added by `045_ci_wait_overdue.sql` (#893),
     holds one row per item, for its latest CI wait that ended with the item unclaimed:
@@ -5880,7 +5894,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and `web_tools: [Bash]` throws `ConfigError("web_tools")`,
     so a typo can't widen what a cell may do.
   - `gate` rule checks run first,
-    and the judge isn't called when any rule fails.
+    all but the `dor.md` line check below,
+    and the judge isn't called when any of them fails.
     Rules:
     - The DoD file is missing:
       "No .factory/dod.md in this repo".
@@ -5889,6 +5904,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     - There are zero acceptance criteria.
       The engine keeps this rule because scenarios trace to criteria.
     - The repo is unknown.
+  - A `dor.md` with no `- [ ]` line fails the item too (#528),
+    since a passed readiness record needs its criteria entries.
+    `gateOnce` adds this engine rule after the judge has answered,
+    so an oversized item still gets its split proposed,
+    with the file's own text in the split request (PBI 202).
   - A judge reply with every criterion passed but `flags: ["asks for credentials"]` makes the item not ready,
     and the results include the flag.
     This is Review Focus 1.
@@ -6069,14 +6089,16 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     This is an engine rule too,
     so #1581 raised `READINESS_VERSION` to 8.
     Holding the section to a rule named in words beside a policy file's path (#1646) is one as well,
-    so `READINESS_VERSION` is 9,
+    so #1646 raised `READINESS_VERSION` to 9.
+    Failing an item whose `dor.md` has no line to judge (#528) is one too,
+    so `READINESS_VERSION` is 10,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
     so `READINESS_VERSION` stays as it is,
     and the new text changes the readiness sha, which re-checks the repo's NotReady items.
   - **Oversized items (PBI 143).**
-    The judge's last line is `{"flags":[...],"oversized":true|false}`.
+    The judge's last line is `{"flags":[...],"oversized":true|false}`, with the `rules` of PBI 395 and the `doubts` of #528 beside them.
     The gate reads `oversized` from the last flags line,
     and only a literal `true` counts.
     It never becomes a verdict,
@@ -6460,6 +6482,39 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Migration `016_readiness_check_verdict.sql` adds the nullable `verdict jsonb` and `child text` columns,
     and `readinessChecks` leaves a null one off the check it returns,
     so a check recorded before the migration has no verdict.
+  - **Readiness records (#528).**
+    Each check of an item also writes a record of what it judged and why, save for the repeat below, a `ReadinessRecord` from `src/store/readiness-records.ts`:
+    `{ checkedAt, verdict, criteria, acceptanceCriteria, openQuestions, otherFailures? }`.
+    `readinessRecord` in `src/gate/record.ts` builds it from the gate's verdicts, after `ruleVerdicts`, and the judge's reply.
+    `criteria` has one `{ line, result, reason }` per `dor.md` line in the file's order,
+    and `acceptanceCriteria` one `{ text, canBeScenario, reason }` per acceptance criterion in the item's order.
+    A line or criterion the judge left out is failed, or not a scenario, with a reason that says it wasn't judged.
+    An unreadable reply gives every entry a reason that says so,
+    a missing reason becomes "The judge gave no reason.",
+    and a no wins over a yes for the same acceptance criterion.
+    A red main's bug item gives every entry `FILED_FOR_RED_MAIN` as its reason.
+    When an engine rule failed first, every entry says it wasn't judged and quotes the rule.
+    `openQuestions` holds each of the judge's `doubts` once, from any line of the reply, or `[]` when the judge gave an empty list.
+    A doubt that isn't a string is kept as its JSON, and a lone string or object counts as a list of one.
+    A reply that gives no `doubts` gets one entry instead, "The judge's answer didn't say whether it had doubts.",
+    or that the answer couldn't be read when it's unreadable.
+    A check that asked no judge has `[]`, and its other entries say why nothing was judged.
+    `otherFailures` holds each engine rule and flag that failed, so a failed record whose lines all passed says why.
+    The verdict is `passed` when every verdict passed, so an oversized item that's split can have a passed record and still not be queued.
+    `gateOnce` hands the record to `ctx.saveRecord`, which every caller must give, before any split or rewrite, so a later failure doesn't lose it,
+    and a child that's rewritten and gated again has a record for each.
+    A proposed split child's check writes none, since it isn't an item yet.
+    The poller's `saveRecord` is `saveReadinessRecord`,
+    which rejects a passed record with no criteria entries, as does a check constraint on `readiness_record`,
+    the table migration `046_readiness_record.sql` adds.
+    A save that throws fails the gate, so the item stays Eligible.
+    `saveRecord` also hears whether the judge answered.
+    When no judge was asked, the poller passes `skipRepeat`,
+    and a record that holds the same as the item's newest one, all but `checkedAt`, isn't saved again.
+    So an item whose readiness comment can't be posted, which stays Eligible and is checked on every poll, gains one record and not one a poll.
+    A check the judge answered always saves its record, since each is a separate answer with its own cost.
+    `checkedAt` is the judge call's `ranAt`, which `readinessEntries` uses to list a call and its record as one check.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/528.ts`, as #528's live evidence.
   - **Split check outcomes (#597).**
     A split check's row also carries `split`,
     a `SplitCheckOutcome` from `src/store/readiness-checks.ts`:
@@ -6781,8 +6836,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so item text can't close it.
   It asks for one JSON line per `dor.md` criterion,
   per Run contract 11,
-  then a last line `{"flags":[],"oversized":false}`,
-  where `oversized` says whether the item is too big for one Sprint (PBI 143).
+  then one per acceptance criterion of the item, `{"criterion":<k>,"scenario":true|false,"reason":"<why>"}`, with `k` counting from 1 in the item's order (#528),
+  then a last line `{"flags":[],"oversized":false,"doubts":[]}`,
+  where `doubts` holds each doubt the judge still has about the item (#528) and changes no verdict,
+  and `oversized` says whether the item is too big for one Sprint (PBI 143).
   `flags` covers requests for credentials,
   CI or workflow changes,
   and access outside the repo,
@@ -7258,8 +7315,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `expiring leases`,
   `chasing questions`,
   `polling merged CI`,
-  `starting the next item` and `reporting overdue CI waits` (#893),
-  the last of which every tick ends with.
+  `starting the next item`,
+  `reporting overdue CI waits` (#893) and `recording why items wait` (#603),
+  the last two of which every tick ends with.
   The poll's steps are `reading the board`,
   `listing new and changed items`,
   `reading the PRs of items in review`,
@@ -7673,7 +7731,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `headSince` keeps that in `head_wait`, one row per item: every head read and when its wait began, the item's last transition, its answer, or its recorded wait for the first head read in a wait, and the read's time for each head after it, so a push while the item waits restarts the limit.
     An item queued by a cell's hand-back of a claim it did no work in (#1408) keeps the start `head_wait` has for the same head.
     So does one whose claim recorded a `headWait` and ended with no attempt past it: none but the base merge's, or only ones stopped with no transcript and no tokens, whose agent never ran.
-    #893: each tick ends with `reportOverdueWaits` in `src/scheduler/overdue-ci.ts`, one that starts nothing or throws included.
+    #893: each tick ends with `reportOverdueWaits` in `src/scheduler/overdue-ci.ts`, one that starts nothing or throws included, and then `recordWaits` (#603).
     For each item still Queued after its CI wait ended, it appends one `ci_wait_overdue` event, `{ sha, endedAt, reasons }`, and keeps the tick's reasons in the `ci_wait_overdue` table.
     A wait is its `ci_pending` transition and the commit the item waits on, which at address is the PR's head once `head_wait` says it moved on.
     `waitEndedAt` takes the latest `completedAt` of the commit's checks, and at address of its commit statuses too, or the limit when CI was still unfinished then.
@@ -8898,6 +8956,40 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A read that fails passes over nothing, so the item is claimed as before.
     A pin failure or a start that throws ends that tick's starts,
     so an item sent back to Queued isn't claimed again in the same tick.
+  - **Why an item waits (#603).**
+    `tick` ends by calling `recordWaits` in `src/store/waits.ts`, on every path, the kill switch's included, and when `tickSteps` throws, before the error goes on to the caller.
+    It gives each item still Queued, or answered in SignOff or NeedsInput, the reason the tick left it unclaimed, which `whyLeft` in `src/scheduler/scheduler.ts` works out from what the tick noted.
+    An item's own hold comes first, then its blocker, then what the tick passed it over for (`ci`, `rate_limit` or `pr_gone`) or its own failed start (`failed_start`) or a claim of it that threw (`failed_tick`).
+    Then comes what held every other item: `kill`, `restart`, `drain`, `pause`, `rate_limit`, `usage_pause`, `red_main` or `wip_limit`.
+    `red_main` doesn't hold the break's bug item.
+    `wip_limit` doesn't hold an item that counts as Start now, unless a standing break has its bug item filed, when nothing goes over the limit.
+    For such a Start now item, and for every item with a slot free as the tick began, it's what halted the claims (`rate_limit`, `failed_start`, or `failed_tick` for a tick that threw) if that stopped a claim that could have taken the item, then `review_capacity`, then `failed_tick` for a tick that threw, and otherwise `claim_order`.
+    `haltedOnly` narrows a halt (`rate_limit` or `failed_start`) that didn't end every item's claims to the items it stopped:
+    the PR item itself for a claim into its kept slot, the bug items for a standing break's bug item,
+    and the Start now items left for a claim over the limit.
+    Any other halt holds only the items `couldTake` finds a claim still to come could have taken:
+    a Start now item over the limit, a PR item into its own kept slot, and other work into a slot left over or lent, though at review capacity never an item that resumes at open-pr into a lent one.
+    The rest wait on `review_capacity` or `claim_order`, as they would had the cell started.
+    `claimFree` shares the slots even when the claim of a returned loan's lender halts, so this holds there too.
+    An open wait on `wip_limit` goes on when every slot is taken again as the tick ends, though the tick had a slot to fill.
+    `recordWaits` marks such an item `stillFull`, and `whyLeft` then keeps `wip_limit` over the reasons a tick finds only with a slot to fill:
+    `claim_order`, `review_capacity`, and the item's own `ci`, `rate_limit` or `pr_gone`.
+    So another item's claim adds no rows to the items left.
+    A hold, a blocker, a failure and whatever stops every claim are recorded all the same, and an item that counts as Start now never keeps `wip_limit` this way.
+    An item with no open wait on `wip_limit` gets the reason the tick found.
+    `WAIT_REASONS` in `src/core/wait-reasons.ts` holds the words for each.
+    A wait with the same reason before the same stage is left as it is, so ten ticks write one row and a restarted scheduler carries it on.
+    A tick that throws before it reaches the WIP limit records `failed_tick` too, unless it had found the reason already.
+    Any other open wait ends at the tick's time, and `claimNext` ends the open wait of the item it claims in the claim's own transaction.
+    When that claim's cell fails to start, `recordWaits` opens the wait ended at the tick's time again if its stage and reason are the same, so a cell that fails to start on ten ticks writes one row too.
+    An item whose row another session holds locked is left for a later tick, so recording never waits on a row lock.
+    The recorder locks only the items whose record changes, `for key share skip locked`.
+    A record that can't be written is logged and doesn't stop the tick.
+    `itemDetail` answers `waitsWithTotals` on `GET /v1/items/{id}`.
+    Its `waits` holds the newest 50 waits before each stage (`WAITS_PER_STAGE`), each `{ before, reason, from, to }`, oldest first, with `to` null while it goes on.
+    Its `waitTotals` holds `{ before, count, endedMs }` for each stage, over every wait recorded, those left out of `waits` included.
+    The SPA's `WaitsSection` in `web/src/pages/RunDetail.tsx` draws them under "Waits between stages", grouped by stage with each stage's total, and says so when it lists only the newest.
+    The worker prints the line in `src/worker/start-lines/603.ts` as it starts.
   - **Review Focus 5.**
     A second `tick` from a new process,
     with the same DB and a live lease,
@@ -11793,6 +11885,14 @@ from spec §6 rows 1 to 7:
       "No split was proposed",
       or "The coding model gave no answer",
       and nothing for a check with no outcome (#597);
+      Under the table, each check of the item itself has an `<article>` with its readiness record (#528):
+      when it ran, "Verdict: Passed" or "Verdict: Failed", what failed beside the lines,
+      a table of the `dor.md` lines, a table of the acceptance criteria, and the open questions or "No open questions".
+      A check with no record shows its judge call's verdict and says that what it judged wasn't recorded,
+      or that nothing was judged when the call failed.
+      `GET /v1/items/{id}` answers the newest 50 (`JUDGED_SHOWN`), calls without a record included, as `judged`, and the number of older ones as `judgedOlder`, both from `judgedChecks`.
+      It lists the checks from `recordHeads`, which holds only each record's id, time and verdict, and reads whole only the records it answers.
+      When there are older ones, a line above the records says how many aren't shown;
     - **Readable numbers and local times (PBI 189).**
       Both tables show tokens as is under 1,000,
       else in thousands or millions to 1 decimal place,
@@ -12399,7 +12499,13 @@ from spec §6 rows 1 to 7:
 - The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
-  `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  `stageRecords` gives each readiness check with its whole readiness record, or its verdict and that what it judged wasn't recorded, within the limits below (#528), each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  #528: `readinessInputs` bounds what the readiness checks take in the prompt, since an item can be checked on every poll.
+  The check given whole and the newest one with a readiness record are always in full, and their sizes come out of `RETRO_READINESS_LIMIT` (60,000 characters) first.
+  The others are in full, newest first, until one doesn't fit.
+  That one and each older one give only their time and outcome, up to `RETRO_READINESS_LIST_LIMIT` (20,000) between them, and one record, `EARLIER_CHECKS` ("Earlier readiness checks"), counts the rest by outcome.
+  `stageRecords` lists the checks from `recordHeads` and reads whole only the newest `RETRO_READINESS_READ` (400) records and the one given whole, since more never fit the limit.
+  Each text of a readiness check, in its record, its verdict, its split outcome or its child's title, goes through `removeCredentials` before it's quoted or cut.
   #597: a split check's record gives its `split` outcome in place of a verdict: the proposed titles, the rejection's reason, no split or no answer.
   A split call with no outcome says it rewrote a body or ran before outcomes were kept, since its row doesn't say which.
   Since PBI 917 it also gives each review round's findings and each feature change request.

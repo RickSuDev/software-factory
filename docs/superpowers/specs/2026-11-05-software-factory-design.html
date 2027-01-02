@@ -640,7 +640,9 @@ flowchart LR
 
       <td>Decides whether an item can enter.</td>
       
-      <td>The engine's own checks run first.
+      <td>The engine's own checks run first,
+
+      all but the one that <code>dor.md</code> has a line to judge, which comes after the judge (#528, §6).
 
       Then a cheap model judges the item against the repo's <code>dor.md</code>,
 
@@ -881,7 +883,7 @@ stateDiagram-v2
   NotReady --> Split: split filed, last child filed and label off
   Abandoned --> Split: split filed before PBI 225, every child among its sub-issues
   Split --> Done: every filed child Done, or closed as completed
-  Eligible --> Queued: ready
+  Eligible --> Queued: ready, on a passed readiness record that holds an entry for each criterion it judged
   Queued --> Eligible: its rules section no longer reads as the owner approved it, as from InProgress, SignOff, NeedsInput and InReview
   Queued --> InProgress: WIP slot + claim
   InProgress --> SignOff: scenarios written
@@ -1983,7 +1985,7 @@ stateDiagram-v2
 
     each named by its stage:
 
-    each readiness check with its verdict and when it ran,
+    each readiness check with when it ran and its whole readiness record, or its verdict when it has none, within the limit below (#528),
 
     a split check with what came of it in place of a verdict (#597),
 
@@ -2037,9 +2039,19 @@ stateDiagram-v2
 
     and an attempt with no stored transcript says so (#1052).
 
+    An item can be checked on every poll, so its readiness checks share 60,000 characters, the newest in full first (#528).
+
+    The newest readiness record is always in full, whatever its size.
+
+    Past that limit, each older check gives only its time and its verdict, up to 20,000 characters more,
+
+    and one record counts the checks older still, by verdict.
+
+    Every record stays stored, and the item page shows the newest 50 checks.
+
     An agent's commands can hold a credential, and the Retro files what it finds in a repo that may be public,
 
-    so each digest entry has its credentials replaced with <code>[removed]</code> before it's cut:
+    so each digest entry, and each text of a readiness check (#528), has its credentials replaced with <code>[removed]</code> before it's cut:
 
     GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
 
@@ -2268,6 +2280,8 @@ stateDiagram-v2
     A transcript given in full holds everything the agent said and each command it ran, with no entry cut or left out,
 
     and the item's other records come as the Retro read them, their digests sharing what it leaves of the 160,000 characters.
+
+    A readiness check given in full takes its size out of the readiness checks' 60,000 characters in the same way (#528).
 
     A search answers with each matching line's path, line number and text, or says it matched nothing.
 
@@ -6196,6 +6210,8 @@ Feature: Export invoices to CSV
 
     #376's first-keeps-working and #435's late lock-loss notice, both at once when a run sets both,
 
+    #392's first-notices-late, which lets the first worker hear of its lost lock only once it has taken in a copy of the queued item,
+
     and #396's real-timer record, which the host loads before any factory code.
 
     A run with the late notice fails when the notice never reached the first worker's lock client,
@@ -6746,6 +6762,10 @@ Feature: Export invoices to CSV
 
     In <code>dor.md</code> the readiness model judges each line against the item text and its readiness fields.
 
+    Each readiness check writes a record that holds its verdict, <code>passed</code> or <code>failed</code>, one entry per <code>dor.md</code> line it judged with the line's text, its result and the reason, each of the item's acceptance criteria as judged with whether it can become a Given/When/Then scenario and why, and the open questions left when the check ended, which may be an empty list.
+
+    A <code>passed</code> verdict with no criteria entries is invalid, so the factory never saves it, and the item doesn't move to Queued on it.
+
     In <code>pr-review.md</code> the reviewer judges each line against the diff,
 
     and stage 6 passes only when it reports <code>APPROVED</code>,
@@ -7274,6 +7294,18 @@ Feature: Export invoices to CSV
         a known repo,
 
         valid factory config and a <code>dod.md</code>.
+
+        Its repo's <code>dor.md</code> needs at least one <code>- [ ]</code> line,
+
+        since a passed readiness record has to hold what was judged (#528).
+
+        When nothing else has failed the item first,
+
+        this rule applies once the judge has answered,
+
+        so an item too big for one Sprint still gets its split proposed.
+
+        It holds for a red main's bug item too, which no judge reads.
 
         An open dependency doesn't fail it:
 
@@ -9260,6 +9292,56 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     as "Claim order" above says (#1734).</li>
 
+    <li><b>Why an item waits.</b>
+
+    When a tick ends with an item ready for its next stage and still unclaimed, the item's record keeps the reason (#603).
+
+    An item is ready when it's Queued, or in SignOff or NeedsInput with its question answered.
+
+    A reason is recorded when it starts and when it changes, not on every tick.
+
+    It lasts from the first tick that finds it until the tick that finds another one, or until the item is claimed or stops being ready.
+
+    A claim whose cell fails to start doesn't end a wait on failed starts, so an item whose cell fails to start on every tick has one wait.
+
+    The item's own hold comes first, then its open blocker, whether or not a slot is free.
+
+    Then comes what stops every claim: the kill switch, a restart, a drain, a pause, GitHub's rate limit or a usage pause, which a run waiting for its usage reset counts as.
+
+    Then comes what makes the scheduler pass over that item alone: CI still running on its commit, GitHub's rate limit on its stage, or a PR that merged or closed,
+
+    or what went wrong as the scheduler claimed it: its cell failed to start, or the tick failed.
+
+    Then comes a red <code>main</code>, for every item but the break's bug item, and then the WIP limit, when the tick found every slot taken.
+
+    The WIP limit is never the reason for a Start now item, or for an item it depends on, since those go over the limit, unless a break's bug item still stands, when nothing does.
+
+    For an item the WIP limit doesn't hold, and for every item when a slot was free, the reason is GitHub's rate limit if it stopped the claims partway, a cell that failed to start, a tick that failed, the review capacity, or else the items ahead in the claim order.
+
+    A rate limit or a failed start is the reason only for the items whose claims it stopped.
+
+    When it stops the claim of a PR item into its kept slot, the other claims go on, so it holds that PR item alone.
+
+    In the same way, one that stops a claim for a standing break's bug item holds only the bug items, and one that stops a Start now claim over the limit holds only the Start now items left.
+
+    An item that none of the slots left could take waits on the review capacity, or else on the items ahead in the claim order, whether or not another item's cell starts.
+
+    So at review capacity, a failed start in a lent slot holds the items that slot could take, but not one that resumes at open-pr.
+
+    A tick that fails partway, such as on a read of GitHub, records the reasons too: those it had already found, the review capacity among them, and the failed tick for every other item.
+
+    With every slot taken, no Start now item to claim and no slot handed back on a loan, the scheduler reads CI and PRs only to decide whether to recall a loan and to report a CI wait that has ended, so an item that also waits on CI is recorded as waiting on the WIP limit.
+
+    An item already waiting on the WIP limit goes on waiting on it when a slot frees and the tick's claims take every slot again, so the claims of other items add no waits to its record.
+
+    It does so whatever the tick found while that slot was free: items ahead in the claim order, the review capacity, CI on its commit, GitHub's rate limit on its stage, or a PR that merged or closed.
+
+    Its hold, its blocker, a failure, or anything that stops every claim is still recorded as a new reason, and a Start now item over the limit never goes on this way.
+
+    Recording never waits for a locked item: a later tick records the reason of an item whose row another session holds locked.
+
+    Recording a reason changes neither when an item is claimed nor in what order.</li>
+
   </ul>
 
   <p><b>Formula first.</b>
@@ -10064,6 +10146,26 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       A call that rewrote a body and a split check recorded before outcomes were kept show none (#597).
 
+      Below the table, each readiness check of the item itself shows its readiness record apart from the others (#528):
+
+      when it ran,
+
+      its verdict,
+
+      each engine rule or flag that failed beside the <code>dor.md</code> lines,
+
+      each <code>dor.md</code> line with its result and reason,
+
+      each acceptance criterion with whether it can become a scenario and the reason,
+
+      and the open questions, or that there are none.
+
+      A check from before records were kept says that what it judged wasn't recorded.
+
+      An item can be checked on every poll, so only the newest 50 checks show this way,
+
+      and the page says how many older ones aren't shown.
+
       Tokens show in thousands or millions to 1 decimal place,
 
       such as 12.8k,
@@ -10113,6 +10215,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       the time Queued for a WIP slot,
 
       kept apart from waiting on a person.
+
+      After that, a "Waits between stages" section shows how long the item waited before each stage while it was ready for it,
+
+      and each reason that held it, with when it started and ended and how long it lasted (#603).
+
+      A wait that still goes on has no end, and its time and its stage's total count up to now and end in "so far".
+
+      It lists the newest 50 waits before each stage and says when there are more, and the stage's total counts them all.
+
+      With none recorded, the section says so.
 
       Every spell of a loop counts,
 
@@ -11228,6 +11340,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     While the item's body is still the one the factory filed,
 
     the readiness gate passes it without asking the judge,
+
+    unless one of the engine's own rules in §6 fails it,
 
     so the factory can start on the fix by itself.
 
@@ -13768,6 +13882,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and on a split check recorded before #597.</td></tr>
 
+      <tr><td>readiness_record</td>
+
+      <td>id,
+
+      item_id,
+
+      checked_at,
+
+      verdict,
+
+      criteria,
+
+      acceptance_criteria,
+
+      open_questions,
+
+      other_failures.
+
+      One row per readiness check of an item,
+
+      with what it judged and why (#528).
+
+      A check that asked no judge and says the same as the item's newest row adds none.
+
+      <code>verdict</code> is <code>passed</code> or <code>failed</code>,
+
+      and the table turns down a passed row with no <code>criteria</code>.
+
+      <code>checked_at</code> is the <code>ran_at</code> of the check's judge call,
+
+      when it made one.
+
+      <code>other_failures</code> holds each engine rule and flag that failed beside the <code>dor.md</code> lines.</td></tr>
+
       <tr><td>retro</td>
 
       <td>id,
@@ -13897,6 +14045,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       A claim with a row is never checked again, and one whose verdict isn't <code>holds</code> is never filed or commented on.
 
       A check that failed writes no row.</td></tr>
+
+      <tr><td>item_wait</td>
+
+      <td>item_id,
+
+      stage_id,
+
+      reason,
+
+      from_at,
+
+      to_at.
+
+      One row per reason that kept an item ready for the stage <code>stage_id</code> from being claimed, over one unbroken stretch of ticks (#603, migration 046).
+
+      <code>to_at</code> is null while the reason still holds the item, so an item has one open row at most.</td></tr>
 
       <tr><td>item_split</td>
 
@@ -14337,6 +14501,42 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   an API error or its timeout still records what it spent,
 
   and one that never started records a cost of nothing.
+
+  Each check that ends also writes its readiness record as a <code>readiness_record</code> row,
+
+  even when no judge was asked (#528):
+
+  every line and criterion then says why it passed without the judge,
+
+  or which engine rule failed before the judge could be asked.
+
+  Such a check adds no row when it says the same as the item's newest one,
+
+  so an item checked again on every poll, as when its comment can't be posted, doesn't fill the table.
+
+  An answer the judge left out,
+
+  or a reply that can't be read,
+
+  counts as failed,
+
+  or as no for an acceptance criterion,
+
+  with that as its reason.
+
+  When the judge's answer doesn't say whether it had doubts, or can't be read,
+
+  the open questions say so instead of being empty.
+
+  A <code>dor.md</code> with no line to judge fails the item,
+
+  but only once the judge has answered,
+
+  so an item too big for one Sprint still gets its split proposed.
+
+  A record that can't be saved leaves the item Eligible,
+
+  and the next poll checks it again.
 
   Run detail lists an item's readiness checks next to its stages,
 

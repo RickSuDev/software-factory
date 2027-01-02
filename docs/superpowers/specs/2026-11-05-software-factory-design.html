@@ -13262,7 +13262,37 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
  0.1M tiering input × $4.00/M = $ 0.40   (2 classifier passes, 50K each)
  10K tiering output × $20.0/M = $ 0.20
                                  ------
-                                 $18.50  per item, plus well under $0.10 of Haiku for readiness</pre>
+                                 $18.50  per item, plus about $0.11 of Haiku for each readiness check</pre>
+
+  <p><b>What a readiness check costs.</b>
+
+  The $0.11 is an estimate for this repo,
+
+  whose <code>dor.md</code> has every check read the shipped scenarios (#540).
+
+  On 2 January 2027 its 467 feature files came to about 4.2 million characters in 18 calls,
+
+  which is about 1.05 million input tokens at 4 characters a token,
+
+  or $0.105 at Haiku 5.5's $0.10/M,
+
+  before the item's text and the replies.
+
+  Each call is kept under 100,000 tokens,
+
+  since Haiku 5.5's input price is five times as high above that.
+
+  The cost grows with each PBI the repo ships,
+
+  and an item pays it again each time it's checked.
+
+  At the 66 checks a day measured in the two weeks before,
+
+  that is about $7 a day.
+
+  Before #540 a check cost about $0.0025,
+
+  and it still does in a repo whose <code>dor.md</code> has no line about shipped scenarios.</p>
 
   <div class="pick">
 

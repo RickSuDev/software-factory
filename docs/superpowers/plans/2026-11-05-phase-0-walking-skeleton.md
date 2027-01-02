@@ -1919,6 +1919,9 @@ A task that touches one of them follows this section and does not restate it.
       the judge's prompt,
       which is `judgePrompt`'s words around an empty item and a `dor.md` with no text and one empty criterion,
       so the per-criterion line counts too,
+      followed by the words the judge's calls put around shipped scenarios (#540),
+      which are `shippedBlock`'s for a repo that holds none and `partPrompt`'s around the same empty item and criterion and a stand-in part,
+      so those words count and no repo's scenarios do,
       `READINESS_VERSION` from `src/policy/policy.ts`,
       and the split prompt,
       which is `splitPrompt`'s words around an empty item with one empty criterion and `TEMPLATE_DOR`,
@@ -5043,7 +5046,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   and `gate`,
   `parseRepoConfig` and `loadPolicy` from Task 9.
 - Produces:
-  `pollOnce(deps: { pool; adapter: BacklogAdapter; repoHost: RepoHost; judge: (item: FactoryItem, dor: Policy) => Promise<string>; sourceId: string }): Promise<{ seen: number; cursor: string }>`.
+  `pollOnce(deps: { pool; adapter: BacklogAdapter; repoHost: RepoHost; judge: (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void, shipped?: ShippedFile[]) => Promise<string>; sourceId: string }): Promise<{ seen: number; cursor: string }>`.
   It writes the gate's verdicts to `policy_result`,
   and stores `item.readiness_policy_sha` from `readinessSha` over the six raw readiness texts and the readiness logic (Run contract 11),
   which it also passes to `gate` as `ctx.readinessSha`.
@@ -5889,11 +5892,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       The caller reads the raw texts once,
       before any `loadPolicy`,
       so a file that later throws still counts.
-  - `gate(item: FactoryItem, ctx: { readinessSha: string; dor: Policy | null; dodExists: boolean; configValid: boolean; repoKnown: boolean; openDeps: string[]; judge: (item: FactoryItem, dor: Policy) => Promise<string>; adapter: BacklogAdapter; policyErrors?: string[] }): Promise<{ ready: boolean; results: Verdict[] }>`.
+  - `gate(item: FactoryItem, ctx: { readinessSha: string; dor: Policy | null; dodExists: boolean; configValid: boolean; repoKnown: boolean; openDeps: string[]; judge: (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void, shipped?: ShippedFile[]) => Promise<string>; shipped?: () => Promise<ShippedFile[]>; adapter: BacklogAdapter; policyErrors?: string[] }): Promise<{ ready: boolean; results: Verdict[] }>`.
     `dor` is null when the repo is unknown,
     or when loading it threw,
     and the engine's rules fail the item before any policy is read.
     `adapter` is where the gate posts its comment.
+    `shipped` reads the scenarios the repo shipped, and the gate calls it only when `dor` asks about them (#540).
     `policyErrors` holds the message of each `PolicyError` the caller hit loading the five files,
     and each becomes a named reason.
   - Tests pass a fake `judge`.
@@ -6564,6 +6568,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A file with no `@pbi-N` tag on its feature is left out, and one that doesn't parse is given as its whole text.
     `earlierThan` leaves out the item's own, and for a split child its parent's.
     `shippedParts` packs them into parts of at most `SHIPPED_PART_CHARS`, 250,000 characters, one for each judge call (Task 11).
+    That keeps a call under 100,000 tokens, above which Haiku 5.5's input price is five times as high.
+    On 2 January 2027 this repo's 467 feature files took 18 calls and about 4.2 million characters,
+    so a check costs an estimated $0.11, against about $0.0025 before (spec §11's cost estimate).
     A change to the shipped scenarios alone doesn't change the readiness sha, so it re-checks no NotReady item.
     No engine rule changed, so `READINESS_VERSION` stays as it is.
     The judge's prompt did change, which re-checks every NotReady item once.
@@ -6930,7 +6937,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   with a failed line put before it for each such line that any call failed or left out,
   which gives every call's reason.
   A call that fails makes the whole check throw once its group of calls has ended.
-  `readinessLogic()` includes these words around stand-in scenarios.
+  `readinessLogic()` includes these words around stand-in scenarios,
+  as `shippedBlock` and `partPrompt` give them (Run contract 11).
   A run that isn't `ok` makes `haikuJudge` throw instead of returning its text,
   so a usage limit never reads as the item failing readiness,
   and the poller tries again on its next poll.

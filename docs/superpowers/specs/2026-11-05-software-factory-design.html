@@ -598,7 +598,13 @@ flowchart LR
 
       the worker logs the wait and tries again every minute, and the item's later commands stay behind it.
 
-      It's dropped only once the item no longer waits on a question asked before the comment was posted.
+      It's dropped once the item no longer waits on a question asked before the comment was posted,
+
+      or once a day has passed since the factory took the comment in with the item still missing, which the worker logs.
+
+      The command then has to be posted again once the item is back.
+
+      A comment on another repo than the one stored for the item is dropped at once.
 
       Being left out of that read withdraws nothing (PBI 520).
 

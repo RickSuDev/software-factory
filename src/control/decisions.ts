@@ -72,7 +72,7 @@ export async function waitingItems(pool: pg.Pool, by: "source_id" | "id", id: st
 /**
  * #371: thrown by `applyComment` when the board read lacks the comment's item while the item still waits on a question
  * the comment could decide. The read may have been short, or the item may be off the board for now, so the comment
- * isn't spent: the outbox keeps its row and runs it again.
+ * isn't spent: the outbox keeps its row and runs it again, for a day at most.
  */
 export class ItemOffBoard extends Error {
   constructor(externalId: string) {
@@ -195,7 +195,8 @@ const refusal: Record<DecisionKind, string> = {
  * event's when that is earlier or the only one, so a command handled late, as from a retried row or a poll (#371), applies only to a question asked by the time it was posted.
  *
  * #371: when the board read lacks the item, it throws `ItemOffBoard` while the item waits on something asked by the time
- * the comment was posted, and ignores the comment otherwise.
+ * the comment was posted, and ignores the comment otherwise. A comment on another repo than the item's stored one is
+ * ignored at once, since it could never apply.
  *
  * PBI 525: a sign-off question records the owner's whole reply, "/approve" or "/changes" with its reason, word for
  * word, and the comment's own posted time (`e.postedAt`, GitHub's `created_at`) as when it was answered. A reply with
@@ -210,10 +211,11 @@ export async function applyComment(
   const command = parseCommand(e.body);
   const empty = e.body.trim() === "";
   if (!command && !empty) return "ignored";
-  const item = (await deps.pool.query<{ id: string; state: ItemState }>("select id, state from item where source_id = $1 and external_id = $2", [deps.sourceId, e.externalId])).rows[0];
+  const item = (await deps.pool.query<{ id: string; state: ItemState; repo: string | null }>("select id, state, repo from item where source_id = $1 and external_id = $2", [deps.sourceId, e.externalId])).rows[0];
   if (!item) return "ignored";
   const fi = await deps.adapter.getItem(e.externalId);
   if (!fi) {
+    if (item.repo && item.repo.toLowerCase() !== e.repo.toLowerCase()) return "ignored";
     const asked = (await waitingItems(deps.pool, "id", item.id))[0]?.asked;
     if (asked && (!postedAt || asked.getTime() <= postedAt.getTime())) throw new ItemOffBoard(e.externalId);
     return "ignored";

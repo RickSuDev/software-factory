@@ -3772,6 +3772,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     with the item's later comment commands behind it.
     Once the item no longer waits on such a question,
     the comment is ignored and its row deleted.
+    The wait ends too once the row's event is over `OFF_BOARD_MAX_MS` (24 hours) old:
+    the worker logs that the command is dropped unapplied and deletes the row,
+    so an item that timed out and left the board doesn't cost a board read a minute for good.
+    A comment whose repo isn't the item's stored `repo` is ignored without waiting.
     An `item_note` row comments the note from its event's payload on the item's issue,
     under a line naming its stage and attempt,
     keyed `item-note:<event id>` (#983).
@@ -11710,8 +11714,9 @@ from spec §6 rows 1 to 7:
     - The `comment` webhook event carries the repo,
       and `applyComment` ignores a comment that isn't on the item's own repo,
       since the same issue number exists in every installed repo.
-      An item the board read lacks has no repo to compare,
-      so the comment waits in the outbox while the item waits on a person (#371).
+      An item the board read lacks is compared by its stored `repo`, when it has one,
+      and a comment on that repo waits in the outbox while the item waits on a person,
+      for a day at most (#371).
       The worker runs it from the outbox row,
       so it never holds up the 204.
     - Migration `004` makes `github_login` unique whatever its case,

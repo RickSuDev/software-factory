@@ -9,7 +9,7 @@ import { appendEvent } from "../store/events.ts";
 import { overrideItem, transitionItem } from "../store/items.ts";
 import { writeOutboxRows } from "../store/outbox.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { backoffMs, MAX_ATTEMPTS, OFF_BOARD_WAIT_MS, runRowEffects, workOutbox, type OutboxRow } from "./outbox.ts";
+import { backoffMs, MAX_ATTEMPTS, OFF_BOARD_MAX_MS, OFF_BOARD_WAIT_MS, runRowEffects, workOutbox, type OutboxRow } from "./outbox.ts";
 
 const system = { actor: "system" as const, actorId: "test" };
 
@@ -378,6 +378,40 @@ describe("workOutbox", dbTest, () => {
     await db.pool.query("insert into outbox_worker_row (seq) select seq from outbox");
     await workOutbox(offBoard());
     assert.deepEqual(await outbox(), [], "it waited on a question asked after it was posted");
+  });
+
+  test("#371: a command on an item that timed out and left the board waits a day at most, then is dropped and logged", async () => {
+    const id = await signOffComment("/approve");
+    await db.pool.query("update item set state = 'Abandoned' where id = $1", [id]);
+    await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('system', 'x', $1, 'transition', $2)", [id, { to: "Abandoned", event: "timed_out" }]);
+    const taken = (ms: number) => db.pool.query("update event set at = now() - $1 * interval '1 millisecond' where kind = 'webhook'", [ms]);
+    const errors = mock.method(console, "error", () => {});
+    const dropped = () => errors.mock.calls.filter((c) => /is dropped unapplied/.test(String(c.arguments[0]))).length;
+    await taken(OFF_BOARD_MAX_MS - 60_000);
+    await workOutbox(offBoard());
+    assert.deepEqual([(await outbox()).length, dropped()], [1, 0]);
+    await taken(OFF_BOARD_MAX_MS + 1_000);
+    await due();
+    await workOutbox(offBoard());
+    assert.deepEqual([(await outbox()).length, dropped()], [0, 1]);
+    assert.equal(await decisionOn(id), null);
+  });
+
+  test("#371: a command over a day old still applies when the board read holds its item", async () => {
+    const id = await signOffComment("/approve");
+    await db.pool.query("update event set at = now() - $1 * interval '1 millisecond' where kind = 'webhook'", [OFF_BOARD_MAX_MS + 1_000]);
+    await db.pool.query("update question set asked_at = now() - interval '30 days'");
+    await db.pool.query("update event set payload = payload #- '{event,postedAt}' where kind = 'webhook'");
+    await workOutbox(deps());
+    assert.equal(await decisionOn(id), "approve");
+  });
+
+  test("#371: a comment on another repo than the item's stored one doesn't wait for the item to be back", async () => {
+    const id = await signOffComment("/approve");
+    await db.pool.query("update item set repo = 'acme/other' where id = $1", [id]);
+    await workOutbox(offBoard());
+    assert.deepEqual(await outbox(), []);
+    assert.equal(await decisionOn(id), null);
   });
 
   test("PBI 525: the dashboard's Approve starts one scheduling pass too, from its decision announcement", async () => {

@@ -414,6 +414,9 @@ Given("the fix for that finding is committed as {string}", function (label: stri
 });
 
 Given("the self-reviewer approves in its second round", function () {
+  // #787's scenarios script their own self-reviewer, with the same words.
+  const own = (this as { approvesInSecondRound?: () => void }).approvesInSecondRound;
+  if (own) return own();
   assert.ok(mine(this).holdFirstRound, "the self-reviewer held no finding open in its first round");
 });
 

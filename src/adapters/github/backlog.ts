@@ -5,7 +5,7 @@ import { CLOSE_COMMENT_MS, type IssueClose } from "../../core/issue-close.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
-import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueComment, IssueStanding, LabelChange } from "../types.ts";
+import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, PersonComment, IssueStanding, LabelChange } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
 import { type PostClient, safePosts } from "./safe-posts.ts";
 
@@ -40,6 +40,11 @@ type RawItem = {
   content: { number?: number; title?: string; body?: string; state?: string; createdAt?: string; updatedAt?: string; repository?: { nameWithOwner: string }; labels?: { nodes: { name: string }[] } } | null;
 };
 type Located = { item: FactoryItem; itemId: string };
+/** What a write needs of an item on the board: its project item and its issue's repo. */
+type Placed = { itemId: string; repo: string };
+
+/** The board field the claims are ordered by (PBI 320), and the owner sets from an item's page (#755). */
+const PRIORITY = "Priority";
 
 const PROJECT = (scope: "user" | "organization") => `query($login: String!, $number: Int!) {
   ${scope}(login: $login) { projectV2(number: $number) { id fields(first: 50) { nodes {
@@ -55,7 +60,13 @@ const ITEMS = `query($id: ID!, $after: String) { node(id: $id) { ... on ProjectV
       ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } } } }
     content { ... on Issue { number title body state createdAt updatedAt repository { nameWithOwner } labels(first: 50) { nodes { name } } } } } } } } }`;
 
-const SET_STATUS = `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+// #755: the board's own search, asked for "#N", so a write finds one issue's item in one request on a board of any size. An
+// issue's projectItems come back empty for an issue that is on the factory's board, so they can't answer it. The variable
+// is `q` because Octokit refuses one named `query`.
+const FIND_ITEM = `query($id: ID!, $q: String) { node(id: $id) { ... on ProjectV2 { items(first: 20, query: $q) {
+  nodes { id content { ... on Issue { number repository { nameWithOwner } } } } } } } }`;
+
+const SET_OPTION = `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
   updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id } } }`;
 
 // PBI 264: who has edited an issue's body. Each node names an editor, the App's own bot included; a deleted
@@ -251,8 +262,8 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       repo: c.repository.nameWithOwner,
       // The Priority field orders the claims (PBI 320), so it comes through beside the readiness fields. It's judged only
       // when the repo lists it as a readiness field too.
-      fields: Object.fromEntries([...new Set([...cfg.fieldMap.readinessFields, "Priority"])].filter((f) => values.has(f)).map((f) => [f, values.get(f)!])),
-      ...(cfg.fieldMap.readinessFields.includes("Priority") ? {} : { orderOnly: ["Priority"] }),
+      fields: Object.fromEntries([...new Set([...cfg.fieldMap.readinessFields, PRIORITY])].filter((f) => values.has(f)).map((f) => [f, values.get(f)!])),
+      ...(cfg.fieldMap.readinessFields.includes(PRIORITY) ? {} : { orderOnly: [PRIORITY] }),
       closed: c.state !== "OPEN", updatedAt: [raw.updatedAt, c.updatedAt ?? ""].sort().at(-1)!,
       ...(c.createdAt ? { createdAt: c.createdAt } : {}),
     };
@@ -263,8 +274,8 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   // saw, so none of them reads the board again. An item that read didn't see is looked for in a fresh read.
   // externalId is the issue number, so a board mixing repos with clashing numbers resolves to the first one, and the
   // poller resolves its board the same way. What a read saw is kept until the next read, a write made between polls
-  // included, so setStatus retries a refused project item with a fresh read.
-  let seen = new Map<string, Located>();
+  // included, so writeItem retries a refused project item with a fresh read.
+  let seen = new Map<string, Placed>();
   const boardName = `the board ${cfg.owner.login} project ${cfg.projectNumber}`;
   const scan = async (): Promise<Located[]> => {
     const p = await resolve();
@@ -281,19 +292,19 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       }
       after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
     } while (after);
-    const fresh = new Map<string, Located>();
-    for (const l of out) if (!fresh.has(l.item.externalId)) fresh.set(l.item.externalId, l);
+    const fresh = new Map<string, Placed>();
+    for (const l of out) if (!fresh.has(l.item.externalId)) fresh.set(l.item.externalId, { itemId: l.itemId, repo: l.item.repo as string });
     seen = fresh;
     return out;
   };
-  const locate = async (externalId: string): Promise<Located> => {
-    const found = seen.get(externalId) ?? (await scan()).find((l) => l.item.externalId === externalId);
+  const locate = async (externalId: string): Promise<Placed> => {
+    if (!seen.has(externalId)) await scan();
+    const found = seen.get(externalId);
     if (!found) throw new Error(`no issue #${externalId} on project ${cfg.projectNumber}`);
     return found;
   };
   const issue = async (externalId: string) => {
-    const { item } = await locate(externalId);
-    const [owner, repo] = (item.repo as string).split("/");
+    const [owner, repo] = (await locate(externalId)).repo.split("/");
     return { owner, repo, issue_number: Number(externalId) };
   };
 
@@ -304,12 +315,56 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     return owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
   };
 
-  const setItemStatus = async (itemId: string, status: string) => {
+  const setItemOption = async (itemId: string, fieldName: string, name: string, signal?: AbortSignal) => {
     const p = await resolve();
-    const field = p.fields.find((f) => f.name === cfg.fieldMap.statusField);
-    const option = field?.options?.find((o) => o.name === status);
-    if (!field || !option) throw new Error(`project ${cfg.projectNumber} has no ${cfg.fieldMap.statusField} option "${status}"`);
-    await (await board()).graphql(SET_STATUS, { project: p.id, item: itemId, field: field.id, option: option.id });
+    const field = p.fields.find((f) => f.name === fieldName);
+    const option = field?.options?.find((o) => o.name.trim() === name.trim());
+    if (!field || !option) throw new Error(`project ${cfg.projectNumber} has no ${fieldName} option "${name}"`);
+    const gh = await board();
+    signal?.throwIfAborted();
+    // Octokit takes `request` as its own option, not as a variable of the mutation.
+    await gh.graphql(SET_OPTION, { project: p.id, item: itemId, field: field.id, option: option.id, ...(signal ? { request: { signal } } : {}) });
+  };
+  const setItemStatus = (itemId: string, status: string) => setItemOption(itemId, cfg.fieldMap.statusField, status);
+
+  // #755: searches the board for the one issue's project item and remembers it. The search also matches other issues' text,
+  // so only the item of that number in `repo` counts. It finds none when the issue isn't on the board or isn't in `repo`,
+  // as after a transfer, and the caller then reads the whole board. So it does when the search still has `refused`, the
+  // item GitHub just refused a write for.
+  const findOnBoard = async (externalId: string, repo: string, refused?: string, signal?: AbortSignal): Promise<void> => {
+    const p = await resolve();
+    const gh = await board();
+    signal?.throwIfAborted();
+    try {
+      const res: any = await gh.graphql(FIND_ITEM, { id: p.id, q: `#${externalId}`, ...(signal ? { request: { signal } } : {}) });
+      const nodes = res?.node?.items?.nodes as (Pick<RawItem, "id" | "content"> | null)[] | undefined;
+      if (!nodes) throw new Error("GitHub's answer had no project");
+      const found = nodes.find((n) => String(n?.content?.number) === externalId && n?.content?.repository?.nameWithOwner === repo);
+      if (found && found.id !== refused) seen.set(externalId, { itemId: found.id, repo });
+      else console.error(`searching ${boardName} found no ${found ? "new " : ""}item for ${repo}#${externalId}, so the whole board is read for it`);
+    } catch (e) {
+      signal?.throwIfAborted();
+      console.error(`searching ${boardName} for ${repo}#${externalId} failed, so the whole board is read for it:`, e);
+    }
+    // A search that answers after the change was given up mustn't lead to a read of the board.
+    signal?.throwIfAborted();
+  };
+
+  // The last read's project item goes stale when the issue is taken off the board and put back, which gives it a
+  // new one, so a write refused for a remembered one tries again with a fresh read, unless `signal` has given it up.
+  // Given the issue's repo, the board is searched for the item first, and the whole board is read only when that finds none.
+  const writeItem = async (externalId: string, write: (itemId: string) => Promise<void>, signal?: AbortSignal, repo?: string | null) => {
+    const remembered = seen.get(externalId);
+    if (remembered) {
+      try {
+        return await write(remembered.itemId);
+      } catch {
+        signal?.throwIfAborted();
+        seen.delete(externalId);
+      }
+    }
+    if (repo) await findOnBoard(externalId, repo, remembered?.itemId, signal);
+    await write((await locate(externalId)).itemId);
   };
 
   // A child the factory just filed isn't on the board yet, so filing remembers each issue's repo as it learns it.
@@ -511,7 +566,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     async issueComments(externalId, repo, since) {
       const gh = await app();
       const at = await issueIn(externalId, repo);
-      const out: IssueComment[] = [];
+      const out: PersonComment[] = [];
       for (let page = 1; ; page++) {
         let list: RestComment[];
         try {
@@ -542,18 +597,25 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     },
 
     async setStatus(externalId, status) {
-      // The last read's project item goes stale when the issue is taken off the board and put back, which gives it a
-      // new one, so a write refused for a remembered one tries again with a fresh read.
-      const remembered = seen.get(externalId);
-      if (remembered) {
-        try {
-          return await setItemStatus(remembered.itemId, status);
-        } catch {
-          seen.delete(externalId);
-        }
+      await writeItem(externalId, (itemId) => setItemStatus(itemId, status));
+    },
+
+    // The options that are a priority, 1 to 5, as the poller reads the field (boardPriority). Any other name is left out.
+    // The project's fields are read again each time, since the owner may have changed the options on the board.
+    async priorityOptions() {
+      project = undefined;
+      const field = (await resolve()).fields.find((f) => f.name === PRIORITY);
+      return (field?.options ?? []).map((o) => o.name.trim()).filter((n) => /^[1-5]$/.test(n)).map(Number);
+    },
+
+    async setPriority(externalId, priority, signal, repo) {
+      try {
+        await writeItem(externalId, (itemId) => setItemOption(itemId, PRIORITY, String(priority), signal), signal, repo);
+      } catch (e) {
+        // The field's options may have changed on the board since they were read, so the next call reads them again.
+        project = undefined;
+        throw e;
       }
-      const { itemId } = await locate(externalId);
-      await setItemStatus(itemId, status);
     },
 
     async linkPr(externalId, prUrl) {

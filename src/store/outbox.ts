@@ -10,6 +10,8 @@ export const CONSUMER = {
   commentCommands: "comment_commands",
   /** PBI 439: the comment saying the factory applied the rewrite the owner accepted. */
   rewriteAccepted: "rewrite_accepted",
+  /** #983: a note a cell handed over for its item, which goes on the item's issue as a comment. */
+  itemNote: "item_note",
 } as const;
 
 export type Consumer = (typeof CONSUMER)[keyof typeof CONSUMER];

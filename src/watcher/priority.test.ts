@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { boardPriority, carriesBug, readinessItemHash } from "./poller.ts";
+import { boardPriority, carriesBug, carriesDataCollection, readinessItemHash } from "./poller.ts";
 
 describe("boardPriority", () => {
   test("a whole number from 1 to 5 is the priority", () => {
@@ -26,6 +26,17 @@ describe("carriesBug", () => {
 
   test("an item without it doesn't", () => {
     for (const labels of [[], ["factory"], ["enhancement"], ["bugfix"], ["not a bug"]]) assert.equal(carriesBug(labels), false, labels.join(","));
+  });
+});
+
+describe("carriesDataCollection", () => {
+  // #1733: only the board's "data-collection" label counts, in any case, and no other label does.
+  test("an item with the data-collection label carries it", () => {
+    for (const l of ["data-collection", "Data-Collection", "DATA-COLLECTION"]) assert.equal(carriesDataCollection(["factory", l]), true, l);
+  });
+
+  test("an item without it doesn't", () => {
+    for (const labels of [[], ["factory"], ["bug"], ["data"], ["data collection"], ["data-collection-done"]]) assert.equal(carriesDataCollection(labels), false, labels.join(","));
   });
 });
 

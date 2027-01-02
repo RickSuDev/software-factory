@@ -1,7 +1,7 @@
 // PBI 430: Floor's two lists, "Waiting on you" and "Production Line", in place of its eight sections. routes.ts's
 // floor() reads the rows from the database. twoLists puts them in order and makes sure no item shows twice. Today's
 // Floor, the SPA's Floor and GET /v1/floor all show what it returns.
-import type { CiFailure, Issue, OpenPr } from "../api/shapes.ts";
+import type { CiFailure, Issue, ItemPr } from "../api/shapes.ts";
 import type { MergeWithheld } from "../watcher/merge.ts";
 
 /** "Production Line" holds up to this many rows, the InProgress items included. */
@@ -12,13 +12,14 @@ export type PartOf = { id: string; external_id: string } | null;
 
 /**
  * What a row of "Waiting on you" waits on. A question or sign-off waits from the oldest open question's asked_at. An
- * item in review waits from its move to InReview, a Not ready item from its move to NotReady, one that failed on main
- * from its move to Failed, and a feature change request (PBI 366) from its move to FeatureChangeRequest. An Accepted item
- * whose live evidence is overdue (PBI 960) waits from when the running factory began running a commit with its merge.
+ * item in review waits from its move to InReview, a Not ready item that isn't on hold (#1623) from its move to
+ * NotReady, one that failed on main from its move to Failed, and a feature change request (PBI 366) from its move to
+ * FeatureChangeRequest. An Accepted item whose live evidence is overdue (PBI 960) waits from when the running factory
+ * began running a commit with its merge.
  */
 export type WaitingWhy = "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
 
-export type WaitingOnYouRow = Issue & OpenPr & {
+export type WaitingOnYouRow = Issue & ItemPr & {
   id: string; title: string; state: string;
   /** When it began waiting, or null when the factory can't tell. */
   since: Date | null;
@@ -42,7 +43,7 @@ export type WaitingOnYouRow = Issue & OpenPr & {
 };
 
 /** A row of "Production Line". An InProgress row fills In flight's columns. A queued row leaves them null. */
-export type ProductionLineRow = Issue & OpenPr & {
+export type ProductionLineRow = Issue & ItemPr & {
   id: string; title: string; state: string;
   stage: string | null;
   /** When its newest stage attempt started, for time in stage. */
@@ -62,14 +63,21 @@ export type ProductionLineRow = Issue & OpenPr & {
   resumes_at?: string | null;
   /** PBI 329: an answered row's last decision, approve, changes or answer, which words its label. Null for a Queued row. */
   decision?: string | null;
-  /** PBI 491: true on a row from the claim's own list, one the claim can take next. Only such a row is marked first as a bug item. */
+  /** PBI 491: true on a row from the claim's own list, one the claim can take next. Only such a row is marked first as a bug item, or right after the bugs (#1734). */
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
+  /** #893: on a Queued row a tick didn't claim after its CI wait ended: when it ended, and what held the item back at the latest tick. */
+  ci_overdue?: { since: Date; reasons: string[] };
+  /** #1733: whether the item's own issue carries the "data-collection" label, so the row is marked. */
+  data_collection?: boolean;
 };
 
+/** #1623: a Not ready item on hold, which Floor's on-hold line counts and links to in place of a "Waiting on you" row. */
+export type OnHoldRow = Issue & { id: string; title: string };
+
 /** PBI 337: a row of "Failed", every Failed item, with its last move to Failed and that move's event. */
-export type FailedRow = Issue & {
+export type FailedRow = Issue & ItemPr & {
   id: string; title: string;
   /** When it last went to Failed, or null when the log holds no move there. */
   failed_at: Date | null;
@@ -97,7 +105,8 @@ function once<T extends { id: string }>(rows: T[], taken: Set<string>): T[] {
  * time isn't known last. "Production Line" takes every InProgress row, then the queued rows: `claimable` in the claim's
  * own order, each with `claimable` set, then the rest of `queue` that waits on no open dependency, such as a held item, then the rest that waits on
  * one, each in queue order. The queued rows fill what's left of PRODUCTION_LINE_ROWS, and `productionMore` counts the
- * ones that didn't fit. An item already in "Waiting on you" is left out of "Production Line".
+ * ones that didn't fit. #893: a row overdue for its CI re-check is there to be seen, so one that wouldn't fit takes the
+ * place of the last row that isn't, and the order stays. An item already in "Waiting on you" is left out of "Production Line".
  */
 export function twoLists(input: { waiting: WaitingOnYouRow[]; inProgress: ProductionLineRow[]; claimable: ProductionLineRow[]; queue: ProductionLineRow[] }): TwoLists {
   const taken = new Set<string>();
@@ -110,6 +119,8 @@ export function twoLists(input: { waiting: WaitingOnYouRow[]; inProgress: Produc
     ...input.queue.filter((r) => r.waitsOn.length > 0),
   ], taken);
   const room = Math.max(0, PRODUCTION_LINE_ROWS - inProgress.length);
-  const shown = queued.slice(0, room);
+  const overdue = queued.filter((r) => r.ci_overdue).slice(0, room);
+  const fits = new Set([...overdue, ...queued.filter((r) => !r.ci_overdue).slice(0, room - overdue.length)]);
+  const shown = queued.filter((r) => fits.has(r));
   return { waitingOnYou, productionLine: [...inProgress, ...shown], productionMore: queued.length - shown.length };
 }

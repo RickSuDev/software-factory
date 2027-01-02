@@ -8,7 +8,9 @@ import { runToken } from "../control/cell-api.ts";
 import { withTx } from "../store/db.ts";
 import { claimNext } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { main, serveCellApi } from "./main.ts";
+import { openHeld } from "../testing/held-blobs.ts";
+import { slowBlobStore } from "../testing/slow-blob-store.ts";
+import { main, reportOpener, serveCellApi } from "./main.ts";
 
 const secret = "cell-secret";
 
@@ -43,6 +45,15 @@ describe("the cell API service at startup", () => {
   });
 });
 
+test("a stored report's read fails well inside the 90 seconds a cell waits for its context (#1674)", async (t) => {
+  const store = await slowBlobStore(t);
+  const limits: number[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms: number) => { limits.push(ms); return timeout(50); });
+  await assert.rejects(reportOpener(store)("reports/run/red-1.ndjson"), { name: "AbortError" });
+  assert.ok(limits.length > 0 && limits.every((ms) => ms <= 45_000), `limits: ${limits}`);
+});
+
 describe("the cell API service", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
   let upstream: Server;
@@ -51,6 +62,7 @@ describe("the cell API service", dbTest, () => {
   let base: string;
   let repoHost: ReturnType<typeof fakeRepoHost>;
   let run: { runId: string; generation: number };
+  const blobs = new Map<string, string>();
 
   before(async () => {
     db = await startTestDb();
@@ -76,7 +88,7 @@ describe("the cell API service", dbTest, () => {
     served = await serveCellApi({
       pool: db.pool, sources: [{ id: sourceId, adapter: board.adapter }], repoHost, secret,
       claudeToken: "owner-secret", modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
-      uploadUrl: async (path) => `http://blob.test/${path}`,
+      uploadUrl: async (path) => `http://blob.test/${path}`, openBlob: openHeld(blobs),
     }, 0);
     base = `http://127.0.0.1:${(served.server.address() as AddressInfo).port}`;
   });
@@ -99,6 +111,31 @@ describe("the cell API service", dbTest, () => {
     assert.equal(stale.status, 409);
   });
 
+  test("a claim's context holds the results of the run's stored reports, read through the service's own reader (#1674)", async () => {
+    const call = async (method: string, path: string, body?: object) => {
+      const r = await fetch(`${base}/internal/cells/${run.runId}${path}`, {
+        method, ...(body ? { body: JSON.stringify({ generation: run.generation, ...body }) } : {}),
+        headers: { authorization: `Bearer ${runToken(secret, run.runId, run.generation)}`, "content-type": "application/json" },
+      });
+      const answer = await r.json();
+      assert.equal(r.status, 200, JSON.stringify(answer));
+      return answer as { url: string; storedResults?: object };
+    };
+    for (const [stageId, status] of [["red", "FAILED"], ["green", "PASSED"]]) {
+      const attempt = { stageId, attempt: 1, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0 };
+      await call("POST", "/stage", { ...attempt, status: "started" });
+      await call("POST", "/stage", { ...attempt, status: "passed" });
+      const { url } = await call("POST", "/upload-url", { kind: "report", stageId, attempt: 1 });
+      blobs.set(url.slice("http://blob.test/".length), [
+        { pickle: { id: "p", name: "It works", tags: [{ name: "@pbi-A" }], steps: [{ id: "s", type: "Outcome", text: "it works" }] } },
+        { testCase: { id: "c", pickleId: "p", testSteps: [{ id: "t", pickleStepId: "s" }] } },
+        { testCaseStarted: { id: "r", testCaseId: "c" } },
+        { testStepFinished: { testCaseStartedId: "r", testStepId: "t", testStepResult: { status } } },
+      ].map((m) => JSON.stringify(m)).join("\n"));
+    }
+    assert.deepEqual((await call("GET", "/context")).storedResults, { red: [["It works", "red"]], green: [["It works", "green"]] });
+  });
+
   test("passes a model request on with the owner's token", async () => {
     const r = await fetch(`${base}/internal/model/v1/messages`, {
       method: "POST", body: "{}",
@@ -112,7 +149,7 @@ describe("the cell API service", dbTest, () => {
   test("with an API key set, passes a model request on with that key", async () => {
     const keyed = await serveCellApi({
       pool: db.pool, sources: [], repoHost, secret, claudeToken: "owner-secret", claudeApiKey: "api-key",
-      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path,
+      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path, openBlob: async () => null,
     }, 0);
     try {
       seen.length = 0;
@@ -130,7 +167,7 @@ describe("the cell API service", dbTest, () => {
   test("with no subscription token, passes every model request on with the API key", async () => {
     const keyed = await serveCellApi({
       pool: db.pool, sources: [], repoHost, secret, claudeApiKey: "api-key",
-      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path,
+      modelUpstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, uploadUrl: async (path) => path, openBlob: async () => null,
     }, 0);
     try {
       seen.length = 0;
@@ -152,7 +189,7 @@ describe("the cell API service", dbTest, () => {
     await db.pool.query("insert into probe_runs default values");
     const local = await serveCellApi({
       pool: db.pool, sources: [], repoHost: fakeRepoHost(), secret, claudeToken: "owner-secret", modelUpstream: "http://127.0.0.1:1",
-      uploadUrl: async (path) => `http://blob.test/${path}`, local: true,
+      uploadUrl: async (path) => `http://blob.test/${path}`, openBlob: async () => null, local: true,
     }, 0);
     try {
       const at = `http://127.0.0.1:${(local.server.address() as AddressInfo).port}`;
@@ -201,7 +238,7 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
     await db.pool.query("update run set repo_id = (select id from repo where url = 'https://github.com/octo/board-hold'), sop_version = 'default@1', config_sha = 'c1' where id = $1", [run.runId]);
     const served = await serveCellApi({
       pool: db.pool, sources: [{ id: source, adapter: board.adapter, installation: "826", board: boardKey("octo") }], repoHost: fakeRepoHost(), secret,
-      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, rateLimits: { limits, installation: "826" },
+      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, openBlob: async () => null, rateLimits: { limits, installation: "826" },
     }, 0);
     try {
       limits.record(boardKey("octo"), { status: 429, headers: { "retry-after": "45" } });
@@ -211,6 +248,42 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
       const body = await res.json() as { error: string; resetAt: string };
       assert.match(body.error, /rate limit/);
       assert.ok(body.resetAt);
+      assert.deepEqual(slept, []);
+    } finally {
+      await served.stop();
+    }
+  });
+
+  test("#1556: with no search left, a search asks GitHub nothing and is never slept out, and other calls still go", async () => {
+    const slept: number[] = [];
+    const asked: string[] = [];
+    const now = new Date("2026-12-24T14:10:00Z");
+    const limits = new GitHubRateLimits({ now: () => now, log: () => {}, sleep: async (ms) => { slept.push(ms); } });
+    const board = fakeBacklog();
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'search-hold') returning id")).rows[0].id;
+    await db.pool.query("insert into item (source_id, external_id, title, state) values ($1, '1556', 't', 'Queued')", [source]);
+    const run = (await withTx(db.pool, (c) => claimNext(c, "cell-s", new Date())))!;
+    await db.pool.query("insert into repo (host_adapter, url) values ('github', 'https://github.com/octo/search-hold')");
+    await db.pool.query("update run set repo_id = (select id from repo where url = 'https://github.com/octo/search-hold'), sop_version = 'default@1', config_sha = 'c1' where id = $1", [run.runId]);
+    const repoHost = Object.assign(fakeRepoHost(), {
+      issue: async () => { asked.push("issue"); return null; },
+      issueComments: async () => [],
+      searchIssues: async () => { asked.push("search"); return { issues: [], total: 0, incomplete: false }; },
+    });
+    const served = await serveCellApi({
+      pool: db.pool, sources: [{ id: source, adapter: board.adapter, installation: "826" }], repoHost, secret,
+      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, openBlob: async () => null, rateLimits: { limits, installation: "826" },
+    }, 0);
+    try {
+      const reset = String(now.getTime() / 1000 + 45);
+      limits.record("826", { status: 200, headers: { "x-ratelimit-resource": "search", "x-ratelimit-limit": "30", "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset } });
+      const get = async (path: string) => {
+        const res = await fetch(`http://127.0.0.1:${(served.server.address() as AddressInfo).port}/internal/cells/${run.runId}${path}`, { headers: { authorization: `Bearer ${runToken(secret, run.runId, run.generation)}` } });
+        return (await res.json() as { answer: string }).answer;
+      };
+      assert.match(await get("/issues?text=VAT"), /couldn't be read now/);
+      assert.match(await get("/issue?number=12"), /^12 is no issue/);
+      assert.deepEqual(asked, ["issue"]);
       assert.deepEqual(slept, []);
     } finally {
       await served.stop();

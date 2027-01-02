@@ -29,7 +29,7 @@ import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { githubBacklog, parseGitHubWebhook, type FieldMap } from "../../src/adapters/github/backlog.ts";
-import type { BacklogAdapter, IssueComment } from "../../src/adapters/types.ts";
+import type { BacklogAdapter, PersonComment } from "../../src/adapters/types.ts";
 import { apiApp } from "../../src/api/main.ts";
 import { fakeClock } from "../../src/clock.ts";
 import { decide } from "../../src/control/decisions.ts";
@@ -56,7 +56,7 @@ const VIEWER = "vera";
 /** The day "at 10:00" falls on, in UTC. */
 const DAY = "2026-11-06";
 
-type Posted = IssueComment & { issue: string; repo: string };
+type Posted = PersonComment & { issue: string; repo: string };
 type Ctx = {
   /** Every comment people posted, in order. */
   posted: Posted[];

@@ -1,6 +1,7 @@
 // The backlog and repo host interfaces every adapter implements (plan Task 6). src/adapters/contract.ts checks backlogs.
 
 import type { IssueClose } from "../core/issue-close.ts";
+import type { PrCommit } from "../core/skip-ci.ts";
 
 export type FactoryItem = {
   sourceId: string; externalId: string; title: string; body: string;
@@ -47,7 +48,7 @@ export type FactoryWebhookEvent =
 export type LabelChange = { label: string; change: "added" | "removed"; login: string | null; at: string };
 
 /** #371: a comment a person posted on an issue, as the board poll reads it. `id` is the one a webhook delivery of it carries. */
-export type IssueComment = { id: string; login: string; body: string; /** GitHub's `created_at`, an ISO time in whole seconds. */ postedAt: string };
+export type PersonComment = { id: string; login: string; body: string; /** GitHub's `created_at`, an ISO time in whole seconds. */ postedAt: string };
 
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
@@ -95,8 +96,16 @@ export interface BacklogAdapter {
    * time, only those posted or edited at or after it. A comment someone other than its author edited last is left out,
    * since its text may not be its author's. A deleted issue has none. `repo` is as in `addLabel`.
    */
-  issueComments(externalId: string, repo: string | null, since: string | null): Promise<IssueComment[]>;
+  issueComments(externalId: string, repo: string | null, since: string | null): Promise<PersonComment[]>;
   setStatus(externalId: string, status: string): Promise<void>;
+  /** #755: the options the board's Priority field has now, such as [1, 2, 3, 4, 5], in the board's order. */
+  priorityOptions(): Promise<number[]>;
+  /**
+   * #755: sets the item's Priority field on the board to the option `priority`. It throws when the board doesn't take the
+   * change. Once `signal` aborts, it sends the board no change, not even one already waiting to go.
+   * Given the issue's `repo`, it finds the item without reading the whole board, which takes longer the more it holds.
+   */
+  setPriority(externalId: string, priority: number, signal?: AbortSignal, repo?: string | null): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
   /**
@@ -113,6 +122,8 @@ export type ReviewComment = {
   threadId: string; path: string | null; line: number | null; author: string; body: string;
   /** #1533: the comment's own page on the repo host. Unset for a review's summary, or from a host that gives none. */
   url?: string;
+  /** #1549: the id, as `Review.id` has it, of the review the comment belongs to. Unset for a review's summary, or from a host that gives none. */
+  review?: string;
 };
 
 /**
@@ -193,17 +204,34 @@ export function notApprovedOver<T extends { author: string; submittedAt: string 
   return requests.filter((r) => Date.parse(r.submittedAt) > (approved.get(loginKey(r.author)) ?? -Infinity));
 }
 
-export type Review = { id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string };
+/** #1556: an issue as the repo host holds it. `author` is "" when its account is gone, and `createdAt` an ISO time. */
+export type RepoIssue = { number: number; title: string; state: string; labels: string[]; body: string; author: string; createdAt: string };
+export type IssueComment = { author: string; body: string; createdAt: string };
+/** #1556: the first matches of a search, how many the host found in all, and whether it stopped before it had looked everywhere. */
+export type IssueMatches = { issues: RepoIssue[]; total: number; incomplete: boolean };
+
+export type Review = {
+  id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string;
+  /** #1549: the commit the review was posted at. Only prReviews gives it, and only from a host that names one. */
+  commitSha?: string;
+};
+
+/**
+ * Each reviewer's latest review, from a PR's reviews in the order they were submitted. As in GitHub's own reviewer
+ * state, a review that only comments changes nothing, and an approval or a dismissal ends a request.
+ */
+export function latestReviews(reviews: Review[]): Review[] {
+  const latest = new Map<string, Review>();
+  for (const r of reviews) if (r.state !== "commented") latest.set(loginKey(r.author), r);
+  return [...latest.values()];
+}
 
 /**
  * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
- * so it counts while its reviewer's latest review requests changes. As in GitHub's own reviewer state, a review that
- * only comments changes nothing, and an approval, a dismissal or a newer review replaces the summary (issue #28).
+ * so it counts while its reviewer's latest review requests changes, as `latestReviews` reads it (issue #28).
  */
 export function standingSummaries(reviews: Review[]): ReviewComment[] {
-  const latest = new Map<string, Review>();
-  for (const r of reviews) if (r.state !== "commented") latest.set(loginKey(r.author), r);
-  return [...latest.values()]
+  return latestReviews(reviews)
     .filter((r) => r.state === "changes_requested" && r.body.trim() !== "")
     .map((r) => ({ threadId: r.id, path: null, line: null, author: r.author, body: r.body }));
 }
@@ -306,11 +334,11 @@ export type CiCheck = {
 
 /**
  * #725: a commit status a CI or other app reported on a commit, by its context, as GitHub's combined status lists it.
- * `pending` hasn't finished; `success`, `failure` and `error` are final.
+ * `pending` hasn't finished; `success`, `failure` and `error` are final. `updatedAt` is when it last changed, as an ISO time.
  */
-export type CommitStatus = { context: string; state: "pending" | "success" | "failure" | "error" };
-/** #725: a check run or commit status reported on a commit, by name, and whether it is still unfinished. `status` marks a commit status. */
-export type ReportedCheck = { name: string; pending: boolean; status?: true };
+export type CommitStatus = { context: string; state: "pending" | "success" | "failure" | "error"; updatedAt?: string };
+/** #725: a check run or commit status reported on a commit, by name, and whether it is still unfinished. `status` marks a commit status, and #893: `completedAt` is when a finished one finished, as an ISO time, when the host says. */
+export type ReportedCheck = { name: string; pending: boolean; status?: true; completedAt?: string };
 
 /** GitHub's `mergeable_state` for a PR, lower case. Only `clean` lets the factory merge (PBI 181). */
 export type MergeState = "clean" | "blocked" | "behind" | "unstable" | "unknown" | "dirty" | "draft" | "has_hooks";
@@ -326,6 +354,8 @@ export type MergeView = {
   approvedBy: string[];
   /** #1132: the PR's title, which GitHub's squash commit's subject carries. */
   title?: string;
+  /** #1610: the login that opened the PR, which GitHub makes the squash commit's author. */
+  author?: string | null;
 };
 
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
@@ -415,6 +445,8 @@ export interface RepoHost {
   branchCommits?(repo: string, branch: string, prNumber: number | null): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[] | null>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
+  /** #1638: requests a review of the PR from each person in `logins`, and nobody else: CODEOWNERS isn't read. */
+  requestReviewFrom(repo: string, prNumber: number, logins: string[]): Promise<void>;
   /**
    * `lastChangesRequestedAt` is the newest trusted review that requests changes or comments in a still-open thread, once
    * that comment has stood two minutes (Run contract 10). A thread `trustedBot` opened, the factory's own review's, never
@@ -433,6 +465,15 @@ export interface RepoHost {
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   /** PBI 838: a PR's title and body as the repo host has them now, word for word, with an empty body as "". */
   prText(repo: string, prNumber: number): Promise<{ title: string; body: string }>;
+  /** #1556: issue `number` of `repo`, or null when the repo has no such issue, as for a PR's number or a moved issue's. */
+  issue?(repo: string, number: number): Promise<RepoIssue | null>;
+  /** #1556: every comment on an issue, oldest first. */
+  issueComments?(repo: string, number: number): Promise<IssueComment[]>;
+  /**
+   * #1556: the repo's issues that hold every word of `text`, and every phrase it has in double quotes, PRs left out. No
+   * part of `text` or `label` is read as a search qualifier, so neither can reach another repo.
+   */
+  searchIssues?(repo: string, q: { text: string; state?: "open" | "closed"; label?: string }): Promise<IssueMatches>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
   /**
    * PBI 365: commits `files` to `branch` in one commit on top of the branch's head, each file's text its whole new
@@ -448,6 +489,8 @@ export interface RepoHost {
   changedPaths?(repo: string, from: string, to: string): Promise<{ paths: string[]; complete: boolean }>;
   /** Every comment in the PR's unresolved review threads, then the review summaries that still stand. */
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>;
+  /** #1419: the comment that opened each of the PR's resolved review threads, which is the finding it was resolved for. */
+  resolvedFindings(repo: string, prNumber: number): Promise<ReviewComment[]>;
   /**
    * The PR's submitted reviews, oldest first, each with its author's login, its state and its body. The PR review stage
    * reads the factory's own among them for the last round an earlier claim posted (PBI 318).
@@ -463,6 +506,9 @@ export interface RepoHost {
    * human reviewer (PBI 129). It returns the thread each line comment opened, so the PR review stage can track its own
    * threads apart from the ones people open (PBI 128). The threads come in no promised order. `reviewId` is the review's
    * id for editReview (#1533), unset from a host that can't edit one.
+   *
+   * #1549: a rejection may come after the host accepted the review, when its threads couldn't be read. Such a rejection
+   * never carries a 422, which always means the host refused the review itself.
    */
   postReview(p: { repo: string; prNumber: number; commitSha: string; body: string; comments: LineComment[] }): Promise<{ threads: OpenedThread[]; reviewId?: string }>;
   /**
@@ -481,10 +527,10 @@ export interface RepoHost {
   /** What decides a factory merge: GitHub's merge state, the head, the body and the approvers (PBI 181). */
   mergeView(repo: string, prNumber: number): Promise<MergeView>;
   /**
-   * #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. Apart from
-   * mergeView, so only a merge about to happen reads them.
+   * #1132: each of the PR's commits but its merge commits, oldest first, with the message GitHub's squash commit's body
+   * carries and the author it credits (#1610). Apart from mergeView, so only a merge about to happen reads them.
    */
-  prCommitMessages(repo: string, prNumber: number): Promise<string[]>;
+  prCommits(repo: string, prNumber: number): Promise<PrCommit[]>;
   /**
    * Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. With
    * `commitTitle` or `commitMessage` (#1132), the squash commit takes that subject or body in place of GitHub's own.

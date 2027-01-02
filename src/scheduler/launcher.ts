@@ -50,10 +50,27 @@ export interface Launcher {
 /** Runs a program and resolves with its stdout, and its stderr when it has one. It rejects as `execFile` does, with `stderr` on the error. */
 export type Run = (file: string, args: string[]) => Promise<{ stdout: string; stderr?: string }>;
 const execFileAsync = promisify(execFile);
-const defaultRun: Run = (file, args) => execFileAsync(file, args);
+export const defaultRun: Run = (file, args) => execFileAsync(file, args);
+
+/** #1597: a Run that kills a command still running after `ms`, and rejects saying so. */
+export function timedRun(ms: number): Run {
+  return async (file, args) => {
+    try {
+      // SIGKILL, since a command that catches SIGTERM could go on waiting.
+      return await execFileAsync(file, args, { timeout: ms, killSignal: "SIGKILL" });
+    } catch (e) {
+      if (!(e as { killed?: boolean }).killed) throw e;
+      throw new Error(`\`${[file, ...args].join(" ")}\` didn't answer within ${ms / 1000} seconds`, { cause: e });
+    }
+  };
+}
 
 export const CELL_NETWORK = "factory-cells";
 export const EGRESS = "factory-egress";
+/** #1597: the names of a cell network and of the egress proxy on it, which its cells go out through. */
+export type CellNet = { network: string; proxy: string };
+/** The running factory's own. A test run has others (src/scheduler/cell-docker.ts). */
+export const FACTORY_NET: CellNet = { network: CELL_NETWORK, proxy: EGRESS };
 const LABEL = "factory.egress.config";
 /** Every cell carries this label, so the worker's cap watch (src/worker/cell-caps.ts) reads only cells' events. */
 export const CELL_LABEL = "factory.cell";
@@ -69,7 +86,6 @@ export const CELL_LABEL = "factory.cell";
  */
 export const CELL_CAPS = { cpus: 2, memory: "6g", pids: 4096 } as const;
 const capArgs = ["--cpus", String(CELL_CAPS.cpus), "--memory", CELL_CAPS.memory, "--memory-swap", CELL_CAPS.memory, "--pids-limit", String(CELL_CAPS.pids)];
-const PROXY = `http://${EGRESS}:3128`;
 
 /** PBI 1076: where a cell mounts its repo's cache volume, read-only, and where a fill container mounts it for writing. */
 export const CELL_CACHE_MOUNT = "/factory-cache";
@@ -141,17 +157,20 @@ export function dockerCacheFill(cfg: {
   /** Runs `docker` with `args`, with `env` added to its environment. */
   run?: (file: string, args: string[], env?: Record<string, string>) => Promise<{ stdout: string; stderr?: string }>;
   token?: (repo: string) => Promise<string>;
+  /** The cell network it runs on and the proxy it goes out through. FACTORY_NET by default. */
+  net?: CellNet;
 }): CacheFill {
+  const net = cfg.net ?? FACTORY_NET;
   const run = cfg.run ?? ((file, args, env) => execFileAsync(file, args, { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } }));
   return async (job) => {
     const token = cfg.token ? await cfg.token(job.repo) : null;
     // The larger of the repo's limit and CACHE_FILL_MINUTES: a fill holds no cell, and every repo's config gives a
     // limit (15 minutes when it leaves command_timeout_minutes out), often one shorter than a slow npm ci.
     const minutes = Math.max(job.minutes ?? 0, CACHE_FILL_MINUTES);
-    const vars = { ...egressEnv, FILL_REPO: job.repo, FILL_SHA: job.sha, FILL_SETUP: job.setup, FILL_FOLDER: job.folder, FILL_SECONDS: String(Math.round(minutes * 60)) };
+    const vars = { ...egressEnv(net), FILL_REPO: job.repo, FILL_SHA: job.sha, FILL_SETUP: job.setup, FILL_FOLDER: job.folder, FILL_SECONDS: String(Math.round(minutes * 60)) };
     try {
       await run("docker", [
-        "run", "--rm", "--network", CELL_NETWORK, "--label", `${CACHE_FILL_LABEL}=1`, ...capArgs,
+        "run", "--rm", "--network", net.network, "--label", `${CACHE_FILL_LABEL}=1`, ...capArgs,
         "--mount", `type=volume,src=${job.volume},dst=${CELL_CACHE_MOUNT},volume-label=${CACHE_FILLED_LABEL}=1`,
         ...Object.entries(vars).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
         // A bare `-e NAME` passes the variable from docker's own environment.
@@ -169,17 +188,20 @@ export function dockerCacheFill(cfg: {
 const cellVars = ["RUN_ID", "ITEM_ID", "GENERATION", "RUN_TOKEN", "CONTROL_URL", "RESUME_FROM"];
 
 // Both cases of each proxy variable, because curl, and so git, reads http_proxy only in lower case.
-const egressEnv: Record<string, string> = {
-  HTTPS_PROXY: PROXY,
-  https_proxy: PROXY,
-  HTTP_PROXY: PROXY,
-  http_proxy: PROXY,
-  // A test's fetch to its own server on loopback stays in the container. Through the proxy it hangs (PBI 96's run).
-  NO_PROXY: "127.0.0.1,localhost",
-  no_proxy: "127.0.0.1,localhost",
-  NODE_USE_ENV_PROXY: "1",
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-  ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+const egressEnv = (net: CellNet): Record<string, string> => {
+  const proxy = `http://${net.proxy}:3128`;
+  return {
+    HTTPS_PROXY: proxy,
+    https_proxy: proxy,
+    HTTP_PROXY: proxy,
+    http_proxy: proxy,
+    // A test's fetch to its own server on loopback stays in the container. Through the proxy it hangs (PBI 96's run).
+    NO_PROXY: "127.0.0.1,localhost",
+    no_proxy: "127.0.0.1,localhost",
+    NODE_USE_ENV_PROXY: "1",
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+  };
 };
 
 /** The six cell variables plus the gateway and the run's stand-in token. Any missing or extra name throws. */
@@ -191,7 +213,7 @@ function cellEnv(env: Record<string, string>): Record<string, string> {
   return { ...env, ...cellModelEnv({ gatewayUrl: `${env.CONTROL_URL}/internal/model`, credential }) };
 }
 
-const stderrOf = (e: unknown) => String((e as { stderr?: unknown }).stderr ?? (e as Error).message ?? e);
+export const stderrOf = (e: unknown) => String((e as { stderr?: unknown }).stderr ?? (e as Error).message ?? e);
 
 /**
  * PBI 719: the lines `docker logs --timestamps` printed on stdout and on stderr, merged oldest first by their
@@ -281,9 +303,11 @@ export async function watchCell(id: string, run: Run = defaultRun, follow: Follo
 /**
  * Phase 0a. `image` is CELL_IMAGE. Each cell runs on the internal network, reaching out only through factory-egress,
  * under CELL_CAPS, and Docker removes its container under `--rm` once it exits. With `watch`, such as `watchCell`, the
- * launcher watches each cell it starts, and keeps how it ended for `exited` until `tidy` forgets it (PBI 719).
+ * launcher watches each cell it starts, and keeps how it ended for `exited` until `tidy` forgets it (PBI 719). `net` is
+ * the network and the proxy instead of FACTORY_NET, as a test run's are (#1597).
  */
-export function dockerLauncher(cfg: { image: string; run?: Run; watch?: (id: string) => Promise<CellExit | null> }): Launcher {
+export function dockerLauncher(cfg: { image: string; run?: Run; watch?: (id: string) => Promise<CellExit | null>; net?: CellNet }): Launcher {
+  const net = cfg.net ?? FACTORY_NET;
   const run = cfg.run ?? defaultRun;
   const watching = new Set<string>();
   const exits = new Map<string, CellExit>();
@@ -307,8 +331,8 @@ export function dockerLauncher(cfg: { image: string; run?: Run; watch?: (id: str
       const cache = opts?.cacheVolume
         ? { mount: ["--mount", `type=volume,src=${opts.cacheVolume},dst=${CELL_CACHE_MOUNT},readonly`], env: { [SETUP_CACHE_ENV]: CELL_CACHE_MOUNT } }
         : { mount: [], env: {} };
-      const vars = Object.entries({ ...cellEnv(env), ...egressEnv, ...cache.env }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-      const id = (await run("docker", ["run", "-d", "--rm", "--network", CELL_NETWORK, "--label", `${CELL_LABEL}=1`, ...capArgs, ...cache.mount, ...vars, cfg.image])).stdout.trim();
+      const vars = Object.entries({ ...cellEnv(env), ...egressEnv(net), ...cache.env }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+      const id = (await run("docker", ["run", "-d", "--rm", "--network", net.network, "--label", `${CELL_LABEL}=1`, ...capArgs, ...cache.mount, ...vars, cfg.image])).stdout.trim();
       watch(id);
       return id;
     },
@@ -414,29 +438,31 @@ export function egressAllow(cfg: { controlUrl: string; blob: string }): string[]
 /**
  * Local boot step: the internal network `factory-cells` and the `factory-egress` proxy on it and on the default
  * bridge. `image` is CELL_IMAGE, which has Node; `controlUrl` is CELL_CONTROL_URL and `blob` is FACTORY_BLOB.
- * A running proxy whose label matches this configuration stays, so live cells keep their connections.
+ * A running proxy whose label matches this configuration stays, so live cells keep their connections. `net` names
+ * another network and proxy to set up instead, as a test run's are (#1597).
  */
-export async function ensureEgress(cfg: { image: string; controlUrl: string; blob: string; run?: Run }): Promise<void> {
+export async function ensureEgress(cfg: { image: string; controlUrl: string; blob: string; run?: Run; net?: CellNet }): Promise<void> {
+  const net = cfg.net ?? FACTORY_NET;
   const run = cfg.run ?? defaultRun;
   // Before any docker command, so an address on a refused port starts nothing.
   const allow = egressAllow(cfg).join(",");
   try {
-    await run("docker", ["network", "create", "--internal", CELL_NETWORK]);
+    await run("docker", ["network", "create", "--internal", net.network]);
   } catch (e) {
     if (!stderrOf(e).includes("already exists")) throw e;
   }
   const label = createHash("sha256").update(JSON.stringify({ image: cfg.image, allow, proxyScript })).digest("hex");
   let current: string | null = null;
   try {
-    current = (await run("docker", ["inspect", "--format", `{{.State.Running}} {{index .Config.Labels "${LABEL}"}}`, EGRESS])).stdout.trim();
+    current = (await run("docker", ["inspect", "--format", `{{.State.Running}} {{index .Config.Labels "${LABEL}"}}`, net.proxy])).stdout.trim();
   } catch (e) {
     if (!/no such (object|container)/i.test(stderrOf(e))) throw e;
   }
   if (current === `true ${label}`) return;
-  if (current !== null) await run("docker", ["rm", "-f", EGRESS]);
+  if (current !== null) await run("docker", ["rm", "-f", net.proxy]);
   await run("docker", [
-    "run", "-d", "--name", EGRESS, "--restart", "unless-stopped", "--label", `${LABEL}=${label}`,
-    "--network", "bridge", "--network", CELL_NETWORK, "-e", `EGRESS_ALLOW=${allow}`,
+    "run", "-d", "--name", net.proxy, "--restart", "unless-stopped", "--label", `${LABEL}=${label}`,
+    "--network", "bridge", "--network", net.network, "-e", `EGRESS_ALLOW=${allow}`,
     "--entrypoint", "node", cfg.image, "--input-type=module", "-e", proxyScript,
   ]);
 }

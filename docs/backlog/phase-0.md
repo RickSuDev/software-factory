@@ -1,6 +1,6 @@
 # Phase 0 backlog
 
-The software factory builds itself, locally first. PBIs 1 to 20 are the Phase 0 plan's 20 tasks, in backlog order. PBIs 1 to 18 are Phase 0a, run on the owner's machine under Aspire, and PBIs 19 and 20 are Phase 0b, in Azure. PBI 21 was planned as the first work the factory builds for itself, but it was built by hand and merged in #78 on 2026-11-06, so PBI 18 takes another `factory`-labelled PBI that a cell can build. The owner builds PBI 22 by hand. The owner approved them on 2026-11-06, and PBI n is issue #(n + 4) on the personal Project, so PBI 1 is #5 and PBI 22 is #26.
+The software factory builds itself, locally first. PBIs 1 to 20 are the Phase 0 plan's 20 tasks, in backlog order. PBIs 1 to 18 are Phase 0a, run on the owner's machine under Aspire, and PBIs 19 and 20 are Phase 0b, in Azure. On 2027-01-01 the owner moved Phase 0b to Phase 4 in spec §13, so Phase 0 closes without PBIs 19 and 20. PBI 21 was planned as the first work the factory builds for itself, but it was built by hand and merged in #78 on 2026-11-06, so PBI 18 takes another `factory`-labelled PBI that a cell can build. The owner builds PBI 22 by hand. The owner approved them on 2026-11-06, and PBI n is issue #(n + 4) on the personal Project, so PBI 1 is #5 and PBI 22 is #26.
 
 Until the factory can run, PBIs 1 to 18 go through their SOP by hand. Claude does Understand, Specify, Red, Green, self-review and the PR, and the owner signs off the scenarios and merges. "Takes over" says which manual step that PBI hands to the factory once it merges.
 
@@ -11,7 +11,7 @@ Which PBIs carry the `factory` label:
 - **PBIs 19 and 20.** They never carry it. They need the owner's Azure Owner rights, three real-account sign-ins and a cutover, which no cell can do and no test can check, so the owner runs them by hand.
 - **PBI 22.** It never carries it either. Its criteria need a real database, so its scenarios are `@db`, and Red fails any item with an `@db` scenario until PBI 22 itself merges (plan Task 4). The owner builds it through the SOP by hand, as for PBIs 1 to 18.
 
-The Phase 0b exit asks for 10 merged factory PRs. The PBI that PBI 18 takes is the first, and the owner adds the rest to the board as they come up.
+Phase 0's exit asks for 10 merged factory PRs. The PBI that PBI 18 takes is the first, and the owner adds the rest to the board as they come up.
 
 ## PBI 1. Project skeleton with a BDD runner
 
@@ -210,7 +210,7 @@ Takes over: building. From here the local factory builds every factory-labelled 
 
 ## PBI 19. Azure platform and the cloud platform tests
 
-Implements plan Task 19. This is where Phase 0b starts. No `factory` label: the owner runs it.
+Implements plan Task 19. This is where Phase 4 starts. No `factory` label: the owner runs it.
 
 - [ ] `az bicep build` on `infra/main.bicep` exits 0, and the bootstrap deploy creates every resource Step 1 names.
 - [ ] The spike record shows a Google account, a personal Microsoft account and a work account from another tenant each signed in, with distinct ids.
@@ -222,7 +222,7 @@ Takes over: nothing. It settles the cloud facts PBI 20 depends on.
 
 ## PBI 20. Deploy to Azure and run live there
 
-Implements plan Task 20. This is Phase 0b's exit. No `factory` label: the owner runs it.
+Implements plan Task 20. This is Phase 4's exit. No `factory` label: the owner runs it.
 
 - [ ] The Azure control plane neither polls the board nor starts a cell until the local factory has drained, recorded its merged-PR count and stopped.
 - [ ] The deployed factory then takes the next factory-labelled PBI from the board, with no `factory/pbi-*` branch left over from the local run.

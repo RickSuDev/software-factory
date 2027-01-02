@@ -22,6 +22,7 @@ import { httpCellApi } from "./cell/api-client.ts";
 import { loadInputs, runCell } from "./cell/engine.ts";
 import { cloneRun, shellGit } from "./cell/git.ts";
 import { startServer } from "./http/server.ts";
+import { openHeld } from "./testing/held-blobs.ts";
 import type { Launcher } from "./scheduler/launcher.ts";
 import { tick, type TickResult } from "./scheduler/scheduler.ts";
 import { handleWebhook } from "./watcher/webhook.ts";
@@ -157,6 +158,7 @@ export async function startFactory(pool: pg.Pool) {
     pool, secret: SECRET, repoHost: host, backlogFor,
     stageAfter: (_v, stageId) => stageAfter(sop, stageId),
     uploadUrl: async (path) => `${blobBase}/${path}`,
+    openBlob: openHeld(blobs),
     gateway: { upstream: "http://127.0.0.1:1", ownerToken: () => "unused" },
     webToolsOf: () => [],
     killSwitch: () => false,
@@ -204,7 +206,9 @@ export async function startFactory(pool: pg.Pool) {
       if (a.agent === "factory-pr-addresser") text = `Addressed.\n${ADDRESS_DONE}`;
     }
     else if (cell.stage === "open-pr") text = `## Problem\n\nBuilds item ${ext}.`; // PBI 216: the PR body starts with it
-    return { ok: true, text, costUsd: 0.25, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };
+    return { ok: true, text, costUsd: 0.25, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n",
+      // #1714: Red's call asks for a structured answer.
+      ...(a.answerSchema ? { answer: { summary: text, couldNotReadResults: null, question: null } } : {}) };
   };
 
   // The in-process launcher. Each start runs one cell the way src/cell/main.ts does, against the real cell API.

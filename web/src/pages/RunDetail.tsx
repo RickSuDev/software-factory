@@ -1,7 +1,7 @@
 // Run detail in the SPA (redesign step 8b): the item, where it stands and what its run is pinned to, its stages, time,
 // policies, readiness checks and scenario verdicts, the Sign off and Answer forms, an operator's Controls, a feature
 // change request with the Product Owner's decision on it (PBI 365, PBI 366) and the item's rule changes with the
-// owner's approval (PBI 395), as today's Run detail in src/http/views.ts shows them.
+// owner's approval (PBI 395), and the owner's priority picker (#755), as today's Run detail in src/http/views.ts shows them.
 import { useEffect, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,15 +15,15 @@ import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-chang
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
   runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type OpenDependency, type ReadinessCheck,
-  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type Stage,
+  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type SplitCheckOutcome, type Stage,
 } from "../api.ts";
 import { transcriptPath } from "../routes.ts";
 import { buttonsFor } from "../forms.ts";
-import { claimLines, dependencyNext, recheckLine } from "../lines.ts";
+import { claimLines, dataCollectionLine, dependencyNext, recheckLine } from "../lines.ts";
 import { CheckLink } from "./Floor.tsx";
-import { A, Banner, CostCell, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
+import { A, Banner, CostCell, DataCollectionBadge, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
 
-export { submitAnswer, submitFeatureChange, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "../forms.ts";
+export { submitAnswer, submitFeatureChange, submitItemControls, submitPriority, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "../forms.ts";
 
 function Head({ columns }: { columns: string[] }) {
   return (
@@ -75,6 +75,17 @@ function Verdict({ c }: { c: ReadinessCheck }) {
       {lines.length > 0 && <ul className="ml-6 list-disc">{lines.map((l, i) => <li key={i}>{l}</li>)}</ul>}
     </>
   );
+}
+
+/** #597: what came of a split check, under its call's name. It isn't a judge's verdict, so the Verdict cell stays empty. */
+function SplitOutcome({ s }: { s: SplitCheckOutcome }) {
+  if (s.outcome === "proposed") {
+    return <div>Proposed children:<ul className="ml-6 list-disc">{s.children.map((title, i) => <li key={i}>{title}</li>)}</ul></div>;
+  }
+  const said = s.outcome === "rejected" ? `Proposal rejected: ${s.reason}`
+    : s.outcome === "no split" ? "No split was proposed"
+    : "The coding model gave no answer";
+  return <div>{said}</div>;
 }
 
 /** PBI 1080: an item marked Start now names each open dependency, down the chain, with whether it starts now or what it waits for. */
@@ -236,6 +247,24 @@ function ProposedRewrite({ r, onSubmit }: { r: NonNullable<ItemData["rewrite"]>;
   );
 }
 
+/**
+ * #755: the owner's priority picker, which sends a priority as it's picked. It always shows the item's own priority, so
+ * a pick the board didn't take goes back to it. An item whose priority isn't one of the board's options, such as one
+ * with the field unset, which counts as 3, shows it as an entry that can't be picked.
+ */
+function PriorityPicker({ p, onSubmit }: { p: NonNullable<ItemData["priority"]>; onSubmit?: OnSubmit }) {
+  if (!p.options.length) return <p className="text-muted-foreground">The factory found no Priority options on the board, so the priority can't be changed here.</p>;
+  return (
+    <p className="my-2">
+      <label htmlFor="item-priority" className="mr-2 text-sm font-medium">Priority on the board</label>
+      <select id="item-priority" name="priority" className="rounded-md border bg-background px-2 py-1 text-sm" value={p.own} onChange={(e) => onSubmit?.("Priority", "", e.currentTarget.value)}>
+        {!p.options.includes(p.own) && <option value={p.own} disabled>{p.own}</option>}
+        {p.options.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    </p>
+  );
+}
+
 /** Feature files, each under its path with its text as written. */
 function Files({ files }: { files: { path: string; text: string }[] }) {
   return files.map((f) => (
@@ -349,7 +378,9 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.recheck && <p>{recheckLine(d.recheck.last, zone, true)}</p>}
       {d.featuresMissing && <p>{featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files)}</p>}
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
-      {d.claim && <p>{claimLines(d.claim)}</p>}
+      {d.dataCollection && <p><DataCollectionBadge /> {dataCollectionLine(d.claim)}</p>}
+      {d.claim && <p>{claimLines(d.claim, d.dataCollection === true)}</p>}
+      {d.priority && <PriorityPicker p={d.priority} onSubmit={onSubmit} />}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}
       {d.startNow && d.openDependencies?.length ? <OpenDependencies deps={d.openDependencies} /> : null}
       {/* PBI 358: an active unlock, badged as Floor badges an item with an active override. */}
@@ -468,7 +499,10 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
             {d.readiness.map((k, i) => (
               <TableRow key={i}>
                 <TableCell><Time at={k.ranAt} zone={zone} /></TableCell>
-                <TableCell>{k.kind === "split" ? "Split proposal" : "Judge"}</TableCell>
+                <TableCell className="whitespace-normal">
+                  {k.kind === "split" ? "Split proposal" : "Judge"}
+                  {k.split && <SplitOutcome s={k.split} />}
+                </TableCell>
                 <TableCell>{withEffort(k.model, k.effort)}</TableCell>
                 <TokensCell tokensIn={k.tokensIn} tokensOut={k.tokensOut} />
                 <CostCell usd={k.costUsd} />

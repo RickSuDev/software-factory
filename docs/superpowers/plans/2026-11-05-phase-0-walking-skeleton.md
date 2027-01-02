@@ -5982,6 +5982,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A sentence `main` held earlier and no longer does has changed, unless the Before quotes the wording that stands in its place now.
     The newest version that held the sentence, lined up with what `main` holds now, gives that wording.
     A sentence `main` merged into the one beside it, however short, has that merged sentence in its place and isn't removed.
+    It counts as merged only when that sentence says more than half of what it adds to its neighbour, function words left out, and says more of it than the sentence that stands in its own place.
+    So a word or two shared with a reworded neighbour doesn't make a removed sentence a merged one, and a sentence reworded where it stood keeps its own rewording.
+    Where a new sentence stands in the place of a merged one, a Before that quotes either replaces it on purpose.
     `changedTextBlock` puts each changed sentence under ``## Owner-approved text `main` has changed since``, beside `main`'s current wording or with the word that `main` removed it,
     and tells the agent to keep `main`'s newer words there and add only what the After adds.
     With no changed sentence there is no such block.

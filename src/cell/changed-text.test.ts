@@ -71,6 +71,42 @@ test("a short sentence main removed is still called removed when main reworded t
   assert.deepEqual(await changedIn(history, "The owner is told at once and by the cell.", "The owner is told. The item waits."), [["The item waits.", null]]);
 });
 
+test("a sentence main removed isn't called merged for a word or two it shares with the reworded sentence beside it", async () => {
+  const retries = "A failed stage retries once.";
+  const cases: [string, string, string][] = [
+    [retries, "The owner is told.", "A failed stage retries once, unless the owner stops it."],
+    ["A retry starts after a minute.", "The cell logs it.", "A retry starts after a minute in the cell."],
+    [retries, "It stops.", "A failed stage retries once, unless the owner stops it."],
+    [retries, "The owner gets a comment.", "A failed stage retries once, unless the owner says no in a comment."],
+  ];
+  for (const [kept, removed, reworded] of cases) {
+    const history = [`<p>Start. ${kept} ${removed} End.</p>`, `<p>Start. ${reworded} End.</p>`];
+    assert.deepEqual(await changedIn(history, reworded, `${reworded} Now. ${removed}`), [[removed, null]]);
+    assert.deepEqual(await changedIn(history, "Start.", `Go. ${removed}`), [[removed, null]]);
+  }
+});
+
+test("a short sentence merged with a reworded one is found by its one word of its own", async () => {
+  for (const [one, two, merged] of [["The item is told.", "The item waits.", "The item is told at once and waits."], ["The item waits.", "The item is told.", "The item waits and is told."]] as const) {
+    assert.deepEqual(await changedIn([`<p>Start. ${one} ${two} End.</p>`, `<p>Start. ${merged} End.</p>`], merged, `${one} ${two}`), []);
+  }
+});
+
+test("a sentence reworded where it stood keeps its own rewording when the one beside it was reworded too", async () => {
+  const cases: [string, string, string, string][] = [
+    ["A failed stage retries once.", "The owner is told.", "A failed stage retries once, unless the owner stops it.", "The cell posts a comment."],
+    ["The lease lasts ten minutes.", "The cell renews the lease.", "The lease lasts ten minutes from the cell's last renewal.", "A worker extends it."],
+  ];
+  for (const [one, two, newOne, newTwo] of cases) {
+    const history = [`<p>Start. ${one} ${two} End.</p>`, `<p>Start. ${newOne} ${newTwo} End.</p>`];
+    assert.deepEqual(await changedIn(history, newTwo, two), []);
+    assert.deepEqual(await changedIn(history, "Start.", `Go. ${two}`), [[two, newTwo]]);
+  }
+  // Main's neighbour now holds the sentence's words, and a new sentence stands where it stood: quoting either replaces it on purpose.
+  const both = ["<p>Start. The owner is told. The item waits. End.</p>", "<p>Start. The owner is told and the item waits. Retries stop. End.</p>"];
+  assert.deepEqual(await changedIn(both, "Retries stop.", "The item waits."), []);
+});
+
 test("wording the Before quotes from main, whole or in part, is replaced on purpose", async () => {
   const history = ["<p>A. A lease lasts ten minutes. C.</p>", "<p>A. A lease lasts five minutes. C.</p>"];
   assert.deepEqual(await changedIn(history, "A lease lasts five minutes.", "A lease lasts ten minutes."), []);

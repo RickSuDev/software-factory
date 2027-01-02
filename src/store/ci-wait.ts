@@ -155,7 +155,7 @@ const SHARED_READS = new Set<string | symbol>(["requiredChecks", "reportedChecks
  * #725: `host` for one pass, asked each of SHARED_READS once per repo and commit or branch, so an item both heldOnCi and
  * heldOnHead look at costs one read of each. A read that fails rejects for both, and each treats that its own way.
  */
-function readOnce<H extends object>(host: H): H {
+export function readOnce<H extends object>(host: H): H {
   const answers = new Map<string, unknown>();
   return new Proxy(host, {
     get(target, key) {
@@ -197,8 +197,15 @@ const answeredCiOf = (id: string) => `(select jsonb_agg(jsonb_build_object('sha'
 
 /** #725: the pending-CI questions about `sha` that a person answered for the item. */
 export async function answeredOnHead(c: pg.Pool | pg.PoolClient, itemId: string, sha: string): Promise<AnsweredCi[]> {
-  const all = (await c.query<{ answered: AnsweredCi[] | null }>(`select ${answeredCiOf("$1::uuid")} as answered`, [itemId])).rows[0]?.answered ?? [];
-  return all.filter((a) => a.sha === sha);
+  return ((await answeredCi(c, [itemId])).get(itemId) ?? []).filter((a) => a.sha === sha);
+}
+
+/** #893: the pending-CI questions a person answered for each of the items, about any commit, in one query. An item with none is left out. */
+export async function answeredCi(c: pg.Pool | pg.PoolClient, itemIds: string[]): Promise<Map<string, AnsweredCi[]>> {
+  if (itemIds.length === 0) return new Map();
+  const rows = (await c.query<{ id: string; answered: AnsweredCi[] | null }>(
+    `select i.id, ${answeredCiOf("i.id")} as answered from unnest($1::uuid[]) as i(id)`, [itemIds])).rows;
+  return new Map(rows.flatMap((r) => (r.answered ? [[r.id, r.answered] as const] : [])));
 }
 
 /**
@@ -298,7 +305,10 @@ export async function ciOnHead(host: Partial<Pick<RepoHost, "reportedChecksOnSha
  * ends by itself or is cancelled, and so does anything no answered question named.
  */
 const pastAnswer = (unfinished: Unfinished[], sha: string, answered: AnsweredCi[] = []) =>
-  unfinished.filter((x) => x.kind === "run" || !answered.some((a) => a.sha === sha && pendingCiNames(a.body, x.name)));
+  unfinished.filter((x) => x.kind === "run" || !answerWentPast(x.name, sha, answered));
+
+/** #725: whether a person's answer to a pending-CI question about `sha` went past `name`, which the question named. */
+export const answerWentPast = (name: string, sha: string, answered: AnsweredCi[]) => answered.some((a) => a.sha === sha && pendingCiNames(a.body, name));
 
 /**
  * #725: the names of what holds `sha`, the head of PR `prNumber`, by heldOnHead's rule: what ciOnHead finds there, less
@@ -492,7 +502,7 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
  * #759: the checks `repo` requires on main before a merge, or none when the host can't tell them or the read fails. A
  * read GitHub's rate limit refused answers its RateLimited, so the caller holds the items (#826), heldOnCi only within NONE_AFTER_MS.
  */
-async function requiredChecks(repoHost: Pick<CiReader, "requiredChecks">, repo: string): Promise<string[] | RateLimited> {
+export async function requiredChecks(repoHost: Pick<CiReader, "requiredChecks">, repo: string): Promise<string[] | RateLimited> {
   if (!repoHost.requiredChecks) return [];
   try {
     return await repoHost.requiredChecks(repo, BASE);

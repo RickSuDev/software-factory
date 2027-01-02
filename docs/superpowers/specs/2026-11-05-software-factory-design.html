@@ -1512,6 +1512,30 @@ stateDiagram-v2
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
+    The item's CI wait ends once, when the last check on the commit finishes or when the limit passes, whichever comes first.
+
+    When a tick doesn't claim an item whose CI wait has ended, the scheduler logs one <code>ci_wait_overdue</code> system event for that wait,
+
+    naming the item, the commit, when the wait ended and each reason the item wasn't claimed,
+
+    such as its kept slot lent to or taken by a named item, a hold, an open dependency, a pause, a drain, a usage pause, a red <code>main</code>, an item ahead of it in the claim order, a slot kept for a named item's PR work, or a slot a named item took back after lending it.
+
+    An item the tick claimed is called ahead in the claim order only when it sorts ahead, and two items that are both PR work are compared in the order the kept slots are given out.
+
+    A limit the item would be claimed past isn't a reason:
+
+    the WIP slots and review capacity for a Start now item, save while a break on <code>main</code> with a bug item stands, and for that bug item while <code>main</code> is red.
+
+    To tell when a wait ended, a tick reads CI on its commit until the event is logged,
+
+    even when the tick has nothing to claim, as when every slot is taken or the factory is paused or draining,
+
+    but not while GitHub's rate limit holds the factory's reads back.
+
+    A later commit begins a wait of its own, with an event of its own.
+
+    "Production Line" then shows the item as overdue for its CI re-check until it's claimed, not as waiting on CI (#893).
+
     An item with an open factory PR keeps its slot while it's passed over,
 
     so its slot goes to no other item (PBI 711).
@@ -7079,6 +7103,36 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Self-review compares the docs with the code (#787).</b>
+
+    The self-reviewer's brief tells it to compare what the code does with what the docs to compare say,
+
+    and to report a finding for every place where they differ.
+
+    A file, input, config key or source the code reads and those docs don't list is one,
+
+    and so is a behaviour they describe and the code doesn't have.
+
+    The docs to compare are the spec sections, plan tasks and other docs that the change touches or the item names,
+
+    whether or not the diff edits them.
+
+    Every round's brief lists the doc files the branch's diff edits at that round, deleted ones included:
+
+    Markdown files, and HTML files under <code>docs/</code>.
+
+    It also lists each spec section and plan task the item's title, acceptance criteria or issue text names by number,
+
+    in a list as well as alone, and a range such as <code>Tasks 18 to 20</code> as a range.
+
+    Only the numbers are taken from that text, since it's untrusted.
+
+    The brief says so when there are none to list, or when git can't list the diff, and the review goes on.
+
+    Such a finding takes the same fix loop as any other, with no state or route of its own.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>A resumed Green passes on an earlier gate pass at the head (#850).</b>
 
     A drain, a restart, a pause, an operator's stop or a lost lease can cut a Green attempt short after its gate passed.
@@ -9323,6 +9377,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       The gate no longer turns an item away for an open dependency,
 
       so the Production Line is where the owner sees why a ready item doesn't start (PBI 237).
+
+      A Queued item that a tick didn't claim after its CI wait ended (§5) shows as overdue for its CI re-check,
+
+      with how long it has been overdue and each reason the latest tick found.
+
+      Its row is shown even when the list is full, in place of the last queued row that isn't overdue (#893).
 
       A line under the list says how many more items are queued than fit.
 
@@ -13878,6 +13938,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and <code>main</code>'s commit a restart would pick up,
 
       set only while <code>main</code> has changed code the control plane or the worker runs.</td></tr>
+
+      <tr><td>ci_wait_overdue</td>
+
+      <td>item_id,
+
+      wait_event (the <code>ci_pending</code> transition that began the wait),
+
+      sha,
+
+      ended_at,
+
+      reasons (from the latest tick that didn't claim the item).
+
+      One row per item, for its latest CI wait that ended with the item unclaimed (#893).</td></tr>
 
       <tr><td>wip_policy</td>
 

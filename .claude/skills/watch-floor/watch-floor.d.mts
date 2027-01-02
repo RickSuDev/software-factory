@@ -16,3 +16,9 @@ export function waitForCells(deps: {
   now?: () => number;
   sleep?: (ms: number) => Promise<unknown>;
 }): Promise<WaitEnd>;
+/** One restart's Floor reads and override posts, which share a session and sign in again after a 401. */
+export function floorSession(deps: {
+  jar: unknown;
+  signIn: () => Promise<unknown>;
+  call: (jar: unknown, path: string, init?: object) => Promise<unknown>;
+}): { floor: () => Promise<FloorView | null>; override: (kind: string, reason: string) => Promise<unknown> };

@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { waitForCells } from "../.claude/skills/watch-floor/watch-floor.mjs";
+import { floorSession, waitForCells } from "../.claude/skills/watch-floor/watch-floor.mjs";
 import type { Board, Call } from "../features/fixtures/pbi-1566-stand-in-gh.ts";
 
 const STAND_IN = join(import.meta.dirname, "../features/fixtures/pbi-1566-stand-in-gh.ts");
@@ -181,6 +181,45 @@ describe("watch-floor --restart, the wait for the cells", () => {
 
   test("counts a withdrawal whose answer was lost as done once the Floor shows no Prepare restart", async () => {
     const { end } = await wait((m) => shown(1, m > 60 ? [] : undefined), () => fail());
+    assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+  });
+
+  test("never claims a clearing that comes after the Floor showed the failed withdrawal hadn't gone through", async () => {
+    const ours = { kind: "restart", reason: OURS };
+    const { end, asked, minute } = await wait((m) => shown(1, m >= 90 ? [] : m > 60 ? [ours, { kind: "drain", reason: "r" }] : [ours]), () => fail(502));
+    assert.deepEqual(asked, [60]);
+    assert.equal(minute, 90);
+    assert.match(end.stop!, /cleared during the drain, by Resume or a worker restart;/);
+  });
+
+  test("says it can't tell who cleared Prepare restart when the Floor was away after the failed withdrawal", async () => {
+    const { end } = await wait((m) => (m > 60 && m < 65 ? null : shown(1, m >= 65 ? [] : undefined)), () => fail(502));
+    assert.equal(end.held, undefined);
+    assert.match(end.stop!, /by Resume, a worker restart or the script's own withdrawal after 60 minutes.*#1379/);
+  });
+
+  test("never claims a clearing after a withdrawal that got a 401", async () => {
+    const { end } = await wait((m) => shown(1, m > 60 ? [] : undefined), () => fail(401));
+    assert.match(end.stop!, /cleared during the drain, by Resume or a worker restart;/);
+  });
+
+  test("signs in again at the next poll when the session ends at the withdrawal", async () => {
+    let ms = 0, live = "first";
+    const posted: number[] = [];
+    const { floor, override } = floorSession({
+      jar: "first",
+      signIn: async () => (live = "second"),
+      call: async (jar, path) => {
+        if (path.endsWith("/overrides")) { posted.push(ms / 60_000); if (posted.length === 1) live = "ended"; }
+        if (jar !== live) fail(401);
+        return shown(1);
+      },
+    });
+    const end = await waitForCells({
+      reason: OURS, floor, withdraw: () => override("resume", "r"),
+      say: () => {}, now: () => ms, sleep: async (n: number) => { ms += n; },
+    });
+    assert.deepEqual(posted, [60, 60.5]);
     assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
   });
 

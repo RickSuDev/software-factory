@@ -286,17 +286,24 @@ const LIFTED_BY_RESUME = ["pause", "drain", "kill", "restart"];
  * items whose cells still ran (#1621). reason is the one the script posted it with, null when it adopted one already in
  * force, which it never withdraws since the owner may have posted it. withdraw asks for Resume, which lifts Drain,
  * Pause and the kill switch too, so the wait goes on while any control but the script's own is in force.
+ * A withdrawal that got no answer or a 5xx may still have gone through. The wait counts it as done only when the very next
+ * poll shows Prepare restart cleared. After a later poll somebody else may have cleared it, so it ends on a STOP line.
  */
 export async function waitForCells({ reason, floor, withdraw, say, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const since = now();
-  let asked = null; // the withdrawal last asked for, when its answer was lost or an error
+  let failed = null; // the error of the last withdrawal that failed
+  let unsure = null; // a withdrawal that may have gone through, until the Floor answers: { held, minutes, error, poll }
   let others = []; // the owner's controls in force at the last answer
   for (let i = 0; ; i++) {
     const f = await floor();
     if (f && !f.restart) {
-      if (asked) return { held: asked.held, minutes: asked.minutes };
-      return { stop: "Prepare restart was cleared during the drain, by Resume or a worker restart; cells may be claiming again, so nothing was restarted" };
+      if (unsure?.poll === i - 1) return { held: unsure.held, minutes: unsure.minutes };
+      const by = unsure
+        ? `by Resume, a worker restart or the script's own withdrawal after ${unsure.minutes} minutes, which got no good answer (${unsure.error}) while ${unsure.held.join(", ")} held it`
+        : "by Resume or a worker restart";
+      return { stop: `Prepare restart was cleared during the drain, ${by}; cells may be claiming again, so nothing was restarted` };
     }
+    if (f) unsure = null; // Prepare restart is still on, so that withdrawal didn't go through
     if (f?.restart.running === 0) return {};
     if (f) others = f.factory.filter((o) => LIFTED_BY_RESUME.includes(o.kind) && !(o.kind === "restart" && o.reason === reason)).map((o) => o.kind);
     const due = reason !== null && now() - since >= WITHDRAW_AFTER_MS;
@@ -306,22 +313,44 @@ export async function waitForCells({ reason, floor, withdraw, say, now = Date.no
       // The Floor reads its count and its rows apart, so a cell that ends in between leaves no row to name.
       if (held.length) {
         try { await withdraw(); return { held, minutes }; } catch (e) {
-          // A lost answer, an ended session or a 5xx may pass, so the next poll asks again. Any other answer is a refusal.
+          // A lost answer, an ended session or a 5xx may pass, so a later poll asks again. Any other answer is a refusal.
           if (e.status && e.status !== 401 && e.status < 500) {
             return { stop: `the withdrawal failed (${e.message}) after ${minutes} minutes, with ${held.join(", ")} still running; nothing was restarted and Prepare restart is still on` };
           }
-          if (!asked) say(`the withdrawal of Prepare restart got no good answer (${e.message}); asking again`);
-          asked = { held, minutes, error: e.message };
+          if (!failed) say(`the withdrawal of Prepare restart got no good answer (${e.message}); asking again`);
+          failed = e.message;
+          // A 401 is turned away before it changes anything.
+          if (e.status !== 401) unsure = { held, minutes, error: e.message, poll: i };
         }
       }
     }
     if (i >= 240) {
-      const why = asked ? `the withdrawal failed (${asked.error}); ` : "";
+      const why = failed ? `the withdrawal failed (${failed}); ` : "";
       const kept = due && others.length ? `, since withdrawing it would lift the owner's ${others.join(", ")} too` : "";
       return { stop: `${f?.restart.running ?? "?"} cell(s) still running after 120 minutes; ${why}Prepare restart is left on${kept}` };
     }
     await sleep(30_000);
   }
+}
+
+/**
+ * The Floor's reads and the override posts of one restart, which share a session, jar at first. A 401 on either ends it,
+ * so the next read signs in again. A failed post throws.
+ */
+export function floorSession({ jar, signIn, call }) {
+  return {
+    // Any failure reads as "no answer this poll": the BFF is often down or 5xx while its own service restarts.
+    floor: async () => {
+      try { return await call(jar ??= await signIn(), "/bff/v1/floor"); } catch (e) { if (e.status === 401 || !e.status) jar = null; return null; }
+    },
+    override: async (kind, reason) => {
+      try {
+        return await call(jar ??= await signIn(), "/bff/v1/overrides", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, reason }),
+        });
+      } catch (e) { if (e.status === 401) jar = null; throw e; }
+    },
+  };
 }
 
 /**
@@ -341,11 +370,8 @@ async function restart() {
   const say = (m) => console.log(new Date().toISOString().slice(11, 19), m);
   const stop = (m, code) => { say(`STOP: ${m}`); process.exit(code); };
   const lines = (out) => out.split("\n").filter(Boolean);
-  let jar = await signIn();
-  // Any failure reads as "no answer this poll": the BFF is often down or 5xx while its own service restarts.
-  const floor = async () => {
-    try { return await call(jar ??= await signIn(), "/bff/v1/floor"); } catch (e) { if (e.status === 401 || !e.status) jar = null; return null; }
-  };
+  const jar = await signIn();
+  const { floor, override } = floorSession({ jar, signIn, call });
 
   const first = await call(jar, "/bff/v1/floor");
   if (!first.cellImage?.restart) stop("the Floor shows no \"restart needed\" prompt", 2);
@@ -364,9 +390,6 @@ async function restart() {
   const clash = pulled.filter((p) => dirty.has(p));
   if (clash.length) stop(`the main checkout has uncommitted or untracked changes to ${clash.join(", ")}, which main also changes`, 4);
 
-  const override = (kind, reason) => call(jar, "/bff/v1/overrides", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, reason }),
-  });
   const reason = first.restart ? null : `Restart for main at ${to.slice(0, 7)}, which the Floor asked for (watch-floor).`;
   if (first.restart) say(`adopting the Prepare restart already in force, ${first.restart.running} running`);
   else {

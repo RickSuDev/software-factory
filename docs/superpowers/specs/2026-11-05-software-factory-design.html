@@ -3794,8 +3794,11 @@ stateDiagram-v2
       It doesn't ask a person whose latest review approves the PR.
       It does ask a person whose latest review was dismissed, as when a push dismisses an approval, since the PR needs their review again.
       A PR the run opens after a person closed the one address worked on is new to people, so its reviewers are requested as for a first PR.
+      So is a PR that address worked on before it was ever In review: its reviewers are requested as for a first PR, and so is each trusted person whose latest review asks for changes (#1703).
 
       A person's thread is never one of the factory's.
+      A claim that starts at PR review while a thread a trusted person opened is unresolved goes to address first, before its reviewer starts, so one commit and one CI run can cover both.
+      A thread whose newest comment is address's own reply doesn't count.
 
       Each claim that reaches the stage starts by reading the PR's open review threads,
 
@@ -3816,6 +3819,12 @@ stateDiagram-v2
       The addresser gets the same conversation, so its fix or reply answers the person too.
 
       A reply from someone not on the allowlist never reaches the reviewer or the addresser.
+
+      Nor does it count as a thread's newest comment when a claim at this stage looks for a person's thread to take to address.
+
+      A claim that goes to address first takes along the findings this stage's last attempt carried for its next one,
+
+      and when Open PR still has to write the PR body again, it does so after address and before this stage (#1703).
 
       Here and at address, the addresser's brief says a finding's counterexample stands for a class of inputs: name the class, fix all of it in one commit with a test for each kind of input in it, and say in the thread reply which class it fixed.
 

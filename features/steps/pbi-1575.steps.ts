@@ -243,7 +243,7 @@ const quoted = (s: State, name: string) => {
   return c;
 };
 
-/** The stand-in for the repo's commands. `npx cucumber-js` copies the report the harness's agent laid down. */
+/** The stand-in for the repo's commands. It starts nothing: the config's bdd.run copies the report the harness's agent laid down. */
 function standIn(s: State, h: Harness): Shell {
   const bddRun = quoted(s, "bdd.run");
   const report = (cwd: string, from: string, dry: boolean) => {

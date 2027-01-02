@@ -6437,6 +6437,29 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Migration `016_readiness_check_verdict.sql` adds the nullable `verdict jsonb` and `child text` columns,
     and `readinessChecks` leaves a null one off the check it returns,
     so a check recorded before the migration has no verdict.
+  - **Split check outcomes (#597).**
+    A split check's row also carries `split`,
+    a `SplitCheckOutcome` from `src/store/readiness-checks.ts`:
+    `{ outcome: "proposed", children }` with each child's title in the split's order,
+    `{ outcome: "rejected", reason }` with `checkSplit`'s reason,
+    `{ outcome: "no split" }`,
+    or `{ outcome: "no answer" }` when the run failed, threw or timed out.
+    `splitCheckOutcome` in `src/gate/split.ts` reads it from the `SplitOutcome`,
+    and `recordedSplit` passes it to `recorded`.
+    `checkSplit` marks a reply `noSplit` when its list of children is empty,
+    or when it can't be read and shows no proposed child, as plain words or an empty list over several lines do.
+    A reply that can't be read but shows children is a rejected proposal:
+    one with a child's own key (`"title"`, `"body"`, `"criteria"` or `"needs"`),
+    a `"children"` list that holds something or is cut off as it opens,
+    or a line that opens a bare list of objects or titles.
+    So a split over several lines, as a bare list, one child per line or cut short keeps its rejection's reason.
+    The gate acts on both the same way, and the readiness comment gives the same reason as before.
+    The row holds the proposed titles even when a child then fails `dor.md` and nothing is filed.
+    A rewrite's call, also of kind `split`, records no outcome.
+    Migration `046_readiness_check_split.sql` adds the nullable `split jsonb` column,
+    each NUL or unpaired surrogate in a title is stored as U+FFFD,
+    and `readinessChecks` leaves a null one off the check it returns.
+    The worker prints the line in `src/worker/start-lines/597.ts` as it starts, as #597's live evidence.
   - **Validate everything at readiness.**
     The caller also runs `loadPolicy` on `scenarios`,
     `pr-review` and `risk`.
@@ -11697,7 +11720,13 @@ from spec §6 rows 1 to 7:
       "The call failed with no verdict";
       or "No verdict was recorded" for a check with none.
       A call on a split child starts "On the proposed child “title”:".
-      A split proposal's cell is empty (PBI 348);
+      A split proposal's cell is empty (PBI 348).
+      Its Call cell shows the check's outcome under "Split proposal":
+      "Proposed children:" over a list of their titles,
+      "Proposal rejected:" with the reason,
+      "No split was proposed",
+      or "The coding model gave no answer",
+      and nothing for a check with no outcome (#597);
     - **Readable numbers and local times (PBI 189).**
       Both tables show tokens as is under 1,000,
       else in thousands or millions to 1 decimal place,
@@ -12305,6 +12334,8 @@ from spec §6 rows 1 to 7:
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
   `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  #597: a split check's record gives its `split` outcome in place of a verdict: the proposed titles, the rejection's reason, no split or no answer.
+  A split call with no outcome says it rewrote a body or ran before outcomes were kept, since its row doesn't say which.
   Since PBI 917 it also gives each review round's findings and each feature change request.
   #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
   `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.

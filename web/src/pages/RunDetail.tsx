@@ -15,7 +15,7 @@ import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-chang
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
   runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type OpenDependency, type ReadinessCheck,
-  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type Stage,
+  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type SplitCheckOutcome, type Stage,
 } from "../api.ts";
 import { transcriptPath } from "../routes.ts";
 import { buttonsFor } from "../forms.ts";
@@ -75,6 +75,17 @@ function Verdict({ c }: { c: ReadinessCheck }) {
       {lines.length > 0 && <ul className="ml-6 list-disc">{lines.map((l, i) => <li key={i}>{l}</li>)}</ul>}
     </>
   );
+}
+
+/** #597: what came of a split check, under its call's name. It isn't a judge's verdict, so the Verdict cell stays empty. */
+function SplitOutcome({ s }: { s: SplitCheckOutcome }) {
+  if (s.outcome === "proposed") {
+    return <div>Proposed children:<ul className="ml-6 list-disc">{s.children.map((title, i) => <li key={i}>{title}</li>)}</ul></div>;
+  }
+  const said = s.outcome === "rejected" ? `Proposal rejected: ${s.reason}`
+    : s.outcome === "no split" ? "No split was proposed"
+    : "The coding model gave no answer";
+  return <div>{said}</div>;
 }
 
 /** PBI 1080: an item marked Start now names each open dependency, down the chain, with whether it starts now or what it waits for. */
@@ -488,7 +499,10 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
             {d.readiness.map((k, i) => (
               <TableRow key={i}>
                 <TableCell><Time at={k.ranAt} zone={zone} /></TableCell>
-                <TableCell>{k.kind === "split" ? "Split proposal" : "Judge"}</TableCell>
+                <TableCell className="whitespace-normal">
+                  {k.kind === "split" ? "Split proposal" : "Judge"}
+                  {k.split && <SplitOutcome s={k.split} />}
+                </TableCell>
                 <TableCell>{withEffort(k.model, k.effort)}</TableCell>
                 <TokensCell tokensIn={k.tokensIn} tokensOut={k.tokensOut} />
                 <CostCell usd={k.costUsd} />

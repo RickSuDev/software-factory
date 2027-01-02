@@ -8,7 +8,7 @@ import { TableCell } from "@/components/ui/table";
 import { issueUrl } from "../../../src/core/links.ts";
 import { cost, localTime } from "../../../src/http/format.ts";
 import type { ClaimKey, Issue, ItemPr } from "../api.ts";
-import { bugFirstLine, standing } from "../lines.ts";
+import { placeLine, standing } from "../lines.ts";
 import { runPath } from "../routes.ts";
 
 /**
@@ -47,19 +47,21 @@ export function PrLink({ r }: { r: ItemPr & { state: string } }) {
 
 /**
  * Floor's note on an item's claim key: a "bug" badge for a bug item (PBI 378), then its priority and group (PBI 320).
- * With `waiting`, for an item the claim can take next (a Production Line row with `claimable`), a bug item is also marked as coming first (PBI 491).
+ * With `waiting`, for an item the claim can take next (a Production Line row with `claimable`), a bug item is also marked as coming first (PBI 491),
+ * and one with `dataCollection`, its own "data-collection" label, as coming right after the bugs,
+ * unless it's claimed earlier than that (#1734).
  */
-export function Standing({ k, waiting = false }: { k: ClaimKey | undefined; waiting?: boolean }) {
+export function Standing({ k, waiting = false, dataCollection = false }: { k: ClaimKey | undefined; waiting?: boolean; dataCollection?: boolean }) {
   if (!k) return null;
-  const first = waiting ? bugFirstLine(k) : null;
+  const place = waiting ? placeLine(k, dataCollection) : null;
   return (
     <>
-      {k.bug && <> <Badge variant="destructive">bug</Badge></>} <span className="text-muted-foreground">{standing(k)}{first && `, ${first}`}</span>
+      {k.bug && <> <Badge variant="destructive">bug</Badge></>} <span className="text-muted-foreground">{standing(k)}{place && `, ${place}`}</span>
     </>
   );
 }
 
-/** The badge on an item whose own issue carries the "data-collection" label (#1733). It says nothing about the claim order. */
+/** The badge on an item whose own issue carries the "data-collection" label (#1733). The words beside it say where that puts the item (#1734). */
 export function DataCollectionBadge() {
   return <Badge variant="secondary">data collection</Badge>;
 }

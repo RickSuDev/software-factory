@@ -144,7 +144,17 @@ export function headFromFiles(dir: string): string | null {
     const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
     if (OBJECT_ID.test(head)) return head;
     const ref = /^ref: (refs\/\S+)$/.exec(head)?.[1];
-    if (!ref) return null;
+    return ref ? refFromFiles(dir, ref) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The commit `ref`, a full name such as `refs/remotes/origin/main`, points at, read as headFromFiles reads HEAD's branch. */
+export function refFromFiles(dir: string, ref: string): string | null {
+  try {
+    const gitDir = join(dir, ".git");
+    if (!statSync(gitDir).isDirectory()) return null;
     const loose = join(gitDir, ref);
     if (existsSync(loose)) {
       const id = readFileSync(loose, "utf8").trim();

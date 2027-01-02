@@ -57,6 +57,8 @@ type Ctx = {
   installedOn: CellCtx | null;
   /** #974: another feature's word on what a re-run check reports now, laid over these rules when it gives one. */
   overlay?: (sha: string, check: CiCheck) => CiCheck | null;
+  /** #907: a re-run the scenario says nothing about is still running at every read, in place of failing again as it did. */
+  unsaidRuns?: boolean;
 };
 
 function ctx(world: object): Ctx {
@@ -112,11 +114,11 @@ export function checksNow(world: object, sha: string, read: boolean): CiCheck[] 
   const rerun = c.rerun.get(sha) ?? new Set<string>();
   return checksAt(world, sha).map((x): CiCheck => {
     const base: CiCheck = { name: x.name, conclusion: x.conclusion, url: x.url, failingTests: [...x.failingTests] };
-    if (!rerun.has(x.name)) return base;
+    if (!rerun.has(x.name)) return x.logUnread ? { ...base, logUnread: true } : base;
     const o = c.overlay?.(sha, base);
     if (o) return o;
     const r = rerunRule(world, sha, x.name);
-    if (!r) return base;
+    if (!r) return c.unsaidRuns ? { ...base, url: `${x.url}/rerun`, conclusion: "pending", failingTests: [] } : base;
     if (r.then === "failed") return { name: x.name, conclusion: "failure", url: r.url, failingTests: [...r.failingTests] };
     const k = `${sha}#${x.name}`;
     const n = c.readsSince.get(k) ?? 0;
@@ -130,6 +132,11 @@ export function checksNow(world: object, sha: string, read: boolean): CiCheck[] 
 /** #974's steps say what a re-run check reports by the clock and the claim, which this file's rules can't. */
 export function overlayReruns(world: object, fn: (sha: string, check: CiCheck) => CiCheck | null) {
   ctx(world).overlay = fn;
+}
+
+/** #907: a re-run the scenario says nothing about is still running whenever CI is read. */
+export function unsaidRerunsRun(world: object) {
+  ctx(world).unsaidRuns = true;
 }
 
 /** #1065: the check passes when it is re-run on the commit `label` names, at `url`. */
@@ -280,7 +287,8 @@ function lastMessage(world: object, stageId: string): string {
   return a.message;
 }
 
-function theFailingAttempt(world: object, label: string): string {
+/** The message of the one attempt in the run that says CI failed on the commit. #907's steps read it too. */
+export function theFailingAttempt(world: object, label: string): string {
   const sha = shaOf(world, label);
   const saying = ended(world).filter((a) => saysFailedOn(a.message, sha));
   assert.equal(saying.length, 1, `${saying.length} attempts say CI failed on ${sha.slice(0, 7)}: ${JSON.stringify(saying)}`);

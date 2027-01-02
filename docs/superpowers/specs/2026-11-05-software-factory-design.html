@@ -10946,9 +10946,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     So a pass never runs the @local scenarios that need the owner's machine.
 
-    The cell fetches the base once per claim,
+    The cell fetches the base to merge once per claim,
 
     and the check after the agent's pass merges that same commit again.
+
+    Each Definition of Done check that works out a diff for its judge also fetches the commit the base is at on GitHub,
+
+    without merging it or moving <code>origin/&lt;base&gt;</code> (#1577).
 
     Commits that land on the base while the agent works don't block the item:
 

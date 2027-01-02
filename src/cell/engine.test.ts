@@ -5792,6 +5792,27 @@ describe("runCell", () => {
     assert.match(stored[1]!.reason, new RegExp(`passed at commit ${checked[0]!.slice(0, 7)}`));
   });
 
+  test("a base fetch that fails during the Definition of Done check ends the check: no judge call, no stored verdict (#1577)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    h.deps.policies.dod = policy("dod", "- [ ] The docs say so.\n");
+    commitWork(h.dir, "work.txt", "the item's work\n");
+    const own = h.deps.git;
+    const fetched: string[] = [];
+    h.deps.git = { ...own, fetchRef: async (ref, fence) => {
+      if (ref !== "refs/heads/main") return own.fetchRef(ref, fence);
+      fetched.push(ref);
+      throw new Error("git fetch of refs/heads/main failed: could not resolve host");
+    } };
+    const ended = await h.run().then(String, (e: unknown) => String(e));
+    assert.ok(fetched.length > 0, "the check never fetched the base");
+    assert.equal(h.agentCalls.filter((a) => a.prompt.startsWith("# Definition of Done")).length, 0, "the judge was asked");
+    assert.equal(h.calls.filter((c) => c.route === "/policy-results" && c.body.file === "dod").length, 0, "a verdict was stored");
+    assert.equal(h.prs.length, 0);
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed");
+    assert.ok(failed.length > 0, `open-pr's attempt didn't fail: ${ended}`);
+    for (const c of failed) assert.match(c.body.message, /git fetch of refs\/heads\/main failed: could not resolve host/);
+  });
+
   test("a claim that starts at Green never reuses an earlier review (#713)", async () => {
     const h = harness({ nextStage: "green" });
     keptReview(h);

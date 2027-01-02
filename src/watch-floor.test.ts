@@ -1,12 +1,14 @@
 // Runs the watch-floor skill's script, .claude/skills/watch-floor/watch-floor.mjs, with a stand-in `gh` first on PATH.
 // The board's own scenarios are in features/pbi-1566-watch-floor-sets-priority-by-board-entry.feature and
-// features/pbi-1648-watch-floor-priority-costs-few-points.feature.
+// features/pbi-1648-watch-floor-priority-costs-few-points.feature. The wait for the cells before a restart runs here on a
+// fake clock, and its scenarios are in features/pbi-1621-watch-floor-withdraws-its-restart-after-an-hour.feature.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { waitForCells } from "../.claude/skills/watch-floor/watch-floor.mjs";
 import type { Board, Call } from "../features/fixtures/pbi-1566-stand-in-gh.ts";
 
 const STAND_IN = join(import.meta.dirname, "../features/fixtures/pbi-1566-stand-in-gh.ts");
@@ -94,4 +96,100 @@ describe("watch-floor --priority", posixOnly, () => {
       assert.deepEqual(commands, status === 0 ? ["project item-edit"] : []);
     });
   }
+});
+
+describe("watch-floor --restart, the wait for the cells", () => {
+  const OURS = "ours";
+  type Shown = { restart: { running: number } | null; factory: { kind: string; reason: string }[]; productionLine: object[] };
+  /** What the Floor shows while #1379's cell runs, or once it has ended, with the overrides in force. */
+  const shown = (running: number, factory = [{ kind: "restart", reason: OURS }]): Shown => ({
+    restart: factory.some((o) => o.kind === "restart") ? { running } : null,
+    factory,
+    productionLine: [
+      ...(running ? [{ external_id: "1379", state: "InProgress", stage: "self_review" }] : []),
+      { external_id: "7", state: "Queued", stage: null },
+    ],
+  });
+
+  /** Runs the wait on a fake clock. `at` gives the Floor's answer at a minute, and `withdraw` what a request to withdraw does then. */
+  const wait = async (at: (minute: number) => Shown | null, withdraw: (minute: number) => void = () => {}, reason: string | null = OURS) => {
+    let ms = 0;
+    const asked: number[] = [];
+    const end = await waitForCells({
+      reason,
+      floor: async () => at(ms / 60_000),
+      withdraw: async () => { asked.push(ms / 60_000); withdraw(ms / 60_000); },
+      say: () => {}, now: () => ms, sleep: async (n: number) => { ms += n; },
+    });
+    return { end, asked, minute: ms / 60_000 };
+  };
+  const fail = (status?: number) => { throw Object.assign(new Error("no luck"), { status }); };
+
+  test("withdraws its own Prepare restart after an hour and names what held it", async () => {
+    const { end, asked } = await wait(() => shown(1));
+    assert.deepEqual(asked, [60]);
+    assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+  });
+
+  test("leaves one it found in force on for the whole wait", async () => {
+    const { end, asked, minute } = await wait(() => shown(1), undefined, null);
+    assert.deepEqual(asked, []);
+    assert.equal(minute, 120);
+    assert.match(end.stop!, /1 cell\(s\) still running after 120 minutes; Prepare restart is left on/);
+  });
+
+  test("goes ahead when the last cell has ended by the hour", async () => {
+    assert.deepEqual((await wait((m) => shown(m < 60 ? 1 : 0))).end, {});
+  });
+
+  // Resume lifts every one of these, and a second Prepare restart is the owner's own.
+  for (const kind of ["drain", "pause", "kill", "restart"]) {
+    test(`never withdraws while the owner's ${kind} is in force`, async () => {
+      const { end, asked } = await wait((m) => shown(1, [{ kind: "restart", reason: OURS }, ...(m >= 30 ? [{ kind, reason: "the owner's" }] : [])]));
+      assert.deepEqual(asked, []);
+      assert.match(end.stop!, new RegExp(`Prepare restart is left on.*owner's ${kind}`));
+    });
+  }
+
+  test("withdraws once the owner's control is gone", async () => {
+    const { asked } = await wait((m) => shown(1, [{ kind: "restart", reason: OURS }, ...(m < 75 ? [{ kind: "pause", reason: "r" }] : [])]));
+    assert.deepEqual(asked, [75]);
+  });
+
+  test("still withdraws under a WIP pin, which Resume doesn't lift", async () => {
+    assert.deepEqual((await wait(() => shown(1, [{ kind: "restart", reason: OURS }, { kind: "wip", reason: "r" }]))).asked, [60]);
+  });
+
+  test("waits for the Floor to name an item before it withdraws", async () => {
+    const { asked } = await wait((m) => (m < 61 ? { ...shown(1), productionLine: [] } : shown(1)));
+    assert.deepEqual(asked, [61]);
+  });
+
+  test("stops at once when the factory refuses the withdrawal", async () => {
+    const { end, asked } = await wait(() => shown(1), () => fail(403));
+    assert.deepEqual(asked, [60]);
+    assert.match(end.stop!, /withdrawal failed \(no luck\).*Prepare restart is still on/);
+  });
+
+  for (const status of [undefined, 401, 502]) {
+    test(`asks again at the next poll when the withdrawal ends with ${status ?? "no answer"}`, async () => {
+      const { end, asked } = await wait(() => shown(1), (m) => { if (m < 61) fail(status); });
+      assert.deepEqual(asked, [60, 60.5, 61]);
+      assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 61 });
+    });
+  }
+
+  test("counts a withdrawal whose answer was lost as done once the Floor shows no Prepare restart", async () => {
+    const { end } = await wait((m) => shown(1, m > 60 ? [] : undefined), () => fail());
+    assert.deepEqual(end, { held: ["#1379 (self_review)"], minutes: 60 });
+  });
+
+  test("says the withdrawal failed when it never went through", async () => {
+    const { end } = await wait(() => shown(1), () => fail(502));
+    assert.match(end.stop!, /after 120 minutes; the withdrawal failed \(no luck\); Prepare restart is left on/);
+  });
+
+  test("stops when somebody else clears Prepare restart", async () => {
+    assert.match((await wait((m) => shown(1, m > 10 ? [] : undefined))).end.stop!, /cleared during the drain/);
+  });
 });

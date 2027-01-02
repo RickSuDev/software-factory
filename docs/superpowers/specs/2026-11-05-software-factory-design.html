@@ -11673,6 +11673,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the skill names that commit too (#1598).
 
+    When cells still run an hour after the skill posted Prepare restart,
+
+    it withdraws it, restarts nothing, and names the items that held it and when to try again (#1621).
+
+    So one long stage doesn't keep the factory idle for hours, and the factory stays on its older code until the next try.
+
+    It never withdraws a Prepare restart that was already in force when it started, since the owner may have posted it.
+
+    Withdrawing uses Resume, which also lifts Drain, Pause and the kill switch,
+
+    so it leaves its own on while the owner has any of those, or a Prepare restart too, in force.
+
+    It then gives up after 120 minutes.
+
     The skill lists priorities from the factory's database,
 
     and sets an issue's board Priority by reading the board 100 entries to a page until it finds the issue,

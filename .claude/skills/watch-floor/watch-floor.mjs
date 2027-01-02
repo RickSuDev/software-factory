@@ -275,9 +275,59 @@ export function restartDone(floor, to) {
   return done;
 }
 
+/** How long cells may hold a Prepare restart the script posted before it withdraws it (#1621). */
+const WITHDRAW_AFTER_MS = 60 * 60_000;
+/** The factory's controls that Resume lifts along with Prepare restart (setOverride in src/store/overrides.ts). */
+const LIFTED_BY_RESUME = ["pause", "drain", "kill", "restart"];
+
+/**
+ * Waits until no cell runs under Prepare restart, and answers how the wait ended: {} once none does, { stop } with a
+ * STOP line's text, or { held, minutes } when it withdrew the Prepare restart an hour after it was posted, naming the
+ * items whose cells still ran (#1621). reason is the one the script posted it with, null when it adopted one already in
+ * force, which it never withdraws since the owner may have posted it. withdraw asks for Resume, which lifts Drain,
+ * Pause and the kill switch too, so the wait goes on while any control but the script's own is in force.
+ */
+export async function waitForCells({ reason, floor, withdraw, say, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const since = now();
+  let asked = null; // the withdrawal last asked for, when its answer was lost or an error
+  let others = []; // the owner's controls in force at the last answer
+  for (let i = 0; ; i++) {
+    const f = await floor();
+    if (f && !f.restart) {
+      if (asked) return { held: asked.held, minutes: asked.minutes };
+      return { stop: "Prepare restart was cleared during the drain, by Resume or a worker restart; cells may be claiming again, so nothing was restarted" };
+    }
+    if (f?.restart.running === 0) return {};
+    if (f) others = f.factory.filter((o) => LIFTED_BY_RESUME.includes(o.kind) && !(o.kind === "restart" && o.reason === reason)).map((o) => o.kind);
+    const due = reason !== null && now() - since >= WITHDRAW_AFTER_MS;
+    if (f && due && !others.length) {
+      const held = f.productionLine.filter((r) => r.state === "InProgress").map((r) => `#${r.external_id}${r.stage ? ` (${r.stage})` : ""}`);
+      const minutes = Math.floor((now() - since) / 60_000);
+      // The Floor reads its count and its rows apart, so a cell that ends in between leaves no row to name.
+      if (held.length) {
+        try { await withdraw(); return { held, minutes }; } catch (e) {
+          // A lost answer, an ended session or a 5xx may pass, so the next poll asks again. Any other answer is a refusal.
+          if (e.status && e.status !== 401 && e.status < 500) {
+            return { stop: `the withdrawal failed (${e.message}) after ${minutes} minutes, with ${held.join(", ")} still running; nothing was restarted and Prepare restart is still on` };
+          }
+          if (!asked) say(`the withdrawal of Prepare restart got no good answer (${e.message}); asking again`);
+          asked = { held, minutes, error: e.message };
+        }
+      }
+    }
+    if (i >= 240) {
+      const why = asked ? `the withdrawal failed (${asked.error}); ` : "";
+      const kept = due && others.length ? `, since withdrawing it would lift the owner's ${others.join(", ")} too` : "";
+      return { stop: `${f?.restart.running ?? "?"} cell(s) still running after 120 minutes; ${why}Prepare restart is left on${kept}` };
+    }
+    await sleep(30_000);
+  }
+}
+
 /**
  * Answers the Floor's "restart needed" prompt: posts Prepare restart, waits until no cell runs, fast-forwards the main
  * checkout to the origin/main it checked, restarts the services through Aspire, and waits until the worker runs it.
+ * When cells still run an hour after it posted Prepare restart, it withdraws it and restarts nothing (waitForCells).
  * Every check runs before anything is posted, on the change from the commit the services run (cellImage.started) to
  * origin/main. Any failure ends on a STOP line naming what it already did.
  */
@@ -314,21 +364,25 @@ async function restart() {
   const clash = pulled.filter((p) => dirty.has(p));
   if (clash.length) stop(`the main checkout has uncommitted or untracked changes to ${clash.join(", ")}, which main also changes`, 4);
 
+  const override = (kind, reason) => call(jar, "/bff/v1/overrides", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, reason }),
+  });
+  const reason = first.restart ? null : `Restart for main at ${to.slice(0, 7)}, which the Floor asked for (watch-floor).`;
   if (first.restart) say(`adopting the Prepare restart already in force, ${first.restart.running} running`);
   else {
-    await call(jar, "/bff/v1/overrides", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ kind: "restart", reason: `Restart for main at ${to.slice(0, 7)}, which the Floor asked for (watch-floor).` }),
-    });
+    await override("restart", reason);
     say(`posted Prepare restart for ${to.slice(0, 7)}`);
   }
 
-  for (let i = 0; ; i++) {
-    const f = await floor();
-    if (f && !f.restart) stop("Prepare restart was cleared during the drain, by Resume or a worker restart; cells may be claiming again, so nothing was restarted", 5);
-    if (f?.restart.running === 0) break;
-    if (i >= 240) stop(`${f?.restart.running ?? "?"} cell(s) still running after 120 minutes; Prepare restart is left on`, 5);
-    await new Promise((r) => setTimeout(r, 30_000));
+  const end = await waitForCells({
+    reason, floor, say,
+    withdraw: () => override("resume", "Withdrawing the watch-floor skill's own Prepare restart, which running cells held for an hour (watch-floor)."),
+  });
+  if (end.stop) stop(end.stop, 5);
+  if (end.held) {
+    const held = end.held.join(", ");
+    say(`withdrew Prepare restart after ${end.minutes} minutes, since ${held} held it; nothing was restarted and the factory stays on ${base.slice(0, 7)}. Run --restart again once ${end.held.length > 1 ? "they have left their stages" : "it has left its stage"}`);
+    process.exit(5);
   }
   say("no cell running");
 

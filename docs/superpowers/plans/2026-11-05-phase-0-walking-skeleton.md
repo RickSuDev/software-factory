@@ -8294,6 +8294,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When Floor by then asks for a restart onto a newer commit,
   it also names that commit and still exits with code 0 (#1598).
   A worker that isn't on the commit after 10 minutes ends it on a STOP line.
+  When cells still run an hour after it posted Prepare restart,
+  it withdraws it with a `resume` override, restarts nothing and exits with code 5 (#1621).
+  Its last line names each item that held the restart and the commit the factory stays on,
+  and says to run `--restart` again once those items have left their stages.
+  It never withdraws a Prepare restart that was already in force when it started.
+  Nor does it withdraw its own while the owner's Drain, Pause, kill switch or second Prepare restart is in force,
+  since a `resume` lifts them all.
+  In those cases it waits for up to 120 minutes, then ends on a STOP line and leaves Prepare restart on.
+  A refused withdrawal ends it on a STOP line at once.
+  One that gets no answer, a 401 or a server error is asked for again at the next poll, 30 seconds later.
+  `waitForCells` in the script holds these rules, and `src/watch-floor.test.ts` covers it on a fake clock.
   The skill's `watch-floor.mjs --priority <issue> <1 or 2>` sets an issue's Priority on the board.
   It reads the board with a GraphQL query, 100 entries to a page, and stops at the page that holds the issue (#1648).
   It never runs `gh project item-list`, which costs about 1,200 of the 5,000 GraphQL points an hour that the factory shares.

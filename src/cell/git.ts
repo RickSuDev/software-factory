@@ -189,6 +189,16 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
   // PBI 1136: HEAD is read from the files when they say it plainly, so the engine's many reads of it start no git process.
   const head = async () => headFromFiles(dir) ?? git("rev-parse", "HEAD");
   const readHead = head;
+  // #536: whether HEAD holds `tip`. Commits never change, so a yes for the same two commits isn't asked of git again, as
+  // when a push follows its stage's commit (PBI 1136 counts the git processes a run starts).
+  let heldBy = "";
+  const headHolds = async (tip: string): Promise<boolean> => {
+    const at = headFromFiles(dir);
+    if (at !== null && heldBy === `${tip} ${at}`) return true;
+    const held = await git("merge-base", "--is-ancestor", tip, at ?? "HEAD").then(() => true, () => false);
+    if (held && at !== null) heldBy = `${tip} ${at}`;
+    return held;
+  };
   const unmerged = async () => (await git("diff", "--name-only", "--diff-filter=U")).split("\n").filter(Boolean);
   return {
     async fetchBase(base, fence = {}) {
@@ -257,8 +267,7 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
     pushedTip: () => git("rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}^{commit}`).catch(() => null),
     async onTopOf(tip) {
       if (headFromFiles(dir) === tip) return [];
-      const ok = (...args: string[]) => git(...args).then(() => true, () => false);
-      if (await ok("merge-base", "--is-ancestor", tip, "HEAD")) return [];
+      if (await headHolds(tip)) return [];
       const base = await git("merge-base", tip, "HEAD").catch(() => "");
       const lost = (await git("log", "--reverse", "--format=%H %s", base ? `${base}..${tip}` : tip)).split("\n").filter(Boolean)
         .map((l) => ({ sha: l.slice(0, 40), subject: l.slice(41) }));
@@ -324,7 +333,7 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
     },
     async historyFrom(tip) {
       if (headFromFiles(dir) === tip) return "adds";
-      if (await git("merge-base", "--is-ancestor", tip, "HEAD").then(() => true, () => false)) return "adds";
+      if (await headHolds(tip)) return "adds";
       const base = await git("merge-base", tip, "HEAD").catch(() => "");
       if (!base) return "rewrites";
       // Each commit's whole message, oldest first, along the first parent, so a merge's other side isn't counted.

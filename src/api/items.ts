@@ -14,7 +14,7 @@ import { priorityPicker } from "../control/priority.ts";
 import { retroView } from "../control/retro-filing.ts";
 import { placeKey, placeName, ruleChangesHash, wordDiff } from "../gate/rule-changes.ts";
 import {
-  answerDecision, answered, criteriaWithScenarios, featureChangeDecision, fixingCi, itemStanding, itemTime, ruleChangesOf, verdicts,
+  answerDecision, answered, criteriaWithScenarios, featureChangeDecision, fixingCi, itemStanding, itemTime, ruleChangesOf, verdicts, withOutOfScopeTests,
 } from "./reads.ts";
 import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
@@ -85,7 +85,7 @@ export async function itemDetail(
      from run where item_id = $1 order by run_number desc, started_at desc limit 1`, [id],
   )).rows[0] ?? null;
   const stages = run ? (await pool.query(
-    `select stage_id, attempt, status, model, effort, tokens_in, tokens_out, started_at, ended_at, cost_usd, message, restates, ci_failure, transcript_ref, report_ref
+    `select stage_id, attempt, status, model, effort, tokens_in, tokens_out, started_at, ended_at, cost_usd, message, restates, ci_failure, transcript_ref, report_ref, test_changes
      from stage_run where run_id = $1 order by started_at`, [run.id],
   )).rows : [];
   const files = run ? (await pool.query<File>("select path, sha, text from run_file where run_id = $1 order by path", [run.id])).rows : [];
@@ -107,7 +107,7 @@ export async function itemDetail(
   const { waits, totals: waitTotals } = await waitsWithTotals(pool, id);
   return {
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null },
-    run, stages, files, policies, question,
+    run, stages: await withOutOfScopeTests(pool, id, item.external_id, stages), files, policies, question,
     readiness,
     // #528: what each of the newest readiness checks of the item judged and why, or null for one from before that was
     // kept, and how many older checks were left out.

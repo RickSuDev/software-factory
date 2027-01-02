@@ -7,6 +7,7 @@ import type { RepoHost } from "../adapters/types.ts";
 import { classify, REGRESSION_TAG } from "../bdd/messages.ts";
 import { itemDurations, type Move, type QuestionSpan, type StageSpan } from "../core/durations.ts";
 import type { ItemState } from "../core/states.ts";
+import { outOfScopeTests, type OutOfScopeTest, type TestChange } from "../core/test-changes.ts";
 import { FEATURE_CHANGE } from "../control/decisions.ts";
 import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
@@ -345,6 +346,29 @@ export async function ruleChangesOf(pool: pg.Pool, id: string, isOwner: boolean)
     changes, waiting, canApprove: waiting && isOwner,
     approval: approval && approval.rulesHash === ruleChangesHash(changes) ? { by: approval.by, at: approval.at } : null,
   };
+}
+
+/**
+ * #536: the test files each Green attempt changed that no Red attempt of the item, in any of its runs, added or modified,
+ * in place of the changes stored with each attempt. An attempt with none gets neither field. A Red attempt that passed
+ * with no stored changes, as before they were kept, leaves no way to tell the item's own test files, so a Green attempt
+ * that changed test files says that instead of listing them. Any other Red attempt without them ended with no report,
+ * so its work isn't on the branch.
+ */
+export async function withOutOfScopeTests<T extends { stage_id: string; test_changes: TestChange[] | null }>(
+  pool: pg.Pool, id: string, item: string, stages: T[],
+): Promise<(Omit<T, "test_changes"> & { out_of_scope_tests?: OutOfScopeTest[]; test_scope_unknown?: true })[]> {
+  const red = (await pool.query<{ status: string; test_changes: TestChange[] | null }>(
+    "select s.status, s.test_changes from stage_run s join run r on r.id = s.run_id where r.item_id = $1 and s.stage_id = 'red'", [id],
+  )).rows;
+  const unknown = red.some((r) => r.status === "passed" && r.test_changes === null);
+  const own = red.flatMap((r) => r.test_changes ?? []);
+  return stages.map(({ test_changes, ...s }) => {
+    if (s.stage_id !== "green" || !test_changes?.length) return s;
+    if (unknown) return { ...s, test_scope_unknown: true as const };
+    const out = outOfScopeTests(test_changes, own, item);
+    return out.length ? { ...s, out_of_scope_tests: out } : s;
+  });
 }
 
 /** PBI 365: the latest decision on a feature change request of the item, with who made it and when, or null. */

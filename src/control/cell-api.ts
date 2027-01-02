@@ -11,6 +11,7 @@ import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun, ResumeStop } from "../cell/engine.ts";
 import type { CarriedEvidenceBack, EvidenceBack } from "../cell/live-evidence-back.ts";
+import { TEST_CHANGE_KINDS, type TestChange } from "../core/test-changes.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults, type StoredResults } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
@@ -146,6 +147,21 @@ export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: 
   }
   const text = (x: string) => Array.from(x.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 1000).join("");
   return { report: text(e.report), scenarios: (e.scenarios as { name: string; verdict: string }[]).slice(0, 500).map((x) => ({ name: text(x.name), verdict: x.verdict })) };
+}
+/** #536: an ended Red or Green attempt's `testChanges`, each test file its commits changed, at most 2,000 with paths cut
+ * to 1,000 characters, each NUL or unpaired surrogate replaced by U+FFFD. Only Green's keep `explained`, false when not given.
+ * Null on any other report, and anything malformed is turned down. */
+export function testChangesOf(stageId: string, status: string, v: unknown): TestChange[] | null {
+  if (v === undefined) return null;
+  const kinds: readonly unknown[] = TEST_CHANGE_KINDS;
+  if (!Array.isArray(v) || !v.every((x) => typeof x?.path === "string" && kinds.includes(x.change) && (x.explained === undefined || typeof x.explained === "boolean"))) {
+    throw new BadRequest(`testChanges must be a list of { path, change, explained? }, each change one of ${TEST_CHANGE_KINDS.join(", ")}`);
+  }
+  if ((stageId !== "red" && stageId !== "green") || status === "started") return null;
+  return (v as TestChange[]).slice(0, 2000).map((x) => ({
+    path: Array.from(withoutNul(x.path.toWellFormed())).slice(0, 1000).join(""), change: x.change,
+    ...(stageId === "green" ? { explained: x.explained === true } : {}),
+  }));
 }
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550) or on
  * another wait before its PR review (PBI 840): the tries its
@@ -1765,6 +1781,7 @@ const routes: Record<string, Route> = {
     const finished = body.finished === undefined ? null : body.finished;
     const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
     const redEvidence = body.redEvidence === undefined ? null : JSON.stringify(redEvidenceOf(body.redEvidence));
+    const testChanges = testChangesOf(stageId, status, body.testChanges);
     const testRuns = redFigureOf(stageId, status, body.testRuns, "testRuns");
     const wallMs = redFigureOf(stageId, status, body.wallMs, "wallMs");
     // #1292: read before anything is written, so a malformed list changes nothing.
@@ -1784,7 +1801,8 @@ const routes: Record<string, Route> = {
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
       bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom, mergeRequest,
-      evidenceBack, evidenceLine, evidenceJudged, redEvidence, unreadNote === null ? null : JSON.stringify(unreadNote), testRuns, wallMs];
+      evidenceBack, evidenceLine, evidenceJudged, redEvidence, unreadNote === null ? null : JSON.stringify(unreadNote), testRuns, wallMs,
+      testChanges === null ? null : JSON.stringify(testChanges)];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
@@ -1795,14 +1813,15 @@ const routes: Record<string, Route> = {
          merge_request = coalesce($26::jsonb, merge_request),
          evidence_back = coalesce($27::jsonb, evidence_back), evidence_line = coalesce($28, evidence_line),
          evidence_judged = coalesce($29, evidence_judged), red_evidence = coalesce($30::jsonb, red_evidence),
-         unread_note = coalesce($31::jsonb, unread_note), test_runs = coalesce($32, test_runs), wall_ms = coalesce($33, wall_ms)
+         unread_note = coalesce($31::jsonb, unread_note), test_runs = coalesce($32, test_runs), wall_ms = coalesce($33, wall_ms),
+         test_changes = coalesce($34::jsonb, test_changes)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, merge_request, evidence_back, evidence_line, evidence_judged, red_evidence, unread_note, test_runs, wall_ms)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb, $28, $29, $30::jsonb, $31::jsonb, $32, $33)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, merge_request, evidence_back, evidence_line, evidence_judged, red_evidence, unread_note, test_runs, wall_ms, test_changes)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb, $28, $29, $30::jsonb, $31::jsonb, $32, $33, $34::jsonb)`,
         values,
       );
     }

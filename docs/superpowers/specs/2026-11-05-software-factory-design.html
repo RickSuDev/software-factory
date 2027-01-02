@@ -10103,6 +10103,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and its transcript link only when it stored a transcript.
 
       Each attempt's notes show its message (PBI 239).
+      A Green attempt that changed a test file outside the item's own tests shows an "out-of-scope tests" warning badge,
+      and under its row an "Out-of-scope test changes" list (#536).
+      A test file is one named <code>*.test.ts</code> or any file under a <code>steps/</code> directory,
+      and it is outside the item's own tests when no Red attempt of the item added or modified it.
+      Each entry gives the file's path,
+      whether the attempt added, modified or deleted it,
+      a link to the other item when a <code>pbi-&lt;number&gt;</code> segment in the path names one,
+      and "explained" when the attempt's final message holds the file's whole path, or else "not explained".
+      A renamed file is one deleted and one added.
+      Only what the attempt's own commits changed counts,
+      so a file that came in with a merge of the default branch doesn't.
+      An attempt with no such file shows neither the badge nor the list.
+      When a passed Red attempt has no record of the test files it changed, as one from before they were kept,
+      a Green attempt that changed test files says so in its notes instead.
 
       Each readiness check with when it ran,
 
@@ -13778,7 +13792,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       red_evidence,
 
-      understand_notes.
+      understand_notes,
+      test_changes.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -13814,7 +13829,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       with each NUL or unpaired surrogate replaced by U+FFFD.
 
-      It is null for any other attempt, and for one that passed before the column existed (#1535).</td></tr>
+      It is null for any other attempt, and for one that passed before the column existed (#1535).
+      An ended Red or Green attempt's <code>test_changes</code> lists each test file its commits changed,
+      as <code>{ path, change }</code> with <code>change</code> one of added, modified and deleted,
+      and on a Green attempt <code>explained</code>, whether its final message holds the file's whole path.
+      It is empty when they changed none,
+      and null for any other stage's attempt and for one whose cell never reported it (#536).</td></tr>
 
       <tr><td>readiness_check</td>
 

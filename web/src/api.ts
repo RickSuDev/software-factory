@@ -16,6 +16,7 @@
 // The shapes follow src/api/shapes.ts, with each time as an ISO string and each Map as an object.
 // Run detail's address in the SPA is /runs/{id}, Activity's /activity and the Phase 0 report's /phase0. Floor is /.
 // This file is free of React and of the "@/" alias, so the BFF's and the tests' Node code can import its types.
+import type { OutOfScopeTest } from "../../src/core/test-changes.ts";
 import type { WaitReason } from "../../src/core/wait-reasons.ts";
 import type { Shell } from "./shell.ts";
 
@@ -168,6 +169,10 @@ export type Stage = {
   effort?: string | null; tokens_in: number | null; tokens_out: number | null; cost_usd: string | null;
   status: string; transcript_ref: string | null; started_at?: string; ended_at?: string | null;
   restates?: { round: number; reason: string }[]; message?: string | null;
+  /** #536: the test files a Green attempt changed outside the item's own tests. Absent with none. */
+  out_of_scope_tests?: OutOfScopeTest[];
+  /** #536: true when a Green attempt changed test files and which are the item's own isn't recorded. */
+  test_scope_unknown?: true;
 };
 
 export type CheckVerdict =

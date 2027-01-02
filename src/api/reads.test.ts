@@ -4,7 +4,7 @@ import { withTx } from "../store/db.ts";
 import { deadCellMessage, overrideItem, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { stallMessage } from "../scheduler/stall.ts";
-import { floor, itemStanding, tokenBanner } from "./reads.ts";
+import { floor, itemStanding, tokenBanner, withOutOfScopeTests } from "./reads.ts";
 
 describe("tokenBanner", () => {
   const day = 86_400_000;
@@ -52,6 +52,35 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
       }
     }
     await db.pool.query("delete from item where source_id = $1", [source]);
+  });
+
+  test("marks a Green attempt's test files that no Red attempt of the item, in any run, added or modified, and says when Red's aren't recorded (#536)", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-536') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '536', 't', 'InProgress') returning id", [source])).rows[0].id;
+    const run = async (n: number) => (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage, run_number, ended_at) values ($1, 'red', $2, now()) returning id", [item, n])).rows[0].id;
+    const red = (runId: string, attempt: number, status: string, changes: unknown) =>
+      db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, test_changes) values ($1, 'red', $2, $3, $4)", [runId, attempt, status, changes === null ? null : JSON.stringify(changes)]);
+    const [first, second] = [await run(1), await run(2)];
+    await red(first, 1, "failed", [{ path: "a.test.ts", change: "added" }]);
+    await red(second, 1, "passed", [{ path: "b.test.ts", change: "modified" }]);
+    // A Red attempt the factory closed, whose cell reported nothing.
+    await red(second, 2, "stopped", null);
+    const change = (path: string) => ({ path, change: "modified" as const, explained: false });
+    const stages = [
+      { stage_id: "red", attempt: 1, test_changes: [change("b.test.ts")] },
+      { stage_id: "green", attempt: 1, test_changes: [change("a.test.ts"), change("b.test.ts")] },
+      { stage_id: "green", attempt: 2, test_changes: [change("a.test.ts"), change("steps/pbi-7.ts")] },
+      { stage_id: "green", attempt: 3, test_changes: null },
+    ];
+    const plain = stages.map(({ stage_id, attempt }) => ({ stage_id, attempt }));
+    assert.deepEqual(await withOutOfScopeTests(db.pool, item, "536", stages),
+      [plain[0], plain[1], { ...plain[2], out_of_scope_tests: [{ ...change("steps/pbi-7.ts"), pbi: "7" }] }, plain[3]]);
+    await red(first, 2, "passed", null);
+    assert.deepEqual(await withOutOfScopeTests(db.pool, item, "536", stages),
+      [plain[0], { ...plain[1], test_scope_unknown: true }, { ...plain[2], test_scope_unknown: true }, plain[3]]);
+    await db.pool.query("delete from stage_run where run_id = any($1)", [[first, second]]);
+    await db.pool.query("delete from run where item_id = $1", [item]);
+    await db.pool.query("delete from item where id = $1", [item]);
   });
 
   test("cuts a passed Specify's message, which is stored whole, to 500 characters (#541)", async () => {

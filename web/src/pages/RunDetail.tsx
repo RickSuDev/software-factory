@@ -2,7 +2,7 @@
 // policies, readiness checks and scenario verdicts, the Sign off and Answer forms, an operator's Controls, a feature
 // change request with the Product Owner's decision on it (PBI 365, PBI 366) and the item's rule changes with the
 // owner's approval (PBI 395), and the owner's priority picker (#755), as today's Run detail in src/http/views.ts shows them.
-import { useEffect, type ReactNode } from "react";
+import { Fragment, useEffect, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,8 @@ import { formatDuration } from "../../../src/core/durations.ts";
 import { featuresMissingLine, timeSpent, tokens } from "../../../src/http/format.ts";
 import { withEffort } from "../../../src/store/effort.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-change.ts";
+import { issueUrl } from "../../../src/core/links.ts";
+import type { OutOfScopeTest } from "../../../src/core/test-changes.ts";
 import { WAIT_REASONS } from "../../../src/core/wait-reasons.ts";
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
@@ -397,6 +399,33 @@ function RetroSection({ r }: { r: RetroData }) {
   );
 }
 
+/**
+ * #536: the row under a Green attempt that lists each test file it changed outside the item's own tests: its path, how it
+ * changed, the other item whose file it is, and whether the attempt's final message names it.
+ */
+function OutOfScopeTests({ tests, repo }: { tests: OutOfScopeTest[]; repo: string | null }) {
+  return (
+    <TableRow>
+      <TableCell colSpan={STAGE_COLUMNS.length} className="whitespace-normal">
+        <p className="font-medium">Out-of-scope test changes</p>
+        <ul className="ml-6 list-disc">
+          {tests.map((t) => {
+            const url = t.pbi === null ? null : issueUrl(repo, t.pbi);
+            return (
+              <li key={t.path}>
+                <code>{t.path}</code> {t.change}
+                {t.pbi !== null && <>, {url ? <A href={url}>{`PBI #${t.pbi}`}</A> : `PBI #${t.pbi}`}</>}, {t.explained ? "explained" : "not explained"}
+              </li>
+            );
+          })}
+        </ul>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+const STAGE_COLUMNS = ["Stage", "Attempt", "Status", "Model", "Started", "Time spent", "Tokens", "Cost", "Transcript", "Notes"];
+
 /** The Stages table: each attempt, how long it took, what it used and cost, its transcript and its notes. */
 function Stages({ d, zone, now }: { d: ItemData; zone: string; now: Date }) {
   // An attempt with no end is running only while the item is In progress on an open run, and only if it's the run's
@@ -410,17 +439,19 @@ function Stages({ d, zone, now }: { d: ItemData; zone: string; now: Date }) {
   const notes = (s: Stage) => [
     ...(s.message ? [s.message] : []),
     ...(s.restates ?? []).map((x) => `Needed a second ask of the PR reviewer in round ${x.round}: ${x.reason}`),
+    ...(s.test_scope_unknown ? ["Changed test files, but a passed Red attempt has no record of the test files it changed, so the page can't tell which are outside the item's own tests."] : []),
   ];
   if (!d.stages.length) return <Empty>No stage has run yet.</Empty>;
   return (
     <Table>
-      <Head columns={["Stage", "Attempt", "Status", "Model", "Started", "Time spent", "Tokens", "Cost", "Transcript", "Notes"]} />
+      <Head columns={STAGE_COLUMNS} />
       <TableBody>
         {d.stages.map((s, i) => (
-          <TableRow key={i}>
+          <Fragment key={i}>
+          <TableRow>
             <TableCell>{s.stage_id}</TableCell>
             <TableCell>{s.attempt}</TableCell>
-            <TableCell>{status(s)}</TableCell>
+            <TableCell>{status(s)}{s.out_of_scope_tests?.length ? <> <Badge variant="destructive">out-of-scope tests</Badge></> : null}</TableCell>
             <TableCell>{s.model ? withEffort(s.model, s.effort) : "model not recorded"}</TableCell>
             <TableCell>{s.started_at ? <Time at={s.started_at} zone={zone} /> : ""}</TableCell>
             <TableCell>{took(s)}</TableCell>
@@ -430,6 +461,8 @@ function Stages({ d, zone, now }: { d: ItemData; zone: string; now: Date }) {
             <TableCell>{!s.transcript_ref ? "" : d.linkBlobs ? <A href={transcriptPath(d.item.id, s.stage_id, s.attempt)}>transcript</A> : s.transcript_ref}</TableCell>
             <TableCell className="whitespace-normal">{notes(s).map((n, j) => <span key={j}>{j > 0 && <br />}{n}</span>)}</TableCell>
           </TableRow>
+          {s.out_of_scope_tests?.length ? <OutOfScopeTests tests={s.out_of_scope_tests} repo={d.item.repo} /> : null}
+          </Fragment>
         ))}
       </TableBody>
     </Table>

@@ -4036,6 +4036,24 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     When every part is named for other work, only the last one that could run tests counts, such as `mvn clean install` before `npm run lint`,
     or the last one when none could.
     Both columns stay null on a Red attempt the control plane ended, since its cell never reported them.
+  - `stage_run.test_changes jsonb`,
+    added by `db/migrations/047_stage_run_test_changes.sql` (#536),
+    the test files an ended Red or Green attempt's commits changed,
+    a list of `{ path, change }` with `change` one of `added`, `modified` and `deleted`,
+    and with `explained`, a boolean, on a Green attempt.
+    `POST /stage` takes it as `testChanges` and drops it on any other stage or a `started` report,
+    keeping at most 2,000 files, each path cut to 1,000 characters,
+    with each NUL or unpaired surrogate replaced by U+FFFD,
+    and gives 400 for a malformed list (`testChangesOf` in `src/control/cell-api.ts`).
+    The engine notes the branch's head as the attempt begins,
+    and `testChanges` in `src/cell/test-changes.ts` compares it with the head as the attempt ends.
+    It leaves out a file that no commit of the attempt's own changed,
+    such as one that came in with a merge of the default branch or with a commit the push took in from GitHub.
+    Work the attempt left uncommitted isn't counted until an attempt commits it.
+    `namesPath` in `src/core/test-changes.ts` sets `explained` from the agent's whole final message,
+    which the cell reads since `message` is cut,
+    and a call that failed or was stopped has none.
+    When git can't tell, the cell logs why and the report leaves `testChanges` out.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
@@ -11910,6 +11928,17 @@ from spec §6 rows 1 to 7:
       escaped,
       before any PR reviewer restates,
       so an attempt closed when its lease ran out shows the lease message.
+      Since #536,
+      `withOutOfScopeTests` in `src/api/reads.ts` gives a Green attempt `out_of_scope_tests`,
+      the files in its `test_changes` that no Red attempt of the item, in any of its runs, added or modified.
+      The Status cell then holds an "out-of-scope tests" badge,
+      and a row under the attempt's lists them as "Out-of-scope test changes",
+      each with its path, its change, "explained" or "not explained",
+      and a `PBI #N` link to the item its `pbi-<number>` path segment names, unless that is the item itself.
+      An attempt with none shows neither.
+      When a Red attempt passed with no `test_changes`, as one from before the column,
+      a Green attempt that changed test files carries `test_scope_unknown` and its notes say the page can't tell.
+      The worker prints the line in `src/worker/start-lines/536.ts` once as it starts, as #536's live evidence.
       Each Tokens and Cost cell in both tables keeps the exact figures in its `title`,
       such as `2149999 in, 48210 out` and `$0.5335296`,
       so hovering shows them in full.

@@ -2,6 +2,7 @@
 // report and the activity log, as src/api/reads.ts builds them and the SPA (web/src/api.ts) shows them.
 import type { ItemDurations } from "../core/durations.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
+import type { OutOfScopeTest } from "../core/test-changes.ts";
 import type { RetroView } from "../control/retro-filing.ts";
 import type { RuleChangeRead } from "../gate/rule-changes.ts";
 import type { ClaimKey } from "../store/items.ts";
@@ -50,7 +51,11 @@ export type RunDetail = {
     /** PBI 190: the PR reviewer's restates in the attempt. */
     restates?: { round: number; reason: string }[];
     /** What the attempt's cell, or the factory closing it, said about it, such as that the cell's lease ran out (PBI 239). */
-    message?: string | null }[];
+    message?: string | null;
+    /** #536: the test files a Green attempt changed that no Red attempt of the item added or modified. Absent with none. */
+    out_of_scope_tests?: OutOfScopeTest[];
+    /** #536: true on a Green attempt that changed test files when a passed Red attempt has no record of the ones it changed. */
+    test_scope_unknown?: true }[];
   /** Every readiness judge and split call on the item, oldest first, a failed one's included (PBI 132). */
   readiness: (Omit<StoredReadinessCheck, "effort"> & { effort?: string | null })[];
   /** #528: the newest JUDGED_SHOWN readiness checks of the item itself, oldest first, each with its record of what it judged, or null when none was kept. */

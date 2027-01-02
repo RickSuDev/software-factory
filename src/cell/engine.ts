@@ -16,6 +16,8 @@ import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./alre
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { checkoutFiles, dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
+import { testChanges } from "./test-changes.ts";
+import { namesPath } from "../core/test-changes.ts";
 import { RED_ANSWER_SCHEMA, redAnswer, redAnswerQuestion, redEvidence, redPassRefusal } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
@@ -2067,6 +2069,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     startedAt?: number;
     /** #820: a Red attempt's red evidence, the report its real run of bdd.run wrote and each expected scenario's verdict. */
     redEvidence?: RedEvidence;
+    /** #536: the branch's head when a Red or Green attempt began, which the test files it changed are read from. */
+    startHead?: string;
+    /** #536: the whole final message of the attempt's agent, set only when its session ended with one. */
+    finalMessage?: string;
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
     failure?: FailureDetail;
     /** #1102: when the owner answered, when this attempt's agent was briefed with the question and the answer. */
@@ -2173,8 +2179,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // branch on GitHub points at afterwards, which is HEAD, or the merge of HEAD and the branch's new commits on GitHub.
   // The step is told the last tip the engine knows, so it never puts back a commit someone removed from the branch, and
   // a remote commit it merged in becomes that tip even when its second push fails.
+  // #536: each such commit, since what came in with one isn't the attempt's own change.
+  const takenIn: string[] = [];
   const sharedPush = (f: RetryFence) => pushBranch({
-    git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; },
+    git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; takenIn.push(remote); },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
   });
   // #1132: takes any skip-CI marker, and (#1560) the @ of any tag such as `@ac-1`, out of the messages of the commits a
@@ -2313,6 +2321,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     heldAt = stageId;
     current = { stageId, attempt, report: null, startedAt: d.now().getTime(), ...(briefed.length ? { briefedWith: { tried, findings: briefed } } : {}) };
     meter.open(stageId, attempt);
+    if (stageId === "red" || stageId === "green") current.startHead = await git.head();
     // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
     // PBI 840: an Open PR attempt names the note that waits for the PR review after it as it starts, so the next claim gets
@@ -2330,6 +2339,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       throw e;
     });
     return attempt;
+  };
+  // #536: the test files the attempt's commits changed, for Run detail, each of Green's with whether its final message
+  // names it. What git can't tell is left out of the report and logged, since the attempt's end must still go out.
+  const changedTests = async (c: NonNullable<typeof current>): Promise<Pick<StageReport, "testChanges">> => {
+    if (c.startHead === undefined) return {};
+    try {
+      const changes = await testChanges(dir, c.startHead, await git.head(), [`refs/remotes/origin/${ctx.base}`, ...takenIn]);
+      return { testChanges: c.stageId === "green" ? changes.map((x) => ({ ...x, explained: namesPath(c.finalMessage ?? "", x.path, dir) })) : changes };
+    } catch (e) {
+      console.error(`reading the test files ${c.stageId} attempt ${c.attempt} changed failed, so its report leaves them out:`, e);
+      return {};
+    }
   };
   // Run contract 9: /stage, then every upload. The caller sends /pr and the transition after. A stopped attempt is
   // one a stop cut short (PBI 140), which uses up none of the stage's retries. It uploads first and sends /stage last,
@@ -2393,6 +2414,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
+      ...(await changedTests(c)),
       // #524: what a Red attempt cost beside its tokens, so a later Retro can tell whether the red brief helped.
       ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, { bdd: config.bdd.run, test: config.commands.test }),
         ...(c.startedAt === undefined ? {} : { wallMs: Math.max(0, d.now().getTime() - c.startedAt) }) } : {}),
@@ -2559,6 +2581,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     if (current) {
       current.message = r.text;
+      // #536: a call that failed has an error's text here, which is no message of the agent's.
+      current.finalMessage = r.ok ? r.text : undefined;
       current.failure = r.ok ? undefined : { lastMessage: r.text, ...(r.exitCode === undefined ? {} : { exitCode: r.exitCode }) };
     }
     return r;

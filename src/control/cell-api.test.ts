@@ -678,6 +678,27 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(await figures("green", 1), { test_runs: null, wall_ms: null });
   });
 
+  test("an ended Red or Green attempt keeps the test files it changed, another stage's has none, and a malformed list is turned down (#536)", async () => {
+    const cell = await claimed("red");
+    const stage = (body: object) => send(cell.runId, cell.token, "POST", "/stage", body);
+    const kept = async (stageId: string, attempt: number) =>
+      (await db.pool.query("select test_changes from stage_run where run_id = $1 and stage_id = $2 and attempt = $3", [cell.runId, stageId, attempt])).rows[0].test_changes;
+    const changed = { path: "src/a.test.ts", change: "modified" };
+    await stage({ stageId: "red", attempt: 1, status: "started", testChanges: [changed] });
+    assert.equal(await kept("red", 1), null);
+    assert.equal((await stage({ stageId: "red", attempt: 1, status: "failed", testChanges: [{ ...changed, explained: true }] })).status, 200);
+    assert.deepEqual(await kept("red", 1), [changed]);
+    assert.equal((await stage({ stageId: "green", attempt: 1, status: "failed", testChanges: [{ ...changed, explained: true }, { path: "steps/a\u0000.ts", change: "added" }] })).status, 200);
+    assert.deepEqual(await kept("green", 1), [{ ...changed, explained: true }, { path: "steps/a\uFFFD.ts", change: "added", explained: false }]);
+    await stage({ stageId: "green", attempt: 2, status: "failed", testChanges: [] });
+    assert.deepEqual(await kept("green", 2), []);
+    await stage({ stageId: "address", attempt: 1, status: "failed", testChanges: [changed] });
+    assert.equal(await kept("address", 1), null);
+    for (const bad of ["x", [null], [{ path: 1, change: "added" }], [{ path: "a", change: "renamed" }], [{ ...changed, explained: "no" }]]) {
+      assert.equal((await stage({ stageId: "green", attempt: 3, status: "failed", testChanges: bad })).status, 400, JSON.stringify(bad));
+    }
+  });
+
   test("a denied call whose input holds a NUL is still recorded (#545)", async () => {
     const cell = await claimed("address");
     const deniedTools = [{ tool: "Bash", input: { command: "printf 'a\u0000b'" } }];

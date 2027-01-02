@@ -383,3 +383,26 @@ test("Run detail sums the waits before each stage, and lists each reason with it
   assert.match(render({ waits: [], waitTotals: [] }), /No wait between stages is recorded/);
   assert.doesNotMatch(render({}), /Waits between stages/, "an answer without waits shows no section");
 });
+
+test("Run detail flags a Green attempt's out-of-scope test files under its row, and says when the item's own aren't recorded (#536)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const stage = { stage_id: "green", model: "opus", effort: "medium", tokens_in: 0, tokens_out: 0, cost_usd: "0", status: "passed", transcript_ref: null };
+  const file = { path: "steps/pbi-281/a.ts", change: "modified", explained: false, pbi: "281" };
+  const render = (s: object, repo: string | null = "acme/shop") => renderToString(createElement(RunDetail, { zone: "UTC", now: new Date("2027-01-02T12:00:00Z"), data: {
+    item: { id: "i", external_id: "1", repo, title: "t", state: "Done" }, run: null, policies: [], stages: [{ ...stage, attempt: 1, ...s }], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  } })).replace(/<!-- -->/g, "");
+  assert.doesNotMatch(render({}), /out-of-scope/i);
+  const html = render({ out_of_scope_tests: [file, { path: "src/a.test.ts", change: "deleted", explained: true, pbi: null }] });
+  assert.equal(html.match(/data-slot="badge"[^>]*>out-of-scope tests</g)?.length, 1);
+  assert.match(html, />Out-of-scope test changes<\/p><ul/);
+  assert.ok(html.includes(`href="${issueUrl("acme/shop", "281")}"`));
+  assert.match(html, /<code>steps\/pbi-281\/a\.ts<\/code> modified, <a[^>]*>PBI #281<\/a>, not explained<\/li>/);
+  assert.match(html, /<code>src\/a\.test\.ts<\/code> deleted, explained<\/li>/);
+  // With no repo known there's no address to link to.
+  assert.match(render({ out_of_scope_tests: [file] }, null), /modified, PBI #281, not explained<\/li>/);
+  const unknown = render({ test_scope_unknown: true });
+  assert.match(unknown, /a passed Red attempt has no record of the test files it changed/);
+  assert.doesNotMatch(unknown, /out-of-scope/i);
+});

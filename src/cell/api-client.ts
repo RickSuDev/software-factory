@@ -3,6 +3,7 @@
 import type { EvidenceBack } from "./live-evidence-back.ts";
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
+import type { TestChange } from "../core/test-changes.ts";
 import type { ItemNote } from "../core/item-note.ts";
 import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
@@ -213,6 +214,12 @@ export type StageReport = {
    * attempt, and each expected scenario's verdict from it, `not run` for one with none.
    */
   redEvidence?: RedEvidence;
+  /**
+   * #536: set on an ended Red or Green attempt, each test file its commits changed, empty when they changed none. A
+   * Green attempt's say whether its final message holds the file's whole path, since `message` is cut. Absent when git
+   * couldn't tell.
+   */
+  testChanges?: TestChange[];
 };
 /** #820: a Red attempt's red evidence: the report it read, and each scenario Red expects with its verdict. */
 export type RedEvidence = { report: string; scenarios: { name: string; verdict: "red" | "green" | "crash" | "not run" }[] };

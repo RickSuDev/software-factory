@@ -5065,6 +5065,8 @@ Feature: Export invoices to CSV
 
     with the file restored and the question saying so.
 
+    A field with no letter or digit in it, or that holds only a word for empty, such as "None", "N/A" or "No question", counts as null.
+
     The question also holds each <code>FEATURE CHANGE</code> line an earlier turn's summary gave,
 
     unless the last summary asks to change the same file.

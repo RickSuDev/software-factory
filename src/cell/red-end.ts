@@ -20,15 +20,18 @@ export const RED_ANSWER_SCHEMA = {
   type: "object",
   properties: {
     summary: { type: "string", description: "What you did, as you'd write it in a last message" },
-    couldNotReadResults: { ...textOrNull, description: "What you couldn't read of the run's results, or null when you read them" },
-    question: { ...textOrNull, description: "The one question you need the Product Owner to answer before Red can go on, or null when you need nothing" },
+    couldNotReadResults: { ...textOrNull, description: "What you couldn't read of the run's results, or null, not a word such as None, when you read them" },
+    question: { ...textOrNull, description: "The one question you need the Product Owner to answer before Red can go on, or null, not a word such as None, when you need nothing" },
   },
   required: ["summary", "couldNotReadResults", "question"],
   additionalProperties: false,
 };
 
-// A blank field says nothing, as null does.
-const field = z.string().nullable().transform((s) => s?.trim() || null);
+// A field that says nothing is read as null: one with no letter or digit in it, or whose whole text, its case, spacing
+// and punctuation aside, is a word for an empty field. Any other word makes it text for the owner, so a field is never
+// searched for these.
+const EMPTY = new Set(["", "none", "nothing", "nil", "null", "no", "na", "notapplicable", "noquestion", "noquestions"]);
+const field = z.string().nullable().transform((s) => s === null || EMPTY.has(s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")) ? null : s.trim());
 const redAnswerShape = z.object({ summary: z.string(), couldNotReadResults: field, question: field });
 
 /** #1714: the answer Red's session ended with, or null when it gave none the schema accepts. */

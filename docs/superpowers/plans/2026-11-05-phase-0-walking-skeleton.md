@@ -6481,7 +6481,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Before any of that, the engine reads how the agent ended (#1714).
     Red's `say` passes `RED_ANSWER_SCHEMA` as `answerSchema`, and no other stage passes one.
     Its three required fields are `summary`, a string, and `couldNotReadResults` and `question`, each a string or null.
-    `redAnswer(said.answer)` checks the last turn's answer, taking a blank field as null,
+    `redAnswer(said.answer)` checks the last turn's answer, taking as null a field with no letter or digit in it, or one that holds only a word for empty, such as "None", "N/A" or "No question",
     and `redAnswerQuestion(answer, said.earlierResults)` gives the Needs input question when either of the last two fields holds text:
     the question, what the agent couldn't read, the summary,
     and each `FEATURE CHANGE` line of an earlier turn for a file the summary doesn't ask to change.

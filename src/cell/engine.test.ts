@@ -2937,6 +2937,13 @@ describe("runCell", () => {
     assert.equal(git(h.dir, "show", `${pushed}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
   });
 
+  test("a red agent that writes a word for empty in the fields it should leave null passes Red (#1714)", async () => {
+    const h = harness({ nextStage: "red", script: (_a, stage) => stage === "red" ? { answer: { summary: "All scenarios fail on their Then.", couldNotReadResults: "N/A", question: "None" } } : undefined });
+    await h.run();
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "red" && c.body.status !== "started").map((c) => c.body.status);
+    assert.deepEqual(ends, ["passed"], JSON.stringify(h.transitions().at(-1)));
+  });
+
   test("a FEATURE CHANGE line in an earlier turn of a red session reaches the owner in the question its last turn gives (#1714)", async () => {
     const line = `FEATURE CHANGE: ${FEATURE}: An empty order is held`;
     const h = harness({ nextStage: "red", script: (a, stage) => {

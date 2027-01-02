@@ -41,7 +41,6 @@ type Mine = {
   /** The scenarios Red expects: the ones bdd.parse lists and bdd.run's dry run selects. */
   expected: string[];
   real: RealRun;
-  /** The message Red's agent ends each attempt with. */
   /** The fields of the structured answer the agent ends each attempt with (#1714). */
   answer: RedAnswer;
   t: number;

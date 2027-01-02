@@ -12,8 +12,18 @@ test("an answer with both other fields null asks nothing, whatever its summary s
   assert.equal(redAnswerQuestion(answer), null);
 });
 
-test("a blank field holds nothing (#1714)", () => {
-  assert.deepEqual(redAnswer({ ...answer, couldNotReadResults: " \n", question: "" }), answer);
+test("a field that is blank, only punctuation or only a word for empty holds nothing (#1714)", () => {
+  for (const empty of ["", " \n", "-", "\u2014", "...", "None", "none.", "**N/A**", "n.a.", "(null)", "`nil`", "No", "NOTHING", "No question", "No questions.", "Not applicable"]) {
+    assert.deepEqual(redAnswer({ ...answer, question: empty }), answer, JSON.stringify(empty));
+    assert.deepEqual(redAnswer({ ...answer, couldNotReadResults: empty }), answer, JSON.stringify(empty));
+  }
+});
+
+test("a field that says anything more than a word for empty is kept whole (#1714)", () => {
+  for (const text of ["None of the totals name a currency. Which one?", "No results", "Nothing after line 200", "N/A or 0 for an empty order?", "Null or zero?", "\u5e63\u7a2e\uff1f"]) {
+    assert.equal(redAnswer({ ...answer, question: text })!.question, text);
+    assert.equal(redAnswer({ ...answer, couldNotReadResults: ` ${text}\n` })!.couldNotReadResults, text);
+  }
 });
 
 test("a question or unread results give a question that holds the whole answer (#1714)", () => {

@@ -1081,6 +1081,17 @@ function asksForNewApproach(prompts: string[]) {
   }
 }
 
+/** #553: the doc updates the Definition of Done requires belong to the attempt that changed the behaviour. */
+function asksForDocUpdates(prompts: string[]) {
+  assert.ok(prompts.length > 0, "the PR addresser ran");
+  for (const prompt of prompts) {
+    const reminder = prompt.split("\n").filter((l) => l.startsWith("- Before you finish, make every doc update the Definition of Done requires"));
+    assert.equal(reminder.length, 1, "the brief holds the reminder once");
+    assert.match(reminder[0], /Update the spec sections and the parts of the plan, such as the Phase 0 plan, that cover the behaviour you changed/);
+    assert.match(reminder[0], /in the same attempt as the code fix/);
+  }
+}
+
 /** #1383: a fix covers the same problem elsewhere in the diff, and its own waits and retries are checked. */
 function asksForEveryPlace(prompts: string[]) {
   assert.ok(prompts.length > 0, "the PR addresser ran");
@@ -3226,6 +3237,23 @@ describe("runCell", () => {
     const h = fixedAndReplied();
     assert.equal(await h.run(), "done");
     asksForEveryPlace(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
+  test("the address brief asks for the doc updates the Definition of Done requires, on the first attempt and a later one (#553)", async () => {
+    const h = fixedAndReplied();
+    const attempts: number[] = [];
+    const script = h.deps.agent;
+    h.deps.agent = async (a) => {
+      const r = await script(a);
+      if (a.agent !== "factory-pr-addresser") return r;
+      attempts.push(attempts.length + 1);
+      // The first attempt ends without the stage's completion result, so address runs a second one.
+      return attempts.length === 1 ? { ...r, text: "Stopped." } : r;
+    };
+    assert.equal(await h.run(), "done");
+    const briefs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt);
+    assert.equal(briefs.length, 2);
+    asksForDocUpdates(briefs);
   });
 
   test("a thread address fixed and replied in is resolved once CI passes (#1419)", async () => {
@@ -8086,6 +8114,14 @@ describe("the PR review stage", () => {
     const briefs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt);
     assert.equal(briefs.length, 3);
     asksForEveryPlace(briefs);
+  });
+
+  test("every round's addresser brief asks for the doc updates the Definition of Done requires (#553)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
+    assert.equal(await h.run(), "done");
+    const briefs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt);
+    assert.equal(briefs.length, 3);
+    asksForDocUpdates(briefs);
   });
 
   test("a reply that names the class a fix covers doesn't count against max_replies (#1419)", async () => {

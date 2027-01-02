@@ -194,7 +194,7 @@ Feature: An InReview item whose CI re-run never starts goes to address after a d
         | check | status | url                                               | failing tests      |
         | ci    | failed | https://github.com/acme/widgets/actions/runs/7301 | totals include VAT |
         | e2e   | failed | https://github.com/acme/widgets/actions/runs/7302 | signs in           |
-        | unit  | failed | https://github.com/acme/widgets/actions/runs/7303 | reads the board    |
+        | unit  | failed | https://github.com/acme/widgets/actions/runs/7303 | signs in           |
       And the check "unit" passes when it is re-run on "c0ffee1"
       And GitHub accepts a re-run of the checks "ci" and "e2e" on "c0ffee1" but never starts it
       When the poller runs once

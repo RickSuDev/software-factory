@@ -55,8 +55,8 @@ After({ tags: "@pbi-378", ...long }, async function () {
 
 // ---- the board's labels ----
 
-/** Adds a label to the item on the board, or removes it. */
-async function boardLabel(world: object, name: string, label: string, on: boolean): Promise<void> {
+/** Adds a label to the item on the board, or removes it. #1733's steps use it too. */
+export async function boardLabel(world: object, name: string, label: string, on: boolean): Promise<void> {
   const fake = p89(world).fake!;
   const it = itemOf(world, name);
   const fi = await fake.adapter.getItem(it.ext);
@@ -224,8 +224,8 @@ Then(re(`Floor doesn't mark item "([^"]+)" as a bug item`), function (name: stri
   assert.ok(!entries.some(marksBug), `Floor marks item "${name}" as a bug item: ${entries.join(" | ")}`);
 });
 
-/** The Run detail the operator last opened, which must be the item's own. */
-function runDetail(world: object, name: string): string {
+/** The Run detail the operator last opened, which must be the item's own. #1733's steps read it too. */
+export function runDetail(world: object, name: string): string {
   const page = opened(world);
   assert.ok(page.includes(itemOf(world, name).id) || page.includes(`Item ${name}`), `the page opened isn't item "${name}"'s Run detail`);
   return text(page);

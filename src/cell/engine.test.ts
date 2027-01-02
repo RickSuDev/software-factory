@@ -4933,6 +4933,33 @@ describe("runCell", () => {
     assert.match(withNotes, /For each point of the notes, each file or code path they say must change included, say where the diff covers it/);
   });
 
+  test("a self-review goes on when git can't list the branch's diff, and its brief says the list is missing (#787)", async () => {
+    // The base's ref goes as the stage starts, so git can't diff against it, and is back once the reviewer is asked.
+    let base = "";
+    const h = harness({ nextStage: "self-review", script: (a) => {
+      if (a.agent === "factory-self-reviewer" && base) git(h.dir, "update-ref", "refs/remotes/origin/main", base);
+    } });
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      await stage(b);
+      if (b.stageId !== "self-review" || b.status !== "started") return;
+      base = git(h.dir, "rev-parse", "origin/main");
+      git(h.dir, "update-ref", "-d", "refs/remotes/origin/main");
+    };
+    const logged = mock.method(console, "error", () => {});
+    try {
+      assert.equal(await h.run(), "done");
+      assert.ok(logged.mock.calls.some((c) => String(c.arguments[0]).startsWith("listing the diff's files for self-review's brief failed")));
+    } finally {
+      logged.mock.restore();
+    }
+    const asked = h.agentCalls.filter((a) => a.agent === "factory-self-reviewer");
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!.prompt, /The factory couldn't list the doc files the branch's diff edits, so list them yourself from the diff\./);
+    assert.doesNotMatch(asked[0]!.prompt, /The branch's diff edits no doc file/);
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "passed"));
+  });
+
   test("an open-pr in a later claim writes the scenario notes the run kept from self-review", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { scenarioNotes: ['"Criterion 1 holds" looks wrong.'] } });
     assert.equal(await h.run(), "done");

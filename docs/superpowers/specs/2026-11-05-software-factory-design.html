@@ -7079,6 +7079,36 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Self-review compares the docs with the code (#787).</b>
+
+    The self-reviewer's brief tells it to compare what the code does with what the docs to compare say,
+
+    and to report a finding for every place where they differ.
+
+    A file, input, config key or source the code reads and those docs don't list is one,
+
+    and so is a behaviour they describe and the code doesn't have.
+
+    The docs to compare are the spec sections, plan tasks and other docs that the change touches or the item names,
+
+    whether or not the diff edits them.
+
+    Every round's brief lists the doc files the branch's diff edits at that round, deleted ones included:
+
+    Markdown files, and HTML files under <code>docs/</code>.
+
+    It also lists each spec section and plan task the item's title, acceptance criteria or issue text names by number,
+
+    in a list as well as alone, and a range such as <code>Tasks 18 to 20</code> as a range.
+
+    Only the numbers are taken from that text, since it's untrusted.
+
+    The brief says so when there are none to list, or when git can't list the diff, and the review goes on.
+
+    Such a finding takes the same fix loop as any other, with no state or route of its own.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>A resumed Green passes on an earlier gate pass at the head (#850).</b>
 
     A drain, a restart, a pause, an operator's stop or a lost lease can cut a Green attempt short after its gate passed.

@@ -49,8 +49,9 @@ import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, typ
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
+import { docsToCompareBrief } from "./docs-to-compare.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
-import type { Git } from "./git.ts";
+import { headFromFiles, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
@@ -3940,6 +3941,29 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     );
   };
 
+  // #787: every path the branch changes against the base. Self-review's brief and the risk classifier both need the list,
+  // so it's kept for as long as HEAD and the base stay at the two commits it was read at, and a run starts one git
+  // process for it (PBI 1136). When the checkout's files don't give both commits, git is asked each time.
+  let listedAt: { head: string; base: string; files: string[] } | null = null;
+  const branchFiles = async (): Promise<string[]> => {
+    const head = headFromFiles(dir);
+    const base = refFromFiles(dir, `refs/remotes/origin/${ctx.base}`);
+    if (listedAt && listedAt.head === head && listedAt.base === base) return listedAt.files;
+    const files = await changedFiles(dir, `origin/${ctx.base}...HEAD`);
+    listedAt = head && base ? { head, base, files } : null;
+    return files;
+  };
+
+  // #787: the docs the self-reviewer compares with the code. Each round reads the diff again, since a fix pass may have
+  // edited another doc. A diff git can't list leaves the reviewer to list it, rather than failing the review.
+  const docsNote = async () => {
+    const changed = await branchFiles().catch((e: unknown) => {
+      console.error("listing the diff's files for self-review's brief failed, so it names none:", e);
+      return null;
+    });
+    return docsToCompareBrief(changed, [ctx.title, ...ctx.acceptanceCriteria, ctx.itemBody ?? ""].join("\n\n"));
+  };
+
   // #1699: the newest commit since `from` on the branch's own line that changes a file other than a locked feature file,
   // empty when none does. It goes by the paths, not the message, so an agent's message can't pass for the factory's.
   const lastFix = async (from: string): Promise<string> => {
@@ -4036,7 +4060,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       reviewRounds++;
       // PBI 614: nor for a rewrite of a commit already on GitHub, such as a reworded message, since no fix may make one.
       const pushed = pushedReviewNote("hold open");
-      const r = await say("self-review", brief(await promptOf("self-review"), item(), understandNote(), `The base is \`origin/${ctx.base}\`.`, suiteNote, locked, pushed, await missingNote("reviewer"), rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
+      const r = await say("self-review", brief(await promptOf("self-review"), item(), understandNote(), `The base is \`origin/${ctx.base}\`.`, await docsNote(), suiteNote, locked, pushed, await missingNote("reviewer"), rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
       const verdicts = parseJudgement(r.text, pr);
       await sendPolicyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
@@ -4089,7 +4113,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const shadowTier = async (): Promise<{ tier: Tier; reasons: string[] }> => {
     const range = `origin/${ctx.base}...HEAD`;
     try {
-      const files = await changedFiles(dir, range);
+      const files = await branchFiles();
       const diff = (await run("git", ["diff", "--no-renames", range], { cwd: dir, maxBuffer: 64 * 1024 * 1024 })).stdout;
       return await classifyRisk(diff, files, {
         sop, config, risk: policies.risk, dodVerdicts, signal: abort.signal, effort,

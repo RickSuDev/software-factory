@@ -10,7 +10,7 @@
 // - An item's record is what `itemWaits` in src/store/waits.ts answers for it, oldest first. The stage an item that has
 //   never run waits for is its first, `understand`.
 // - The API's GET /v1/items/{id} answers the same waits as `waits`, each `{ before, reason, from, to }`, with `to` null
-//   while the reason still holds the item.
+//   while the reason still holds the item, and each stage's totals as `waitTotals`.
 // - Run detail has a section headed "Waits between stages". In it, each stage waited for has an h3 that names the stage,
 //   then the wait's total, then a table or list with one row for each reason: its words as the feature writes them, when
 //   it started and ended in the viewer's time zone, and how long it lasted. A wait that still goes on has no end, and its
@@ -92,24 +92,30 @@ After({ tags: "@pbi-603", ...long }, async function () {
 
 // ---- the scheduler ----
 
-async function tickAt(world: object, now: Date): Promise<void> {
+/** Ticks once at `now`, and answers the cells the tick says it started. */
+async function tickAt(world: object, now: Date): Promise<string[]> {
   const c = ctx(world);
   c.now = now;
   const cp = p89(world);
-  await tick({
+  const { started } = await tick({
     pool: pool(), launcher: c.launcher, now, killFlag: false, repoHost: cp.host!, backlogFor: () => cp.fake!.adapter,
     secret: CELL_SECRET, controlUrl: "http://control.test", sopVersion: "default@1",
   });
+  return started;
 }
 
 When(re(`the scheduler's clock reads ${TIME} and it ticks`), long, async function (t: string) {
-  await tickAt(this, at(t));
+  const { launcher } = ctx(this);
+  const before = launcher.started.length;
+  const started = await tickAt(this, at(t));
+  assert.equal(launcher.started.length - before, started.length, `the tick at ${t} didn't start the cells it says it did`);
 });
 
 // A restarted scheduler keeps nothing the old one held, so it has a launcher of its own and only the database to read.
 When(re(`a newly started scheduler's clock reads ${TIME} and it ticks`), long, async function (t: string) {
-  ctx(this).launcher = fakeLauncher();
-  await tickAt(this, at(t));
+  const launcher = ctx(this).launcher = fakeLauncher();
+  const started = await tickAt(this, at(t));
+  assert.equal(launcher.started.length, started.length, `the new scheduler's tick at ${t} didn't start the cells it says it did`);
 });
 
 When(re(`the scheduler ticks ([0-9]+) times, 15 seconds apart, the first at ${TIME}`), long, async function (n: string, t: string) {
@@ -231,7 +237,8 @@ Given(
 // ---- what holds an item back ----
 
 Given(re(`the factory has paused on its usage reserve until ${TIME}`), long, async function (t: string) {
-  await pool().query("update wip_policy set usage_paused_until = $1", [at(t)]);
+  const { rows } = await pool().query<{ until: Date }>("update wip_policy set usage_paused_until = $1 returning usage_paused_until as until", [at(t)]);
+  assert.deepEqual(rows, [{ until: at(t) }], `the factory isn't paused on its usage reserve until ${t}`);
 });
 
 Given(re(`another item's run waits for the usage limit to be reset until ${TIME}`), long, async function (t: string) {

@@ -333,8 +333,11 @@ test("Run detail sums the waits before each stage, and lists each reason with it
     { before: "green", reason: "wip_limit", from: at("08:00"), to: at("08:30") },
     { before: "open-pr", reason: "ci", from: at("09:00"), to: at("10:00") },
     { before: "green", reason: "hold", from: at("11:00"), to: null },
-  ] });
+  ], waitTotals: [{ before: "green", count: 2, endedMs: 1_800_000 }, { before: "open-pr", count: 1, endedMs: 3_600_000 }] });
   assert.match(html, />Before green<\/h3><p>Waited 1h 30m so far<\/p>[\s\S]*the WIP limit[\s\S]*>0h 30m<[\s\S]*a hold[\s\S]*still held[\s\S]*>1h 0m so far<[\s\S]*>Before open-pr<\/h3><p>Waited 1h 0m<\/p>[\s\S]*CI on its commit/);
-  assert.match(render({ waits: [] }), /No wait between stages is recorded/);
+  assert.doesNotMatch(html, /are listed/);
+  const cut = render({ waits: [{ before: "green", reason: "hold", from: at("11:00"), to: null }], waitTotals: [{ before: "green", count: 60, endedMs: 7_200_000 }] });
+  assert.match(cut, /<p>Waited 3h 0m so far<\/p><p>Only the newest 1 of 60 waits are listed\. The time above counts them all\.<\/p>/);
+  assert.match(render({ waits: [], waitTotals: [] }), /No wait between stages is recorded/);
   assert.doesNotMatch(render({}), /Waits between stages/, "an answer without waits shows no section");
 });

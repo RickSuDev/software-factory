@@ -9136,17 +9136,23 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     It lasts from the first tick that finds it until the tick that finds another one, or until the item is claimed or stops being ready.
 
+    A claim whose cell fails to start doesn't end a wait on failed starts, so an item whose cell fails to start on every tick has one wait.
+
     The item's own hold comes first, then its open blocker, whether or not a slot is free.
 
     Then comes what stops every claim: the kill switch, a restart, a drain, a pause, GitHub's rate limit or a usage pause, which a run waiting for its usage reset counts as.
 
-    Then comes what makes the scheduler pass over that item alone: CI still running on its commit, GitHub's rate limit on its stage, or a PR that merged or closed.
+    Then comes what makes the scheduler pass over that item alone: CI still running on its commit, GitHub's rate limit on its stage, or a PR that merged or closed,
+
+    or what went wrong as the scheduler claimed it: its cell failed to start, or the tick failed.
 
     Then comes a red <code>main</code>, for every item but the break's bug item, and then the WIP limit, when the tick found every slot taken.
 
-    When a slot was free, the reason is a cell that failed to start, the review capacity, or else the items ahead in the claim order.
+    When a slot was free, the reason is GitHub's rate limit if it stopped the claims partway, a cell that failed to start, a tick that failed, the review capacity, or else the items ahead in the claim order.
 
-    With every slot taken and no Start now item to claim, the scheduler reads no CI and no PR, so an item that also waits on CI is recorded as waiting on the WIP limit.
+    A tick that fails partway, such as on a read of GitHub, records the reasons too: those it had already found, and the failed tick for every other item.
+
+    With every slot taken, no Start now item to claim and no slot handed back on a loan, the scheduler reads CI and PRs only to decide whether to recall a loan, so an item that also waits on CI is recorded as waiting on the WIP limit.
 
     Recording never waits for a locked item: a later tick records the reason of an item whose row another session holds locked.
 
@@ -9993,6 +9999,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and each reason that held it, with when it started and ended and how long it lasted (#603).
 
       A wait that still goes on has no end, and its time and its stage's total count up to now and end in "so far".
+
+      It lists the newest 50 waits before each stage and says when there are more, and the stage's total counts them all.
 
       With none recorded, the section says so.
 

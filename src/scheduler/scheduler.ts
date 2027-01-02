@@ -96,10 +96,10 @@ const system: Actor = { actor: "system", actorId: "scheduler" };
 /**
  * #603: what a tick found that keeps ready items from being claimed, noted as it finds it. It decides no claim. `each` is
  * what holds one item alone, `rest` what holds every other, and `halted` why the tick's claims stopped early, if they
- * did. `capped` is set at review_capacity, when that keeps work outside `prWork` from a slot: all of it, or only the
- * items that resume at open-pr.
+ * did. `bugs` is the standing breaks' bug items, which a red main doesn't hold. `capped` is set at review_capacity, when
+ * that keeps work outside `prWork` from a slot: all of it, or only the items that resume at open-pr.
  */
-type Left = { each: Map<string, WaitReason>; rest: WaitReason; halted?: WaitReason; capped?: "all" | "open-pr"; prWork: Set<string> };
+type Left = { each: Map<string, WaitReason>; rest: WaitReason; halted?: WaitReason; capped?: "all" | "open-pr"; prWork: Set<string>; bugs: Set<string> };
 
 /** A tick's deps, with what it noted so far. */
 type Tick = TickDeps & { left: Left };
@@ -110,7 +110,7 @@ function whyLeft(left: Left, i: ReadyItem): WaitReason {
   if (i.blocked) return "blocker";
   const own = left.each.get(i.id);
   if (own) return own;
-  if (left.rest !== "claim_order") return left.rest;
+  if (left.rest !== "claim_order" && !(left.rest === "red_main" && left.bugs.has(i.id))) return left.rest;
   if (left.halted) return left.halted;
   if (!left.prWork.has(i.id) && (left.capped === "all" || (left.capped === "open-pr" && i.before === "open-pr"))) return "review_capacity";
   return "claim_order";
@@ -166,17 +166,22 @@ async function claimSkip(d: TickDeps): Promise<Map<string, WaitReason>> {
 
 /**
  * One tick. One that runs for 5 minutes warns, and again every 5 minutes, naming the step it is in (PBI 134). #603: it
- * ends by recording why each item that is ready for its next stage is still unclaimed. A record that can't be written is
- * logged and stops nothing.
+ * ends by recording why each item that is ready for its next stage is still unclaimed, and so does a tick that throws,
+ * before its error goes on to the caller. A record that can't be written is logged and stops nothing.
  */
 export async function tick(d: TickDeps): Promise<TickResult> {
   const w = watch(SLOW_TICK_MS, SLOW_TICK_MS, (ms, step) => `slow: the scheduler tick has run for ${minutes(ms)}, in step "${step}"`, d.slow);
-  const left: Left = { each: new Map(), rest: "claim_order", prWork: new Set() };
+  const left: Left = { each: new Map(), rest: "claim_order", prWork: new Set(), bugs: new Set() };
   return watched(w, async () => {
-    const result = await tickSteps({ ...d, left }, w);
-    w.step("recording why items wait");
-    await isolated("recording why items wait", () => recordWaits(d.pool, d.now, (i) => whyLeft(left, i)));
-    return result;
+    try {
+      return await tickSteps({ ...d, left }, w);
+    } catch (e) {
+      left.halted ??= "failed_tick";
+      throw e;
+    } finally {
+      w.step("recording why items wait");
+      await isolated("recording why items wait", () => recordWaits(d.pool, d.now, (i) => whyLeft(left, i)));
+    }
   });
 }
 
@@ -1012,9 +1017,10 @@ async function startNext(d: Tick, result: TickResult) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
     "select current_wip, review_capacity, usage_paused_until from wip_policy limit 1",
   )).rows[0];
-  // #603: what stands until the two usage checks are passed.
-  d.left.rest = "usage_pause";
-  if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
+  if (policy.usage_paused_until && policy.usage_paused_until > d.now) {
+    d.left.rest = "usage_pause";
+    return;
+  }
   const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: boolean; broken: boolean }>(
     `${CLAIM_KEYS} select
        exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
@@ -1024,7 +1030,10 @@ async function startNext(d: Tick, result: TickResult) {
        exists (select from run where ended_at is null and resume_at > $1) as resuming`,
     [d.now],
   )).rows[0];
-  if (counts.resuming) return;
+  if (counts.resuming) {
+    d.left.rest = "usage_pause";
+    return;
+  }
 
   // PBI 562: while a break on main stands, its bug item is claimed even with the running count at current WIP, and past
   // review capacity, and no other item is claimed. Once the bug item is running, nothing is claimable, so it's
@@ -1034,11 +1043,10 @@ async function startNext(d: Tick, result: TickResult) {
   // merged while it waited (#1340), or closed while it waited at address or pr-review (#596).
   if (await mainIsRed(d.pool)) {
     d.left.rest = "red_main";
+    d.left.bugs = new Set(await standingBugs(d.pool));
     d.left.each = await claimSkip(d);
     const skip = new Set(d.left.each.keys());
     while ((await startOne(d, { bugOnly: true, skip }, result)) === "started");
-    // #603: a standing break's bug item doesn't wait on the break. Left unclaimed, it waits on what stopped the claims.
-    for (const id of await standingBugs(d.pool)) if (!d.left.each.has(id)) d.left.each.set(id, d.left.halted ?? "claim_order");
     return;
   }
   // PBI 735: once the tick's claims are done, a loan whose lender can be claimed with no slot free is recalled.
@@ -1228,7 +1236,11 @@ async function startOne(d: Tick, opts: ClaimOpts, result: TickResult, claimed: {
   try {
     started = await claimAndStart(d, opts, claimed);
   } catch (e) {
-    if (!(e instanceof PinError)) throw e;
+    if (!(e instanceof PinError)) {
+      // #603: the item whose claim threw waits on that, even one that would have gone over the WIP limit.
+      if (claimed.id) d.left.each.set(claimed.id, "failed_tick");
+      throw e;
+    }
     d.left.halted = "failed_start";
     // The claim rolled back. Held, the item can't come first in line again, so it never blocks the items behind it.
     await d.pool.query("update item set held = true where id = $1", [e.itemId]);
@@ -1265,13 +1277,13 @@ class PinError extends Error {
  * Claims and pins in one transaction, and starts the cell only after that commits. Starting inside the transaction
  * would let a rollback reuse the generation, and so the RUN_TOKEN, of a cell that had already started. A start that
  * fails moves the item out of InProgress, which raises the generation past anything the launcher might have begun.
- * Null when nothing is claimable, and false when the start failed.
+ * Null when nothing is claimable, and false when the start failed. `out.id` gets the item as soon as it's claimed, so
+ * also when the pin then throws and the claim rolls back.
  */
 async function claimAndStart(d: TickDeps, opts: ClaimOpts, out: { id?: string } = {}): Promise<string | null | false> {
-  const claimed = await claimAndPin(d, opts);
+  const claimed = await claimAndPin(d, opts, out);
   if (!claimed) return null;
   const { claim, env, repo } = claimed;
-  out.id = claim.itemId;
   // #1076: a cache that can't be looked up only costs the cell its head start, so the cell starts without one.
   const cacheVolume = d.cacheVolumeFor && repo
     ? await d.cacheVolumeFor(repo).catch((e) => {
@@ -1294,7 +1306,7 @@ async function claimAndStart(d: TickDeps, opts: ClaimOpts, out: { id?: string } 
   return name;
 }
 
-async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
+async function claimAndPin(d: TickDeps, opts: ClaimOpts, out: { id?: string }) {
   const tx = d.claimTx ?? (<T>(fn: (c: pg.PoolClient) => Promise<T>) => withTx(d.pool, fn));
   return tx(async (c) => {
     // #725: a claim at address whose wait on CI on its PR's head ran past the repo's cap records that wait, so the cell
@@ -1304,6 +1316,7 @@ async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
       return w ? { headWait: { sha: w.sha, since: w.since.toISOString() } } : {};
     } });
     if (!claim) return null;
+    out.id = claim.itemId;
     const run = (await c.query<{ next_stage: string; config_sha: string | null; source_id: string; external_id: string }>(
       "select r.next_stage, r.config_sha, i.source_id, i.external_id from run r join item i on i.id = r.item_id where r.id = $1",
       [claim.runId],

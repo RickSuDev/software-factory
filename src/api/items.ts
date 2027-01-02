@@ -22,7 +22,7 @@ import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
 import { itemPolicies } from "../store/policy-results.ts";
 import { proposedRewrites } from "../store/rewrites.ts";
-import { itemWaits } from "../store/waits.ts";
+import { waitsWithTotals } from "../store/waits.ts";
 
 type File = { path: string; sha: string; text: string };
 
@@ -102,13 +102,14 @@ export async function itemDetail(
     ? [...new Set<string>([...stored.map((f) => f.path), ...(run.locked_files ?? [])])].sort()
       .map((path) => stored.find((f) => f.path === path) ?? { path, text: MISSING })
     : stored;
+  const { waits, totals: waitTotals } = await waitsWithTotals(pool, id);
   return {
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null },
     run, stages, files, policies, question,
     readiness: await readinessChecks(pool, id),
     durations: await itemTime(pool, id, item.state, now),
-    // #603: each reason that held the item between stages, oldest first.
-    waits: await itemWaits(pool, id),
+    // #603: the newest reasons that held the item before each stage, oldest first, and what all of them add up to.
+    waits, waitTotals,
     canOperate,
     criteria: signing && run?.acceptance_criteria ? criteriaWithScenarios(run.acceptance_criteria, pending) : null,
     scope: signing && run.issue_body?.trim() ? run.issue_body : null,

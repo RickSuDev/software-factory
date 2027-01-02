@@ -229,8 +229,10 @@ export type ItemData = {
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
   openDependencies?: OpenDependency[];
   durations?: ItemDurations;
-  /** #603: each reason that held the item while it was ready for the stage `before`, oldest first. `to` is null while it still does. */
+  /** #603: the newest reasons that held the item while it was ready for the stage `before`, oldest first. `to` is null while one still does. */
   waits?: { before: string; reason: WaitReason; from: string; to: string | null }[];
+  /** #603: for each stage, how many waits are recorded, those `waits` leaves out included, and how long the ended ones lasted. */
+  waitTotals?: { before: string; count: number; endedMs: number }[];
   splitInto?: SplitChild[];
   recheck?: { last: string | null } | null;
   /** PBI 440: a re-queued merged item's feature files that are gone from the branch it waits on, or null. */

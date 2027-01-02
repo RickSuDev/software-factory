@@ -25,6 +25,8 @@ export const WAIT_REASONS = {
   pr_gone: "its merged or closed PR",
   /** A cell failed to start, which ends the tick's claims. */
   failed_start: "a cell that failed to start",
+  /** The tick threw, such as on a failed read of GitHub, before it found anything else that holds the item. */
+  failed_tick: "a scheduler tick that failed",
 } as const;
 
 export type WaitReason = keyof typeof WAIT_REASONS;

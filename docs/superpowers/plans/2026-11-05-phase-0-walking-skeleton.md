@@ -8808,19 +8808,24 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A pin failure or a start that throws ends that tick's starts,
     so an item sent back to Queued isn't claimed again in the same tick.
   - **Why an item waits (#603).**
-    `tick` ends by calling `recordWaits` in `src/store/waits.ts`, on every path, the kill switch's included.
+    `tick` ends by calling `recordWaits` in `src/store/waits.ts`, on every path, the kill switch's included, and when `tickSteps` throws, before the error goes on to the caller.
     It gives each item still Queued, or answered in SignOff or NeedsInput, the reason the tick left it unclaimed, which `whyLeft` in `src/scheduler/scheduler.ts` works out from what the tick noted.
-    An item's own hold comes first, then its blocker, then what the tick passed it over for (`ci`, `rate_limit` or `pr_gone`) or its own failed start (`failed_start`).
+    An item's own hold comes first, then its blocker, then what the tick passed it over for (`ci`, `rate_limit` or `pr_gone`) or its own failed start (`failed_start`) or a claim of it that threw (`failed_tick`).
     Then comes what held every other item: `kill`, `restart`, `drain`, `pause`, `rate_limit`, `usage_pause`, `red_main` or `wip_limit`.
-    With a slot free as the tick began, it's what halted the claims (`rate_limit` or `failed_start`), then `review_capacity`, and otherwise `claim_order`.
+    `red_main` doesn't hold the break's bug item.
+    With a slot free as the tick began, it's what halted the claims (`rate_limit`, `failed_start`, or `failed_tick` for a tick that threw), then `review_capacity`, and otherwise `claim_order`.
     `WAIT_REASONS` in `src/core/wait-reasons.ts` holds the words for each.
     A wait with the same reason before the same stage is left as it is, so ten ticks write one row and a restarted scheduler carries it on.
+    A tick that throws before it reaches the WIP limit records `failed_tick` too, unless it had found the reason already.
     Any other open wait ends at the tick's time, and `claimNext` ends the open wait of the item it claims in the claim's own transaction.
+    When that claim's cell fails to start, `recordWaits` opens the wait ended at the tick's time again if its stage and reason are the same, so a cell that fails to start on ten ticks writes one row too.
     An item whose row another session holds locked is left for a later tick, so recording never waits on a row lock.
     The recorder locks only the items whose record changes, `for key share skip locked`.
     A record that can't be written is logged and doesn't stop the tick.
-    `itemDetail` answers `itemWaits` as `waits` on `GET /v1/items/{id}`, each `{ before, reason, from, to }`, oldest first, with `to` null while it goes on.
-    The SPA's `WaitsSection` in `web/src/pages/RunDetail.tsx` draws them under "Waits between stages", grouped by stage with each stage's total.
+    `itemDetail` answers `waitsWithTotals` on `GET /v1/items/{id}`.
+    Its `waits` holds the newest 50 waits before each stage (`WAITS_PER_STAGE`), each `{ before, reason, from, to }`, oldest first, with `to` null while it goes on.
+    Its `waitTotals` holds `{ before, count, endedMs }` for each stage, over every wait recorded, those left out of `waits` included.
+    The SPA's `WaitsSection` in `web/src/pages/RunDetail.tsx` draws them under "Waits between stages", grouped by stage with each stage's total, and says so when it lists only the newest.
     The worker prints the line in `src/worker/start-lines/603.ts` as it starts.
   - **Review Focus 5.**
     A second `tick` from a new process,

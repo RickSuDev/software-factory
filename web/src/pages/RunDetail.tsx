@@ -134,27 +134,29 @@ function TimeSection({ t }: { t: ItemDurations }) {
 
 /**
  * #603: how long the item waited before each stage while it was ready for it, and each reason that held it with its time.
- * The stages come in the order the item first waited for them. A wait that still goes on counts up to now.
+ * The stages come in the order the item first waited for them. A wait that still goes on counts up to now. A stage's
+ * total counts every wait, those too old to be listed included.
  */
-function WaitsSection({ waits, zone, now }: { waits: NonNullable<ItemData["waits"]>; zone: string; now: Date }) {
-  const lasted = (ws: typeof waits) => {
-    const ms = ws.reduce((sum, w) => sum + Math.max(0, (w.to ? new Date(w.to) : now).getTime() - new Date(w.from).getTime()), 0);
-    return `${formatDuration(ms)}${ws.some((w) => !w.to) ? " so far" : ""}`;
-  };
+function WaitsSection({ waits, totals, zone, now }: {
+  waits: NonNullable<ItemData["waits"]>; totals: NonNullable<ItemData["waitTotals"]>; zone: string; now: Date;
+}) {
+  const ms = (w: (typeof waits)[number]) => Math.max(0, (w.to ? new Date(w.to) : now).getTime() - new Date(w.from).getTime());
+  const words = (time: number, goesOn: boolean) => `${formatDuration(time)}${goesOn ? " so far" : ""}`;
   return (
     <>
       <H2>Waits between stages</H2>
-      {waits.length ? [...new Set(waits.map((w) => w.before))].map((stage) => ({ stage, ws: waits.filter((w) => w.before === stage) })).map(({ stage, ws }) => (
-        <section key={stage}>
-          <h3 className="mt-3 font-semibold">{`Before ${stage}`}</h3>
-          <p>{`Waited ${lasted(ws)}`}</p>
+      {totals.length ? totals.map((t) => ({ ...t, ws: waits.filter((w) => w.before === t.before) })).map(({ before, count, endedMs, ws }) => (
+        <section key={before}>
+          <h3 className="mt-3 font-semibold">{`Before ${before}`}</h3>
+          <p>{`Waited ${words(ws.filter((w) => !w.to).reduce((sum, w) => sum + ms(w), endedMs), ws.some((w) => !w.to))}`}</p>
+          {count > ws.length && <p>{`Only the newest ${ws.length} of ${count} waits are listed. The time above counts them all.`}</p>}
           <Table>
             <Head columns={["Waited on", "From", "To", "Time"]} />
             <TableBody>
               {ws.map((w, i) => (
                 <TableRow key={i}>
                   <TableCell>{WAIT_REASONS[w.reason] ?? w.reason}</TableCell><TableCell><Time at={w.from} zone={zone} /></TableCell>
-                  <TableCell>{w.to ? <Time at={w.to} zone={zone} /> : "still held"}</TableCell><TableCell>{lasted([w])}</TableCell>
+                  <TableCell>{w.to ? <Time at={w.to} zone={zone} /> : "still held"}</TableCell><TableCell>{words(ms(w), !w.to)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -496,7 +498,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
         </>
       )}
       {d.durations && <TimeSection t={d.durations} />}
-      {d.waits && <WaitsSection waits={d.waits} zone={zone} now={now} />}
+      {d.waits && d.waitTotals && <WaitsSection waits={d.waits} totals={d.waitTotals} zone={zone} now={now} />}
       {d.retro && <RetroSection r={d.retro} />}
       <H2>Policy results</H2>
       {d.policies.length ? (

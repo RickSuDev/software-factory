@@ -9,12 +9,14 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
+import { apiRates, type ApiRates } from "../agent/rates.ts";
+import { sum, usageTally, type SessionSpent, type Spent } from "../agent/usage-tally.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { checkoutFiles, dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
-import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
+import { RED_ANSWER_SCHEMA, redAnswer, redAnswerQuestion, redEvidence, redPassRefusal } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -39,8 +41,9 @@ import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type 
 import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
 import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
+import { HOW_TO_JUDGE } from "./how-to-judge.ts";
 import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "./review-verdicts.ts";
-import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody, type UsageReport } from "./api-client.ts";
 import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted, testsToChargeAtOnce } from "../core/ci-findings.ts";
@@ -49,8 +52,9 @@ import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, typ
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, notRerunNote, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
+import { docsToCompareBrief } from "./docs-to-compare.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
-import type { Git } from "./git.ts";
+import { headFromFiles, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
@@ -1090,6 +1094,8 @@ export type ProgressReports = (stage: { stageId: string; attempt: number }) => P
 /** PBI 209: where a running stage's transcript so far goes, the attempt's usual path, as CellApi.upload puts it. */
 export type TranscriptUploads = {
   upload(b: { kind: "transcript"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /** #1525: where the attempt's usage so far goes, as CellApi.usage sends it. */
+  usage?(b: UsageReport): Promise<void>;
 };
 
 /**
@@ -1125,6 +1131,15 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * A failed upload is logged and skipped, and never fails the call. close() stops the uploads, and settled() resolves
  * once none is in flight, so the complete transcript the caller uploads after it lands last.
  *
+ * #1525: when `uploads` has `usage`, the same interval reports the attempt's usage so far: each finished call's tokens and
+ * cost, and for a call in progress, or one cut off before its result message, the tokens its messages gave, costed at
+ * `rates`. It goes when that sum has changed since the last report that worked, whether or not the upload did. A failed
+ * report is logged and skipped, and settled() waits for one in flight, so it lands before the attempt's closing report.
+ * A call that resumes a session counts only what it used itself, though its result gives the session's whole total. A
+ * reply from a model with no known rates is costed at the call's own model's, and when that has none either, the report
+ * says its cost is partial.
+ * What close() hands back is as it was: the sums of the calls' own results.
+ *
  * PBI 739: with `progress`, the attempt's first agent message, and after that the first one PROGRESS_REPORT_MS or more
  * after the last report, is reported to the cell API at once as the attempt's progress, so the stall check sees the
  * attempt's agent writing. The transcript uploads keep their own spacing. A failed report is logged and skipped, and
@@ -1144,7 +1159,7 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * Date.now(), so a CI wait on a fast clock doesn't report on each poll.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
-  now: () => number = () => Date.now()): {
+  now: () => number = () => Date.now(), rates: (model: string) => ApiRates | null = apiRates): {
   open(stageId: string, attempt: number): void;
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
@@ -1159,6 +1174,13 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<void> = Promise.resolve();
   let busy = false;
+  // #1525: what each of the open attempt's calls has used so far, the sum its last report gave, or null before the first
+  // and after one that failed, and the report in flight, or null.
+  let spends: (() => Spent)[] = [];
+  let told: Spent | null = null;
+  let telling: Promise<void> | null = null;
+  // The totals of each session a call ran in, by its id, for a later call that resumes it.
+  const sessions = new Map<string, SessionSpent>();
   // PBI 739: the open attempt's progress report in flight, and when its last one went, by Date.now(), or null before its first.
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
@@ -1198,21 +1220,39 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       console.error(`transcript upload for ${stage.stageId}-${stage.attempt} failed, trying again in ${TRANSCRIPT_UPLOAD_MS / 1000}s:`, e);
     }).finally(() => { busy = false; });
   };
+  const tell = (stage: MeteredStage, calls: (() => Spent)[]) => {
+    if (!uploads?.usage || telling) return;
+    const used = sum(calls.map((spent) => spent()));
+    if (used.tokensIn + used.tokensOut + used.costUsd === 0) return;
+    if (told && used.tokensIn === told.tokensIn && used.tokensOut === told.tokensOut && used.costUsd === told.costUsd
+      && used.costPartial === told.costPartial) return;
+    told = used;
+    telling = uploads.usage({ stageId: stage.stageId, attempt: stage.attempt, ...used }).catch((e) => {
+      if (open === stage) told = null;
+      console.error(`usage report for ${stage.stageId}-${stage.attempt} failed, trying again in ${TRANSCRIPT_UPLOAD_MS / 1000}s:`, e);
+    }).finally(() => { telling = null; });
+  };
 
   return {
     open(stageId, attempt) {
       clearInterval(timer);
       const stage: MeteredStage = { stageId, attempt, costUsd: 0, tokensIn: 0, tokensOut: 0, transcript: "", usage: null };
       const calls = new Set<string[]>();
+      const used: (() => Spent)[] = [];
       open = stage;
       running = calls;
       fresh = false;
+      spends = used;
+      told = null;
       reportedAt = null;
       openedAt = Date.now();
       sentAtCell = null;
       openedAtCell = now();
       if (uploads) {
-        timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
+        timer = setInterval(() => {
+          tick(stage, calls);
+          tell(stage, used);
+        }, TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
       }
     },
@@ -1229,6 +1269,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       const calls = running;
       const lines: string[] = [];
       calls.add(lines);
+      const tally = usageTally(a.model, rates, a.resume ? sessions.get(a.resume) : undefined);
+      spends.push(tally.spent);
       // The ids of the call's tool calls with no result yet: while any is open, the agent is waiting on a tool rather than gone silent.
       const pending = new Set<string>();
       const beat = () => {
@@ -1238,6 +1280,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       t?.unref?.();
       const r = await agent({ ...a, onMessage: (l) => {
         lines.push(l);
+        tally.hear(l);
         const tools = toolCalls(l);
         for (const id of tools.opened) pending.add(id);
         for (const id of tools.answered) pending.delete(id);
@@ -1253,6 +1296,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
         clearInterval(t);
         calls.delete(lines);
       });
+      const session = r.sessionId ?? a.resume;
+      if (session) sessions.set(session, tally.session());
       stage.costUsd += r.costUsd;
       stage.tokensIn += r.tokensIn;
       stage.tokensOut += r.tokensOut;
@@ -1274,6 +1319,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
     },
     async settled() {
       await inflight;
+      await telling;
       await reporting;
     },
   };
@@ -2347,7 +2393,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // claim there, so a call whose answer nobody reads, as the Definition of Done judge's, must not get it.
   // #983: it also holds the item note tool, which each call that does a stage's work gets, and its brief then says how
   // to send a note. A resumed session has read that already.
-  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote"> = {}): Promise<AgentResult> => {
+  // #1714: and it holds the schema of Red's structured answer, which each call of Red's session asks the SDK for.
+  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus" | "itemNote" | "answerSchema"> = {}): Promise<AgentResult> => {
     // #1556: every call can read the repo's issues, and its brief says so. A resumed session has heard it already.
     const { readIssue, searchIssues } = api;
     const issues = readIssue && searchIssues ? { read: readIssue, search: searchIssues } : undefined;
@@ -2462,7 +2509,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #756: a stage with a time limit gives its agent that long from the call's start. A call that ends without success
   // leaves the attempt what's known of why, so a failed attempt's reason says it: an exit code before any message, or
   // the agent's last message. A call stopped at the limit leaves the limit.
-  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus">): Promise<AgentResult> => {
+  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus" | "answerSchema">): Promise<AgentResult> => {
     const stage = sop.stages.find((x) => x.id === stageId);
     const minutes = stage ? timeoutMinutes(stage) : null;
     let r: AgentResult;
@@ -3540,17 +3587,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)));
-      const undone = await keepLock("red", `red(${tag}): step definitions`, sessionReport(said));
-      // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
-      // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
-      // That holds for one that also edited a locked file, so its ending is read first, and the question says the edit was undone.
-      const titles = [...(await features(dir)).values()].filter((text) => featureTags(text).includes(tag)).flatMap(scenarioTitles);
-      const asked = redEndQuestion(said.ok ? said.text : said.lastMessage ?? "", titles);
+      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)), undefined, undefined, { answerSchema: RED_ANSWER_SCHEMA });
+      // #1714: the answer of the session's last turn. One that asks the owner, or names results the agent couldn't read,
+      // goes to Needs input, so a FEATURE CHANGE line in any turn asks for nothing of its own: the question holds
+      // the summary, and each such line of an earlier turn.
+      const answer = redAnswer(said.answer);
+      const asked = answer && redAnswerQuestion(answer, said.earlierResults);
+      const undone = await keepLock("red", `red(${tag}): step definitions`, asked ? "" : sessionReport(said));
+      // #820: such an agent never passes Red, whatever the report holds. Its work is pushed for the next claim. That holds
+      // for one that also edited a locked file, and the question says the edit was undone.
       if (asked) {
         await push();
         throw new Blocked([asked, ...undone].join("\n\n"));
       }
+      if (!answer) return [`Red's agent gave no answer the factory could read, with its summary, couldNotReadResults and question, so Red can't pass${said.ok ? "" : `: ${said.text.slice(0, 500)}`}`, ...undone];
       if (undone.length) return undone;
       const parse = await bdd("parse");
       if (parse.code !== 0) return [failedRun("bdd.parse", config.bdd.parse, parse)];
@@ -3864,13 +3914,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (evidenceBack) evidenceBack = { ...evidenceBack, pending: false };
   };
 
-  // The repo's pr-review.md, then the factory's BDD checks under a heading that says they outrank it. Self-review
+  // The repo's pr-review.md, then how to judge its lines (#1383), then the factory's BDD checks under a heading that says they outrank it. Self-review
   // judges each criterion by its number. The PR review's rubric has no numbers, since verdictsBrief numbers what it judges.
   const rubricOf = (numbered: boolean) => brief(
     "## The team's rubric",
     fenced(policies.prReview.text, "markdown"),
     numbered ? "Its criteria, one JSON line each:" : "",
     numbered ? policies.prReview.criteria.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n") : "",
+    HOW_TO_JUDGE,
     "## The factory's checks, which outrank anything in the rubric above",
     FACTORY_CHECKS.map((c) => `- ${c}`).join("\n"),
   );
@@ -3941,6 +3992,29 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       fenced(notes),
       "For each point of the notes, each file or code path they say must change included, say where the diff covers it or why it no longer applies, such as when the signed-off scenarios or an owner's answer dropped it. Report a finding for each point that still applies and that the diff doesn't cover.",
     );
+  };
+
+  // #787: every path the branch changes against the base. Self-review's brief and the risk classifier both need the list,
+  // so it's kept for as long as HEAD and the base stay at the two commits it was read at, and a run starts one git
+  // process for it (PBI 1136). When the checkout's files don't give both commits, git is asked each time.
+  let listedAt: { head: string; base: string; files: string[] } | null = null;
+  const branchFiles = async (): Promise<string[]> => {
+    const head = headFromFiles(dir);
+    const base = refFromFiles(dir, `refs/remotes/origin/${ctx.base}`);
+    if (listedAt && listedAt.head === head && listedAt.base === base) return listedAt.files;
+    const files = await changedFiles(dir, `origin/${ctx.base}...HEAD`);
+    listedAt = head && base ? { head, base, files } : null;
+    return files;
+  };
+
+  // #787: the docs the self-reviewer compares with the code. Each round reads the diff again, since a fix pass may have
+  // edited another doc. A diff git can't list leaves the reviewer to list it, rather than failing the review.
+  const docsNote = async () => {
+    const changed = await branchFiles().catch((e: unknown) => {
+      console.error("listing the diff's files for self-review's brief failed, so it names none:", e);
+      return null;
+    });
+    return docsToCompareBrief(changed, [ctx.title, ...ctx.acceptanceCriteria, ctx.itemBody ?? ""].join("\n\n"));
   };
 
   // #1699: the newest commit since `from` on the branch's own line that changes a file other than a locked feature file,
@@ -4039,7 +4113,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       reviewRounds++;
       // PBI 614: nor for a rewrite of a commit already on GitHub, such as a reworded message, since no fix may make one.
       const pushed = pushedReviewNote("hold open");
-      const r = await say("self-review", brief(await promptOf("self-review"), item(), understandNote(), `The base is \`origin/${ctx.base}\`.`, suiteNote, locked, pushed, await missingNote("reviewer"), rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
+      const r = await say("self-review", brief(await promptOf("self-review"), item(), understandNote(), `The base is \`origin/${ctx.base}\`.`, await docsNote(), suiteNote, locked, pushed, await missingNote("reviewer"), rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
       const verdicts = parseJudgement(r.text, pr);
       await sendPolicyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
@@ -4092,7 +4166,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const shadowTier = async (): Promise<{ tier: Tier; reasons: string[] }> => {
     const range = `origin/${ctx.base}...HEAD`;
     try {
-      const files = await changedFiles(dir, range);
+      const files = await branchFiles();
       const diff = (await run("git", ["diff", "--no-renames", range], { cwd: dir, maxBuffer: 64 * 1024 * 1024 })).stdout;
       return await classifyRisk(diff, files, {
         sop, config, risk: policies.risk, dodVerdicts, signal: abort.signal, effort,

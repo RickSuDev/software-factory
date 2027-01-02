@@ -290,6 +290,14 @@ Given("cell {string} prints {int} numbered lines, {string} to {string}, and exit
     await runCell(this, cell, { lines: lines.map((text) => ({ text })), code });
   });
 
+// #1525: without this, the message on the closed attempt also says that no usage was reported.
+Given("cell {string} has reported its usage for {word}'s attempt {int}, with a cost for all of it", long, async function (cell: string, stage: string, n: number) {
+  const set = await need().pool.query(
+    `update stage_run s set tokens_in_so_far = 1000, tokens_out_so_far = 100, cost_usd_so_far = 0.01
+     from run r where r.id = s.run_id and r.execution_name = $1 and s.stage_id = $2 and s.attempt = $3`, [cell, stage, n]);
+  assert.equal(set.rowCount, 1, `${cell} has no ${stage} attempt ${n}`);
+});
+
 Given("cell {string} has printed {string} and is still running", long, async function (cell: string, text: string) {
   await runCell(this, cell, { lines: [{ text }], code: "running" });
 });

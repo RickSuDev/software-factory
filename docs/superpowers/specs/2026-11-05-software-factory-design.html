@@ -955,6 +955,10 @@ stateDiagram-v2
 
     So does a second board miss that takes an InProgress item to NeedsInput, with a message saying the item was taken off the board while the attempt ran (PBI 583).
 
+    An attempt closed in any of these ways records the tokens and cost its cell last reported,
+
+    as §12 describes (#1525).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
@@ -993,13 +997,13 @@ stateDiagram-v2
 
     It forgets the exits of cells no InProgress item's open run names.
 
-    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves only the lease message.
+    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves no exit code or output in the message.
 
-    A cell still running when its lease runs out leaves only the lease message,
+    A cell still running when its lease runs out leaves no exit code or output in the message either,
 
     and a cell that ends its claim and exits 0 changes no attempt's message.
 
-    The Container Apps launcher reads no exit yet, so a cell in Azure leaves only the lease message.
+    The Container Apps launcher reads no exit yet, so a cell in Azure leaves neither.
 
     After a failed attempt with retries left,
 
@@ -1512,6 +1516,30 @@ stateDiagram-v2
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
+    The item's CI wait ends once, when the last check on the commit finishes or when the limit passes, whichever comes first.
+
+    When a tick doesn't claim an item whose CI wait has ended, the scheduler logs one <code>ci_wait_overdue</code> system event for that wait,
+
+    naming the item, the commit, when the wait ended and each reason the item wasn't claimed,
+
+    such as its kept slot lent to or taken by a named item, a hold, an open dependency, a pause, a drain, a usage pause, a red <code>main</code>, an item ahead of it in the claim order, a slot kept for a named item's PR work, or a slot a named item took back after lending it.
+
+    An item the tick claimed is called ahead in the claim order only when it sorts ahead, and two items that are both PR work are compared in the order the kept slots are given out.
+
+    A limit the item would be claimed past isn't a reason:
+
+    the WIP slots and review capacity for a Start now item, save while a break on <code>main</code> with a bug item stands, and for that bug item while <code>main</code> is red.
+
+    To tell when a wait ended, a tick reads CI on its commit until the event is logged,
+
+    even when the tick has nothing to claim, as when every slot is taken or the factory is paused or draining,
+
+    but not while GitHub's rate limit holds the factory's reads back.
+
+    A later commit begins a wait of its own, with an event of its own.
+
+    "Production Line" then shows the item as overdue for its CI re-check until it's claimed, not as waiting on CI (#893).
+
     An item with an open factory PR keeps its slot while it's passed over,
 
     so its slot goes to no other item (PBI 711).
@@ -1958,6 +1986,8 @@ stateDiagram-v2
     each named by its stage:
 
     each readiness check with its verdict and when it ran,
+
+    a split check with what came of it in place of a verdict (#597),
 
     each stage attempt's transcript with how it ended,
 
@@ -3899,6 +3929,10 @@ stateDiagram-v2
 
       It rules out a case, a regex branch or a word-list entry for the one input alone.
 
+      It also says to fix the same problem elsewhere in the PR's diff in the same commit, and to name each place in the reply.
+
+      Before it commits, the addresser follows each state an outside service can show while its fix waits, works out what each retry or wait the fix adds does on each pass while nothing changes, and tests two passes with nothing changed (#1383).
+
       When more patterns can't cover the class, the addresser says so in its reply and changes the approach, for example by parsing the structure instead of matching words.
 
       The brief also lists the findings already resolved on the files the current findings are on, each with its path and text, and says repeated findings on one file mean the approach needs changing.
@@ -4811,6 +4845,14 @@ Feature: Export invoices to CSV
 
     and the session's last result is still the stage's message.
 
+    Red's agent writes the line in its answer's summary (#1714).
+
+    When its last answer gives a question or names results it couldn't read,
+
+    that goes to the owner in place of the request,
+
+    and the question holds the line, whichever turn of the session gave it.
+
     The factory still restores the locked files to the lock commit,
 
     pushes the rest of the stage's work,
@@ -5109,53 +5151,49 @@ Feature: Export invoices to CSV
 
     Red also reads how its agent ended.
 
-    An agent whose last message says it couldn't read the run's results,
+    Red's agent ends its session with a structured answer,
 
-    or asks anything, on any line of it,
+    which the Agent SDK holds to a fixed schema.
+
+    The answer has three fields: a summary of what the agent did,
+
+    what it couldn't read of the run's results, or null,
+
+    and the one question it needs the owner to answer, or null.
+
+    An agent that names results it couldn't read, or gives a question,
 
     never passes Red,
 
     even when the report holds a red verdict for every expected scenario.
 
-    Either ending by itself moves the item to Needs input,
+    Either field by itself moves the item to Needs input,
 
-    with the agent's last message whole in the question,
+    with the agent's whole answer in the question,
 
     and pushes the attempt's work first.
 
-    Red's prompt asks an agent that couldn't read the results, or needs an answer, for a line that starts <code>QUESTION:</code>,
+    The factory reads those two fields and never looks for a question in the summary,
 
-    and that line counts whatever the rest of the message says,
+    so a ? there asks nothing.
 
-    unless it is empty, says only that there is no question, such as "none" or "N/A", or sits inside a code block.
+    A session of several turns gives an answer for each turn,
 
-    A message without a line that counts is read for what it says.
+    and only the last one counts.
 
-    A <code>?</code> inside code, a table, quoted text or the name of one of the item's scenarios asks nothing,
+    An attempt whose session ends with no answer the schema accepts fails,
 
-    and nor does a failure in which the product, not the agent, couldn't read something.
-
-    An empty output from the command under test isn't an unread result either.
-
-    A plain request, such as "let me know how you'd like to go on", asks as a question does.
-
-    So does saying the work is stopped until the owner answers, such as "I won't go on without your go-ahead".
-
-    So does leaving a choice to the owner, such as "it's up to you whether I stub the service".
-
-    So does asking the owner to allow a read, or saying the agent needs permission or access.
+    and its finding says so.
 
     An attempt that also edited a locked feature file still moves to Needs input,
 
     with the file restored and the question saying so.
 
-    An agent refused the results couldn't read them,
+    A field with no letter or digit in it, or that holds only a word for empty, such as "None", "N/A" or "No question", counts as null.
 
-    but one that says it then read them another way, or on a later try, did.
+    The question also holds each <code>FEATURE CHANGE</code> line an earlier turn's summary gave,
 
-    An agent that says it hasn't seen the results, or isn't certain the scenarios fail, didn't read them either.
-
-    Saying what the results don't hold, such as "I did not get any results with an undefined step", shows it did.
+    unless the last summary asks to change the same file.
 
     A Red attempt that reaches its real run of <code>bdd.run</code> keeps red evidence on its record:
 
@@ -5167,7 +5205,7 @@ Feature: Export invoices to CSV
 
     One that ends before that run keeps none,
 
-    as when its agent's last message asks something, it edited a locked feature file, or <code>bdd.parse</code> or the dry run fails.
+    as when its agent's answer gives a question or names results it couldn't read, its agent gave no answer the schema accepts, it edited a locked feature file, or <code>bdd.parse</code> or the dry run fails.
 
     The cell never reports Red as passed with no red evidence, or with evidence that holds a crash or not run verdict.
 
@@ -6316,13 +6354,17 @@ Feature: Export invoices to CSV
 
     and never on what the agent says about the run.
 
-    An attempt whose agent ends by saying it couldn't read the run's results,
+    An attempt whose agent's last structured answer names results it couldn't read,
 
-    or by asking how to go on,
+    or gives a question,
 
     never passes Red:
 
-    the stage goes to Needs input with the agent's question.
+    the stage goes to Needs input with the agent's whole answer.
+
+    The answer's summary is never read for either,
+
+    and an attempt that ends with no answer the schema accepts fails (#1714).
 
     The red evidence kept for the Increment names the report it was read from and each expected scenario's verdict.
 
@@ -7089,6 +7131,36 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Self-review compares the docs with the code (#787).</b>
+
+    The self-reviewer's brief tells it to compare what the code does with what the docs to compare say,
+
+    and to report a finding for every place where they differ.
+
+    A file, input, config key or source the code reads and those docs don't list is one,
+
+    and so is a behaviour they describe and the code doesn't have.
+
+    The docs to compare are the spec sections, plan tasks and other docs that the change touches or the item names,
+
+    whether or not the diff edits them.
+
+    Every round's brief lists the doc files the branch's diff edits at that round, deleted ones included:
+
+    Markdown files, and HTML files under <code>docs/</code>.
+
+    It also lists each spec section and plan task the item's title, acceptance criteria or issue text names by number,
+
+    in a list as well as alone, and a range such as <code>Tasks 18 to 20</code> as a range.
+
+    Only the numbers are taken from that text, since it's untrusted.
+
+    The brief says so when there are none to list, or when git can't list the diff, and the review goes on.
+
+    Such a finding takes the same fix loop as any other, with no state or route of its own.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>A resumed Green passes on an earlier gate pass at the head (#850).</b>
 
     A drain, a restart, a pause, an operator's stop or a lost lease can cut a Green attempt short after its gate passed.
@@ -7303,6 +7375,8 @@ Feature: Export invoices to CSV
 
     Their rubric comes from <code>pr-review.md</code> alone.
 
+    The self-reviewer's brief and the PR reviewer's brief both hold the section "How to judge the lines", with the same words, which says how to look and adds no rule (#1383).
+
     The cell carries them under factory-only names,
 
     such as <code>factory-self-reviewer</code>.
@@ -7491,6 +7565,8 @@ Feature: Export invoices to CSV
     and the earlier children it needs.
 
     The split is valid only when every parent criterion goes to exactly one child and each child names only earlier children as needs.
+
+    A split check's row in the item's readiness record holds, beside its spend, what came of the check: the title of each proposed child, or the reason the proposal was rejected, or that no split was proposed.
 
     A valid split goes on the parent as one comment,
 
@@ -9334,6 +9410,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       so the Production Line is where the owner sees why a ready item doesn't start (PBI 237).
 
+      A Queued item that a tick didn't claim after its CI wait ended (§5) shows as overdue for its CI re-check,
+
+      with how long it has been overdue and each reason the latest tick found.
+
+      Its row is shown even when the list is full, in place of the last queued row that isn't overdue (#893).
+
       A line under the list says how many more items are queued than fit.
 
       A SignOff item whose scenarios the owner approved,
@@ -9975,6 +10057,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       names the child.
 
       A split proposal's Verdict cell is empty (PBI 348).
+
+      Its Call cell shows what came of the split check:
+
+      the title of each proposed child,
+
+      the reason the proposal was rejected,
+
+      that no split was proposed,
+
+      or that the coding model gave no answer.
+
+      A call that rewrote a body and a split check recorded before outcomes were kept show none (#597).
 
       Tokens show in thousands or millions to 1 decimal place,
 
@@ -13551,6 +13645,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       cost_usd,
 
+      tokens_in_so_far,
+
+      tokens_out_so_far,
+
+      cost_usd_so_far,
+
+      cost_partial_so_far,
+
       transcript_ref,
 
       message,
@@ -13623,7 +13725,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       verdict,
 
-      child.
+      child,
+
+      split.
 
       One row per readiness gate AI call,
 
@@ -13645,7 +13749,25 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <code>child</code> is the title of the proposed split child it judged.
 
-      Both are null on a split call and on a check recorded before PBI 348.</td></tr>
+      Both are null on a split call and on a check recorded before PBI 348.
+
+      A split check's <code>split</code> is what came of it,
+
+      as JSON:
+
+      proposed with each child's title,
+
+      rejected with the reason,
+
+      no split,
+
+      or no answer from the coding model.
+
+      It is null on a judge call,
+
+      on a call that rewrote a body,
+
+      and on a split check recorded before #597.</td></tr>
 
       <tr><td>retro</td>
 
@@ -13885,6 +14007,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       set only while <code>main</code> has changed code the control plane or the worker runs.</td></tr>
 
+      <tr><td>ci_wait_overdue</td>
+
+      <td>item_id,
+
+      wait_event (the <code>ci_pending</code> transition that began the wait),
+
+      sha,
+
+      ended_at,
+
+      reasons (from the latest tick that didn't claim the item).
+
+      One row per item, for its latest CI wait that ended with the item unclaimed (#893).</td></tr>
+
       <tr><td>wip_policy</td>
 
       <td>id,
@@ -13969,6 +14105,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   Tokens and cost for a running stage stay 0 until the stage ends.
 
+  The cell reports what the attempt has used so far apart from them,
+
+  as "Usage while a stage runs" below describes (#1525).
+
   When the stage ends,
 
   passed,
@@ -13992,6 +14132,94 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and Run detail shows that attempt as stopped,
 
   with the transcript as far as it got (PBI 209).</p>
+
+  <p><b>Usage while a stage runs.</b>
+
+  While a stage runs,
+
+  the cell also reports the attempt's usage so far:
+
+  the tokens in,
+
+  the tokens out and the cost across all its agent calls.
+
+  It does so on the same 15-second interval as the transcript,
+
+  and only when those figures have changed since the last report that worked.
+
+  A finished call counts as its result message says,
+
+  unless a crash left that message's usage at zero,
+
+  when the call counts as one cut off before it.
+
+  One that resumed an earlier call's session counts only what it added,
+
+  since its result gives the session's whole total.
+
+  A call still in progress,
+
+  or one cut off before its result message,
+
+  has no cost of its own,
+
+  so it counts the tokens its messages have given,
+
+  at the API rates of the model that wrote each message.
+
+  A message from a model the factory knows no rates for,
+
+  as a subagent's may be,
+
+  is costed at the rates of the call's own model.
+
+  When the factory knows no rates for that model either,
+
+  the cost leaves the message's tokens out and the report says it's partial.
+
+  A failed report is logged and skipped,
+
+  never fails or stops the stage,
+
+  and the next one gives everything used so far.
+
+  The factory keeps the latest report in <code>tokens_in_so_far</code>,
+
+  <code>tokens_out_so_far</code> and <code>cost_usd_so_far</code>,
+
+  with <code>cost_partial_so_far</code> for a partial cost,
+
+  apart from the attempt's recorded tokens and cost.
+
+  When the cell reports the attempt's end,
+
+  that report's final figures are recorded and the usage so far is never added to them.
+
+  When the factory closes the attempt as stopped instead,
+
+  as on a withdrawal,
+
+  a lease that ran out or a second board miss,
+
+  it records the latest usage so far in the same transaction,
+
+  so the run's cost includes it.
+
+  When none was reported,
+
+  the attempt's message says so,
+
+  so its zeros don't read as a free attempt.
+
+  When its cost is partial,
+
+  the message says that too.
+
+  Usage after the last report is missed,
+
+  since a cell that lost its lease writes nothing.
+
+  An attempt the stall check fails doesn't record its usage so far (#1525).</p>
 
   <p><b>A transcript reads as a conversation (PBI 326).</b>
 

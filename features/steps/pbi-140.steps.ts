@@ -29,6 +29,7 @@ import { setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { WORKER_LOCK_KEY, startWorker } from "../../src/worker/main.ts";
 import { viaBff } from "./pbi-19.steps.ts";
 import { CELL_SECRET, ctx as p89, open, startControlPlane } from "./pbi-89.steps.ts";
+import { answers } from "../support/structured-answer.ts";
 
 const REPO = "ricksu978/software-factory";
 const BRANCH = "factory/pbi-482-r1";
@@ -788,7 +789,7 @@ async function runEngine(world: object): Promise<void> {
         repo: "acme/app", base: "main", branch: BRANCH, configSha: "c0ffee", sopVersion: "0.1.0",
         dodVerdicts: [], dodCheckedSha: null, effort: "medium", trustedComments: [], stageAttempts: attempts, resume: e.resume ?? null,
       },
-      agent: agent as never,
+      agent: answers(agent) as never,
       git: shellGit(c.dir, BRANCH),
       dir: c.dir,
       repoHost: {} as never,
@@ -839,8 +840,8 @@ Given("a run for item {int} that is at green's first attempt", function (_item: 
   newEngine(this, "uncommitted");
 });
 
-Given("the factory is preparing to restart", function () {
-  const own = (this as { preparingRestart?: () => void }).preparingRestart;
+Given("the factory is preparing to restart", long, function () {
+  const own = (this as { preparingRestart?: () => void | Promise<void> }).preparingRestart;
   if (own) return own();
   // The cell learns of it only through its lease renewals: from now on each one says stop, unless a later step
   // scripts another answer, such as a lost lease, which the control plane's 409 gives ahead of the stop.

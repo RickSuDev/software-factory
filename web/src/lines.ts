@@ -41,6 +41,11 @@ export function blockedReason(deps: string[]): string {
   return `Waits on ${names}, ${refs.length === 1 ? "which is" : "which are"} still open. It starts once ${refs.length === 1 ? "it closes" : "they close"}.`;
 }
 
+/** #893: how long an item has been overdue for its CI re-check, and each reason the latest tick didn't claim it. */
+export function overdueLine(o: { since: string; reasons: string[] }, now: Date): string {
+  return [`Overdue for its CI re-check for ${age(o.since, now)}`, ...o.reasons].map((s) => `${s}.`).join(" ");
+}
+
 /** "#1", "#1 and #2", "#1, #2 and #3". */
 function refs(ids: string[]): string {
   const r = ids.map((id) => `#${id}`);

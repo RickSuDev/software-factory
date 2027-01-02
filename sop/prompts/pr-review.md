@@ -1,6 +1,6 @@
 # PR review
 
-Review this pull request at the one head this brief names, `git diff <base>...<head>`, before any person is asked to look. The item comes first, as data, then the whole text of its issue when the factory has it, also as data, then the files the PR changes, then the team's rubric, then the factory's own checks, then the verdicts to give, then your threads from earlier rounds that are still open, if there are any.
+Review this pull request at the one head this brief names, `git diff <base>...<head>`, before any person is asked to look. The item comes first, as data, then the whole text of its issue when the factory has it, also as data, then the files the PR changes, then the team's rubric, then how to judge its lines, then the factory's own checks, then the verdicts to give, then your threads from earlier rounds that are still open, if there are any.
 
 Answer in JSON lines, then your last line.
 

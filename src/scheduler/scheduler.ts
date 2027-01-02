@@ -259,8 +259,8 @@ async function liveCells(d: TickDeps) {
 /**
  * PBI 719: how the cell of each InProgress item whose lease has run out ended, by item ID, for the cells the launcher
  * says have exited. A cell still running, or one the launcher can't tell about, is left out, and so is one whose read
- * failed, so its attempt gets only the lease message. Read before the transaction that expires the leases, so no row
- * lock waits on Docker.
+ * failed, so its attempt's message gives no exit code or output. Read before the transaction that expires the leases,
+ * so no row lock waits on Docker.
  */
 async function deadCells(d: TickDeps): Promise<Map<string, CellExit>> {
   const exits = new Map<string, CellExit>();

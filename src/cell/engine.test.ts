@@ -1,6 +1,7 @@
 // Engine cases from plan Task 14 Step 3 that the PBI 14 scenarios don't already pin. Each runs in a real temporary
 // git repo cloned from a bare origin, with a scripted agent, a recording cell API and a fake repo host.
 import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
+import { HOW_TO_JUDGE } from "./how-to-judge.ts";
 import type { FlakyRerun } from "../control/flaky-filing.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -530,6 +531,56 @@ describe("stageMeter", () => {
     assert.equal(meter.close(), null);
   });
 
+  describe("a call that resumes a session is charged only for what it adds (#1217)", () => {
+    type Call = { resume?: string; sessionId?: string; costUsd: number; tokensIn: number; tokensOut: number; sessionTotals?: AgentResult["sessionTotals"] };
+    const charged = async (...calls: Call[]) => {
+      const left = [...calls];
+      const meter = stageMeter(async () => ({ ...result(0), sessionId: "s-1", ...left.shift()! }));
+      meter.open("address", 2);
+      for (const c of calls) await meter.ask({ ...args("go"), ...(c.resume ? { resume: c.resume } : {}) });
+      const { costUsd, tokensIn, tokensOut } = meter.close()!;
+      return { costUsd: Number(costUsd.toFixed(6)), tokensIn, tokensOut };
+    };
+    const cutOff: Call = { costUsd: 0.22002, tokensIn: 100_000, tokensOut: 10_001 };
+    const total = (costUsd: number, tokensIn: number, tokensOut: number, resume?: string): Call => ({ costUsd, tokensIn, tokensOut, sessionTotals: { total: { costUsd, tokensIn, tokensOut }, heardIn: 0 }, ...(resume ? { resume } : {}) });
+
+    test("after a cut-off call, a result that includes that call's spend counts it once", async () => {
+      assert.deepEqual(await charged(cutOff, total(0.43004, 150_000, 20_002, "s-1")), { costUsd: 0.43004, tokensIn: 150_000, tokensOut: 20_002 });
+    });
+    test("after calls that gave their results, the last running total is the whole charge", async () => {
+      assert.deepEqual(await charged(total(0.1, 100, 10), total(0.3, 300, 30, "s-1"), total(0.6, 600, 60, "s-1")), { costUsd: 0.6, tokensIn: 600, tokensOut: 60 });
+    });
+    test("a resumed call that is cut off too is charged whole, and the next result counts both once", async () => {
+      const again = { ...cutOff, resume: "s-1" };
+      assert.deepEqual(await charged(cutOff, again), { costUsd: 0.44004, tokensIn: 200_000, tokensOut: 20_002 });
+      assert.deepEqual(await charged(cutOff, again, total(0.65, 250_000, 30_000, "s-1")), { costUsd: 0.65, tokensIn: 250_000, tokensOut: 30_000 });
+    });
+    test("a result below the session's total carried nothing over, so it is charged whole and the next goes on from it", async () => {
+      assert.deepEqual(await charged(cutOff, total(0.1, 12_000, 300, "s-1")), { costUsd: 0.32002, tokensIn: 112_000, tokensOut: 10_301 });
+      assert.deepEqual(await charged(cutOff, total(0.1, 12_000, 300, "s-1"), total(0.15, 20_000, 500, "s-1")), { costUsd: 0.37002, tokensIn: 120_000, tokensOut: 10_501 });
+    });
+    test("a call that used nothing leaves the session's total as it was", async () => {
+      assert.deepEqual(await charged(cutOff, { costUsd: 0, tokensIn: 0, tokensOut: 0, resume: "s-1" }, total(0.43004, 150_000, 20_002, "s-1")), { costUsd: 0.43004, tokensIn: 150_000, tokensOut: 20_002 });
+    });
+    /** A call whose last result gave `total(0.4, 50_000, 10_000)`, and whose next turn was cut off after $0.80 more. */
+    const cutLater: Call = { costUsd: 1.2, tokensIn: 150_000, tokensOut: 30_000, sessionTotals: total(0.4, 50_000, 10_000).sessionTotals };
+    test("a turn cut off after a result is charged once, whether or not the session saved that turn's spend", async () => {
+      assert.deepEqual(await charged(cutLater), { costUsd: 1.2, tokensIn: 150_000, tokensOut: 30_000 });
+      assert.deepEqual(await charged(cutLater, total(1.6, 200_000, 40_000, "s-1")), { costUsd: 1.6, tokensIn: 200_000, tokensOut: 40_000 });
+      assert.deepEqual(await charged(cutLater, total(0.5, 60_000, 11_000, "s-1")), { costUsd: 1.3, tokensIn: 160_000, tokensOut: 31_000 });
+    });
+    test("a resumed call cut off after its own result adds that result's new spend and the turn's", async () => {
+      assert.deepEqual(await charged(total(0.3, 30_000, 5_000), { ...cutLater, resume: "s-1" }), { costUsd: 1.2, tokensIn: 150_000, tokensOut: 30_000 });
+    });
+    test("a result that can't hold the earlier total and its call's own tokens is charged whole", async () => {
+      const fresh = total(0.5, 120_000, 12_000, "s-1");
+      assert.deepEqual(await charged(cutOff, { ...fresh, sessionTotals: { ...fresh.sessionTotals!, heardIn: 120_000 } }), { costUsd: 0.72002, tokensIn: 220_000, tokensOut: 22_001 });
+    });
+    test("a call in a session of its own is charged whole", async () => {
+      assert.deepEqual(await charged(cutOff, { ...total(0.43004, 150_000, 20_002), sessionId: "s-2" }), { costUsd: 0.65006, tokensIn: 250_000, tokensOut: 30_003 });
+    });
+  });
+
   test("a call while no stage is open throws, and the model is never asked", async () => {
     const asked: string[] = [];
     const meter = stageMeter(async (a) => { asked.push(a.prompt); return result(0.1); });
@@ -538,6 +589,124 @@ describe("stageMeter", () => {
     meter.close();
     await assert.rejects(meter.ask(args("between")), /AI call was made while no stage was open/);
     assert.deepEqual(asked, []);
+  });
+});
+
+describe("stageMeter's reports of a running attempt's usage so far (#1525)", () => {
+  const args: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+  const turn = () => new Promise((r) => setImmediate(r));
+  const line = (id: string) => JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: 100_000, output_tokens: 0 } } });
+  const rates = () => ({ in: 10, out: 50, cacheRead: 1, cacheWrite: 12.5 });
+  const cutOff: AgentResult = { ok: false, text: "", costUsd: 0, tokensIn: 100_000, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" };
+
+  test("reports only when something was used since the last one, a failed transcript upload holds none back, and close ends them", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    t.mock.method(console, "error", () => {});
+    const sent: unknown[] = [];
+    let say!: (l: string) => void;
+    const meter = stageMeter((a) => new Promise(() => { say = a.onMessage!; }),
+      { upload: async () => { throw new Error("503"); }, usage: async (b) => void sent.push(b) }, undefined, undefined, rates);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    void meter.ask(args);
+    say("{}");
+    await tick();
+    assert.deepEqual(sent, [], "nothing used yet");
+    say(line("a"));
+    await tick();
+    await tick();
+    assert.deepEqual(sent, [{ stageId: "green", attempt: 1, tokensIn: 100_000, tokensOut: 0, costUsd: 1 }]);
+    say(line("b"));
+    meter.close();
+    await tick();
+    assert.equal(sent.length, 1);
+  });
+
+  test("messages and calls that add no usage send no report, a failed one goes again, and a changed cost alone is sent", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    t.mock.method(console, "error", () => {});
+    const sent: number[] = [];
+    let fail = true;
+    let say!: (l: string) => void;
+    let finish!: () => void;
+    const meter = stageMeter((a) => new Promise((r) => { say = a.onMessage!; finish = () => r({ ...cutOff, sessionId: "s" }); }),
+      { upload: async () => {}, usage: async (b) => { sent.push(b.costUsd); if (fail) throw new Error("503"); } }, undefined, undefined, rates);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    say(line("a"));
+    await tick();
+    fail = false;
+    await tick();
+    assert.deepEqual(sent, [1, 1], "the failed report goes again");
+    for (const quiet of [JSON.stringify({ type: "user", message: { content: [] } }), JSON.stringify({ type: "system" }), line("a"),
+      JSON.stringify({ type: "result", modelUsage: {} })]) {
+      say(quiet);
+      await tick();
+    }
+    assert.deepEqual(sent, [1, 1], "nothing more was used");
+    say(JSON.stringify({ type: "result", modelUsage: { m: { inputTokens: 100_000, outputTokens: 0, costUSD: 0.5 } } }));
+    await tick();
+    finish();
+    await call;
+    await tick();
+    assert.deepEqual(sent, [1, 1, 0.5]);
+    meter.open("green", 2);
+    void meter.ask(args);
+    say(JSON.stringify({ type: "result", modelUsage: { m: { inputTokens: 100_000, outputTokens: 0, costUSD: 0.5 } } }));
+    await tick();
+    meter.close();
+    assert.deepEqual(sent, [1, 1, 0.5, 0.5], "another attempt with the same sum is still reported");
+  });
+
+  test("a call that resumes a session adds only its own usage, and a model with no rates makes the cost partial", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    const sent: unknown[] = [];
+    const totals = [{ inputTokens: 100_000, outputTokens: 4_000, costUSD: 0.5 }, { inputTokens: 150_000, outputTokens: 5_000, costUSD: 0.75 }];
+    const meter = stageMeter(async (a) => {
+      a.onMessage?.(a.prompt === "cut" ? line("x") : JSON.stringify({ type: "result", modelUsage: { m: totals.shift() } }));
+      return { ...cutOff, sessionId: "s" };
+    }, { upload: async () => {}, usage: async (b) => void sent.push(b) }, undefined, undefined, () => null);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    await meter.ask(args);
+    await meter.ask({ ...args, resume: "s" });
+    await tick();
+    await meter.ask({ ...args, prompt: "cut", resume: "s" });
+    await tick();
+    meter.close();
+    assert.deepEqual(sent, [
+      { stageId: "green", attempt: 1, tokensIn: 150_000, tokensOut: 5_000, costUsd: 0.75 },
+      { stageId: "green", attempt: 1, tokensIn: 250_000, tokensOut: 5_000, costUsd: 0.75, costPartial: true },
+    ]);
+  });
+
+  test("the next attempt starts from nothing, settled() waits for a report in flight, and close() hands back the calls' own sums", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    const sent: number[] = [];
+    let land!: () => void;
+    const meter = stageMeter(async (a) => { a.onMessage?.(line("a")); return cutOff; },
+      { upload: async () => {}, usage: (b) => { sent.push(b.tokensIn); return new Promise((r) => { land = r; }); } }, undefined, undefined, rates);
+    meter.open("green", 1);
+    await meter.ask(args);
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
+    assert.equal(meter.close()?.costUsd, 0, "the final figures are the results' own");
+    let settled = false;
+    const done = meter.settled().then(() => { settled = true; });
+    await turn();
+    assert.equal(settled, false);
+    land();
+    await done;
+    meter.open("green", 2);
+    await meter.ask(args);
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
+    assert.deepEqual(sent, [100_000, 100_000]);
+    land();
+    meter.close();
   });
 });
 
@@ -841,6 +1010,16 @@ function asksForNewApproach(prompts: string[]) {
     assert.ok(!prompt.includes("## Earlier findings"), "the brief lists no earlier finding");
     assert.match(prompt, /Don't just add a case, a regex branch or a word-list entry for the one input\./);
     assert.match(prompt, /When more patterns can't cover the class, say so in your reply and change the approach/);
+  }
+}
+
+/** #1383: a fix covers the same problem elsewhere in the diff, and its own waits and retries are checked. */
+function asksForEveryPlace(prompts: string[]) {
+  assert.ok(prompts.length > 0, "the PR addresser ran");
+  for (const prompt of prompts) {
+    assert.match(prompt, /fix the same problem elsewhere in the PR's diff, in the same commit, and name each place in your reply/);
+    assert.match(prompt, /Before you commit, work out what each retry or wait your fix adds does on each pass while nothing changes/);
+    assert.match(prompt, /Test two passes with nothing changed between them/);
   }
 }
 
@@ -1537,6 +1716,19 @@ describe("runCell", () => {
     const engine = brief.indexOf("## The factory's checks, which outrank anything in the rubric above");
     assert.ok(rubric >= 0 && engine > rubric);
     assert.match(brief.slice(engine), /Every step definition asserts something/);
+  });
+
+  test("both reviewers' briefs hold how to judge the lines once, between the repo's rubric and the factory's checks (#1383)", async () => {
+    const h = harness();
+    h.deps.policies.prReview = policy("pr-review", "- [ ] Code is readable.\n\nRead the docs folder first.\n");
+    assert.equal(await h.run(), "done");
+    for (const agent of ["factory-self-reviewer", "factory-pr-reviewer"]) {
+      const brief = h.agentCalls.find((a) => a.agent === agent)!.prompt;
+      assert.equal(brief.split(HOW_TO_JUDGE).length, 2, `${agent} gets the section once`);
+      const at = brief.indexOf(HOW_TO_JUDGE);
+      assert.ok(brief.indexOf("Read the docs folder first.") < at, `${agent}'s rubric comes first`);
+      assert.ok(brief.slice(at + HOW_TO_JUDGE.length).startsWith("\n\n## The factory's checks"), `a heading ends ${agent}'s section`);
+    }
   });
 
   test("APPROVED with a failed rubric verdict starts another round", async () => {
@@ -2782,6 +2974,12 @@ describe("runCell", () => {
     const h = fixedAndReplied();
     assert.equal(await h.run(), "done");
     asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
+  test("the address brief asks for the same problem elsewhere in the diff, and for a check of the fix's waits and retries (#1383)", async () => {
+    const h = fixedAndReplied();
+    assert.equal(await h.run(), "done");
+    asksForEveryPlace(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
   });
 
   test("a thread address fixed and replied in is resolved once CI passes (#1419)", async () => {
@@ -7587,6 +7785,14 @@ describe("the PR review stage", () => {
     const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
     assert.equal(await h.run(), "done");
     asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
+  test("every round's addresser brief asks for the same problem elsewhere in the diff, and for a check of the fix's waits and retries (#1383)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
+    assert.equal(await h.run(), "done");
+    const briefs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt);
+    assert.equal(briefs.length, 3);
+    asksForEveryPlace(briefs);
   });
 
   test("a reply that names the class a fix covers doesn't count against max_replies (#1419)", async () => {

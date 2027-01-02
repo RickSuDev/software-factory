@@ -78,14 +78,14 @@ function shareRun(world: object, runId: string): void {
   w.pbi239!.runId = runId;
 }
 
-Before({ tags: "@pbi-574 and @db", ...long }, async function () {
+Before({ tags: "(@pbi-574 or @pbi-1525) and @db", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
   await d.pool.query("update wip_policy set mode = 'fixed', current_wip = 2, review_capacity = 3, usage_paused_until = null");
 });
 
-After({ tags: "@pbi-574", ...long }, async function () {
+After({ tags: "@pbi-574 or @pbi-1525", ...long }, async function () {
   const s = ctx(this).cellServer;
   if (!s) return;
   s.closeAllConnections();
@@ -123,9 +123,10 @@ async function heldItem(world: object, cell: string, pr: number): Promise<Held> 
   return { extId, itemId: item.rows[0].id, runId: run.rows[0].id };
 }
 
+/** An attempt as the cell's `started` report leaves it, with 0 tokens and no cost. */
 async function startedAttempt(runId: string, stage: string, n: number, minutesAgo: number): Promise<void> {
   await need().pool.query(
-    "insert into stage_run (run_id, stage_id, attempt, status, started_at, model, effort) values ($1, $2, $3, 'started', now() - make_interval(mins => $4), 'claude-opus-5-5', 'medium')",
+    "insert into stage_run (run_id, stage_id, attempt, status, started_at, model, effort, tokens_in, tokens_out, cost_usd) values ($1, $2, $3, 'started', now() - make_interval(mins => $4), 'claude-opus-5-5', 'medium', 0, 0, 0)",
     [runId, stage, n, minutesAgo],
   );
 }
@@ -343,7 +344,7 @@ async function claim(world: object): Promise<{ runId: string; generation: number
 }
 
 /** The control plane's cell API on the shared database. */
-async function cellServer(world: object): Promise<Server> {
+export async function cellServer(world: object): Promise<Server> {
   const c = ctx(world);
   if (!c.cellServer) {
     const p = pollCtx(world);
@@ -457,7 +458,7 @@ Given(/^pr-review allows (\d+) retr(?:y|ies)$/, function (n: string) {
   ctx(this).prReviewRetries = retries;
 });
 
-async function reopenRequeueClaim(world: object, mode: "fail" | "pass"): Promise<void> {
+export async function reopenRequeueClaim(world: object, mode: "fail" | "pass" | "start"): Promise<void> {
   await pollCtx(world).fake!.reopen(mainItem(world).extId);
   await requeue(world);
   await newClaim(world, mode);

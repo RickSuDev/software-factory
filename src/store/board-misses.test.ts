@@ -9,7 +9,7 @@ import { askAgain, heldAgain, firstMiss, moveOffBoard, OFF_BOARD_LINE, recordMis
 import { readStartLines } from "../worker/start-lines.ts";
 import { withTx } from "./db.ts";
 import { checkStalls, STALL_TIMEOUT_MS } from "../scheduler/stall.ts";
-import { claimNext, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, transitionItem } from "./items.ts";
+import { claimNext, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, transitionItem, withNoUsage } from "./items.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const system = { actor: "system", actorId: "unit" } as const;
@@ -100,7 +100,7 @@ describe("board misses", dbTest, () => {
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)", [run, old]);
     await moved(id);
     const a = (await db.pool.query("select status, message from stage_run where run_id = $1", [run])).rows;
-    assert.deepEqual(a, [{ status: "stopped", message: ITEM_TAKEN_OFF_BOARD }]);
+    assert.deepEqual(a, [{ status: "stopped", message: withNoUsage(ITEM_TAKEN_OFF_BOARD) }]);
     assert.notEqual(ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN);
     assert.notEqual(ITEM_TAKEN_OFF_BOARD, LEASE_RAN_OUT);
     assert.equal(await heldAgain(db.pool, id, system), true);

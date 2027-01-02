@@ -172,7 +172,9 @@ function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; 
       if (stage === "red") writeFileSync(join(fixtures, "run.ndjson"), report(names, "red"));
       if (stage === "green") writeFileSync(join(fixtures, "run.ndjson"), report(names, "green"));
       const extra = (await o.script?.(a, stage)) ?? {};
-      return { ok: true, text, costUsd: 0.5, tokensIn: 1, tokensOut: 1, model: a.model, limit: null, usage: null, transcript: "{}\n", ...extra };
+      const r: AgentResult = { ok: true, text, costUsd: 0.5, tokensIn: 1, tokensOut: 1, model: a.model, limit: null, usage: null, transcript: "{}\n", ...extra };
+      // #1714: a call that asks for a structured answer ends with one, its summary the text, unless the script gives its own.
+      return a.answerSchema && !("answer" in r) ? { ...r, answer: r.ok ? { summary: r.text, couldNotReadResults: null, question: null } : null } : r;
     },
     git: shellGit(dir, BRANCH),
     dir,
@@ -2923,7 +2925,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "red", script: (a, stage) => {
       if (stage !== "red") return;
       appendFileSync(join(a.cwd, FEATURE), "# edited\n");
-      return { text: asked };
+      return { answer: { summary: `Written.\nFEATURE CHANGE: ${FEATURE}: a wrong step`, couldNotReadResults: null, question: asked } };
     } });
     await h.run();
     assert.equal(h.agentCalls.filter((a) => a.stage === "red").length, 1, "red retried");

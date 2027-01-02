@@ -23,6 +23,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RedEvidence } from "../../src/cell/api-client.ts";
 import { endState, runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import type { RedAnswer } from "../../src/cell/red-end.ts";
 
 const STOP = "pbi-820: the scenario stops the cell once Green starts";
 const PARSE = "npm run bdd -- --dry-run";
@@ -41,7 +42,8 @@ type Mine = {
   expected: string[];
   real: RealRun;
   /** The message Red's agent ends each attempt with. */
-  lastMessage: string;
+  /** The fields of the structured answer the agent ends each attempt with (#1714). */
+  answer: RedAnswer;
   t: number;
 };
 
@@ -58,7 +60,7 @@ function cell(world: object): CellCtx {
 }
 
 Before({ tags: "@pbi-820" }, function () {
-  (this as { pbi820?: Mine }).pbi820 = { report: "reports/bdd.ndjson", expected: [], real: { writes: false }, lastMessage: "done", t: T0 };
+  (this as { pbi820?: Mine }).pbi820 = { report: "reports/bdd.ndjson", expected: [], real: { writes: false }, answer: says("done"), t: T0 };
 });
 
 /** The names a step gives as `"A"`, `"A" and "B"` or `"A", "B" and "C"`. */
@@ -67,6 +69,16 @@ const names = (text: string) => [...text.matchAll(/"([^"]*)"/g)].map((m) => m[1]
 // ---- the fake shell's reports ----
 
 type Planned = { name: string; tags: string[]; verdict: "red" | "skipped" };
+
+/**
+ * #1714: how an agent whose message this is fills in its answer: what it couldn't read and what it asks each go in their
+ * own field, in the message's words, and the summary says only that the work is done.
+ */
+function says(message: string): RedAnswer {
+  const couldNotReadResults = /\b(?:couldn't|can't) read the (?:test )?run's results\b/.test(message) ? message : null;
+  const question = message.includes("?") ? message : null;
+  return { summary: couldNotReadResults ?? question ? "The step definitions are written." : message, couldNotReadResults, question };
+}
 
 /** A Cucumber Messages report in the shape PBI 961's fake shell writes: a Context, an Action and an Outcome step each. */
 export function plainReport(scenarios: Planned[]): string {
@@ -192,7 +204,7 @@ async function runRed(world: object): Promise<void> {
   };
   c.agent = async (a, base) => {
     const r = await base(a);
-    return c.stage === "red" && a.mode !== "judge" && !a.agent ? { ...r, text: m.lastMessage } : r;
+    return c.stage === "red" && a.mode !== "judge" && !a.agent ? { ...r, text: m.answer.summary, answer: m.answer } : r;
   };
   c.apiExtra = {
     ...c.apiExtra,
@@ -314,15 +326,15 @@ Given(/^at Red, bdd\.run writes a report during the attempt in the shape of #503
 
 Given("Red's agent ends each attempt with {string}, which asks nothing", function (message: string) {
   assert.ok(!message.includes("?"), "the message asks something");
-  mine(this).lastMessage = message;
+  mine(this).answer = says(message);
 });
 
 Given("Red's agent ends each attempt with {string}", function (message: string) {
-  mine(this).lastMessage = message;
+  mine(this).answer = says(message);
 });
 
 Given("Red's agent ends the attempt the way #503's red attempt 1 ended:", function (message: string) {
-  mine(this).lastMessage = message;
+  mine(this).answer = says(message);
 });
 
 // ---- When ----

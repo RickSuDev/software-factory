@@ -116,12 +116,24 @@ export function splitPrompt(item: FactoryItem, dor?: SplitDor, rules?: RulesFile
 
 const isIndexList = (v: unknown): v is number[] => Array.isArray(v) && v.every((n) => Number.isInteger(n));
 
+/**
+ * What in a reply the gate can't read shows that it proposed children, in JSON of any layout: over several lines, as a
+ * bare list, one child per line, or cut short (#597). An empty list, in any layout, shows none, and nor do plain words.
+ */
+const PROPOSES_CHILDREN = [
+  // A child's own key.
+  /"(?:title|body|criteria|needs)"\s*:/,
+  // A "children" list that holds something, or that the reply's end cut off.
+  /"children"\s*:\s*\[\s*(?:[^\s\]]|$)/,
+  // A bare list of objects or titles, at the start of a line.
+  /^[ \t]*\[\s*[{"]/m,
+];
+
 /** Reads and checks the coding model's reply against the parent's criterion count. */
 export function checkSplit(reply: string, criterionCount: number): SplitOutcome {
   const no = (reason: string, noSplit = false): SplitOutcome => ({ proposed: false, reason, ...(noSplit ? { noSplit } : {}) });
   const line = jsonLines(reply).filter((o) => Array.isArray(o.children)).at(-1);
-  // A reply that names "children" but can't be read, such as one cut short, tried to propose a split (#597).
-  if (!line) return no("the coding model's reply couldn't be read", !reply.includes('"children"'));
+  if (!line) return no("the coding model's reply couldn't be read", !PROPOSES_CHILDREN.some((p) => p.test(reply)));
   const raw = line.children as unknown[];
   if (raw.length === 0) return no("it must have 2 to 4 children, not 0", true);
   if (raw.length < 2 || raw.length > 4) return no(`it must have 2 to 4 children, not ${raw.length}`);

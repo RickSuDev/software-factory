@@ -6436,8 +6436,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `splitCheckOutcome` in `src/gate/split.ts` reads it from the `SplitOutcome`,
     and `recordedSplit` passes it to `recorded`.
     `checkSplit` marks a reply `noSplit` when its list of children is empty,
-    or when it has no readable split and doesn't name `"children"` at all.
-    A reply that names them but can't be read, such as one cut short, is a rejected proposal.
+    or when it can't be read and shows no proposed child, as plain words or an empty list over several lines do.
+    A reply that can't be read but shows children is a rejected proposal:
+    one with a child's own key (`"title"`, `"body"`, `"criteria"` or `"needs"`),
+    a `"children"` list that holds something or is cut off as it opens,
+    or a line that opens a bare list of objects or titles.
+    So a split over several lines, as a bare list, one child per line or cut short keeps its rejection's reason.
     The gate acts on both the same way, and the readiness comment gives the same reason as before.
     The row holds the proposed titles even when a child then fails `dor.md` and nothing is filed.
     A rewrite's call, also of kind `split`, records no outcome.

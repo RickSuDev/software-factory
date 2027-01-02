@@ -50,10 +50,38 @@ test("a split check's outcome names the proposed children, the rejection's reaso
   assert.deepEqual(of(reply(valid)), { outcome: "proposed", children: ["A", "B"] });
   assert.deepEqual(of(reply([valid[0]])), { outcome: "rejected", reason: "it must have 2 to 4 children, not 1" });
   for (const none of ["I can't split this item.", "", reply([])]) assert.deepEqual(of(none), { outcome: "no split" }, none);
-  // A split was proposed here, though the gate can't read it, so it doesn't say that none was.
-  const unreadable = { outcome: "rejected", reason: "the coding model's reply couldn't be read" };
-  for (const r of [reply(valid).slice(0, -4), JSON.stringify(JSON.parse(reply(valid)), null, 2)]) assert.deepEqual(of(r), unreadable, r);
   assert.deepEqual(splitCheckOutcome({ proposed: false, reason: SPLIT_NO_ANSWER }), { outcome: "no answer" });
+});
+
+test("a reply the gate can't read is a rejected proposal when it proposes children, and no split when it doesn't (#597)", () => {
+  const children = (JSON.parse(reply(valid)) as { children: Row[] }).children;
+  const pretty = (v: unknown) => JSON.stringify(v, null, 2);
+  const proposals: [string, string][] = [
+    ["cut short", reply(valid).slice(0, -4)],
+    ["cut short as the list opens", '{"children":['],
+    ["over several lines", pretty({ children })],
+    ["in a code fence", `\`\`\`json\n${pretty({ children })}\n\`\`\``],
+    ["a bare list", JSON.stringify(children)],
+    ["a bare list over several lines", pretty(children)],
+    ["a bare list, cut short", JSON.stringify(children).slice(0, 5)],
+    ["a bare list of titles", JSON.stringify(["A", "B"])],
+    ["titles over several lines", pretty({ children: ["A", "B"] })],
+    ["one child per line", children.map((c) => JSON.stringify(c)).join("\n")],
+  ];
+  const none: [string, string][] = [
+    ["an empty list over several lines", pretty({ children: [] })],
+    ["an empty list broken over lines", '{\n  "children": [\n  ]\n}'],
+    ["an empty list in a code fence", `\`\`\`json\n${pretty({ children: [] })}\n\`\`\``],
+    ["an empty bare list", "[]"],
+    ["a null list", '{"children":null}'],
+    ["words that name children", 'I have no "children" to propose: its title and body cover one change.'],
+  ];
+  const of = (r: string) => splitCheckOutcome(checkSplit(r, 3));
+  for (const [what, r] of proposals) assert.deepEqual(of(r), { outcome: "rejected", reason: "the coding model's reply couldn't be read" }, what);
+  for (const [what, r] of none) {
+    assert.deepEqual(of(r), { outcome: "no split" }, what);
+    assert.equal(reason(r), "the coding model's reply couldn't be read", what);
+  }
 });
 
 test("the split is asked of the SOP's coding model, with no tool, and a failed run is no answer", async () => {

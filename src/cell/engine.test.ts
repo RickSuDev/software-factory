@@ -21,6 +21,7 @@ import type { BackgroundRead } from "./background-runs.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
+import { wholeBranchCommand } from "./dod-since.ts";
 import { stallFindings } from "../scheduler/stall.ts";
 import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, ITEM_NOTE_NOTE, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread, earlierFindingsBrief } from "./engine.ts";
 import { reviewBody, reviewFirstLine } from "./review-summary.ts";
@@ -6285,6 +6286,110 @@ describe("runCell", () => {
     assert.equal(checked.length, 3);
     assert.equal(h.prs.length, 0);
   });
+
+  test("a merge of a newer base that open-pr's push takes in from GitHub shows the judge none of the base's changes (#1577)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    h.deps.policies.dod = policy("dod", "- [ ] The docs say so.\n");
+    commitWork(h.dir, "work.txt", "the item's work\n");
+    const checked = duringDod(h, (n) => {
+      if (n !== 1) return;
+      const other = join(h.root, "updater");
+      git(h.root, "clone", "-q", h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+      commitWork(other, "other.txt", "another item's work\n");
+      git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
+      git(other, "checkout", "-q", "-B", "landing", `origin/${BRANCH}`);
+      git(other, "merge", "-q", "--no-ff", "-m", "Update branch", "main");
+      git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+    });
+    const stored: { sha: string; reason: string }[] = [];
+    const store = h.deps.api.policyResults;
+    h.deps.api.policyResults = async (b) => {
+      if (b.file === "dod") stored.push({ sha: b.checkedSha, reason: b.verdicts[0]!.reason });
+      await store(b);
+    };
+    assert.equal(await h.run(), "done");
+    assert.equal(checked.length, 2);
+    git(h.origin, "cat-file", "-e", `${checked[1]}:other.txt`);
+    const asks = h.agentCalls.filter((a) => a.prompt.startsWith("# Definition of Done"));
+    assert.equal(asks.length, 1, "the judge was asked again after a clean merge of the base");
+    assert.match(asks[0]!.prompt, /the item's work/);
+    assert.match(stored[1]!.reason, new RegExp(`passed at commit ${checked[0]!.slice(0, 7)}`));
+  });
+
+  test("a base fetch that fails during the Definition of Done check ends the check: no judge call, no stored verdict (#1577)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    h.deps.policies.dod = policy("dod", "- [ ] The docs say so.\n");
+    commitWork(h.dir, "work.txt", "the item's work\n");
+    const own = h.deps.git;
+    const fetched: string[] = [];
+    h.deps.git = { ...own, fetchRef: async (ref, fence) => {
+      if (ref !== "refs/heads/main") return own.fetchRef(ref, fence);
+      fetched.push(ref);
+      throw new Error("git fetch of refs/heads/main failed: could not resolve host");
+    } };
+    const ended = await h.run().then(String, (e: unknown) => String(e));
+    assert.ok(fetched.length > 0, "the check never fetched the base");
+    assert.equal(h.agentCalls.filter((a) => a.prompt.startsWith("# Definition of Done")).length, 0, "the judge was asked");
+    assert.equal(h.calls.filter((c) => c.route === "/policy-results" && c.body.file === "dod").length, 0, "a verdict was stored");
+    assert.equal(h.prs.length, 0);
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed");
+    assert.ok(failed.length > 0, `open-pr's attempt didn't fail: ${ended}`);
+    for (const c of failed) assert.match(c.body.message, /git fetch of refs\/heads\/main failed: could not resolve host/);
+  });
+
+  // What the judge reads for a line about the PR body, alone and beside a line about the branch.
+  const bodyLine = `The PR body's "Live evidence" section names a log line that proves the change.`;
+  const judgedAtOpenPr = async (dod: string, answer?: (n: number) => string) => {
+    let asks = 0;
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a, s) => {
+      if (a.prompt.startsWith("# Definition of Done")) return answer && { text: answer(++asks) };
+      if (s === "open-pr" && a.mode === "cell" && !a.agent) return { text: "## Problem\n\nx\n\n## Live evidence\n\nThe worker prints `orders saved in batches`." };
+    } });
+    h.deps.policies.dod = policy("dod", dod);
+    commitWork(h.dir, "work.txt", "the item's work\n");
+    commitWork(h.dir, "app.ts", 'console.log("orders saved in batches");\n');
+    assert.equal(await h.run(), "done");
+    return h.agentCalls.filter((a) => a.stage === "open-pr" && a.prompt.startsWith("# Definition of Done")).map((a) => a.prompt);
+  };
+
+  test("a prompt about a PR body line alone holds the body and no diff, on the second ask too (#1577)", async () => {
+    const prompts = await judgedAtOpenPr(`- [ ] ${bodyLine}\n`, (n) => JSON.stringify({ index: 1, status: n === 1 ? "failed" : "passed", reason: "ok" }));
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1]!, /You were asked about this line before/);
+    for (const p of prompts) {
+      assert.match(p, /The worker prints `orders saved in batches`/);
+      assert.doesNotMatch(p, /^`{3,}diff$|the item's work|whole branch diff|git diff/m);
+    }
+  });
+
+  test("a prompt about a PR body line beside a line about the branch holds the whole branch diff (#1577)", async () => {
+    const prompts = await judgedAtOpenPr(`- [ ] ${bodyLine}\n- [ ] The docs say so.\n`);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0]!, /^`{3,}diff$/m);
+    assert.match(prompts[0]!, /^\+the item's work$/m);
+  });
+
+  for (const passed of [false, true]) {
+    test(`a whole branch diff git can't read leaves the judge to read it with git diff, ${passed ? "after an earlier pass" : "with no earlier verdict"} (#1577)`, async () => {
+      const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+      h.deps.policies.dod = policy("dod", "- [ ] The docs say so.\n");
+      commitWork(h.dir, "work.txt", "the item's work\n");
+      const head = git(h.dir, "rev-parse", "HEAD").trim();
+      if (passed) h.deps.ctx.newestDodVerdicts = [{ index: 1, criterion: "The docs say so.", status: "passed", reason: "ok", checkedSha: head }];
+      // A commit the checkout doesn't hold, so `git merge-base` fails on it.
+      const base = "c0ffee".repeat(7).slice(0, 40);
+      const own = h.deps.git;
+      h.deps.git = { ...own, fetchRef: async (ref, fence) => (ref === "refs/heads/main" ? base : own.fetchRef(ref, fence)) };
+      assert.equal(await h.run(), "done");
+      const asks = h.agentCalls.filter((a) => a.prompt.startsWith("# Definition of Done"));
+      assert.equal(asks.length, 1);
+      assert.ok(asks[0]!.prompt.includes(`\`${wholeBranchCommand(base, head)}\``), asks[0]!.prompt);
+      assert.doesNotMatch(asks[0]!.prompt, /^`{3,}diff$|already passed/m);
+      assert.equal(h.prs.length > 0, true, "the check didn't go on to open the PR");
+    });
+  }
 
   test("a claim that starts at Green never reuses an earlier review (#713)", async () => {
     const h = harness({ nextStage: "green" });

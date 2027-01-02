@@ -508,6 +508,10 @@ A task that touches one of them follows this section and does not restate it.
      so a cell resumed at open-pr still gives the classifier the `person` lines,
      and `dodCheckedSha`,
      the commit they were checked at;
+   - `newestDodVerdicts`,
+     each `dod.md` line's newest verdict in the run, whichever check gave it,
+     with its text as it was judged and the commit it was given at, `checkedSha`,
+     and absent when the run has none (#1577);
    - `scenarioNotes`,
      from `run.scenario_notes`,
      the approving self-review round's `SCENARIO NOTE:` lines,
@@ -1396,6 +1400,40 @@ A task that touches one of them follows this section and does not restate it.
       and a `ci:` line on its check,
       with no second ask,
       and the judge is never asked about either.
+    - **What a judged line is judged on (#1577).**
+      `checkDod` puts the changes to judge in the judge's prompt, as `src/cell/dod-since.ts` works them out.
+      A line with no pass to rest on gets the whole branch diff, from `wholeBranch`:
+      what changed between the newest base commit the branch holds and the head.
+      To find that base commit, the check first fetches the commit the base is at on GitHub, once, with `fetchRef`,
+      since a push may have taken in a merge of a newer base made there.
+      That fetch leaves `origin/<base>` where the claim's merge fetched it,
+      and a network fault past its retries ends the check, as a failed push does.
+      When `passedAt` finds the line's newest verdict in the run is a pass on the same text,
+      `changedSince` compares the head with what git alone makes of merging that base commit into the commit the line passed at.
+      So changes that came only from the base are left out, and a conflict's resolution shows.
+      With no difference, the line passes with no judge call, and `unchangedReason` names the commit.
+      Otherwise the prompt names the commit, says the work up to it already passed, and holds only that difference.
+      When the commit isn't in the head's history, git can't compare the two,
+      a conflict may have been settled with no difference to show,
+      or the head still holds a conflict's markers,
+      the line gets the whole branch diff, whatever else changed since.
+      `allMarked` finds the conflicts git leaves no markers for, such as one over a file one side deleted.
+      `holdsMarkers` looks for marker lines at the head, whatever their labels, once a merge of the base has conflicted:
+      in the files that conflicted and in those that differ from git's own merge, in case one was moved.
+      Lines that rest on passes at different commits are asked about in prompts of their own.
+      The second ask about a failed line always gets the whole branch diff.
+      A line with a `ci:` check, or one `aboutBody` names, never rests on an earlier verdict,
+      and a prompt about lines `aboutBody` names alone holds no diff.
+      A diff longer than `MAX_PROMPT_DIFF`, 400,000 characters, could overrun the model's context,
+      so the prompt gives the git command that prints it instead, for the judge to run.
+      When git can't read the whole branch diff, the check goes on:
+      the cell logs the error, and the prompt gives the judge the command from `wholeBranchCommand`, a `git diff` of `<base>...<head>`.
+      Every one of these diffs is in git's own format and shows a moved submodule,
+      whatever `.gitmodules` or the git config asks for.
+      When a merge of the base conflicted since the pass,
+      the prompt says the diff starts from git's own merge, so the conflict markers it removes show both sides.
+      The newest verdicts come from `/context`'s `newestDodVerdicts` and from the claim's own checks.
+      The worker prints the line in `src/worker/start-lines/1577.ts` as it starts, as #1577's live evidence.
     - **Commands.**
       A criterion holding `` `run: <command>` `` is allowed only in `dod.md`.
       `loadPolicy` rejects it in any other file with `PolicyError`.
@@ -1907,6 +1945,7 @@ A task that touches one of them follows this section and does not restate it.
       check `dod.md` again whenever `git.head()` differs from `ctx.dodCheckedSha`,
       or the verdicts at that commit hold a failed line,
       so a retry that leaves HEAD where it was still gets checked.
+      A judged line that passed earlier in the run is then judged only on what changed since (#1577).
       A failed line found there sends open-pr back to green,
       counted against green's retries,
       and counts as a failed address attempt.
@@ -9756,6 +9795,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null;   // unlocked is PBI 358's, answer PBI 500's
   lockSha: string | null; lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
+  newestDodVerdicts?: NewestVerdict[];   // each line's newest verdict in the run, with the commit it was given at (#1577)
   scenarioNotes?: string[];   // the run's kept self-review scenario notes (PBI 152)
   storedResults?: StoredResults;   // each scenario's result in the run's stored Red and Green reports, for the PR body (#1674)
   selfReviewRounds?: number;   // the self-review rounds the run's earlier claims recorded (#1674)

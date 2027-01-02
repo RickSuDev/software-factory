@@ -6825,6 +6825,10 @@ Feature: Export invoices to CSV
 
     before the PR opens.
 
+    When the diff is too long for its prompt,
+
+    the prompt gives the git command that prints it instead.
+
     A line it can't decide before merge,
 
     such as "deployed to staging",
@@ -6865,7 +6869,63 @@ Feature: Export invoices to CSV
 
     so the cell checks <code>dod.md</code> again before the PR opens or returns to review whenever the branch head has moved,
 
-    and the checklist names the commit it was checked at.</li>
+    and the checklist names the commit it was checked at.
+
+    When the newest verdict in the run on a judged line,
+
+    other than one about the PR body,
+
+    is a pass,
+
+    the judge gets only what the item's branch changed since the commit that verdict was given at,
+
+    leaving out changes that came only from the base.
+
+    When the item changed nothing since,
+
+    the line passes on that verdict with no judge call,
+
+    and its reason names the commit.
+
+    When the line fails on those changes,
+
+    its second ask gets the whole branch diff.
+
+    The judge reads the whole branch diff from the start when the line has no earlier verdict in the run,
+
+    its newest verdict isn't a pass,
+
+    its text has changed,
+
+    or the commit it passed at is no longer in the branch's history.</li>
+
+    <li><b>When an earlier pass can't be rested on.</b>
+
+    The judge also reads the whole branch diff from the start when git can't compare the commit the line passed at with the branch head,
+
+    or when a merge of the base conflicted since that pass and the conflict may have been settled with nothing to show.
+
+    Git leaves no conflict markers for some conflicts,
+
+    such as one over a file one side deleted,
+
+    so how they were settled may not show in what changed since.
+
+    The same holds when a file that conflicted,
+
+    or one changed since,
+
+    still holds conflict markers at the head,
+
+    whatever their labels.
+
+    This applies whatever else changed since the pass.
+
+    A line with a <code>ci:</code> check that is judged because its check is missing or cancelled never rests on an earlier verdict either.
+
+    When git can't read the whole branch diff,
+
+    the prompt tells the judge to read it with git itself (#1577).</li>
 
     <li><b>Commands.</b>
 
@@ -11296,9 +11356,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     So a pass never runs the @local scenarios that need the owner's machine.
 
-    The cell fetches the base once per claim,
+    The cell fetches the base to merge once per claim,
 
     and the check after the agent's pass merges that same commit again.
+
+    Each Definition of Done check that works out a diff for its judge also fetches the commit the base is at on GitHub,
+
+    without merging it or moving <code>origin/&lt;base&gt;</code> (#1577).
 
     Commits that land on the base while the agent works don't block the item:
 

@@ -1522,6 +1522,8 @@ A task that touches one of them follows this section and does not restate it.
       so a `ci:` line takes its check's verdict.
       A `run:` line the gate covers passes with a reason naming the check and its URL,
       and `gateNote` says the full suite passed in CI.
+      There, and in the notes `suiteNote` writes of a pass in CI, "the full suite" means what CI runs on that branch,
+      which is without the suite's own checks when the branch doesn't change the test tooling (#1753).
       A passed green attempt's `/stage` report carries `gate`, from `gateLines`:
       `bdd.run`, `commands.test` and `commands.lint`, each `passed` with its command and a reason that says where it ran,
       in the cell at the commit, or in CI with the check's name and URL.
@@ -2476,11 +2478,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so no machine's total is above the even share by more than the longest scenario.
   Each machine works out its own share from the same scenarios and the same times file, so each scenario goes to exactly one.
   The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
+  That run is one on `main`, or a branch's whose machines each said the list left out no scenario (#1753).
+  Any other branch's reports lack the listed scenarios, and the script writes the whole file anew, so their times would be lost.
   Machine 1 runs `npm test` as well, so the file also holds what those `<seconds>` count as in scenarios' time, and machine 1 starts from it and gets that much less of the suite.
   Even so, no machine's scenarios go above the even share by more than the longest one.
   The times the repo holds come from CI's run 53055341531, on `main` at 839f5d8 on 2026-12-31.
   Downloading a run's artifacts needs a GitHub credential.
-  The script can write it again from a CI run's reports.
+  The script can write it again from the reports of such a run.
   A scenario with no time in it counts as the mean of those that have one.
   With no times file, or one that can't be read, the scenarios are dealt out in turn.
   Before it shares them out, the plugin asks `withoutSuiteChecks` in `src/bdd/suite-checks.ts` which scenarios the run keeps (#1753).
@@ -2493,6 +2497,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `package.json`, `package-lock.json`, a `cucumber` configuration file such as `cucumber.json`, or `.github/workflows/ci.yml`.
   It keeps every scenario of a listed feature file when the branch changes that file or a step file named after the same issue, such as `pbi-376.steps.ts` or `pbi-376-db.steps.ts` for `features/pbi-376-*.feature`.
   It keeps every scenario when git can't say what the branch changes, as with no `origin/main`, no merge base or no git history.
+  It keeps every scenario when the diff is empty too.
+  Each machine fetches `origin/main` as its job starts, so a branch that lands on `main` in between has an empty diff on the later machines, and a branch that changes the tooling then still gives every machine the same scenarios.
   In GitHub Actions it prints one line on stderr, "the list left out <n> scenarios of the suite, because the branch doesn't change the test tooling", or "the list left out no scenario, because <why>".
   A cell's run and a person's have no `GITHUB_ACTIONS`, so they keep every scenario and print no such line, with `--shard` or without.
   `src/bdd/suite-checks-list.test.ts` fails on a name on the list that its feature file doesn't hold, and gives the name.

@@ -71,6 +71,16 @@ test("a branch that changes the test tooling keeps every scenario, one whose pat
   }
 });
 
+test("a branch with an empty diff keeps every scenario, as one whose tooling change landed on main between two machines' checkouts", () => {
+  const empty = { kept: ALL, says: "the list left out no scenario, because nothing differs between the branch and its merge base with origin/main" };
+  assert.deepEqual(run(repoWith()), empty);
+  const landed = repoWith("src/bdd/run.ts");
+  const before = run(landed);
+  git(landed, "update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.deepEqual(run(landed), empty);
+  assert.deepEqual(before.kept, empty.kept);
+});
+
 test("a run on main, or on no branch, keeps every scenario", () => {
   const dir = repoWith("src/a.ts");
   assert.deepEqual(run(dir, ci("refs/heads/main")), { kept: ALL, says: "the list left out no scenario, because this is a run on main" });

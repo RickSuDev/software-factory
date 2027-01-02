@@ -1,12 +1,18 @@
 // #1753: which of the scenarios SUITE_CHECKS lists (src/bdd/suite-checks-list.ts) a run of the suite leaves out. Their
 // only subject is the test suite itself, so they break when the test tooling changes, which most branches don't.
 //
-// src/bdd/share-plugin.ts asks this on each of CI's machines, before it shares the scenarios out. Every machine has the
-// same checkout, so each leaves out the same ones. It leaves the listed scenarios out in GitHub Actions, on a branch
+// src/bdd/share-plugin.ts asks this on each of CI's machines, before it shares the scenarios out. It leaves the listed scenarios out in GitHub Actions, on a branch
 // other than main. It keeps them all when the branch changes the test tooling, and a feature file's when the branch
 // changes that file or a step file of its own. What a branch changes is what differs between its newest commit and its
 // merge base with origin/main. When that can't be read, it keeps them all. A cell's run and a person's aren't in GitHub
 // Actions, so they keep them all and say nothing.
+//
+// Machines that keep different scenarios share out different sets, and a scenario can then go to none of them. Every
+// machine checks out the same commit, but each fetches origin/main as its own job starts. When the branch lands on main
+// by a merge commit or a fast-forward in between, or before a failed job is run again, the later machine's merge base is
+// HEAD and its diff is empty. So an empty diff keeps every scenario, as the machines before it did if the branch changes
+// the test tooling. Two cases are left, and main runs every scenario after both: a branch that doesn't change the
+// tooling, whose earlier machines left the listed scenarios out, and one of whose commits only the first ones landed.
 import type { GherkinDocument, Pickle } from "@cucumber/messages";
 import { spawnSync } from "node:child_process";
 import { posix } from "node:path";
@@ -55,6 +61,7 @@ export function withoutSuiteChecks<T extends SuiteScenario>(scenarios: readonly 
   if (!env.GITHUB_REF?.startsWith("refs/heads/")) return all("this run is on no branch");
   const changes = changedFiles(cwd, env);
   if ("unread" in changes) return all(`what the branch changes couldn't be read: ${changes.unread}`);
+  if (changes.files.length === 0) return all("nothing differs between the branch and its merge base with origin/main");
   if (changes.files.some(isTestTooling)) return all("the branch changes the test tooling");
   const listed = listedAmong(scenarios, list);
   if (listed.length === 0) return all("the run selects no listed scenario");

@@ -5799,7 +5799,9 @@ Feature: Export invoices to CSV
 
     so no machine's total is above the even share by more than the longest scenario.
 
-    The measured times go in <code>features/scenario-times.json</code>, which <code>scripts/scenario-times.ts</code> writes from the reports of a CI run.
+    The measured times go in <code>features/scenario-times.json</code>, which <code>scripts/scenario-times.ts</code> writes from the reports of a CI run on <code>main</code>, or of a branch's run that left no scenario out (#1753).
+
+    Any other branch's run lacks the listed scenarios below, and the file would lose their times.
 
     The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
 
@@ -5824,6 +5826,8 @@ Feature: Export invoices to CSV
     When the branch changes a listed scenario's feature file or its step file, CI keeps every scenario of that feature file.
 
     When CI can't read what the branch changes, it leaves out nothing.
+
+    It leaves out nothing either when nothing differs between the branch and that merge base, as when the branch has landed on <code>main</code> since the run began.
 
     Each machine's output says how many scenarios the list left out, or why it left out none.
 
@@ -7070,6 +7074,10 @@ Feature: Export invoices to CSV
     its reason naming the check and its run's URL,
 
     and the self-reviewer's brief says the full suite passed in CI.
+
+    In that brief, and in every other that says the full suite passed in CI, "the full suite" means what CI runs on that branch.
+
+    On a branch that doesn't change the test tooling, that is without the scenarios that test only the suite itself (#1753, §6).
 
     <span class="tag call">My call</span></li>
 

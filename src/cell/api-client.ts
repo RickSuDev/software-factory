@@ -215,7 +215,7 @@ export type StageReport = {
    */
   redEvidence?: RedEvidence;
   /**
-   * #536: set on an ended Red or Green attempt, each test file its commits changed, empty when they changed none. A
+   * #536: set on an ended Red or Green attempt, each test file it changed, committed or not, empty when it changed none. A
    * Green attempt's say whether its final message holds the file's whole path, since `message` is cut. Absent when git
    * couldn't tell.
    */

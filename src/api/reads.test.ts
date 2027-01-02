@@ -63,8 +63,8 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
     const [first, second] = [await run(1), await run(2)];
     await red(first, 1, "failed", [{ path: "a.test.ts", change: "added" }]);
     await red(second, 1, "passed", [{ path: "b.test.ts", change: "modified" }]);
-    // A Red attempt the factory closed, whose cell reported nothing.
-    await red(second, 2, "stopped", null);
+    // A Red attempt still running has nothing to report yet.
+    await red(second, 2, "started", null);
     const change = (path: string) => ({ path, change: "modified" as const, explained: false });
     const stages = [
       { stage_id: "red", attempt: 1, test_changes: [change("b.test.ts")] },
@@ -75,9 +75,13 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
     const plain = stages.map(({ stage_id, attempt }) => ({ stage_id, attempt }));
     assert.deepEqual(await withOutOfScopeTests(db.pool, item, "536", stages),
       [plain[0], plain[1], { ...plain[2], out_of_scope_tests: [{ ...change("steps/pbi-7.ts"), pbi: "7" }] }, plain[3]]);
-    await red(first, 2, "passed", null);
-    assert.deepEqual(await withOutOfScopeTests(db.pool, item, "536", stages),
-      [plain[0], { ...plain[1], test_scope_unknown: true }, { ...plain[2], test_scope_unknown: true }, plain[3]]);
+    // Red pushes before it reports, so one that ended with no record may have put the item's own files on the branch.
+    for (const status of ["passed", "failed", "stopped"]) {
+      await red(first, 2, status, null);
+      assert.deepEqual(await withOutOfScopeTests(db.pool, item, "536", stages),
+        [plain[0], plain[1], { ...plain[2], test_scope_unknown: true }, plain[3]], status);
+      await db.pool.query("delete from stage_run where run_id = $1 and attempt = 2", [first]);
+    }
     await db.pool.query("delete from stage_run where run_id = any($1)", [[first, second]]);
     await db.pool.query("delete from run where item_id = $1", [item]);
     await db.pool.query("delete from item where id = $1", [item]);

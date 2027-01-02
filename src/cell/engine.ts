@@ -16,8 +16,8 @@ import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./alre
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { checkoutFiles, dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
-import { testChanges } from "./test-changes.ts";
-import { namesPath } from "../core/test-changes.ts";
+import { checkoutState, testChanges, type CheckoutState, type TakenIn } from "./test-changes.ts";
+import { namesPath, type TestChange } from "../core/test-changes.ts";
 import { RED_ANSWER_SCHEMA, redAnswer, redAnswerQuestion, redEvidence, redPassRefusal } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
@@ -2069,8 +2069,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     startedAt?: number;
     /** #820: a Red attempt's red evidence, the report its real run of bdd.run wrote and each expected scenario's verdict. */
     redEvidence?: RedEvidence;
-    /** #536: the branch's head when a Red or Green attempt began, which the test files it changed are read from. */
-    startHead?: string;
+    /** #536: the checkout as a Red or Green attempt began, which the test files it changed are read from, or null when git couldn't say. */
+    startState?: CheckoutState | null;
+    /** #536: whether the attempt's agent ran and nothing committed its work since. What's uncommitted otherwise is from the gate's commands. */
+    agentWork?: boolean;
     /** #536: the whole final message of the attempt's agent, set only when its session ended with one. */
     finalMessage?: string;
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
@@ -2179,10 +2181,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // branch on GitHub points at afterwards, which is HEAD, or the merge of HEAD and the branch's new commits on GitHub.
   // The step is told the last tip the engine knows, so it never puts back a commit someone removed from the branch, and
   // a remote commit it merged in becomes that tip even when its second push fails.
-  // #536: each such commit, since what came in with one isn't the attempt's own change.
-  const takenIn: string[] = [];
+  // #536: each such commit, with the local one it was merged into, since what came in with it isn't the attempt's own change.
+  const takenIn: TakenIn[] = [];
   const sharedPush = (f: RetryFence) => pushBranch({
-    git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; takenIn.push(remote); },
+    git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote, local) => { pushedTip = remote; setupStale = true; takenIn.push({ remote, local }); },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
   });
   // #1132: takes any skip-CI marker, and (#1560) the @ of any tag such as `@ac-1`, out of the messages of the commits a
@@ -2305,6 +2307,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     halted();
   };
 
+  // #536: the checkout as a Red or Green attempt begins. Only an earlier attempt of this cell leaves anything uncommitted,
+  // since the clone starts clean, so the cell's first one doesn't ask git (PBI 1136 counts the git processes a run starts).
+  let fresh = true;
+  const startState = async (stageId: Recorded, attempt: number): Promise<CheckoutState | null> => {
+    const clean = fresh;
+    fresh = false;
+    const head = await git.head();
+    try {
+      return await checkoutState(dir, head, clean ? [] : await git.uncommitted());
+    } catch (e) {
+      console.error(`reading the checkout as ${stageId} attempt ${attempt} began failed, so its report will leave out the test files it changed:`, e);
+      return null;
+    }
+  };
+
   /**
    * Starts the stage's next attempt and returns its number. `briefed` is the findings the attempt's brief holds, which
    * its `started` report names, so the stall check can hand them to its retry (#1292). `tried` is the tries spent before it.
@@ -2321,7 +2338,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     heldAt = stageId;
     current = { stageId, attempt, report: null, startedAt: d.now().getTime(), ...(briefed.length ? { briefedWith: { tried, findings: briefed } } : {}) };
     meter.open(stageId, attempt);
-    if (stageId === "red" || stageId === "green") current.startHead = await git.head();
+    if (stageId === "red" || stageId === "green") current.startState = await startState(stageId, attempt);
     // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
     // PBI 840: an Open PR attempt names the note that waits for the PR review after it as it starts, so the next claim gets
@@ -2340,16 +2357,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     return attempt;
   };
-  // #536: the test files the attempt's commits changed, for Run detail, each of Green's with whether its final message
-  // names it. What git can't tell is left out of the report and logged, since the attempt's end must still go out.
-  const changedTests = async (c: NonNullable<typeof current>): Promise<Pick<StageReport, "testChanges">> => {
-    if (c.startHead === undefined) return {};
+  // #536: the test files the attempt changed, in its commits or in what its agent left uncommitted, for Run detail, each
+  // of Green's with whether its final message names it. When git can't tell, the report leaves them out, since the
+  // attempt's end must still go out, and the attempt's message says so, or the page would read as if it had changed none.
+  const changedTests = async (c: NonNullable<typeof current>): Promise<{ testChanges?: TestChange[]; unread?: string }> => {
+    if (c.startState === undefined) return {};
+    const unread = "The factory couldn't read which test files this attempt changed, so this page can't show whether it changed any outside the item's own tests.";
+    if (c.startState === null) return { unread };
     try {
-      const changes = await testChanges(dir, c.startHead, await git.head(), [`refs/remotes/origin/${ctx.base}`, ...takenIn]);
+      const now = await checkoutState(dir, await git.head(), c.agentWork ? await git.uncommitted() : []);
+      const changes = await testChanges(dir, c.startState, now, `refs/remotes/origin/${ctx.base}`, takenIn);
       return { testChanges: c.stageId === "green" ? changes.map((x) => ({ ...x, explained: namesPath(c.finalMessage ?? "", x.path, dir) })) : changes };
     } catch (e) {
       console.error(`reading the test files ${c.stageId} attempt ${c.attempt} changed failed, so its report leaves them out:`, e);
-      return {};
+      return { unread };
     }
   };
   // Run contract 9: /stage, then every upload. The caller sends /pr and the transition after. A stopped attempt is
@@ -2392,8 +2413,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // names that time, so the cell API counts the answer used once such an attempt passes.
     const notes = c.answeredAt ? [answeredNote(c.answeredAt), ...(c.notes ?? [])] : c.notes;
     if (status === "passed" && answered && (sameTime(c.answeredAt, answered.at) || (waitBriefed?.stageId === c.stageId && sameTime(waitBriefed.at, answered.at)))) answered = null;
+    const tests = await changedTests(c);
+    // First of all, since the cell API cuts a long message.
+    const said = [tests.unread, ...(c.messageFirst ? [c.message, ...(notes ?? [])] : [...(notes ?? []), c.message])].filter(Boolean);
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
-      costUsd: m.costUsd, ...(c.message === undefined && !notes?.length ? {} : { message: (c.messageFirst ? [c.message, ...(notes ?? [])] : [...(notes ?? []), c.message]).filter(Boolean).join("\n\n") }),
+      costUsd: m.costUsd, ...(c.message === undefined && !said.length ? {} : { message: said.join("\n\n") }),
       ...(c.answeredAt ? { answeredAt: c.answeredAt } : {}),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(status === "passed" && c.understandNotes !== undefined ? { understandNotes: c.understandNotes } : {}),
@@ -2414,7 +2438,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
-      ...(await changedTests(c)),
+      ...(tests.testChanges ? { testChanges: tests.testChanges } : {}),
       // #524: what a Red attempt cost beside its tokens, so a later Retro can tell whether the red brief helped.
       ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, { bdd: config.bdd.run, test: config.commands.test }),
         ...(c.startedAt === undefined ? {} : { wallMs: Math.max(0, d.now().getTime() - c.startedAt) }) } : {}),
@@ -2562,6 +2586,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const stage = sop.stages.find((x) => x.id === stageId);
     const minutes = stage ? timeoutMinutes(stage) : null;
     let r: AgentResult;
+    if (current) current.agentWork = true;
     try {
       r = await ask(stageId, prompt, agent, resume, minutes === null ? undefined : { at: d.now().getTime() + minutes * 60_000, minutes }, { ...noteTool(), ...tools });
     } catch (e) {
@@ -2671,6 +2696,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const keepLock = async (stageId: Recorded, msg: string, report = "", hold = false): Promise<string[]> => {
     await keepPushed();
     await git.commitAll(msg);
+    if (current) current.agentWork = false;
     await rewordEarly();
     const asks = featureChangeAsks(report);
     const proposed = new Map<string, string>();
@@ -6107,7 +6133,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (r) {
       await failedReport(api.stage({ stageId: r.stageId, attempt: r.attempt, status: "failed", model: r.model, effort: r.effort, tokensIn: r.tokensIn, tokensOut: r.tokensOut,
         costUsd: r.costUsd, message: e.message, failureReason: failureReason({ error: e.message, message: r.failureReason }), ...(r.usage ? { usage: r.usage } : {}),
-        ...(r.testRuns === undefined ? {} : { testRuns: r.testRuns }), ...(r.wallMs === undefined ? {} : { wallMs: r.wallMs }) }),
+        ...(r.testRuns === undefined ? {} : { testRuns: r.testRuns }), ...(r.wallMs === undefined ? {} : { wallMs: r.wallMs }),
+        ...(r.testChanges === undefined ? {} : { testChanges: r.testChanges }) }),
       `${r.stageId} attempt ${r.attempt}'s failed report`);
     } else if (current) {
       const what = `${current.stageId} attempt ${current.attempt}'s failed report`;

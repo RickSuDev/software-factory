@@ -5872,6 +5872,81 @@ describe("runCell", () => {
     git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
     return git(other, "rev-parse", "HEAD");
   };
+  describe("the test files a Red or Green attempt reports it changed (#536)", () => {
+    const ended = (h: ReturnType<typeof harness>, stageId: string) =>
+      h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stageId && c.body.status !== "started").map((c) => c.body);
+    const onGreen = (act: (dir: string, n: number) => Partial<AgentResult> | void): Script => {
+      let n = 0;
+      return (a, stage) => (stage === "green" && a.mode === "cell" ? act(a.cwd, ++n) : undefined);
+    };
+    const own = { path: "own.test.ts", change: "added", explained: false };
+    /** CI passes on Green's pushed commit, and `during` runs while it does. */
+    const gateOnCi = (h: ReturnType<typeof harness>, during: () => void) => {
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      let ran = false;
+      h.deps.api.ciChecks = async () => {
+        if (!ran) during();
+        ran = true;
+        return [{ name: "ci", url: "https://github.com/acme/app/runs/1", conclusion: "success", completedAt: "2026-12-26T10:00:00Z" }];
+      };
+    };
+
+    test("keep what the attempt pushed when its later push takes in a commit someone built on it", async () => {
+      const h = harness({ nextStage: "green", script: onGreen((dir) => commitWork(dir, "own.test.ts", "mine\n")) });
+      gateOnCi(h, () => landOther(h, "theirs.test.ts", "theirs\n"));
+      await h.run();
+      assert.ok(existsSync(join(h.dir, "theirs.test.ts")), "no push took in the other commit");
+      assert.deepEqual(ended(h, "green").map((b) => [b.status, b.testChanges]), [["passed", [own]]]);
+    });
+
+    test("hold what Green left uncommitted, and the attempt that commits it doesn't list it again", async () => {
+      const h = harness({ nextStage: "green", script: onGreen((dir, n) => {
+        if (n === 1) writeFileSync(join(dir, "own.test.ts"), "left\n");
+        else if (n === 2) { git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", "commit it"); }
+      }) });
+      await h.run();
+      assert.deepEqual(ended(h, "green").map((b) => [b.status, b.testChanges]), [["failed", [own]], ["passed", []]]);
+    });
+
+    test("go with the failed report sent for a report the cell API turned down", async () => {
+      const h = harness({ nextStage: "green", script: onGreen((dir) => commitWork(dir, "own.test.ts", "mine\n")) });
+      const stage = h.deps.api.stage;
+      h.deps.api.stage = async (b) => {
+        await stage(b);
+        if (b.status === "passed") throw new Rejected("POST /stage", 400, "no good");
+      };
+      assert.equal(await h.run(), "waiting");
+      assert.deepEqual(ended(h, "green").map((b) => [b.status, b.testChanges]), [["passed", [own]], ["failed", [own]]]);
+    });
+
+    test("are left out with a message that says so when git can't read them as the attempt ends", async () => {
+      const h = harness({ nextStage: "green", script: onGreen((dir) => commitWork(dir, "own.test.ts", "mine\n")) });
+      gateOnCi(h, () => git(h.dir, "update-ref", "-d", "refs/remotes/origin/main"));
+      await h.run().catch(() => {});
+      const [green] = ended(h, "green");
+      assert.equal(green.testChanges, undefined);
+      assert.match(green.message, /^The factory couldn't read which test files this attempt changed/);
+    });
+
+    test("are left out with a message that says so when git can't read the checkout as the attempt begins", async () => {
+      const h = harness();
+      const { uncommitted } = h.deps.git;
+      let failed = false;
+      h.deps.git = { ...h.deps.git, uncommitted: async () => {
+        if (failed) return uncommitted();
+        failed = true;
+        throw new Error("git status failed");
+      } };
+      await h.run();
+      assert.ok(failed);
+      assert.deepEqual(ended(h, "red")[0].testChanges, []);
+      const [green] = ended(h, "green");
+      assert.equal(green.status, "passed");
+      assert.equal(green.testChanges, undefined);
+      assert.match(green.message, /^The factory couldn't read which test files this attempt changed/);
+    });
+  });
+
   test("a retry reviews again when the commit the failed push took in was removed from the branch and its clone lacks it (#713)", async () => {
     const h = harness({ nextStage: "self-review" });
     const sha = keptReview(h);

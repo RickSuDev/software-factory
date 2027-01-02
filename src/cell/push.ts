@@ -50,8 +50,11 @@ export type PushStep = {
    * longer holds it, someone removed it, and the step pushes and integrates nothing. Null when the branch wasn't there yet.
    */
   knownTip: string | null;
-  /** Told the remote commit once it's merged in, before the second push: from then on it's the newest known tip. */
-  onTaken?: (remote: string) => void;
+  /**
+   * Told the remote commit once it's merged in, before the second push: from then on it's the newest known tip. `local`
+   * is the commit it was merged into (#536).
+   */
+  onTaken?: (remote: string, local: string) => void;
   /**
    * Stops a push's network retries and kills a push in flight, as for Git.push (PBI 259). `beforeRetry` also runs
    * before the push that follows an integration, so a cell that lost its lease meanwhile doesn't make it.
@@ -151,7 +154,7 @@ export async function pushBranch(step: PushStep): Promise<string> {
   }
   const left = await git.mergeAt(branch, remote);
   if (left.length) throw new PushFailure(branch, first.sha, remote, `Taking in the branch on GitHub left paths in conflict: ${left.join(", ")}.`, { clash: true, cause: first.error });
-  step.onTaken?.(remote);
+  step.onTaken?.(remote, first.sha);
 
   // This push is another try, so the lease is checked first, as before every retry (PBI 259).
   await fence.beforeRetry?.();

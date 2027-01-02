@@ -403,6 +403,6 @@ test("Run detail flags a Green attempt's out-of-scope test files under its row, 
   // With no repo known there's no address to link to.
   assert.match(render({ out_of_scope_tests: [file] }, null), /modified, PBI #281, not explained<\/li>/);
   const unknown = render({ test_scope_unknown: true });
-  assert.match(unknown, /a passed Red attempt has no record of the test files it changed/);
+  assert.match(unknown, /a Red attempt has no record of the test files it changed/);
   assert.doesNotMatch(unknown, /out-of-scope/i);
 });

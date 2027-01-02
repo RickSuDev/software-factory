@@ -4038,22 +4038,27 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Both columns stay null on a Red attempt the control plane ended, since its cell never reported them.
   - `stage_run.test_changes jsonb`,
     added by `db/migrations/047_stage_run_test_changes.sql` (#536),
-    the test files an ended Red or Green attempt's commits changed,
+    the test files an ended Red or Green attempt changed, committed or left uncommitted,
     a list of `{ path, change }` with `change` one of `added`, `modified` and `deleted`,
     and with `explained`, a boolean, on a Green attempt.
     `POST /stage` takes it as `testChanges` and drops it on any other stage or a `started` report,
     keeping at most 2,000 files, each path cut to 1,000 characters,
     with each NUL or unpaired surrogate replaced by U+FFFD,
     and gives 400 for a malformed list (`testChangesOf` in `src/control/cell-api.ts`).
-    The engine notes the branch's head as the attempt begins,
-    and `testChanges` in `src/cell/test-changes.ts` compares it with the head as the attempt ends.
-    It leaves out a file that no commit of the attempt's own changed,
+    The engine notes the checkout as the attempt begins, its head and its uncommitted test files (`checkoutState`),
+    and `testChanges` in `src/cell/test-changes.ts` compares it with the checkout as the attempt ends.
+    What the attempt's agent left uncommitted counts,
+    and a later attempt that commits it as it was doesn't list it again.
+    What the gate's commands wrote after the agent's work was committed doesn't count.
+    It leaves out a file the attempt itself didn't change,
     such as one that came in with a merge of the default branch or with a commit the push took in from GitHub.
-    Work the attempt left uncommitted isn't counted until an attempt commits it.
+    Of the history a push took in, only the commits the cell didn't hold yet are left out,
+    so what the attempt pushed earlier still counts.
     `namesPath` in `src/core/test-changes.ts` sets `explained` from the agent's whole final message,
     which the cell reads since `message` is cut,
     and a call that failed or was stopped has none.
-    When git can't tell, the cell logs why and the report leaves `testChanges` out.
+    When git can't tell, the cell logs why, the report leaves `testChanges` out and the attempt's message says so first.
+    When the cell API turns an attempt's report down, the failed report sent in its place carries `testChanges` too.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
@@ -11936,8 +11941,10 @@ from spec §6 rows 1 to 7:
       each with its path, its change, "explained" or "not explained",
       and a `PBI #N` link to the item its `pbi-<number>` path segment names, unless that is the item itself.
       An attempt with none shows neither.
-      When a Red attempt passed with no `test_changes`, as one from before the column,
-      a Green attempt that changed test files carries `test_scope_unknown` and its notes say the page can't tell.
+      When a Red attempt ended, in any status, with no `test_changes`,
+      as one from before the column or one whose cell died, its work may still be on the branch,
+      so a Green attempt with a file no other Red attempt added or modified carries `test_scope_unknown` instead,
+      and its notes say the page can't tell.
       The worker prints the line in `src/worker/start-lines/536.ts` once as it starts, as #536's live evidence.
       Each Tokens and Cost cell in both tables keeps the exact figures in its `title`,
       such as `2149999 in, 48210 out` and `$0.5335296`,

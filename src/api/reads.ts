@@ -350,10 +350,10 @@ export async function ruleChangesOf(pool: pg.Pool, id: string, isOwner: boolean)
 
 /**
  * #536: the test files each Green attempt changed that no Red attempt of the item, in any of its runs, added or modified,
- * in place of the changes stored with each attempt. An attempt with none gets neither field. A Red attempt that passed
- * with no stored changes, as before they were kept, leaves no way to tell the item's own test files, so a Green attempt
- * that changed test files says that instead of listing them. Any other Red attempt without them ended with no report,
- * so its work isn't on the branch.
+ * in place of the changes stored with each attempt. An attempt with none gets neither field. A Red attempt that
+ * ended with no stored changes, as before they were kept or when its cell died, may have pushed test files of the item's
+ * own, whatever its status, since Red pushes before it reports. So a Green attempt with a file the other Red attempts
+ * don't account for says the page can't tell, instead of listing it.
  */
 export async function withOutOfScopeTests<T extends { stage_id: string; test_changes: TestChange[] | null }>(
   pool: pg.Pool, id: string, item: string, stages: T[],
@@ -361,13 +361,13 @@ export async function withOutOfScopeTests<T extends { stage_id: string; test_cha
   const red = (await pool.query<{ status: string; test_changes: TestChange[] | null }>(
     "select s.status, s.test_changes from stage_run s join run r on r.id = s.run_id where r.item_id = $1 and s.stage_id = 'red'", [id],
   )).rows;
-  const unknown = red.some((r) => r.status === "passed" && r.test_changes === null);
+  const unknown = red.some((r) => r.status !== "started" && r.test_changes === null);
   const own = red.flatMap((r) => r.test_changes ?? []);
   return stages.map(({ test_changes, ...s }) => {
     if (s.stage_id !== "green" || !test_changes?.length) return s;
-    if (unknown) return { ...s, test_scope_unknown: true as const };
     const out = outOfScopeTests(test_changes, own, item);
-    return out.length ? { ...s, out_of_scope_tests: out } : s;
+    if (!out.length) return s;
+    return unknown ? { ...s, test_scope_unknown: true as const } : { ...s, out_of_scope_tests: out };
   });
 }
 

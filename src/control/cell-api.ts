@@ -148,7 +148,7 @@ export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: 
   const text = (x: string) => Array.from(x.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 1000).join("");
   return { report: text(e.report), scenarios: (e.scenarios as { name: string; verdict: string }[]).slice(0, 500).map((x) => ({ name: text(x.name), verdict: x.verdict })) };
 }
-/** #536: an ended Red or Green attempt's `testChanges`, each test file its commits changed, at most 2,000 with paths cut
+/** #536: an ended Red or Green attempt's `testChanges`, each test file it changed, at most 2,000 with paths cut
  * to 1,000 characters, each NUL or unpaired surrogate replaced by U+FFFD. Only Green's keep `explained`, false when not given.
  * Null on any other report, and anything malformed is turned down. */
 export function testChangesOf(stageId: string, status: string, v: unknown): TestChange[] | null {

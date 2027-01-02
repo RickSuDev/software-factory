@@ -81,6 +81,8 @@ export type Ctx = {
   entries: Entry[];
   section?: string | null;
   lead: string;
+  /** #538: the repo the item is in. Unset, "acme/widgets". */
+  repo?: string;
   /** The item's acceptance criteria. Unset, CRITERIA (PBI 439 sets its own). */
   criteria?: string[];
   /** What the API's acceptance of a proposed rewrite edits the board and checks the item again with (PBI 439). */
@@ -112,15 +114,15 @@ export function ctx(world: object): Ctx {
 
 const pool = () => need().pool;
 
-// PBI 414's feature runs on these steps too, with its own item, as do PBI 604's @ac-2 scenarios and #857's.
-Before({ tags: "@pbi-395 or @pbi-414 or (@pbi-604 and @ac-2) or @pbi-857", ...long }, async function () {
+// PBI 414's feature runs on these steps too, with its own item, as do PBI 604's @ac-2 scenarios, #857's and #1646's.
+Before({ tags: "@pbi-395 or @pbi-414 or (@pbi-604 and @ac-2) or @pbi-857 or @pbi-1646", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-// PBI 439's, PBI 880's and #857's features run on these steps too.
-After({ tags: "@pbi-395 or @pbi-414 or @pbi-439 or @pbi-880 or (@pbi-604 and @ac-2) or @pbi-857", ...long }, async function () {
+// PBI 439's, PBI 880's, #857's and #1646's features run on these steps too.
+After({ tags: "@pbi-395 or @pbi-414 or @pbi-439 or @pbi-880 or (@pbi-604 and @ac-2) or @pbi-857 or @pbi-1646", ...long }, async function () {
   // PBI 131's After only closes its own scenarios' server, and this feature builds its own API.
   await (this as { pbi395?: Ctx }).pbi395?.api?.close();
 });
@@ -319,13 +321,14 @@ export async function board(world: object): Promise<void> {
   const c = ctx(world);
   const p = pollCtx(world);
   const it = item(world);
+  const repo = c.repo ?? "acme/widgets";
   if (!c.fake) {
     c.fake = fakeBacklog();
     c.host = fakeRepoHost();
     const dor = (world as { pbi348?: { dor?: Policy } }).pbi348?.dor;
     assert.ok(dor, "the repo's dor.md wasn't set up");
-    for (const [path, t] of Object.entries({ ...baseFiles, ".factory/dor.md": dor.text })) c.host.files.set(`acme/widgets@${HEAD}:${path}`, t);
-    c.host.heads.set("acme/widgets", HEAD);
+    for (const [path, t] of Object.entries({ ...baseFiles, ".factory/dor.md": dor.text })) c.host.files.set(`${repo}@${HEAD}:${path}`, t);
+    c.host.heads.set(repo, HEAD);
     p.fake = c.fake;
     p.host = c.host;
     p.sourceId = it.sourceId;
@@ -335,7 +338,7 @@ export async function board(world: object): Promise<void> {
   }
   await c.fake.seed({
     externalId: it.ext, title: it.title, body: body(c), acceptanceCriteria: c.criteria ?? CRITERIA, labels: ["factory"], status: "Backlog", rank: 1,
-    repo: "acme/widgets", fields: {}, closed: false,
+    repo, fields: {}, closed: false,
   });
 }
 
@@ -466,6 +469,8 @@ Given("item {string} is waiting for the owner's approval of its change to spec s
 Given(new RegExp(`^"([^"]+)", (?:an|the) (operator|owner), is signed in$`), long, async function (login: string, role: Role) {
   ctx(this).roles.set(login, role);
   await user(login, role, true);
+  // A feature whose people use the BFF (#755) signs them in there.
+  await (this as { signInAs?: (login: string, role: Role) => Promise<void> }).signInAs?.(login, role);
 });
 
 Given("{string}, the owner, approved item {string}'s change to spec section {string} at {string}", long, async function (login: string, ext: string, section: string, at: string) {

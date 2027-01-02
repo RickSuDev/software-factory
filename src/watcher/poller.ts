@@ -145,6 +145,12 @@ export function boardPriority(fields: Record<string, string>): number {
   return /^[1-5]$/.test(raw) ? Number(raw) : 3;
 }
 
+/**
+ * The priority a poll stores, as SQL over the item's row: the one it read, or the row's own when the owner set it on the
+ * item's page since the poll began (#755), which the board read may be older than. The next poll reads the board's again.
+ */
+const priorityRead = (read: string, began: string) => `case when priority_set_at >= ${began}::timestamptz then board_priority else ${read}::int end`;
+
 /** The board label that marks an item a bug (PBI 378). */
 export const BUG_LABEL = "bug";
 
@@ -153,8 +159,18 @@ export const BUG_LABEL = "bug";
  * label names without regard to case, so this does too.
  */
 export function carriesBug(labels: string[]): boolean {
-  return labels.some((l) => l.toLowerCase() === BUG_LABEL);
+  return carries(labels, BUG_LABEL);
 }
+
+/** The board label that marks an item as one that collects data (#1733). */
+export const DATA_COLLECTION_LABEL = "data-collection";
+
+/** Whether an item carries the board's "data-collection" label (#1733), in any letter case, read on every poll as "bug" is. */
+export function carriesDataCollection(labels: string[]): boolean {
+  return carries(labels, DATA_COLLECTION_LABEL);
+}
+
+const carries = (labels: string[], label: string) => labels.some((l) => l.toLowerCase() === label);
 
 const repoFromUrl = (url: string | null) => (url ? url.replace(/^https:\/\/github\.com\//, "") : null);
 
@@ -412,9 +428,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       fetched.set(ext, fi);
       if (fi) {
         await pool.query(
-          `update item set repo = $3, board_priority = $4, bug_label = $5 where source_id = $1 and external_id = $2
-             and (repo is distinct from $3 or board_priority is distinct from $4 or bug_label is distinct from $5)`,
-          [sourceId, ext, fi.repo, boardPriority(fi.fields), carriesBug(fi.labels)],
+          `update item set repo = $3, board_priority = ${priorityRead("$4", "$6")}, bug_label = $5, data_collection_label = $7 where source_id = $1 and external_id = $2
+             and (repo is distinct from $3 or board_priority is distinct from ${priorityRead("$4", "$6")} or bug_label is distinct from $5
+               or data_collection_label is distinct from $7)`,
+          [sourceId, ext, fi.repo, boardPriority(fi.fields), carriesBug(fi.labels), began, carriesDataCollection(fi.labels)],
         );
       }
     }
@@ -485,8 +502,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     fetched.set(fi.externalId, fi);
     const id = await upsertItem(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
     await pool.query(
-      "update item set board_priority = $2, bug_label = $3 where id = $1 and (board_priority is distinct from $2 or bug_label is distinct from $3)",
-      [id, boardPriority(fi.fields), carriesBug(fi.labels)],
+      `update item set board_priority = ${priorityRead("$2", "$4")}, bug_label = $3, data_collection_label = $5
+       where id = $1 and (board_priority is distinct from ${priorityRead("$2", "$4")} or bug_label is distinct from $3
+         or data_collection_label is distinct from $5)`,
+      [id, boardPriority(fi.fields), carriesBug(fi.labels), began, carriesDataCollection(fi.labels)],
     );
     if (!unread.has(id)) await returnWithdrawn(pool, id);
   });

@@ -9,7 +9,7 @@ import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
 import { plainMentions } from "../../core/mentions.ts";
 import { type PostClient, type PostOptions, safePosts } from "./safe-posts.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, type ReportedCheck, RerunRefused, type RefusedCheck, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type IssueComment, type MergeState, type RepoIssue, type RepoHost, type ReportedCheck, RerunRefused, type RefusedCheck, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -22,21 +22,24 @@ export type AppLike = {
   getInstallationOctokit(installationId: number): Promise<unknown>;
 };
 
-// A cell token can push code, open a PR, comment, and post and resolve the PR review stage's own review threads. With nothing on statuses or checks it can't mark its own PR
-// green, which only the control plane's risk-approval check may do (spec §9). Without an explicit set, GitHub gives
-// the token every permission the App holds.
-export const CELL_PERMISSIONS = { contents: "write", pull_requests: "write", issues: "write" } as const;
+// A cell token can push code, open a PR, comment on it, and post and resolve the PR review stage's own review threads. With nothing on statuses or checks it can't mark its own PR
+// green, which only the control plane's risk-approval check may do (spec §9). With nothing on issues it can't write to
+// one, so a cell hands its item's comments to the cell API (#983). Without an explicit set, GitHub gives the token every
+// permission the App holds.
+export const CELL_PERMISSIONS = { contents: "write", pull_requests: "write" } as const;
+/** What the factory's App itself needs on a repo: a cell token's set, and issues, which only the control plane writes to (#983). */
+export const APP_PERMISSIONS = { ...CELL_PERMISSIONS, issues: "write" } as const;
 /** PBI 1076: a cache fill only clones, so its token reads contents and does nothing else. */
 export const READ_PERMISSIONS = { contents: "read" } as const;
 
 const LEVEL = { read: 1, write: 2, admin: 3 } as Record<string, number>;
 
 /**
- * Each of CELL_PERMISSIONS the installation holds below the level asked, as "name: level" (PBI 264). The readiness
- * gate needs the same set: it comments on and edits issues, and the cell it hands an item to pushes and opens a PR.
+ * Each of APP_PERMISSIONS the installation holds below the level asked, as "name: level" (PBI 264). The readiness
+ * gate needs the whole set: it comments on and edits issues, and the cell it hands an item to pushes and opens a PR.
  */
 export function permissionsMissing(granted: Record<string, string> | undefined): string[] {
-  return Object.entries(CELL_PERMISSIONS)
+  return Object.entries(APP_PERMISSIONS)
     .filter(([name, level]) => (LEVEL[granted?.[name] ?? ""] ?? 0) < LEVEL[level])
     .map(([name, level]) => `${name}: ${level}`);
 }
@@ -106,7 +109,31 @@ const split = (repo: string) => {
 };
 const notFound = (e: unknown) => (e as { status?: number }).status === 404;
 
-type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "replyToThread" | "commentOnPr" | "prState"
+type GitHubIssue = {
+  number: number; title: string; state: string; body: string | null; user: { login: string } | null; created_at: string;
+  labels: (string | { name?: string | null })[]; repository_url: string; pull_request?: unknown;
+};
+
+/**
+ * #1556: GitHub's issue, or null when it's a PR or an issue of another repo. GitHub redirects a moved issue's number to
+ * the repo it moved to, which the item's agent has no business reading.
+ */
+function issueOf(repo: string, i: GitHubIssue): RepoIssue | null {
+  if (i.pull_request || !i.repository_url.toLowerCase().endsWith(`/repos/${repo.toLowerCase()}`)) return null;
+  return { number: i.number, title: i.title, state: i.state, body: i.body ?? "", author: i.user?.login ?? "", createdAt: i.created_at,
+    labels: i.labels.map((l) => (typeof l === "string" ? l : l.name ?? "")).filter(Boolean) };
+}
+
+/** #1556: a value of a GitHub search as a quoted phrase, in which no qualifier or operator is read. */
+const phrase = (s: string) => `"${s.replace(/["\\]/g, " ").trim()}"`;
+
+/** #1556: the `q` of a search of `repo`'s issues for each word of `text`, and each phrase it has in double quotes. */
+export function issueQuery(repo: string, q: { text: string; state?: "open" | "closed"; label?: string }): string {
+  const words = [...q.text.matchAll(/"([^"]*)"|[^\s"]+/g)].map((m) => phrase(m[1] ?? m[0])).filter((w) => w !== '""');
+  return [...words, `repo:${repo}`, "is:issue", ...(q.state ? [`state:${q.state}`] : []), ...(q.label ? [`label:${phrase(q.label)}`] : [])].join(" ");
+}
+
+type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "requestReviewFrom" | "replyToThread" | "commentOnPr" | "prState"
   | "openReviewComments" | "resolvedFindings" | "prReviews" | "postReview" | "resolveThread" | "diffLines"> & Required<Pick<RepoHost, "editReview">>;
 
 const REPLY = `mutation($thread: ID!, $body: String!) {
@@ -270,6 +297,11 @@ function prMethods(client: () => Promise<PostClient>, { sleep = realSleep, befor
       }
       const created = (await gh.request("POST /repos/{owner}/{repo}/pulls", { ...r, head: branch, base, title, body }, post)).data;
       return { number: created.number, url: created.html_url };
+    },
+
+    async requestReviewFrom(repo, prNumber, logins) {
+      if (!logins.length) return;
+      await (await client()).request("POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers", { ...split(repo), pull_number: prNumber, reviewers: logins });
     },
 
     async requestReviewers(repo, prNumber, fallback) {
@@ -769,6 +801,35 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     async prText(repo, prNumber) {
       const pr = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}", { ...split(repo), pull_number: prNumber })).data;
       return { title: pr.title as string, body: (pr.body as string | null) ?? "" };
+    },
+
+    async issue(repo, number) {
+      try {
+        return issueOf(repo, (await (await client()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", { ...split(repo), issue_number: number })).data);
+      } catch (e) {
+        // GitHub answers 410 for an issue someone deleted.
+        if (notFound(e) || (e as { status?: number }).status === 410) return null;
+        throw e;
+      }
+    },
+
+    async issueComments(repo, number) {
+      const gh = await client();
+      const out: IssueComment[] = [];
+      for (let page = 1; ; page++) {
+        const data = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...split(repo), issue_number: number, per_page: 100, page }))
+          .data as { user: { login: string } | null; body?: string | null; created_at: string }[];
+        out.push(...data.map((c) => ({ author: c.user?.login ?? "", body: c.body ?? "", createdAt: c.created_at })));
+        if (data.length < 100) return out;
+      }
+    },
+
+    // ponytail: the first 100 matches, one request, since GitHub allows few searches a minute. The answer says how many there are.
+    async searchIssues(repo, q) {
+      const data = (await (await client()).request("GET /search/issues", { q: issueQuery(repo, q), per_page: 100 }))
+        .data as { total_count: number; incomplete_results: boolean; items: GitHubIssue[] };
+      const issues = data.items.map((i) => issueOf(repo, i)).filter((i) => i !== null);
+      return { issues, total: data.total_count - (data.items.length - issues.length), incomplete: data.incomplete_results };
     },
 
     async branchCommits(repo, branch, prNumber) {

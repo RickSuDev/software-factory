@@ -18,6 +18,7 @@ import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
 import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
+import { changePriority } from "../control/priority.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
@@ -54,7 +55,10 @@ export type ApiDeps = {
   repoHost?: RepoHost;
   /** #1137: where a check suite's delivery files the flaky tests of a re-run the worker asked for that passed. Unset, the poller files them. */
   flakyTracker?: FlakyTracker;
-  /** #879: the board of a backlog source, where a closed PR's delivery reads who closed the item's issue. Unset, it isn't read. */
+  /**
+   * The board of a backlog source, where a closed PR's delivery reads who closed the item's issue (#879), and where the
+   * owner sets an item's priority (#755). Unset, neither is done, and Run detail shows no priority picker.
+   */
   backlogFor?: (sourceId: string) => BacklogAdapter;
   /** Reads a stored transcript or report by its blob path, or null when it's missing. */
   readBlob: (path: string) => Promise<string | null>;
@@ -133,7 +137,7 @@ export const MAX_JSON = 1024 * 1024;
 
 /** Thrown for a request the API refuses, answered as JSON with its status. */
 class Refused extends Error {
-  status: 400 | 401 | 403 | 404 | 409 | 413 | 503;
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 502 | 503;
   constructor(status: Refused["status"], message: string) {
     super(message);
     this.status = status;
@@ -254,6 +258,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const id = c.req.param("id");
     const detail = UUID.test(id) ? await itemDetail(d.pool, id, requireRole(c.get("user"), "operator"), now(), d.readBlob, {
       owner: requireRole(c.get("user"), "owner"), productOwner: c.get("user").product_owner, acceptsRewrites: !!d.rewrites,
+      ...(d.backlogFor ? { backlogFor: d.backlogFor } : {}),
     }, d.repoHost) : null;
     if (!detail) throw new Refused(404, "no such item");
     return c.json(detail);
@@ -364,6 +369,25 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     if (out.outcome === "refused") throw new Refused(out.status, out.text);
     console.log(`rewrite: user ${user.id} accepted the proposed rewrite of item ${id}`);
     return c.json({ outcome: "accepted" });
+  });
+
+  // #755: only the owner sets an item's priority, which goes to the board's Priority field first. When the board doesn't
+  // take it, nothing changes, and the answer says so.
+  app.post("/v1/items/:id/priority", async (c) => {
+    const user = only(c, "owner", "change an item's priority");
+    const id = c.req.param("id");
+    const priority = (await body(c)).priority;
+    if (typeof priority !== "number" || !Number.isInteger(priority) || priority < 1 || priority > 5) throw new Refused(400, "a priority is a whole number from 1 to 5");
+    if (!UUID.test(id)) throw new Refused(404, "no such item");
+    if (!d.backlogFor) throw new Refused(503, "the API can't edit the board, so the priority didn't change");
+    const out = await changePriority(d.pool, d.backlogFor, { itemId: id, priority, userId: user.id });
+    if (out.outcome === "unknown") throw new Refused(404, "no such item");
+    if (out.outcome === "refused") {
+      console.error(`priority: the board didn't take priority ${priority} for item ${id}:`, out.error);
+      throw new Refused(502, `the priority didn't change, because the board didn't take it: ${out.error instanceof Error ? out.error.message : String(out.error)}`);
+    }
+    console.log(`priority: user ${user.id} set item ${id}'s priority from ${out.from} to ${priority}`);
+    return c.json({ ok: true });
   });
 
   // PBI 365: a product owner approves or turns down a feature change request, with the same effect as the comment.

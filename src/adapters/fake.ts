@@ -112,6 +112,14 @@ export function fakeBacklog(): ContractTarget & {
           i.status = status;
         });
       },
+      async priorityOptions() {
+        return [1, 2, 3, 4, 5];
+      },
+      async setPriority(id, priority) {
+        touch(id, (i) => {
+          i.fields.Priority = String(priority);
+        });
+      },
       async linkPr(id, prUrl) {
         touch(id, (i) => {
           i.fields.pr = prUrl;
@@ -386,6 +394,10 @@ export function fakeRepoHost(): RepoHost & {
     async requestReviewers(repo, n, fallback) {
       pr(repo, n).reviewers = [...fallback];
       return [...fallback];
+    },
+    async requestReviewFrom(repo, n, logins) {
+      const p = pr(repo, n);
+      p.reviewers = [...new Set([...p.reviewers, ...logins])];
     },
     async prState(repo, n, trustedLogins, trustedBot) {
       const p = pr(repo, n);

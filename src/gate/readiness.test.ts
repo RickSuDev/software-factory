@@ -7,7 +7,7 @@ import type { ReadinessCheck } from "../store/readiness-checks.ts";
 import { loadPolicy, type Policy } from "../policy/policy.ts";
 import { childBody, type SplitBoard } from "./file-split.ts";
 import { gate, type GateContext } from "./readiness.ts";
-import type { SplitChild, SplitDeps } from "./split.ts";
+import { WITH_RULES_TIMEOUT_MS, type SplitChild, type SplitDeps } from "./split.ts";
 import { parseRuleChanges, ruleChangesHash, SPEC_PATH } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
 
@@ -539,6 +539,161 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     assert.doesNotMatch(proposal.split("### 2.")[0], /§6/);
   });
 
+  test("a child that fails the check before Readiness goes back once, and the judge sees only the corrected one (#538)", async () => {
+    const s = await setup("- [ ] Has a title\n- [ ] An item that changes the factory's rules says so\n", { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const asked: string[] = [];
+    const corrected = `b\n\n## Changes the factory's rules\n\n### Spec §6\n**Before**\n> A lease lasts ten minutes.\n\n**After**\n> A lease lasts five minutes.`;
+    const agent = async (a: AgentArgs) => {
+      asked.push(a.prompt);
+      return answer(a.prompt.startsWith("Rewrite") ? JSON.stringify({ body: corrected }) : withRules("A lease lasts eight minutes."));
+    };
+    const judged: string[] = [];
+    const judge = async (i: FactoryItem, d: Policy) => (judged.push(i.body), ruleJudge(i, d));
+    const b = board(new Map());
+    const out = await gate(s.item, s.ctx("", { split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: b.file }, judge, factoryRules: mainRules }));
+    assert.equal(out.filed, true);
+    assert.equal(asked.length, 2, "the split, then child B's correction");
+    assert.ok(asked.every((p) => p.includes(`<factory-rules path="${SPEC_PATH}">`)), "each request holds the rules on main");
+    assert.match(asked[1], /the factory's check before the readiness judge/);
+    assert.match(asked[1], /"reason":"The Before quoted for spec section §6 doesn't match main word for word\."/);
+    assert.ok(!judged.some((x) => x.includes("eight minutes")), "the judge was asked about the faulty child");
+    assert.equal(judged.filter((x) => x.includes("ten minutes")).length, 1);
+  });
+
+  // #538: dor.md asks an item to name what it implements, so a body that names nothing fails the check before Readiness.
+  const NAMES_DOR = "- [ ] Has a title\n- [ ] The item names the plan task or spec section it implements\n";
+  const coding = (children: object[], rewrites: string[]) => {
+    const prompts: string[] = [];
+    const agent = async (a: AgentArgs) => {
+      if (!a.prompt.startsWith("Rewrite")) return answer(JSON.stringify({ children }));
+      prompts.push(a.prompt);
+      return answer(JSON.stringify({ body: rewrites[prompts.length - 1] ?? "no more rewrites" }));
+    };
+    return { prompts, agent };
+  };
+
+  for (const [name, correction] of [["still fails the check", "b again"], ["holds no body", ""]] as const) test(`a proposed child whose correction ${name} stops the split, and the judge isn't asked about it (#538)`, async () => {
+    const s = await setup(NAMES_DOR, { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const c = coding([{ title: "A", body: "a for Task 1", criteria: [1], needs: [] }, { title: "B", body: "b", criteria: [2], needs: [1] }], [correction]);
+    const judged: string[] = [];
+    const b = board(new Map());
+    const out = await gate(s.item, s.ctx("", {
+      split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent: c.agent, file: b.file },
+      // The judge would pass either child, so only the check before it can stop B.
+      judge: async (i, d) => {
+        judged.push(i.title);
+        return verdicts(d, false, i.title !== "A" && i.title !== "B");
+      },
+    }));
+    assert.equal(c.prompts.length, 1, "only the correction");
+    assert.ok(judged.includes("A"), "the child that passes the check is judged");
+    assert.ok(!judged.includes("B"), "the judge was asked about the faulty child");
+    assert.deepEqual(b.created, []);
+    assert.equal(out.filed, undefined);
+    const proposal = (await s.fake.comments(s.id)).find((x) => x.startsWith("The factory proposes splitting"))!;
+    assert.match(proposal.split("### 2.")[1], /names nothing it implements/);
+  });
+
+  test("a proposed child's rewrite that still fails the check after it went back stops the split, and the judge isn't asked about it (#538)", async () => {
+    const s = await setup(NAMES_DOR, { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const c = coding([{ title: "A", body: "a for Task 1", criteria: [1], needs: [] }, { title: "B", body: "b for Task 2", criteria: [2], needs: [1] }], ["b titled", "b titled again"]);
+    const judged: string[] = [];
+    const b = board(new Map());
+    const out = await gate(s.item, s.ctx("", {
+      split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent: c.agent, file: b.file },
+      judge: async (i, d) => {
+        if (i.title === "B") judged.push(i.body);
+        return verdicts(d, i.title === "B" && i.body.startsWith("b for Task 2"), i.title !== "A" && i.title !== "B");
+      },
+    }));
+    assert.equal(c.prompts.length, 2, "the rewrite, then its correction");
+    assert.deepEqual(judged.map((x) => x.split("\n")[0]), ["b for Task 2"]);
+    assert.deepEqual(b.created, []);
+    assert.equal(out.filed, undefined);
+    const proposal = (await s.fake.comments(s.id)).find((x) => x.startsWith("The factory proposes splitting"))!;
+    assert.match(proposal.split("### 2.")[1], /names nothing it implements/);
+  });
+
+  for (const heading of ["Acceptance criteria", "Done when"]) test(`a proposed child that names what it implements only under "${heading}", the team's criteria heading, goes back (#538)`, async () => {
+    const s = await setup(NAMES_DOR, { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const c = coding([{ title: "A", body: "a for Task 1", criteria: [1], needs: [] }, { title: "B", body: `b\n\n## ${heading}\n\n- As Task 2 says`, criteria: [2], needs: [1] }], ["b for Task 2"]);
+    const b = board(new Map());
+    const out = await gate(s.item, s.ctx("", {
+      split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent: c.agent, file: { ...b.file, criteriaHeading: heading } },
+      judge: async (i, d) => verdicts(d, false, i.title !== "A" && i.title !== "B"),
+    }));
+    assert.equal(c.prompts.length, 1);
+    assert.match(c.prompts[0], /names nothing it implements/);
+    assert.equal(out.filed, true);
+  });
+
+  test("a split or a rewrite whose call fails says why: a split in the log, a rewrite in the error (#538)", async () => {
+    const agent = async (a: AgentArgs) => ({ ...answer("Prompt is too long"), ok: false, model: a.model });
+    const s = await setup(NAMES_DOR, { title: "T", body: "b", acceptanceCriteria: ["one", "two"], repo: "o/r" });
+    const logs: string[] = [];
+    const extra = { split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent }, log: (l: string) => void logs.push(l) };
+    await gate(s.item, s.ctx("", { ...extra, judge: async (_i, d) => verdicts(d, false, true) }));
+    assert.deepEqual(logs, [`readiness: the coding model gave no answer for the split of item ${s.id}: Prompt is too long`]);
+    const rewrites = { fresh: true, asked: async () => null, keep: async () => {} };
+    await assert.rejects(gate(s.item, s.ctx("", { ...extra, rewrites, judge: async (_i, d) => verdicts(d, true) })),
+      { message: 'the coding model gave no answer for the rewrite of "T": Prompt is too long' });
+  });
+
+  test("a rewrite whose reply holds no body is logged, for a filed child and for a person's item (#538)", async () => {
+    const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
+    const child = childBody(parent, { title: "A", body: "a", criteria: [1], needs: [] }, 1, "Acceptance criteria");
+    for (const [body, line] of [[child, "of filed child ID came back with no body to use, so its issue isn't edited"], ["b", "proposed for item ID came back with no body to use, so it isn't kept"]]) {
+      const s = await setup(NAMES_DOR, { title: "A", body, acceptanceCriteria: ["one"], repo: "o/r" });
+      const logs: string[] = [];
+      await gate(s.item, s.ctx("", {
+        split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent: async () => answer("no JSON"), file: board(new Map()).file },
+        rewrites: { fresh: true, asked: async () => null, keep: async () => {} }, log: (l) => logs.push(l), judge: async (_i, d) => verdicts(d, true),
+      }));
+      assert.deepEqual(logs, [`readiness: the rewrite ${line.replace("ID", s.id)}`]);
+    }
+  });
+
+  test("a filed child's issue isn't edited to a rewrite that still fails the check after it went back, and the log says why (#538)", async () => {
+    const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
+    const body = childBody(parent, { title: "A", body: "a for Task 1", criteria: [1], needs: [] }, 1, "Acceptance criteria");
+    for (const [rewrites, edited] of [[["a titled", "a titled again"], undefined], [["a titled", "a titled for Task 1"], "a titled for Task 1"]] as const) {
+      const s = await setup(NAMES_DOR, { title: "A", body, acceptanceCriteria: ["one"], repo: "o/r" });
+      const bodies = new Map<string, string>();
+      const c = coding([], [...rewrites]);
+      const logs: string[] = [];
+      const out = await gate(s.item, s.ctx("", {
+        split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent: c.agent, file: board(bodies).file },
+        judge: async (i, d) => verdicts(d, i.body.startsWith("a for Task 1")), log: (l) => logs.push(l),
+      }));
+      assert.equal(logs.length, edited === undefined ? 1 : 0);
+      if (edited === undefined) assert.match(logs[0], new RegExp(`the rewrite of filed child ${s.id} still fails after it went back \\(The item names nothing it implements\\..*, so its issue isn't edited`));
+      assert.equal(c.prompts.length, 2);
+      assert.equal(bodies.get(s.id)?.split("\n")[0], edited);
+      assert.equal(out.ready, edited !== undefined);
+    }
+  });
+
+  test("a split and a rewrite carry the factory's rules, and the longer timeout, only where dor.md has the rules line (#538)", async (t) => {
+    const timeouts: number[] = [];
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, "timeout", (ms: number) => (timeouts.push(ms), real(ms)));
+    for (const [line, given] of [["", false], ["- [ ] An item that changes the factory's rules says so\n", true]] as const) {
+      const s = await setup(`- [ ] Has a title\n${line}`, { acceptanceCriteria: ["one", "two"], repo: "o/r" });
+      const prompts: string[] = [];
+      const agent = async (a: AgentArgs) => { prompts.push(a.prompt); return answer(a.prompt.startsWith("Rewrite") ? '{"body":"b again"}' : two); };
+      const read: string[] = [];
+      timeouts.length = 0;
+      await gate(s.item, s.ctx("", {
+        split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: board(new Map()).file },
+        judge: async (i, d) => verdicts(d, i.title === "B", i.title !== "A" && i.title !== "B"),
+        factoryRules: async (p) => { read.push(p); return mainRules(p); },
+      }));
+      assert.deepEqual(prompts.map((p) => p.includes(`<factory-rules path="${SPEC_PATH}">`)), [given, given], "the split, then child B's rewrite");
+      assert.deepEqual(timeouts.map((ms) => ms === WITH_RULES_TIMEOUT_MS), [given, given]);
+      assert.equal(read.includes(SPEC_PATH), given);
+    }
+  });
+
   test("a permission the App lacks fails the item as an engine rule, and the comment says what the owner has to do", async () => {
     const s = await setup("- [ ] Has a title\n");
     const out = await gate(s.item, s.ctx(passAll(1), { missingPermissions: ["issues: write"] }));
@@ -728,6 +883,21 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     }
   });
 
+  test("#1646: a rule in words beside a covered policy file fails the rules line, and the finding names only that rule", async () => {
+    const rules = async (path: string) => (path === "policy/pr-review.md" ? "- [ ] A review reads the whole diff.\n" : null);
+    const b = "Lead.\n\n## Changes the factory's rules\n\n### policy/pr-review.md\n**Before**\n> A review reads the whole diff.\n\n**After**\n> A review reads every file.\n";
+    for (const [rule, status, named = "the state machine"] of [["policy/pr-review.md and the state machine", "failed"], ["policy/pr-review.md, the state machine", "failed"],
+      ["policy/pr-review.md and the state machine in §7", "failed", "spec section §7 (state machine)"], ["policy/pr-review.md and the state machine in pr-review.md", "failed", "pr-review.md"],
+      ["policy/pr-review.md", "passed"], ["policy/pr-review.md (the review rubric)", "passed"], ["policy/pr-review.md and §7", "passed"], ["policy/pr-review.md and pr-review.md", "passed"]]) {
+      const s = await setup(DOR, { body: b });
+      const out = await gate(s.item, s.ctx(reply([rule]), { factoryRules: rules }));
+      const line = out.results.find((r) => r.index === 2)!;
+      assert.equal(line.status, status, rule);
+      if (status === "failed") assert.ok(line.reason.startsWith(`The item changes ${named}, so`), line.reason);
+      assert.equal(out.results.some((r) => r.criterion === APPROVAL_CRITERION), status === "passed", rule);
+    }
+  });
+
   test("#1581: a section that covers a policy file covers its bare name standing alone, and no entry with other text", async () => {
     const check = async (path: string, rules: string[]) => {
       const s = await setup(DOR, { body: `Lead.\n\n## Changes the factory's rules\n\n### ${path}\n**Before**\n> The item fits one Sprint.\n\n**After**\n> It fits half a Sprint.\n` });
@@ -736,7 +906,7 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     };
     for (const [path, ...rules] of [
       ["policy/pr-review.md", "pr-review.md"], ["policy/pr-review.md", " `pr-review.md` "], ["policy/pr-review.md", '"pr-review.md"'], ["policy/pr-review.md", "'pr-review.md'"],
-      ["policy/pr-review.md", "pr-review.md", "policy/pr-review.md and the state machine"],
+      ["policy/pr-review.md", "pr-review.md", "policy/pr-review.md"],
       [".factory/dor.md", "dor.md"], ["policy/dor.md", "dor.md"],
     ]) {
       const line = await check(path, rules);
@@ -748,6 +918,8 @@ describe("gate on an item's rule changes (PBI 395)", () => {
       // The same name alone in another entry doesn't hide the words, in either order.
       ["policy/pr-review.md", "pr-review.md", "pr-review.md", "pr-review.md and the state machine"],
       ["policy/pr-review.md", "pr-review.md", "pr-review.md and the state machine", "pr-review.md"],
+      // The bare name is covered, and the rule in words beside the full path isn't (#1646).
+      ["policy/pr-review.md", "the state machine", "pr-review.md", "policy/pr-review.md and the state machine"],
       // A full path needs an entry for that very path.
       [".factory/dor.md", "policy/dor.md", "policy/dor.md"],
     ]) {
@@ -995,6 +1167,26 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     assert.match(st.kept[0] ?? "", /^Make the checkout page faster\./);
   });
 
+  test("a rewrite and its correction for an item that needs no rules section are given neither the rules line nor the factory's rules, and a section it adds is dropped (#538)", async () => {
+    const dor = "- [ ] The item names the plan task or spec section it implements\n- [ ] An item that changes the factory's own rules says so in its section\n";
+    const s = await setup(dor, item);
+    const replies = ["Make the checkout page faster.", "Make the checkout page faster, for Task 1.\n\n## Changes the factory's rules\n\n### Spec §7\n**Before**\n> a\n\n**After**\n> b\n"];
+    const prompts: string[] = [];
+    const agent = async (a: AgentArgs) => coder(JSON.stringify({ body: replies[prompts.push(a.prompt) - 1] })).deps.agent(a);
+    const st = store();
+    const judged = `${fails(1, "No task is named")}\n${JSON.stringify({ flags: [], rules: ["§7"] })}`;
+    const spec = `<section id="wip">\n<h2><span class="n">07</span>WIP</h2>\n<p>One item at a time.</p>\n</section>`;
+    const factoryRules = async (path: string) => (path === SPEC_PATH ? spec : null);
+    const out = await gate(s.item, s.ctx(judged, { split: { ...coder("").deps, agent }, rewrites: st.rewrites, factoryRules }));
+    assert.equal(prompts.length, 2, "the rewrite, then its correction");
+    assert.match(prompts[1], /names nothing it implements/);
+    assert.ok(!prompts[1].includes("factory's own rules"), "the correction was given the rules line to meet");
+    assert.deepEqual(prompts.map((p) => p.includes("<factory-rules")), [false, false], "a request was given the factory's rules");
+    assert.equal(out.proposed, true);
+    assert.match(st.kept[0] ?? "", /^Make the checkout page faster, for Task 1\./);
+    assert.doesNotMatch(st.kept[0] ?? "", /Changes the factory's rules|Spec §7/);
+  });
+
   describe("a proposed body's rules section is held to main (PBI 880)", () => {
     const SPEC = `<section id="sop">\n<h2><span class="n">06</span>SOP</h2>\n<p>A lease lasts ten minutes.</p>\n</section>`;
     const files: Record<string, string> = { [SPEC_PATH]: SPEC, "policy/dor.md": "The item fits one Sprint.", "src/x.ts": "The item fits one Sprint." };
@@ -1029,6 +1221,19 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
       assert.equal(out.proposed, true);
       assert.match(kept[0]!, /### Spec §6/);
     });
+  });
+
+  test("a rewrite that still names nothing it implements after it went back is not kept, and the comment offers none (#538)", async () => {
+    const s = await setup("- [ ] Every acceptance criterion can be tested\n- [ ] The item names the plan task or spec section it implements\n", item);
+    const c = coder(JSON.stringify({ body: "Make the checkout page faster." }));
+    const st = store();
+    const logged: string[] = [];
+    const out = await gate(s.item, s.ctx(reply(fails(2, "No task is named")), { split: c.deps, rewrites: st.rewrites, log: (l: string) => { logged.push(l); } }));
+    assert.equal(c.asked.length, 2, "the rewrite, then its correction");
+    assert.equal(out.proposed, undefined);
+    assert.deepEqual(st.kept, [null]);
+    assert.ok(logged.some((l) => /still fails after it went back \(The item names nothing it implements/.test(l)), logged.join("\n"));
+    assert.doesNotMatch((await s.fake.comments(s.id))[0], /proposed a rewrite/);
   });
 
   test("a flag, an engine rule or a split's child gets no proposal", async () => {

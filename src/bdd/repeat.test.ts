@@ -23,6 +23,21 @@ for (const times of ["0", "-2", "three", "1.5", "2x", ""]) {
   });
 }
 
+test("--load is read in any place, and left out when it isn't given", () => {
+  const want = { times: 3, name: "A", load: 2 };
+  assert.deepEqual(parseRepeatArgs(["--times", "3", "--load", "2", "--name", "A"]), want);
+  assert.deepEqual(parseRepeatArgs(["--load=2", "--name", "A", "--times", "3"]), want);
+  assert.deepEqual(parseRepeatArgs(["--times", "3", "--name", "A"]), { times: 3, name: "A" });
+});
+
+for (const load of [["0"], ["-1"], ["1.5"], ["two"], [""], []]) {
+  test(`a load of ${load.length ? JSON.stringify(load[0]) : "nothing"} is refused`, () => {
+    const r = parseRepeatArgs(["--times", "3", "--name", "A", "--load", ...load]);
+    assert.ok("error" in r);
+    assert.match(r.error, /load must be a whole number above zero/);
+  });
+}
+
 test("a missing run count is refused", () => {
   const r = parseRepeatArgs(["--name", "A"]);
   assert.ok("error" in r && /run count must be a whole number above zero/.test(r.error));
@@ -80,6 +95,12 @@ test("failed runs are named with their output, later runs still go ahead, and th
   assert.match(out, /output of run 2/);
   assert.doesNotMatch(out, /output of run 3/);
   assert.equal(lines.at(-1), "3 of 5 runs passed. Runs 2 and 4 failed.");
+});
+
+test("the last line names the load the runs went on under", async () => {
+  const lines: string[] = [];
+  await repeat(2, runner([true, false]).run, (l) => lines.push(l), undefined, 4);
+  assert.equal(lines.at(-1), "1 of 2 runs passed under a load of 4. Run 2 failed.");
 });
 
 test("once a signal has stopped the runs no further run starts, and it doesn't succeed even when the run passed", async () => {
@@ -309,6 +330,52 @@ Given("it notes its environment", () => {
     delete env.REPEAT_REMOVED;
     assert.equal(await ended, 0);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, "seen.json"), "utf8")), { PATH: path, REPEAT_CHANGED: "as started", REPEAT_REMOVED: "as started" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The scenario passes, so only the load process it kills can fail the run. It ends once the script has seen that process
+// end: until then the process's id still answers a signal 0. /proc tells a load process from the script's other children.
+test("main fails a run whose scenario passed when a load process ended before the run did", { skip: process.platform !== "linux" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "repeat-load-ended-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "repeat-load-ended", private: true, type: "module" }));
+    symlinkSync(join(process.cwd(), "node_modules"), join(dir, "node_modules"), "dir");
+    mkdirSync(join(dir, "features", "steps"), { recursive: true });
+    writeFileSync(join(dir, "features", "a.feature"), "Feature: A\n\n  Scenario: A\n    Given a load process ends\n");
+    writeFileSync(join(dir, "features", "steps", "a.steps.ts"), `import { Given } from "@cucumber/cucumber";
+import { readFileSync } from "node:fs";
+import { processTree } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "memory.ts")).href)};
+const isLoad = (pid: number) => {
+  try {
+    return readFileSync("/proc/" + pid + "/cmdline", "utf8").includes("load-process.ts");
+  } catch {
+    return false;
+  }
+};
+const exists = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+Given("a load process ends", { timeout: 600_000 }, async () => {
+  const pid = processTree(process.ppid).find(isLoad);
+  if (pid === undefined) throw new Error("no load process runs");
+  process.kill(pid, "SIGKILL");
+  while (exists(pid)) await new Promise((resolve) => setTimeout(resolve, 20));
+});
+`);
+    const said: string[] = [];
+    t.mock.method(console, "log", (line: string) => void said.push(line));
+    const code = await main(["--times", "1", "--load", "2", "--name", "A"], process.cwd(), { ...process.env, BDD_REPEAT_CWD: dir });
+    const out = said.join("\n");
+    assert.match(out, /1 scenario \(1 passed\)/);
+    assert.match(out, /1 of the 2 load processes had ended before the run did/);
+    assert.equal(said.at(-1), "0 of 1 runs passed under a load of 2. Run 1 failed.");
+    assert.equal(code, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

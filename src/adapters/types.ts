@@ -88,6 +88,14 @@ export interface BacklogAdapter {
   /** #1548: every label change on the item's issue, oldest first, the factory's own included. `repo` is as in `addLabel`. */
   labelChanges(externalId: string, repo?: string | null): Promise<LabelChange[]>;
   setStatus(externalId: string, status: string): Promise<void>;
+  /** #755: the options the board's Priority field has now, such as [1, 2, 3, 4, 5], in the board's order. */
+  priorityOptions(): Promise<number[]>;
+  /**
+   * #755: sets the item's Priority field on the board to the option `priority`. It throws when the board doesn't take the
+   * change. Once `signal` aborts, it sends the board no change, not even one already waiting to go.
+   * Given the issue's `repo`, it finds the item without reading the whole board, which takes longer the more it holds.
+   */
+  setPriority(externalId: string, priority: number, signal?: AbortSignal, repo?: string | null): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
   /**
@@ -186,6 +194,12 @@ export function notApprovedOver<T extends { author: string; submittedAt: string 
   return requests.filter((r) => Date.parse(r.submittedAt) > (approved.get(loginKey(r.author)) ?? -Infinity));
 }
 
+/** #1556: an issue as the repo host holds it. `author` is "" when its account is gone, and `createdAt` an ISO time. */
+export type RepoIssue = { number: number; title: string; state: string; labels: string[]; body: string; author: string; createdAt: string };
+export type IssueComment = { author: string; body: string; createdAt: string };
+/** #1556: the first matches of a search, how many the host found in all, and whether it stopped before it had looked everywhere. */
+export type IssueMatches = { issues: RepoIssue[]; total: number; incomplete: boolean };
+
 export type Review = {
   id: string; author: string; state: "changes_requested" | "approved" | "commented" | "dismissed"; body: string;
   /** #1549: the commit the review was posted at. Only prReviews gives it, and only from a host that names one. */
@@ -193,14 +207,21 @@ export type Review = {
 };
 
 /**
- * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
- * so it counts while its reviewer's latest review requests changes. As in GitHub's own reviewer state, a review that
- * only comments changes nothing, and an approval, a dismissal or a newer review replaces the summary (issue #28).
+ * Each reviewer's latest review, from a PR's reviews in the order they were submitted. As in GitHub's own reviewer
+ * state, a review that only comments changes nothing, and an approval or a dismissal ends a request.
  */
-export function standingSummaries(reviews: Review[]): ReviewComment[] {
+export function latestReviews(reviews: Review[]): Review[] {
   const latest = new Map<string, Review>();
   for (const r of reviews) if (r.state !== "commented") latest.set(loginKey(r.author), r);
-  return [...latest.values()]
+  return [...latest.values()];
+}
+
+/**
+ * The summaries that still stand, from a PR's reviews in the order they were submitted. A summary can't be resolved,
+ * so it counts while its reviewer's latest review requests changes, as `latestReviews` reads it (issue #28).
+ */
+export function standingSummaries(reviews: Review[]): ReviewComment[] {
+  return latestReviews(reviews)
     .filter((r) => r.state === "changes_requested" && r.body.trim() !== "")
     .map((r) => ({ threadId: r.id, path: null, line: null, author: r.author, body: r.body }));
 }
@@ -414,6 +435,8 @@ export interface RepoHost {
   branchCommits?(repo: string, branch: string, prNumber: number | null): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[] | null>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
+  /** #1638: requests a review of the PR from each person in `logins`, and nobody else: CODEOWNERS isn't read. */
+  requestReviewFrom(repo: string, prNumber: number, logins: string[]): Promise<void>;
   /**
    * `lastChangesRequestedAt` is the newest trusted review that requests changes or comments in a still-open thread, once
    * that comment has stood two minutes (Run contract 10). A thread `trustedBot` opened, the factory's own review's, never
@@ -432,6 +455,15 @@ export interface RepoHost {
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   /** PBI 838: a PR's title and body as the repo host has them now, word for word, with an empty body as "". */
   prText(repo: string, prNumber: number): Promise<{ title: string; body: string }>;
+  /** #1556: issue `number` of `repo`, or null when the repo has no such issue, as for a PR's number or a moved issue's. */
+  issue?(repo: string, number: number): Promise<RepoIssue | null>;
+  /** #1556: every comment on an issue, oldest first. */
+  issueComments?(repo: string, number: number): Promise<IssueComment[]>;
+  /**
+   * #1556: the repo's issues that hold every word of `text`, and every phrase it has in double quotes, PRs left out. No
+   * part of `text` or `label` is read as a search qualifier, so neither can reach another repo.
+   */
+  searchIssues?(repo: string, q: { text: string; state?: "open" | "closed"; label?: string }): Promise<IssueMatches>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
   /**
    * PBI 365: commits `files` to `branch` in one commit on top of the branch's head, each file's text its whole new

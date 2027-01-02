@@ -24,6 +24,7 @@ const waits = [];
 const params = [];
 const env = {};
 const volumes = {};
+const pending = [];
 const names = new WeakMap();
 function stub(name) {
   const target = function () {};
@@ -32,9 +33,10 @@ function stub(name) {
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return undefined;
       return (...args) => {
-        if (prop === 'build') return { run: async () => writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits, params, env, volumes })) };
+        if (prop === 'build') return { run: async () => { await Promise.all(pending); writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits, params, env, volumes })); } };
         if (prop === 'isRunMode') return process.env.FAKE_RUN_MODE === '1';
         if (prop === 'getConfigValue') return JSON.parse(process.env.FAKE_SECRETS)[args[0].replace('Parameters:', '')] ?? '';
+        if (prop === 'runAsEmulator') pending.push(args[0].configureContainer(p));
         if (prop === 'withDataVolume') volumes[name] = args[0]?.name ?? null;
         if (prop === 'withEnvironment') {
           (env[name] ??= {})[args[0]] = typeof args[1] === 'string' ? args[1] : names.get(args[1]) ?? null;
@@ -199,4 +201,15 @@ test("a test run's Postgres has a data volume apart from the real factory's, so 
   assert.match(real ?? "", /^pg17-[0-9a-f]{10}-data$/);
   assert.equal(volume("0"), real);
   assert.equal(volume("1"), real!.replace(/-data$/, "-test-data"));
+});
+
+test("a test run's Azurite has a data volume of its own for each checkout, and a real start leaves the name to Aspire (#1647)", () => {
+  const volume = (floatPorts: string, checkout: string) =>
+    runAppHost(true, {}, floatPorts, join(tmpdir(), `apphost-azurite-${checkout}-${process.pid}`)).volumes.storage;
+  // null is a data volume with no name given, which Aspire then names after the checkout.
+  for (const real of ["", "0"]) assert.equal(volume(real, "a"), null);
+  const own = volume("1", "a");
+  assert.match(own ?? "", /^azurite-[0-9a-f]{10}-test-data$/);
+  assert.equal(volume("1", "a"), own);
+  assert.notEqual(volume("1", "b"), own);
 });

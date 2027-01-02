@@ -29,6 +29,7 @@ import type { SplitDeps } from "../gate/split.ts";
 import { blobReader, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
 import { CACHE_FILLED_LABEL, CACHE_VOLUME_PREFIX, dockerCacheFill, watchCell, type Launcher } from "../scheduler/launcher.ts";
+import { isTestRun } from "../apphost/start.ts";
 import { cellDocker } from "../scheduler/cell-docker.ts";
 import { repoHostCacheSource, setupCacheKeeper, type SetupCacheKeeper } from "./setup-cache.ts";
 import { pgCacheStore } from "../store/setup-cache.ts";
@@ -756,6 +757,11 @@ function jobs(
   });
 }
 
+/** What a worker with no board logs as it starts. A test run never reads config/sources.yml, so it isn't told to add it (#1647). */
+export const noBoardLine = (env: NodeJS.ProcessEnv): string => isTestRun({ env })
+  ? "This start is a test run (FACTORY_FLOAT_PORTS=1) with no board, so it takes no item."
+  : "No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.";
+
 /**
  * Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. `egress`
  * stands in for the set-up of its egress proxy.
@@ -791,7 +797,7 @@ export async function main(env: NodeJS.ProcessEnv, egress?: Egress): Promise<Wor
   const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
   const appFor = pacedApps(rateLimits, appId, appKey);
   const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
-  if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
+  if (!sources.length) console.warn(noBoardLine(env));
   const app = installationId === null ? jwtApp(appId, appKey) : appFor(installationId);
   const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
   const effort = () => currentEffort(pool);

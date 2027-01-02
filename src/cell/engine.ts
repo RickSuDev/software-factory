@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
+import { apiRates, type ApiRates } from "../agent/rates.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
@@ -40,7 +41,7 @@ import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-
 import { NetworkError } from "./retry.ts";
 import { findingLine, linkFindings, placedFinding, reviewBody, roundIn, underBullet, type ListedFinding } from "./review-summary.ts";
 import { changedFilesBrief, FACTORY_CHECKS, readVerdicts, verdictsBrief } from "./review-verdicts.ts";
-import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody, type UsageReport } from "./api-client.ts";
 import { baseQuestion, failingTests, inBaseTree, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted, testsToChargeAtOnce } from "../core/ci-findings.ts";
@@ -1090,6 +1091,8 @@ export type ProgressReports = (stage: { stageId: string; attempt: number }) => P
 /** PBI 209: where a running stage's transcript so far goes, the attempt's usual path, as CellApi.upload puts it. */
 export type TranscriptUploads = {
   upload(b: { kind: "transcript"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /** #1525: where the attempt's usage so far goes, as CellApi.usage sends it. The meter doesn't call it yet. */
+  usage?(b: UsageReport): Promise<void>;
 };
 
 /**
@@ -1144,7 +1147,7 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * Date.now(), so a CI wait on a fast clock doesn't report on each poll.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
-  now: () => number = () => Date.now()): {
+  now: () => number = () => Date.now(), _rates: (model: string) => ApiRates | null = apiRates): {
   open(stageId: string, attempt: number): void;
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;

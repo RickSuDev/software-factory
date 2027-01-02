@@ -10,6 +10,7 @@ import type { ItemState } from "../core/states.ts";
 import { FEATURE_CHANGE } from "../control/decisions.ts";
 import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
+import { pauseActive } from "../http/configuration.ts";
 import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type OnHoldRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
 import { overdueItems } from "../store/ci-wait-overdue.ts";
@@ -102,7 +103,12 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
        (select max(at) from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'FeatureChangeRequest') as since
      from item i where i.state = 'FeatureChangeRequest'`,
   )).rows;
-  const capacity = (await pool.query<{ review_capacity: number }>("select review_capacity from wip_policy limit 1")).rows[0]?.review_capacity ?? 3;
+  const now = opts.now ?? new Date();
+  const policy = (await pool.query<{ review_capacity: number; usage_paused_until: Date | null }>("select review_capacity, usage_paused_until from wip_policy limit 1")).rows[0];
+  const capacity = policy?.review_capacity ?? 3;
+  // #421: when the usage pause that keeps the scheduler from starting anything ends. One that has run out is no pause.
+  const pausedUntil = policy?.usage_paused_until?.toISOString() ?? null;
+  const usagePausedUntil = pauseActive(pausedUntil, now) ? pausedUntil : null;
   // An engine rule or a judge flag is stored at index 0 with its explanation in reason, as the gate's comment reads it.
   // A Not ready item waits from its last move to NotReady, or else from the gate's verdict.
   // #1623: one on hold is nothing the owner means to act on, so it's listed apart, oldest first.
@@ -138,7 +144,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   )).rows.map(({ repo_url, ...b }): MainBreakRow => ({ ...b, repo: repoName(repo_url) }));
   // #1620: when the last wait of an open run ends, since the scheduler starts nothing while any run waits.
   const runWaitsUntil = (await pool.query<{ until: Date | null }>(
-    "select max(resume_at) as until from run where ended_at is null and resume_at > $1", [opts.now ?? new Date()],
+    "select max(resume_at) as until from run where ended_at is null and resume_at > $1", [now],
   )).rows[0].until;
   const overrides = await activeOverrides(pool, new Date());
   const overridden = new Set(overrides.filter((o) => o.scope === "item").map((o) => o.targetId));
@@ -179,7 +185,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const queue = await factoryQueue(pool);
   // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
   // claimable, as the scheduler skips them, and their rows say they wait on CI.
-  const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date(), opts.repoHost);
+  const onCi = await waitingOnCi(pool, opts.repoHost, now, opts.repoHost);
   // #893: the ones a tick didn't claim after that wait ended say so, and why, and never that they wait on CI.
   const overdue = await overdueItems(pool);
   // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
@@ -234,7 +240,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   return {
     ...lists, notReadyOnHold: withRepo(notReadyOnHold), failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,
-    restart, running, runWaitsUntil, cellImage: await readCellImage(pool),
+    restart, running, runWaitsUntil, usagePausedUntil, cellImage: await readCellImage(pool),
   };
 }
 

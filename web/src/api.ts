@@ -96,6 +96,8 @@ export type FloorData = {
   workerHeartbeat?: string | null;
   /** The API's time when it read the floor. Floor ages workerHeartbeat against it, so the viewer's clock skew doesn't count. */
   at?: string;
+  /** #421: when the usage pause that holds every start back ends, as an ISO time, or null with none active. Absent from an API older than #421. */
+  usagePausedUntil?: string | null;
   /** How many outbox rows the worker set aside after their tenth failed attempt (PBI 221, PBI 280). */
   outboxSetAside?: number;
 };

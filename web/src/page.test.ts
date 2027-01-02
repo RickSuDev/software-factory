@@ -203,6 +203,19 @@ test("Floor names an item's PR between its number and its title in each list, on
   assert.equal(shown.match(/Waits on your review of its PR\./g)?.length, 2);
 });
 
+test("Floor says above Production Line when a usage pause ends, with a link to clear it, and nothing with no pause (#421)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, failed: [], waitingCount: 0, capacity: 1, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null,
+  };
+  const render = (d: object) => renderToString(createElement(Floor, { data: d, zone: "Europe/Berlin", now: new Date("2026-11-27T12:00:00Z") }));
+  const html = render({ ...data, usagePausedUntil: "2026-11-27T15:30:00.000Z" });
+  assert.match(html, /role="alert"[^>]*>(?:(?!role="alert").)*no item starts until 2026-11-27 16:30(?:(?!role="alert").)*href="\/configuration"[\s\S]*Production Line/);
+  assert.doesNotMatch(render({ ...data, usagePausedUntil: null }), /usage pause/i);
+});
+
 test("Run detail shows a proposed rewrite beside the current body, the changed words marked, and only an owner who may accept it gets its Accept rewrite button (PBI 439)", async () => {
   const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
   const { createElement } = await import("react");

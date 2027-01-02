@@ -131,6 +131,26 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
   });
 });
 
+describe("floor's usage pause (#421)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("gives the time an active pause ends, and null for none or one that has ended by the time handed in", async () => {
+    const at = (iso: string) => floor(db.pool, { now: new Date(iso) }).then((f) => f.usagePausedUntil);
+    await db.pool.query("update wip_policy set usage_paused_until = null");
+    assert.equal(await at("2026-11-27T12:00:00Z"), null);
+    await db.pool.query("update wip_policy set usage_paused_until = '2026-11-27T15:30:00Z'");
+    assert.equal(await at("2026-11-27T15:29:59Z"), "2026-11-27T15:30:00.000Z");
+    assert.equal(await at("2026-11-27T15:30:00Z"), null);
+    assert.equal(await at("2026-11-28T15:30:00Z"), null);
+  });
+});
+
 describe("floor's Not ready items on hold (#1623)", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
   before(async () => {

@@ -14,8 +14,8 @@ import { failedLine, localTime } from "../../../src/http/format.ts";
 import { queuedState } from "../../../src/core/waiting-for-cell.ts";
 import { drainDone } from "../drain-done.ts";
 import { FLOOR_KINDS } from "../forms.ts";
-import { runPath } from "../routes.ts";
-import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, overdueLine, recheckLine, restartLine, schedulerBanner } from "../lines.ts";
+import { PATHS, runPath } from "../routes.ts";
+import { age, blockedReason, drainLine, heartbeatLine, mainRedLead, overdueLine, recheckLine, restartLine, schedulerBanner, usagePauseLine } from "../lines.ts";
 import { A, Banner, CostCell, DataCollectionBadge, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, Standing, WaitsOnOwner } from "./parts.tsx";
 
 export { submitFloorControls } from "../forms.ts";
@@ -149,6 +149,7 @@ const serverNow = (f: FloorData, now: Date) => (f.at ? new Date(f.at) : now);
 
 /** The factory's state and what needs attention, each as a banner, as today's Floor shows them. */
 function Banners({ f, now, zone }: { f: FloorData; now: Date; zone: string }) {
+  const usagePause = usagePauseLine(f.usagePausedUntil, zone);
   const stale = schedulerBanner(f.workerHeartbeat, serverNow(f, now));
   return (
     <>
@@ -164,6 +165,7 @@ function Banners({ f, now, zone }: { f: FloorData; now: Date; zone: string }) {
         : FACTORY_STATE[o.kind] ? <Banner key={i}>{FACTORY_STATE[o.kind]}: {o.reason}</Banner> : null)}
       {f.runWaitsUntil && <Banner>No item starts until {localTime(new Date(f.runWaitsUntil), zone)}, when the run's wait ends.</Banner>}
       {f.restart && <Banner>{restartLine(f.restart)}</Banner>}
+      {usagePause && <Banner>{usagePause} An operator can clear it on the <A href={PATHS.configuration}>Configuration page</A>.</Banner>}
       {f.cellImage && (
         <p className="text-muted-foreground">
           The cell image was built from commit {f.cellImage.built ? <code>{short(f.cellImage.built)}</code> : "not known: it carries no commit label, as an image built from a checkout with uncommitted edits doesn't"}.

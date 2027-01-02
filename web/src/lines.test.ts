@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  age, blockedReason, claimLines, dataCollectionLine, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, overdueLine, placeLine, recheckLine, restartLine, schedulerBanner,
+  age, blockedReason, claimLines, dataCollectionLine, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, overdueLine, placeLine, recheckLine, restartLine, schedulerBanner, usagePauseLine,
   sentence, standing, summary,
 } from "./lines.ts";
 
@@ -130,6 +130,13 @@ test("a drain counts its cells, or gives its reason alone without a count", () =
 test("a restart being prepared counts its cells", () => {
   assert.equal(restartLine({ running: 2, reason: "x" }), "Preparing to restart: 2 cells still running. The factory won't stop them. Reason: x.");
   assert.equal(restartLine({ running: 0 }), "Ready to restart. No cell is running, so it's safe to restart the factory or stop Docker.");
+});
+
+test("a usage pause says no item starts until it ends, in the viewer's zone, and nothing without one (#421)", () => {
+  assert.equal(usagePauseLine("2026-11-27T23:30:00.000Z", "UTC"), "Usage pause: no item starts until 2026-11-27 23:30.");
+  assert.equal(usagePauseLine("2026-11-27T23:30:00.000Z", "Europe/Berlin"), "Usage pause: no item starts until 2026-11-28 00:30.");
+  assert.equal(usagePauseLine(null, "UTC"), null);
+  assert.equal(usagePauseLine(undefined, "UTC"), null, "an API older than #421 carries no time");
 });
 
 test("main red names the fix first only when an item is charged", () => {

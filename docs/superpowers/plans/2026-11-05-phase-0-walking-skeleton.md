@@ -12411,8 +12411,13 @@ now on the platform Task 19 built.
      and confirm you get past the no-access page as owner and product owner.
      Expected after that:
      the same flow as Task 18 Step 3,
-     plus sign-off by a `/approve` comment,
-     now that the webhook is on.
+     signed off by an `/approve` comment.
+     A poll would read that comment too (#371),
+     so the sign-off alone doesn't show that the webhook works.
+     Check that the `event` table holds a `webhook` event for the comment and no `comment_read` event,
+     which means the webhook brought it before the next poll.
+     If a poll happened to read it first,
+     check again with the next item's comment.
 - [ ] **Step 3:
   Test the five overrides in Azure.**
   Repeat Task 18 Step 4 against the deployed factory.

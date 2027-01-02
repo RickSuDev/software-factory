@@ -226,7 +226,7 @@ Implements plan Task 20. This is Phase 0b's exit. No `factory` label: the owner 
 
 - [ ] The Azure control plane neither polls the board nor starts a cell until the local factory has drained, recorded its merged-PR count and stopped.
 - [ ] The deployed factory then takes the next factory-labelled PBI from the board, with no `factory/pbi-*` branch left over from the local run.
-- [ ] A `/approve` comment from a product owner signs off scenarios, now that webhooks reach the factory.
+- [ ] A `/approve` comment from a product owner signs off scenarios, and the webhook brings it before the next poll reads it (#371).
 - [ ] Each of the five overrides takes effect within 30 seconds in Azure, and the kill switch stops every job execution within a minute.
 
 Takes over: the owner's machine. The factory now runs in the cloud.

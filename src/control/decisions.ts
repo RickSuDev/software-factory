@@ -48,6 +48,39 @@ export async function revivable(c: pg.Pool | pg.PoolClient, itemId: string): Pro
   return (await c.query<{ yes: boolean | null }>(`select ${lastTimedOut("$1")} as yes`, [itemId])).rows[0].yes === true;
 }
 
+/** An item that waits on a person, with when the question or request it waits on was asked. */
+export type Waiting = { id: string; external_id: string; asked: Date };
+
+/**
+ * #371: the items a comment could decide on, of one board or the one item `id` names. An Abandoned item takes a late
+ * decision only when it timed out waiting for it, as `revivable` has it. A withdrawn one keeps its question open for
+ * good, so the query leaves those out itself, and a poll costs one query however many there are.
+ */
+export async function waitingItems(pool: pg.Pool, by: "source_id" | "id", id: string): Promise<Waiting[]> {
+  return (await pool.query<Waiting>(
+    `select * from (
+       select i.id, i.external_id,
+              case when i.state = 'FeatureChangeRequest'
+                then (select max(at) from event where item_id = i.id and kind = 'transition' and payload->>'event' = 'feature_change_requested')
+                else (select min(asked_at) from question where item_id = i.id and answer is null and closed_at is null) end as asked
+       from item i where i.${by} = $1 and (i.state in ('SignOff', 'NeedsInput', 'FeatureChangeRequest') or (i.state = 'Abandoned' and ${lastTimedOut("i.id")}))) w
+     where asked is not null order by external_id`,
+    [id],
+  )).rows;
+}
+
+/**
+ * #371: thrown by `applyComment` when the board read lacks the comment's item while the item still waits on a question
+ * the comment could decide. The read may have been short, or the item may be off the board for now, so the comment
+ * isn't spent: the outbox keeps its row and runs it again.
+ */
+export class ItemOffBoard extends Error {
+  constructor(externalId: string) {
+    super(`item ${externalId} isn't in the board read`);
+    this.name = "ItemOffBoard";
+  }
+}
+
 /** Who may make a decision of `kind`: a product owner signs off, and an operator or product owner answers. */
 function allowed(kind: DecisionKind, u: { role: string; product_owner: boolean }): boolean {
   return kind === "answer" ? u.product_owner || u.role === "operator" || u.role === "owner" : u.product_owner;
@@ -161,6 +194,9 @@ const refusal: Record<DecisionKind, string> = {
  * it from the comment's outbox row (PBI 219), passing as `postedAt` the comment's own posted time, or the webhook
  * event's when that is earlier or the only one, so a command handled late, as from a retried row or a poll (#371), applies only to a question asked by the time it was posted.
  *
+ * #371: when the board read lacks the item, it throws `ItemOffBoard` while the item waits on something asked by the time
+ * the comment was posted, and ignores the comment otherwise.
+ *
  * PBI 525: a sign-off question records the owner's whole reply, "/approve" or "/changes" with its reason, word for
  * word, and the comment's own posted time (`e.postedAt`, GitHub's `created_at`) as when it was answered. A reply with
  * empty text on an item with an open question isn't taken as an answer: it's logged as an error, and the question
@@ -177,7 +213,12 @@ export async function applyComment(
   const item = (await deps.pool.query<{ id: string; state: ItemState }>("select id, state from item where source_id = $1 and external_id = $2", [deps.sourceId, e.externalId])).rows[0];
   if (!item) return "ignored";
   const fi = await deps.adapter.getItem(e.externalId);
-  if (!fi?.repo || fi.repo.toLowerCase() !== e.repo.toLowerCase()) return "ignored";
+  if (!fi) {
+    const asked = (await waitingItems(deps.pool, "id", item.id))[0]?.asked;
+    if (asked && (!postedAt || asked.getTime() <= postedAt.getTime())) throw new ItemOffBoard(e.externalId);
+    return "ignored";
+  }
+  if (!fi.repo || fi.repo.toLowerCase() !== e.repo.toLowerCase()) return "ignored";
   if (!command) {
     await refuseEmpty(deps.pool, item.id, e);
     return "ignored";

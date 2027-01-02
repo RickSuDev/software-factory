@@ -3764,6 +3764,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     keyed `decision:<event id>`.
     A `comment_commands` row runs `applyComment` for the row's item alone,
     bounded by the earlier of the comment's own posted time and its event's (#371).
+    When the board read lacks the item while it waits on something asked by that time,
+    `applyComment` throws `ItemOffBoard`.
+    The row then keeps its `attempts`,
+    is never set aside,
+    and runs again after `OFF_BOARD_WAIT_MS` (1 minute),
+    with the item's later comment commands behind it.
+    Once the item no longer waits on such a question,
+    the comment is ignored and its row deleted.
     An `item_note` row comments the note from its event's payload on the item's issue,
     under a line naming its stage and attempt,
     keyed `item-note:<event id>` (#983).
@@ -5096,6 +5104,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `claimComment` in `src/store/outbox.ts` records the comment's id in `comment_command`,
     for `handleWebhook` too,
     so only the first of the two to bring a comment writes its row.
+    The poll reads a comment's present text,
+    so one its author edits into a command counts,
+    while a webhook delivery maps only a `created` comment and an edit sends nothing.
+    `handleWebhook` claims every comment by a person,
+    command or not,
+    so the poll passes over an edited comment whose original a delivery brought.
     An item the read left out isn't read until it's back on the board,
     and `comments_read_at` moves on without it.
     A failed read is logged and holds up no other item,
@@ -11696,6 +11710,8 @@ from spec §6 rows 1 to 7:
     - The `comment` webhook event carries the repo,
       and `applyComment` ignores a comment that isn't on the item's own repo,
       since the same issue number exists in every installed repo.
+      An item the board read lacks has no repo to compare,
+      so the comment waits in the outbox while the item waits on a person (#371).
       The worker runs it from the outbox row,
       so it never holds up the 204.
     - Migration `004` makes `github_login` unique whatever its case,

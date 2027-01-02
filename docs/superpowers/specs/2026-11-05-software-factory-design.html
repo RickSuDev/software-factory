@@ -582,11 +582,23 @@ flowchart LR
 
       since its text may not be its author's.
 
+      A poll reads a comment's text as it is now, so one its author edits into a command counts, if it was posted since the question was asked.
+
+      A webhook brings only new comments, as they were posted, so an edit sends nothing,
+
+      and once it has delivered a comment, the poll passes over that comment, whatever it was edited to.
+
       A read GitHub fails is tried again by the next poll and holds up no other item.
 
       The comments on an item the board read leaves out wait until the item is back on the board,
 
       and the time Floor shows for the last read of comments doesn't cover them.
+
+      A command already taken in, by the poll or a webhook, waits too when the worker's own board read lacks its item:
+
+      the worker logs the wait and tries again every minute, and the item's later commands stay behind it.
+
+      It's dropped only once the item no longer waits on a question asked before the comment was posted.
 
       Being left out of that read withdraws nothing (PBI 520).
 

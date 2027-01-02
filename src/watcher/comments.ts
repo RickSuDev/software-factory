@@ -4,33 +4,13 @@
 import type pg from "pg";
 import type { BacklogAdapter } from "../adapters/types.ts";
 import type { Clock } from "../clock.ts";
-import { lastTimedOut, parseCommand } from "../control/decisions.ts";
+import { parseCommand, waitingItems, type Waiting } from "../control/decisions.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { claimComment, CONSUMER, writeOutboxRows } from "../store/outbox.ts";
 
 /** The kind of the event that logs a comment command a poll read. Its payload's `event` is a webhook `comment` event's. */
 export const COMMENT_READ = "comment_read";
-
-type Waiting = { id: string; external_id: string; asked: Date };
-
-/**
- * The board's items a comment could decide on, with when the question or request each waits on was asked. An Abandoned
- * item takes a late decision only when it timed out waiting for it, as `revivable` has it. A withdrawn one keeps its
- * question open for good, so the query leaves those out itself, and a poll costs one query however many there are.
- */
-async function waitingItems(pool: pg.Pool, sourceId: string): Promise<Waiting[]> {
-  return (await pool.query<Waiting>(
-    `select * from (
-       select i.id, i.external_id,
-              case when i.state = 'FeatureChangeRequest'
-                then (select max(at) from event where item_id = i.id and kind = 'transition' and payload->>'event' = 'feature_change_requested')
-                else (select min(asked_at) from question where item_id = i.id and answer is null and closed_at is null) end as asked
-       from item i where i.source_id = $1 and (i.state in ('SignOff', 'NeedsInput', 'FeatureChangeRequest') or (i.state = 'Abandoned' and ${lastTimedOut("i.id")}))) w
-     where asked is not null order by external_id`,
-    [sourceId],
-  )).rows;
-}
 
 /**
  * Reads the comments posted on each waiting item since its question was asked, and writes one comment command row per
@@ -48,7 +28,7 @@ export async function readComments(d: {
 }): Promise<void> {
   const began = d.clock.now();
   let failed = false;
-  for (const w of await waitingItems(d.pool, d.sourceId)) {
+  for (const w of await waitingItems(d.pool, "source_id", d.sourceId)) {
     try {
       const repo = await d.repoOf(w.external_id);
       if (repo) await readItem(d, w, repo);

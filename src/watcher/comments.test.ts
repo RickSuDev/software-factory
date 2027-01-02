@@ -1,12 +1,15 @@
 // #371: which comments a poll takes in, and when it says a board's comments were read.
 import assert from "node:assert/strict";
-import { after, before, beforeEach, describe, test } from "node:test";
-import { fakeBacklog } from "../adapters/fake.ts";
+import { createHmac } from "node:crypto";
+import { after, before, beforeEach, describe, mock, test } from "node:test";
+import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { fakeClock } from "../clock.ts";
 import { withTx } from "../store/db.ts";
 import { claimComment } from "../store/outbox.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { workOutbox } from "../worker/outbox.ts";
 import { readComments } from "./comments.ts";
+import { handleWebhook } from "./webhook.ts";
 
 const REPO = "octo/repo";
 const ASKED = "2026-12-01T10:00:00.500Z";
@@ -101,6 +104,36 @@ describe("readComments", dbTest, () => {
     assert.deepEqual(await readAt(), NOW, "it doesn't hold back the time for the board's other items");
     await read();
     assert.deepEqual(await queued(), ["/answer a"]);
+  });
+
+  test("a command taken in by a poll or a webhook is applied once the worker's own board read holds its item again", async () => {
+    await db.pool.query(`insert into "user" (issuer, subject, role, product_owner, github_login) values ('https://dev.example.com', 'pat', 'viewer', true, 'pat') on conflict do nothing`);
+    const error = mock.method(console, "error", () => {});
+    const getItem = fake.adapter.getItem;
+    const work = () => workOutbox({ pool: db.pool, backlogFor: () => fake.adapter, repoHost: fakeRepoHost() });
+    for (const [ext, by] of [["1", "poll"], ["2", "webhook"]]) {
+      await fake.seed({ externalId: ext, title: "t", repo: REPO });
+      const id = await item(ext, "NeedsInput");
+      const c = say(ext, "/answer euros");
+      if (by === "webhook") {
+        const rawBody = Buffer.from("{}");
+        const answer = await handleWebhook(
+          { pool: db.pool, secret: "s", parse: () => ({ kind: "comment", externalId: ext, repo: REPO, login: "pat", body: c.body, commentId: c.id, postedAt: c.postedAt }) },
+          { rawBody, headers: { "x-hub-signature-256": `sha256=${createHmac("sha256", "s").update(rawBody).digest("hex")}`, "x-github-delivery": "d-371", "x-github-event": "issue_comment" } },
+        );
+        assert.equal(answer.status, 204);
+      } else await read();
+      fake.adapter.getItem = async () => null;
+      await work();
+      const answer = async () => (await db.pool.query("select answer from question where item_id = $1", [id])).rows[0].answer;
+      assert.equal(await answer(), null, by);
+      fake.adapter.getItem = getItem;
+      await read();
+      await db.pool.query("update outbox set next_attempt_at = now()");
+      await work();
+      assert.equal(await answer(), "euros", by);
+    }
+    error.mock.restore();
   });
 
   test("a failed read stops no other item, and keeps the time the comments were last read", async () => {

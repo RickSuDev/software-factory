@@ -9,7 +9,7 @@ import { appendEvent } from "../store/events.ts";
 import { overrideItem, transitionItem } from "../store/items.ts";
 import { writeOutboxRows } from "../store/outbox.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { backoffMs, MAX_ATTEMPTS, runRowEffects, workOutbox, type OutboxRow } from "./outbox.ts";
+import { backoffMs, MAX_ATTEMPTS, OFF_BOARD_WAIT_MS, runRowEffects, workOutbox, type OutboxRow } from "./outbox.ts";
 
 const system = { actor: "system" as const, actorId: "test" };
 
@@ -338,6 +338,46 @@ describe("workOutbox", dbTest, () => {
     await workOutbox(deps());
     assert.equal((await db.pool.query("select answer from question where item_id = $1", [id])).rows[0].answer, null);
     assert.deepEqual(await outbox(), []);
+  });
+
+  /** #371: a worker whose own board read lacks every item. */
+  const offBoard = () => ({ ...deps(), backlogFor: (): BacklogAdapter => ({ ...board.adapter, getItem: async () => null }) });
+  const due = () => db.pool.query("update outbox set next_attempt_at = now()");
+  const decisionOn = async (id: string) => (await db.pool.query("select decision from question where item_id = $1", [id])).rows[0].decision;
+
+  test("#371: a command whose item the board read lacks stays, is never set aside, and applies before later ones once the item is back", async () => {
+    const id = await signOffComment("/changes Cover refunds");
+    const later = await openDelivery([id], "/approve");
+    await later.end(true);
+    const errors = mock.method(console, "error", () => {});
+    for (let i = 0; i <= MAX_ATTEMPTS; i++) {
+      await due();
+      await workOutbox(offBoard());
+    }
+    assert.deepEqual((await outbox()).map((r) => [r.attempts, r.due]), [[0, false], [0, true]]);
+    const wait = (await db.pool.query<{ ms: number }>("select extract(epoch from min(next_attempt_at) filter (where next_attempt_at > now()) - now())::float8 * 1000 as ms from outbox")).rows[0].ms;
+    assert.ok(wait > 0 && wait <= OFF_BOARD_WAIT_MS, `waits ${wait} ms`);
+    assert.ok(errors.mock.calls.some((c) => /isn't in the board read/.test(String(c.arguments[0]))), "the wait isn't logged");
+    assert.equal(await decisionOn(id), null);
+    await due();
+    await workOutbox(deps());
+    assert.equal(await decisionOn(id), "changes");
+    assert.deepEqual(await outbox(), []);
+  });
+
+  test("#371: a command whose item the board read lacks is dropped once nothing it could decide is open", async () => {
+    const id = await signOffComment("/approve");
+    await workOutbox(offBoard());
+    assert.equal((await outbox()).length, 1);
+    await db.pool.query("update question set closed_at = now()");
+    await due();
+    await workOutbox(offBoard());
+    assert.deepEqual(await outbox(), []);
+    await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'sign_off', 'Again?', '2026-12-12T10:00:01Z')", [id]);
+    await db.pool.query("insert into outbox (consumer, event_id, item_id) select 'comment_commands', id, $1 from event where kind = 'webhook' order by at desc limit 1", [id]);
+    await db.pool.query("insert into outbox_worker_row (seq) select seq from outbox");
+    await workOutbox(offBoard());
+    assert.deepEqual(await outbox(), [], "it waited on a question asked after it was posted");
   });
 
   test("PBI 525: the dashboard's Approve starts one scheduling pass too, from its decision announcement", async () => {

@@ -9,11 +9,14 @@ export type ActivityEvent = {
   actor?: string | null; setting?: string | null; reason?: string | null;
   /** #1404: a setting change that cleared the coding model. */
   cleared?: boolean;
+  /** #447: a Workspace change says who made it, what it did, the Workspace's name, and what it took away and put there. */
+  change?: string | null; workspace?: string | null;
 };
 
 /**
  * Each row as the page shows it. A move (transition, override or SOP move) keeps its from and to, and a transition its
- * event. A setting change keeps its from, to, actor, setting and reason, and a priority change its from, to and actor. Any other kind carries no states.
+ * event. A setting change keeps its from, to, actor, setting and reason, and a priority change its from, to and actor.
+ * A Workspace change (#447) keeps its actor, from, to, the change and the Workspace's name. Any other kind carries no states.
  */
 export function activityLog(rows: ActivityRow[]): ActivityEvent[] {
   return rows.map((r) => {
@@ -22,6 +25,7 @@ export function activityLog(rows: ActivityRow[]): ActivityEvent[] {
       return { ...row, from: r.from, to: r.to, event: null, actor: r.actor ?? null, setting: r.setting ?? null, reason: r.reason ?? null, ...(r.cleared ? { cleared: true } : {}) };
     }
     if (r.kind === "priority") return { ...row, from: r.from, to: r.to, event: null, actor: r.actor ?? null };
+    if (r.kind === "workspace") return { ...row, from: r.from, to: r.to, event: null, actor: r.actor ?? null, change: r.change ?? null, workspace: r.workspace ?? null };
     const move = MOVES.has(r.kind);
     return { ...row, from: move ? r.from : null, to: move ? r.to : null, event: r.kind === "transition" ? r.event : null };
   });

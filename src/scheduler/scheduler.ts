@@ -85,9 +85,9 @@ export type TickDeps = {
    */
   flakyTracker?: FlakyTracker;
   /**
-   * #826: the rate-limit tracker and the installation the tick's GitHub calls go to. While the tracker holds the
+   * #826: the rate-limit tracker and the installations the tick's GitHub calls go to. While the tracker holds any
    * installation's background reads back, the tick reads no CI and passes over the items waiting on it. #1165: while it
-   * holds the installation or `board`, the owner's board token, back, the tick claims no item. Unset, nothing holds it.
+   * holds an installation or an owner's board token back, the tick claims no item. Unset, nothing holds it.
    */
   rateLimits?: RateLimitScope;
 };
@@ -185,9 +185,10 @@ async function isolated(what: string, fn: () => Promise<void>): Promise<void> {
 export const RATE_LIMIT_CLAIM_LINE =
   "worker: the scheduler claims no item while GitHub's rate limit holds back the installation or the owner's board token, a Start now item and a red main's bug item included, until the reset (#1165)";
 
-/** #826: true while the rate-limit tracker holds the tick's installation's background reads back. */
+/** #826: true while the rate-limit tracker holds back the background reads of any installation the tick's calls go to (#447). */
 function held(d: TickDeps): boolean {
-  return d.rateLimits?.limits.backgroundHold(d.rateLimits.installation) != null;
+  const scope = d.rateLimits;
+  return scope !== undefined && [scope.installation, ...(scope.installations ?? [])].some((id) => scope.limits.backgroundHold(id) != null);
 }
 
 /**

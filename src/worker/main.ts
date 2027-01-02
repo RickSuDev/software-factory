@@ -37,7 +37,7 @@ import { repoName } from "../store/runs.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
-import { listWorkspaces } from "../store/workspaces.ts";
+import { listWorkspaces, rateLimitKeys } from "../store/workspaces.ts";
 import { clearNoCreditWaits, clearRestartOnStart, clearSubscriptionWaits } from "../store/overrides.ts";
 import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { workspaces, type Workspaces } from "../watcher/workspaces.ts";
@@ -67,7 +67,8 @@ export type WorkerDeps = {
   /**
    * #826: the rate-limit tracker the App's requests feed, and the installation `repoHost` goes to. Each board's poll is
    * held back by its source's installation, and the scheduler's CI reads by `installation`. Unset, nothing holds them.
-   * #1165: the scheduler claims nothing while `installation` or any source's owner's board token is held.
+   * #1165: the scheduler claims nothing while `installation` or any source's owner's board token is held, nor while the
+   * installation of any other repo, or the board token of a Workspace's board, is (#447).
    */
   rateLimits?: GitHubRateLimits;
   installation?: string;
@@ -621,13 +622,16 @@ function jobs(
     try {
       // A worker that just started or took over hasn't polled yet, and its first tick already needs each item's backlog.
       await d.workspaces?.load?.();
+      // #447: read on each pass, since an owner can add a repo of another installation, or a user's board, at any time.
+      const keys = d.rateLimits ? await rateLimitKeys(d.pool) : { installations: [], boards: [] };
+      const [installation, ...installations] = new Set([...(d.installation ? [d.installation] : []), ...keys.installations]);
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
         ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
         ...(d.setupCache ? { cacheVolumeFor: (repo: string) => d.setupCache!.volumeFor(repo) } : {}),
-        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation, boards: boardTokens } } : {}),
+        ...(d.rateLimits && installation ? { rateLimits: { limits: d.rateLimits, installation, installations, boards: [...boardTokens, ...keys.boards] } } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,

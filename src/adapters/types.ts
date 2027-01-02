@@ -14,6 +14,11 @@ export type FactoryItem = {
    * readiness check doesn't judge. A field the repo also lists as a readiness field isn't here.
    */
   orderOnly?: string[];
+  /**
+   * #447: this copy was read without the board its Priority is on, so `fields` lacks a Priority that the board may have.
+   * The poll then leaves the item's stored priority as it is, rather than reading it as none.
+   */
+  priorityUnread?: true;
 };
 // fields holds the values of FieldMap.readinessFields, such as { Size: "8" }, and any field named in orderOnly
 

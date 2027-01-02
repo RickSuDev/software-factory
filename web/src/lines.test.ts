@@ -150,6 +150,12 @@ test("a move between states, and a setting change", () => {
   assert.equal(moveLine({ ...e, kind: "override" }), "Queued → InProgress");
   assert.equal(moveLine({ ...e, kind: "decision" }), "");
   assert.equal(moveLine({ ...e, kind: "priority", from: "3", to: "1", actor: "octo" }), "octo changed the priority from 3 to 1");
+  const ws = { ...e, kind: "workspace", event: null, actor: "octo", workspace: "Widgets" };
+  assert.equal(moveLine({ ...ws, change: "create", from: null, to: 'the label "w"' }), 'octo created the Workspace "Widgets", which takes PBIs from the label "w"');
+  assert.equal(moveLine({ ...ws, change: "rename", from: "Gadgets", to: "Widgets" }), 'octo renamed the Workspace "Gadgets" to "Widgets"');
+  assert.equal(moveLine({ ...ws, change: "source", from: 'the label "w"', to: "every issue labelled factory" }), 'octo changed the PBI source of the Workspace "Widgets" from the label "w" to every issue labelled factory');
+  assert.equal(moveLine({ ...ws, change: "add-repo", from: null, to: "acme/shop" }), 'octo added acme/shop to the Workspace "Widgets"');
+  assert.equal(moveLine({ ...ws, change: "remove-repo", from: "acme/shop", to: null }), 'octo removed acme/shop from the Workspace "Widgets"');
   assert.equal(moveLine({ ...e, kind: "setting", from: null, to: "4", actor: "octo", setting: "WIP limit", reason: "more cells free" }),
     "octo changed WIP limit from not set to 4 because more cells free");
   assert.equal(moveLine({ ...e, kind: "setting", from: "claude-opus-5-6", to: "claude-opus-5-5", actor: "octo", setting: "coding model", reason: "back to the SOP", cleared: true }),

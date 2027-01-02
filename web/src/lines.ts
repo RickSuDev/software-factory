@@ -170,7 +170,20 @@ export function recheckLine(at: string | null, zone: string, sentence: boolean):
 /** Only a move between states shows where it came from and went. An SOP move (PBI 173) shows its old and new versions. */
 const MOVES = new Set(["transition", "override", "sop_moved"]);
 
-/** Activity's Move cell: a move, a setting change with who made it and why (PBI 175, PBI 176), a priority change with who made it (#755), or nothing. */
+/** #447: an owner's change to a Workspace, with its old and new values. */
+function workspaceLine(e: ActivityData["events"][number]): string {
+  const [who, name, from, to] = [e.actor ?? "", `the Workspace "${e.workspace ?? ""}"`, e.from ?? "", e.to ?? ""];
+  switch (e.change) {
+    case "create": return `${who} created ${name}, which takes PBIs from ${to}`;
+    case "rename": return `${who} renamed the Workspace "${from}" to "${to}"`;
+    case "source": return `${who} changed the PBI source of ${name} from ${from} to ${to}`;
+    case "add-repo": return `${who} added ${to} to ${name}`;
+    case "remove-repo": return `${who} removed ${from} from ${name}`;
+    default: return `${who} changed ${name}`;
+  }
+}
+
+/** Activity's Move cell: a move, a setting change with who made it and why (PBI 175, PBI 176), a priority change with who made it (#755), a Workspace change with who made it (#447), or nothing. */
 export function moveLine(e: ActivityData["events"][number]): string {
   if (e.kind === "setting") {
     // #1404: a cleared coding model names the model set before it and the SOP's, in use again.
@@ -178,6 +191,7 @@ export function moveLine(e: ActivityData["events"][number]): string {
     return `${e.actor ?? ""} changed ${e.setting ?? ""} from ${e.from ?? "not set"} to ${e.to ?? "not set"}${e.reason ? ` because ${e.reason}` : ""}`;
   }
   if (e.kind === "priority") return `${e.actor ?? ""} changed the priority from ${e.from ?? ""} to ${e.to ?? ""}`;
+  if (e.kind === "workspace") return workspaceLine(e);
   if (!MOVES.has(e.kind)) return "";
   return `${e.from ?? ""} → ${e.to ?? ""}${e.kind === "transition" && e.event ? ` (${e.event})` : ""}`;
 }

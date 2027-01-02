@@ -138,7 +138,9 @@ export type ActivityRow = { at: Date; external_id: string | null; repo: string |
   /** Who made a `setting` or `priority` (#755) change, the setting's name (PBI 175), and why (PBI 176). */
   actor?: string | null; setting?: string | null; reason?: string | null;
   /** #1404: a `setting` change that cleared the coding model. */
-  cleared?: boolean };
+  cleared?: boolean;
+  /** #447: what a `workspace` change did, and the Workspace's name once it was made. */
+  change?: string | null; workspace?: string | null };
 
 // Only a move between states shows where the item came from and went. Another kind's from and to stay off the page.
 // An SOP move (PBI 173) shows its old and new versions where a transition shows its states.

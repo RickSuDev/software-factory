@@ -3,7 +3,7 @@
 // PBI 2's probes. Today's control plane, src/main.ts, no longer serves the cell routes or the gateway. A cell reaches
 // this service through the egress proxy, and nothing else of the factory's (step 4b). The worker mirrors the
 // transitions its routes commit from their outbox rows (PBI 219).
-import { GitHubRateLimits, jwtApp, type RateLimitScope } from "../adapters/github/rate-limit.ts";
+import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
 import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
 import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { loadAppKey } from "../adapters/github/app-key.ts";
@@ -15,7 +15,7 @@ import type { FlakyTracker } from "../control/flaky-filing.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { stageAfter } from "../config/sop.ts";
-import { blobUploadUrl, cellApi } from "../control/cell-api.ts";
+import { blobUploadUrl, cellApi, type CellRateLimits } from "../control/cell-api.ts";
 import { apiKeyFirst } from "../control/model-gateway.ts";
 import { platformProbes } from "../control/probes.ts";
 import { startServer, type Handler } from "../http/server.ts";
@@ -51,8 +51,8 @@ export type CellApiDeps = {
   openBlob: (path: string) => Promise<AsyncIterable<Uint8Array> | null>;
   /** On the local platform, the cell API serves PBI 2's probes as well (redesign step 4b). Off by default. */
   local?: boolean;
-  /** #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. */
-  rateLimits?: RateLimitScope;
+  /** #826: the rate-limit tracker and the installation of config/sources.yml, for a run whose repo's row names none (#447). */
+  rateLimits?: CellRateLimits;
   /** #1065: the issue host flaky-test issues are filed through, the App's installation on GitHub. */
   flakyTracker?: FlakyTracker;
 };
@@ -125,7 +125,7 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     const served = await serveCellApi({
       pool, sources, backlogFor, repoHost, flakyTracker, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
       claudeApiKey,
-      ...(installationId === null ? {} : { rateLimits: { limits, installation: String(installationId) } }),
+      rateLimits: { limits, installation: installationId === null ? null : String(installationId) },
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
       openBlob: reportOpener(blob),
     }, port);

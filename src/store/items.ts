@@ -668,6 +668,9 @@ export async function claimNext(
   const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, claimParams(opts));
   if (pick.rowCount === 0) return null;
   const itemId = pick.rows[0].id;
+  // #447: the first Workspace to claim the item owns it until its issue closes. It goes before any other write: an owner's
+  // change can take the last match away after the pick read it, and then nothing is claimed, and the next tick picks again.
+  if (!(await ownAtClaim(c, itemId))) return null;
   // The wait the item's last claim ended on, while CI on the commit its stage pushed was still running (PBI 515), read
   // before this claim's own transition becomes the last. #941: a pending-CI question the item was answered on names the
   // wait it ended too, which this claim takes up, from the time of the claim. #964: so does the move to Queued once the
@@ -688,8 +691,6 @@ export async function claimNext(
      where id = $1 returning lease_generation`,
     [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null, opts.lentBy !== undefined && (opts.lentDuringReview ?? false)],
   );
-  // #447: the first Workspace to claim the item owns it until its issue closes.
-  await ownAtClaim(c, itemId);
   // PBI 735: a lender claimed back into a slot no longer needs the loan it recalled, so its borrower carries on.
   await c.query(
     "update item set loan_recalled = false where lent_by = $1 and loan_recalled and state = 'InProgress' and lent_generation = lease_generation",

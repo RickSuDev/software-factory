@@ -1357,6 +1357,8 @@ stateDiagram-v2
 
     counts as 3.
 
+    When a poll couldn't read the board an item is on, or the read left the item out, the item keeps the priority it had (#447).
+
     An item is final-stage while its PR is open and it's in the review loop:
 
     InReview,
@@ -1571,7 +1573,7 @@ stateDiagram-v2
 
     and the item is claimed as before (#596).
 
-    While the installation or the owner's board token has 10% or less of its GitHub rate limit left,
+    While any installation the factory works in, or an owner's board token, has 10% or less of its GitHub rate limit left,
 
     or a refusal's wait stands, the scheduler claims no item until the reset,
 
@@ -9412,6 +9414,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     When several match an item as it is claimed, the one that matched it first gets it.
 
+    If an owner's change takes the last match away as the item is being claimed, nothing is claimed.
+
     The claim sets the owner in its own transaction, and the lease works as it does for any item.
 
     "Claim order" above holds across every Workspace and board.</li>
@@ -9422,11 +9426,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     An issue that leaves a board counts as gone once two reads in a row leave it out.
 
-    A source that can't be read keeps what it matched before.
+    A source that can't be read keeps what it matched before, and its items keep their priority.
 
     An owned item stays with its owner when that Workspace's source or repos change.
 
-    It is withdrawn only when its issue closes or loses the label it was taken by.</li>
+    It is withdrawn only when its issue closes or loses the label it was taken by.
+
+    Another Workspace that still matches the issue doesn't bring it back; only that label does.</li>
 
     <li><b>After the issue closes.</b>
 
@@ -9456,7 +9462,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Each poll looks up the App's installation on each repo, so a Workspace's repos can be in several installations.
 
-    A repo the App isn't installed on is logged and tried again on the next poll, and the other repos are polled as usual.</li>
+    A repo the App isn't installed on is logged and tried again on the next poll, and the other repos are polled as usual.
+
+    A board whose read or write fails has its installation looked up again at its next use, so an App installed anew needs no restart.</li>
 
     <li><b>Limits for now.</b>
 
@@ -9465,6 +9473,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     Retro PBIs and flaky test issues still go through the boards and the installation of <code>config/sources.yml</code>,
 
     and package caches are filled only when that file gives an installation.
+
+    A rate-limit hold on one installation, or on one owner's board token, stops every claim and the scheduler's CI reads, whichever Workspace it belongs to (§10).
 
     <span class="tag call">My call</span></li>
 
@@ -9844,7 +9854,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       in any letter case.
 
-      A change is logged as an event of kind <code>workspace</code>,
+      A change is logged as an event of kind <code>workspace</code>, which Activity shows,
 
       and the next poll uses it.</td></tr>
 
@@ -9877,6 +9887,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       its old and new values and the reason given for it (PBI 176),
 
       as text.
+
+      A change to a Workspace shows who made it,
+
+      the Workspace's name,
+
+      and its old and new name or PBI source or the repo added or removed (#447).
+
+      It has no reason, since the page asks for none.
 
       Nothing else an event carries reaches the page,
 
@@ -12305,7 +12323,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A refusal's wait is kept in the database as well, so the worker, the API and the cell API each keep to a wait GitHub announced to any of them.
     Background reads, the board poll and the CI reads of the poller and the scheduler, are deferred while an installation is near its limit, with 10% or less of it left, until the reset, and while a refusal's wait stands.
     A deferred read sends GitHub nothing and changes no item: the board poll moves, withdraws and charges nothing, an In review item stays In review, and the scheduler passes over the items waiting on CI as it does while CI still runs.
-    While either budget is held so, the installation's or the owner's board token's, the scheduler claims no item at all, a Start now item and a red main's bug item included, since a new cell spends the very budget that is running out (#1165).
+    The repos of Workspaces can be in several installations (#447), so the scheduler keeps to the budget of every installation a repo is in, and of every user's board token a board or a Workspace is read with, and defers its CI reads while any of those installations is held.
+    While any such budget is held so, an installation's or an owner's board token's, the scheduler claims no item at all, a Start now item and a red main's bug item included, since a new cell spends the very budget that is running out (#1165).
     It starts no cell and changes no item, and once the reset has passed it claims in the usual order.
     The worker logs one line per hold, naming the installation or the board token, what is left and the reset time.
     A running cell's calls through the cell API still go to GitHub while any of the budget is left, so background reads never starve work in progress.
@@ -12336,6 +12355,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).
     A cell can't reach the database, so it learns of a hold, and reports one, only through the cell API: before each request it asks the cell API for the hold its installation keeps to, whichever part of the factory GitHub announced it to.
+    Its installation is the one its run's repo is in, or that of <code>config/sources.yml</code> when the repo's row names none (#447), and a hold on another installation doesn't hold it.
     While one stands the cell sends GitHub nothing for the installation: a read waits out a hold of a minute or less and, for a longer one, stops the stage attempt as a refused call does, and a write waits the hold out and goes once only if the run still holds its claim when it ends.
     A write's work is done already, so it waits however long the hold lasts, but a minute at a time: after each minute it renews the run's lease through the cell API, as the engine does every minute.
     The wait counts as the attempt's progress, as a wait for CI does, so the stall check never fails an attempt whose write is held.

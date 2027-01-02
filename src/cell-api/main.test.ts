@@ -254,6 +254,40 @@ describe("the cell API and the owner's board token's rate limit (#826)", dbTest,
     }
   });
 
+  for (const configured of ["826", null]) {
+    test(`a cell's refusal holds the installation its own repo is in, not the sources file's (${configured}) (#447)`, async () => {
+      const limits = new GitHubRateLimits({ log: () => {} });
+      const name = `own-hold-${configured}`;
+      const board = fakeBacklog();
+      const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', $1) returning id", [name])).rows[0].id;
+      await board.seed({ externalId: "447" });
+      await db.pool.query("insert into item (source_id, external_id, title, state) values ($1, '447', 't', 'Queued')", [source]);
+      const run = (await withTx(db.pool, (c) => claimNext(c, "cell-o", new Date())))!;
+      const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url, installation_id) values ('github', $1, 4471) returning id", [`https://github.com/globex/${name}`])).rows[0].id;
+      await db.pool.query("update run set repo_id = $2, sop_version = 'default@1', config_sha = 'c1' where id = $1", [run.runId, repo]);
+      const served = await serveCellApi({
+        pool: db.pool, sources: [{ id: source, adapter: board.adapter }], repoHost: fakeRepoHost(), secret,
+        claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, openBlob: async () => null, rateLimits: { limits, installation: configured },
+      }, 0);
+      try {
+        const call = async (method: string, path: string, body?: object) => fetch(`http://127.0.0.1:${(served.server.address() as AddressInfo).port}/internal/cells/${run.runId}${path}`, {
+          method, ...(body ? { body: JSON.stringify(body) } : {}),
+          headers: { authorization: `Bearer ${runToken(secret, run.runId, run.generation)}`, "content-type": "application/json" },
+        });
+        const held = async () => (await (await call("GET", "/rate-limit")).json() as { hold: unknown }).hold;
+        limits.record("826", { status: 429, headers: { "retry-after": "45" } });
+        assert.equal(await held(), null, "another installation's hold isn't this run's");
+        assert.equal((await call("POST", "/rate-limit", { status: 429, headers: { "retry-after": "300" } })).status, 200);
+        assert.ok(await held());
+        assert.ok(limits.limitReached("4471"));
+        assert.deepEqual((await db.pool.query("delete from github_rate_hold returning key")).rows, [{ key: "4471" }]);
+        assert.equal((await call("POST", "/github-token")).status, 503);
+      } finally {
+        await served.stop();
+      }
+    });
+  }
+
   test("#1556: with no search left, a search asks GitHub nothing and is never slept out, and other calls still go", async () => {
     const slept: number[] = [];
     const asked: string[] = [];

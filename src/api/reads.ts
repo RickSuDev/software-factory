@@ -280,16 +280,17 @@ export async function phase0(pool: pg.Pool): Promise<Phase0Row[]> {
  * The 100 newest events, newest first, for the activity log (PBI 105). Only `from`, `to` and `event` leave the
  * payload, so a decision's text or a readiness detail never reaches the page. A setting change (PBI 175) also gives its
  * setting, and its reason (PBI 176), which an operator wrote for everyone to read. A setting change and a priority
- * change (#755) name who made them. A factory-wide event has no item.
+ * change (#755) name who made them, and so does a Workspace change (#447), with what it did and the Workspace's name. A factory-wide event has no item.
  */
 export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
   const rows = (await pool.query<Omit<ActivityRow, "repo"> & { item_id: string | null }>(
     `select e.at, i.id as item_id, i.external_id, i.title, e.kind, e.payload->>'from' as "from", e.payload->>'to' as "to", e.payload->>'event' as event,
        coalesce(u.github_login, e.actor_id) as actor, e.payload->>'setting' as setting,
        case when e.kind = 'setting' then e.payload->>'reason' end as reason,
-       e.kind = 'setting' and coalesce(e.payload->>'cleared', '') = 'true' as cleared
+       e.kind = 'setting' and coalesce(e.payload->>'cleared', '') = 'true' as cleared,
+       case when e.kind = 'workspace' then e.payload->>'change' end as change, case when e.kind = 'workspace' then e.payload->>'name' end as workspace
      from event e left join item i on i.id = e.item_id
-       ${actorJoin("e.kind in ('setting', 'priority')")}
+       ${actorJoin("e.kind in ('setting', 'priority', 'workspace')")}
      order by e.at desc, e.id desc limit 100`,
   )).rows;
   const repos = await issueRepos(pool, [...new Set(rows.flatMap((r) => (r.item_id ? [r.item_id] : [])))]);

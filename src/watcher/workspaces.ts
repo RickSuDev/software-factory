@@ -67,13 +67,33 @@ function boards(d: WorkspaceAccess): (address: string, repo: string | null) => P
   return (address, repo) => {
     const key = `${address} ${repo ?? ""}`;
     if (!made.has(key)) {
-      const making = make(address, repo);
+      // One whose making or any later call fails isn't kept, so the next call looks the installation up again, as after
+      // the App was installed anew on the board's org.
+      const drop = () => {
+        if (made.get(key) === making) made.delete(key);
+      };
+      const making = make(address, repo).then((adapter) => onFailure(adapter, drop));
       made.set(key, making);
-      // A failed one isn't kept, so the next call tries again.
-      making.catch(() => made.delete(key));
+      making.catch(drop);
     }
     return made.get(key)!;
   };
+}
+
+/** `board` as it is, calling `failed` whenever one of its calls, or its splitBoard's, rejects. */
+function onFailure<T extends object>(board: T, failed: () => void): T {
+  return new Proxy(board, {
+    get(target, key) {
+      const v: unknown = Reflect.get(target, key);
+      if (key === "splitBoard") return onFailure(v as object, failed);
+      if (typeof v !== "function") return v;
+      return (...args: unknown[]) => {
+        const answer: unknown = v.apply(target, args);
+        if (answer instanceof Promise) answer.catch(failed);
+        return answer;
+      };
+    },
+  });
 }
 
 export type WorkspaceBacklogs = {
@@ -248,7 +268,9 @@ export function workspaces(deps: WorkspacesDeps): Workspaces {
       if (owner) return hasLabel(fi.labels, owner.label);
       return repo.takers.some((t) => hasLabel(fi.labels, labelOf(t.source)) && (t.source.kind !== "board" || matchedBy(fi.externalId, t)));
     };
-    const items = [...found.values()].filter((fi) => repo.takers.some((t) => matchedBy(fi.externalId, t)));
+    // An owned item another Workspace still matches is left out once its owner's label is off, or returnWithdrawn would
+    // bring it back on each poll for this one to withdraw it again.
+    const items = [...found.values()].filter((fi) => takes(fi) && repo.takers.some((t) => matchedBy(fi.externalId, t)));
     // An item its owner's source no longer matches is listed too, so the poll takes in its title and its on-hold and
     // start-now labels as it does any other's.
     for (const [ext, { live }] of owned) {
@@ -256,6 +278,10 @@ export function workspaces(deps: WorkspacesDeps): Workspaces {
       const fi = await adapter.getItem(ext).catch((e: unknown) => void console.error(`poller: reading issue ${ext} in ${repo.name} failed:`, e));
       if (fi && !fi.closed && takes(fi)) items.push(fi);
     }
+    // An issue read by its label or its number has no Priority. Only one a board matches too may have one there, which
+    // this poll couldn't read, so the stored one stands. Any other is on no Workspace's board, and has none.
+    const onBoard = (ext: string) => repo.takers.some((t) => t.source.kind === "board" && matchedBy(ext, t));
+    for (const fi of items) if (fi.priorityUnread && !onBoard(fi.externalId)) delete fi.priorityUnread;
     await pollOnce({
       ...polling, pool, sourceId, takes,
       // Every matched issue is listed on every poll, not only those changed since the last one: a Workspace made or

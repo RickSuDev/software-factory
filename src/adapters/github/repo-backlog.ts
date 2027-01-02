@@ -43,7 +43,7 @@ export function repoBacklog(cfg: RepoBacklogConfig): RepoBacklog {
   const toItem = (i: RestIssue): FactoryItem => ({
     sourceId: cfg.repo, externalId: String(i.number), title: i.title, body: i.body ?? "",
     acceptanceCriteria: acceptanceCriteria(i.body ?? "", cfg.fieldMap.acceptanceCriteriaHeading),
-    labels: (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? "")), status: "", rank: i.number, repo: cfg.repo, fields: {},
+    labels: (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? "")), status: "", rank: i.number, repo: cfg.repo, fields: {}, priorityUnread: true,
     closed: i.state !== "open", updatedAt: i.updated_at ?? "", ...(i.created_at ? { createdAt: i.created_at } : {}),
   });
 

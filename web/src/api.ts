@@ -335,7 +335,7 @@ export type Phase0Data = {
 
 export type ActivityData = {
   events: { at: string; external_id: string | null; repo: string | null; title: string | null; kind: string; from: string | null; to: string | null; event: string | null;
-    actor?: string | null; setting?: string | null; reason?: string | null; cleared?: boolean }[];
+    actor?: string | null; setting?: string | null; reason?: string | null; cleared?: boolean; change?: string | null; workspace?: string | null }[];
 };
 
 /** One setting as the Configuration page lists it: its value is null when it has none. */

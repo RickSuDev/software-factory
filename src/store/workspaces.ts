@@ -3,6 +3,7 @@
 // change needs no restart.
 import type pg from "pg";
 import type { FieldMap } from "../adapters/github/backlog.ts";
+import { boardKey } from "../adapters/github/rate-limit.ts";
 import { withTx } from "./db.ts";
 import { appendEvent } from "./events.ts";
 import { repoName } from "./runs.ts";
@@ -68,8 +69,14 @@ export async function listWorkspaces(c: pg.Pool | pg.PoolClient): Promise<Worksp
   }));
 }
 
-/** Logs an owner's change to a Workspace. */
-const log = (c: pg.PoolClient, userId: string, payload: Record<string, unknown>) =>
+/** A PBI source in words, as Activity shows it. */
+const inWords = (kind: WorkspaceSource["kind"], value: string | null): string =>
+  kind === "board" ? `the board ${value}` : kind === "label" ? `the label "${value}"` : `every issue labelled ${OPT_IN_LABEL}`;
+
+type Change = { change: "create" | "rename" | "source" | "add-repo" | "remove-repo"; workspaceId: string; name: string; from?: string; to?: string };
+
+/** Logs an owner's change to a Workspace: the name it has then, and what the change took away (`from`) and put there (`to`). */
+const log = (c: pg.PoolClient, userId: string, payload: Change) =>
   appendEvent(c, { actor: "human", actorId: userId, itemId: null, kind: "workspace", payload });
 
 /** Runs `write`, which sets a Workspace's name, and answers the clash when another Workspace has it. */
@@ -92,7 +99,7 @@ export async function createWorkspace(pool: pg.Pool, userId: string, sent: { nam
   return named(name, () => withTx(pool, async (c) => {
     const id = (await c.query<{ id: string }>(
       "insert into workspace (name, source_kind, source_value) values ($1, $2, $3) returning id", [name, source.kind, source.value])).rows[0]!.id;
-    await log(c, userId, { change: "create", workspaceId: id, name, source });
+    await log(c, userId, { change: "create", workspaceId: id, name, to: inWords(source.kind, source.value) });
     return { id };
   }));
 }
@@ -100,8 +107,10 @@ export async function createWorkspace(pool: pg.Pool, userId: string, sent: { nam
 export async function renameWorkspace(pool: pg.Pool, userId: string, id: string, sent: string): Promise<WorkspaceOutcome> {
   const name = sent.trim();
   return named(name, () => withTx(pool, async (c) => {
-    if (!(await c.query("update workspace set name = $2 where id = $1", [id, name])).rowCount) return UNKNOWN;
-    await log(c, userId, { change: "rename", workspaceId: id, name });
+    const old = (await c.query<{ name: string }>("select name from workspace where id = $1 for update", [id])).rows[0];
+    if (!old) return UNKNOWN;
+    await c.query("update workspace set name = $2 where id = $1", [id, name]);
+    await log(c, userId, { change: "rename", workspaceId: id, name, from: old.name, to: name });
     return { id };
   }));
 }
@@ -111,9 +120,12 @@ export async function changeWorkspaceSource(pool: pg.Pool, userId: string, id: s
   const source = checkSource(sent);
   if ("message" in source) return source;
   return withTx(pool, async (c) => {
-    if (!(await c.query("update workspace set source_kind = $2, source_value = $3 where id = $1", [id, source.kind, source.value])).rowCount) return UNKNOWN;
+    const old = (await c.query<{ name: string; source_kind: WorkspaceSource["kind"]; source_value: string | null }>(
+      "select name, source_kind, source_value from workspace where id = $1 for update", [id])).rows[0];
+    if (!old) return UNKNOWN;
+    await c.query("update workspace set source_kind = $2, source_value = $3 where id = $1", [id, source.kind, source.value]);
     await c.query("delete from workspace_match where workspace_id = $1", [id]);
-    await log(c, userId, { change: "source", workspaceId: id, source });
+    await log(c, userId, { change: "source", workspaceId: id, name: old.name, from: inWords(old.source_kind, old.source_value), to: inWords(source.kind, source.value) });
     return { id };
   });
 }
@@ -127,7 +139,8 @@ export async function addWorkspaceRepo(pool: pg.Pool, userId: string, id: string
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*)\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/.test(given)) return down(400, "Give the repo as owner/name, such as acme/widgets.");
   const url = `https://github.com/${given}`;
   return withTx(pool, async (c) => {
-    if (!(await c.query("select 1 from workspace where id = $1 for update", [id])).rowCount) return UNKNOWN;
+    const w = (await c.query<{ name: string }>("select name from workspace where id = $1 for update", [id])).rows[0];
+    if (!w) return UNKNOWN;
     // Two owners adding a new repo at once would each insert it, in two letter cases.
     await c.query("select pg_advisory_xact_lock(447, hashtext(lower($1)))", [url]);
     const held = (await c.query<{ id: string; url: string }>("select id, url from repo where lower(url) = lower($1) order by url limit 1", [url])).rows[0]
@@ -135,7 +148,7 @@ export async function addWorkspaceRepo(pool: pg.Pool, userId: string, id: string
     const repo = repoName(held.url);
     const added = await c.query("insert into workspace_repo (workspace_id, repo_id) values ($1, $2) on conflict do nothing", [id, held.id]);
     if (!added.rowCount) return down(409, `${repo} is already in this Workspace.`);
-    await log(c, userId, { change: "add-repo", workspaceId: id, repo });
+    await log(c, userId, { change: "add-repo", workspaceId: id, name: w.name, to: repo });
     return { id };
   });
 }
@@ -144,14 +157,15 @@ export async function addWorkspaceRepo(pool: pg.Pool, userId: string, id: string
 export async function removeWorkspaceRepo(pool: pg.Pool, userId: string, id: string, sent: string): Promise<WorkspaceOutcome> {
   const url = `https://github.com/${sent.trim()}`;
   return withTx(pool, async (c) => {
-    if (!(await c.query("select 1 from workspace where id = $1 for update", [id])).rowCount) return UNKNOWN;
+    const w = (await c.query<{ name: string }>("select name from workspace where id = $1 for update", [id])).rows[0];
+    if (!w) return UNKNOWN;
     const gone = (await c.query<{ url: string }>(
       `delete from workspace_repo wr using repo r where wr.workspace_id = $1 and r.id = wr.repo_id and lower(r.url) = lower($2) returning r.url`, [id, url])).rows[0];
     if (!gone) return down(404, `${sent.trim() || "That repo"} isn't in this Workspace.`);
     await c.query(
       `delete from workspace_match m using backlog_source s where m.workspace_id = $1 and s.id = m.source_id and s.adapter = $2 and s.url = $3`,
       [id, REPO_SOURCE, repoSourceUrl(repoName(gone.url))]);
-    await log(c, userId, { change: "remove-repo", workspaceId: id, repo: repoName(gone.url) });
+    await log(c, userId, { change: "remove-repo", workspaceId: id, name: w.name, from: repoName(gone.url) });
     return { id };
   });
 }
@@ -183,9 +197,10 @@ export const WORKSPACE_CLAIMABLE = `(${OWNED} or not exists (select from backlog
 
 /**
  * Gives a claimed item to the Workspace that matched it first, unless one owns it. Part of the claim's transaction, so
- * an item has one owner however many Workspaces match it.
+ * an item has one owner however many Workspaces match it. False when the item is from a Workspace's repo and none owns or
+ * matches it any more, so it can't be claimed.
  */
-export async function ownAtClaim(c: pg.PoolClient, itemId: string): Promise<void> {
+export async function ownAtClaim(c: pg.PoolClient, itemId: string): Promise<boolean> {
   await c.query(
     `update item i set workspace_released_at = null, workspace_id = f.id, workspace_label = f.label
      from (select w.id, case when w.source_kind = 'label' then w.source_value else $2 end as label
@@ -194,6 +209,21 @@ export async function ownAtClaim(c: pg.PoolClient, itemId: string): Promise<void
      where i.id = $1 and not ${OWNED}`,
     [itemId, OPT_IN_LABEL],
   );
+  return (await c.query(
+    `select 1 from item i join backlog_source s on s.id = i.source_id where i.id = $1 and (s.adapter <> $2 or ${OWNED})`, [itemId, REPO_SOURCE])).rowCount === 1;
+}
+
+/**
+ * Every budget the factory's work can spend, as the rate-limit tracker names them: each installation a repo is in, and
+ * the board token of each user whose board a Workspace takes PBIs from.
+ */
+export async function rateLimitKeys(pool: pg.Pool): Promise<{ installations: string[]; boards: string[] }> {
+  const installations = (await pool.query<{ id: string }>(
+    "select distinct installation_id::text as id from repo where installation_id is not null order by id")).rows.map((r) => r.id);
+  const addresses = (await pool.query<{ address: string }>(
+    "select distinct source_value as address from workspace where source_kind = 'board' order by address")).rows;
+  const owners = addresses.flatMap(({ address }) => parseBoard(address)?.owner ?? []);
+  return { installations, boards: [...new Set(owners.filter((o) => o.type === "user").map((o) => boardKey(o.login)))] };
 }
 
 /** The name of the Workspace that owns the item, or null. */

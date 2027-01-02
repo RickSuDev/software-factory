@@ -55,6 +55,9 @@ export function runToken(secret: string, runId: string, generation: number): str
   return createHmac("sha256", secret).update(`${runId}:${generation}`).digest("hex");
 }
 
+/** The cell API's rate-limit scope: a tracker can have no installation of its own, when every repo is a Workspace's (#447). */
+export type CellRateLimits = Omit<RateLimitScope, "installation"> & { installation: string | null };
+
 export type CellApiDeps = {
   pool: pg.Pool;
   secret: string;
@@ -84,10 +87,11 @@ export type CellApiDeps = {
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
   /**
-   * #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. Once GitHub has said the
-   * installation's limit is reached, the cell API sends nothing until the reset and answers 503 naming it.
+   * #826: the rate-limit tracker, and the installation of config/sources.yml, or null without one. A run's calls go to
+   * the installation its repo is in (#447), or to that one when the repo's row names none. Once GitHub has said the
+   * run's installation's limit is reached, the cell API sends nothing there until the reset and answers 503 naming it.
    */
-  rateLimits?: RateLimitScope;
+  rateLimits?: CellRateLimits;
   /**
    * #826: the tracker's key for the owner's board token a source's board reads go on, when they do (Source.board), so
    * the cell API answers 503 during that token's hold too rather than sleeping it out.
@@ -494,7 +498,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 type Run = {
   run_id: string; item_id: string; generation: number; state: string; source_id: string; external_id: string; title: string;
   run_number: number; started_at: Date; next_stage: string | null; branch: string | null; pr_number: number | null; locked_files: string[] | null;
-  features_lock_sha: string | null; config_sha: string | null; sop_version: string | null; repo_url: string | null; trusted_bot: string | null;
+  features_lock_sha: string | null; config_sha: string | null; sop_version: string | null; repo_url: string | null; trusted_bot: string | null; installation_id: string | null;
   scenario_notes: string[]; address_first: boolean;
 };
 type Call = { c: pg.PoolClient; run: Run; body: Record<string, unknown>; query: URLSearchParams; now: Date };
@@ -559,7 +563,7 @@ async function lockRun(c: pg.PoolClient, runId: string): Promise<Run | null> {
   const r = await c.query<Run>(
     `select r.id as run_id, i.id as item_id, i.lease_generation as generation, i.state, i.source_id, i.external_id, i.title,
        r.run_number, r.started_at, r.next_stage, r.branch, r.pr_number, r.locked_files, r.features_lock_sha, r.config_sha, r.sop_version, r.scenario_notes, r.address_first,
-       repo.url as repo_url, repo.trusted_bot
+       repo.url as repo_url, repo.trusted_bot, repo.installation_id::text as installation_id
      from run r join item i on i.id = r.item_id left join repo on repo.id = r.repo_id
      where r.id = $1 for update of i`,
     [runId],
@@ -1058,7 +1062,7 @@ const routes: Record<string, Route> = {
   // processes saved were read before the transaction opened, as for every route.
   "GET rate-limit": async (deps) => {
     const scope = deps.rateLimits;
-    return { hold: holdJson(scope ? scope.limits.limitReached(scope.installation) : null) };
+    return { hold: holdJson(scope?.installation ? scope.limits.limitReached(scope.installation) : null) };
   },
 
   // #1166: GitHub refused one of the cell's own requests for its rate limit. The hold it announced is kept by the cell
@@ -1067,7 +1071,7 @@ const routes: Record<string, Route> = {
   "POST rate-limit": async (deps, { c, body }) => {
     const scope = deps.rateLimits;
     const answer = rateLimitReportOf(body);
-    if (!scope) return { hold: null };
+    if (!scope?.installation) return { hold: null };
     const now = scope.limits.now();
     const found = holdOf(scope.installation, answer, now);
     if (!found) return { hold: null };
@@ -2121,8 +2125,7 @@ const routes: Record<string, Route> = {
  * user's sign-in token or none, gets 401 before anything else. A wrong or stale run token gets 409 next, a bad request
  * from the current generation gets 400, and either way nothing is written.
  */
-export function cellApi(given: CellApiDeps): Handler {
-  const deps = paced(given);
+export function cellApi(deps: CellApiDeps): Handler {
   const now = deps.now ?? (() => new Date());
   // A run's config_sha never changes, so each (repo, config_sha) is read once. Only successful reads are kept.
   const grants = new Map<string, Grant>();
@@ -2130,8 +2133,8 @@ export function cellApi(given: CellApiDeps): Handler {
     const m = /^([0-9a-f-]{36})\.(\d{1,9})\.([0-9a-f]{64})$/.exec(credential);
     if (!m || !uuid.test(m[1])) return null;
     // A database outage is a check that can't run, so the cell gets 503, not the 401 of a bad credential.
-    const r = await deps.pool.query<{ generation: number; state: string; config_sha: string | null; repo_url: string | null }>(
-      `select i.lease_generation as generation, i.state, r.config_sha, repo.url as repo_url
+    const r = await deps.pool.query<{ generation: number; state: string; config_sha: string | null; repo_url: string | null; installation_id: string | null }>(
+      `select i.lease_generation as generation, i.state, r.config_sha, repo.url as repo_url, repo.installation_id::text as installation_id
        from run r join item i on i.id = r.item_id left join repo on repo.id = r.repo_id where r.id = $1`,
       [m[1]],
     ).catch((e) => {
@@ -2145,7 +2148,7 @@ export function cellApi(given: CellApiDeps): Handler {
     let grant = grants.get(key);
     if (!grant) {
       try {
-        grant = { webTools: deps.webToolsOf(await deps.repoHost.readFile(repo, row.config_sha, ".factory/config.yml")) };
+        grant = { webTools: deps.webToolsOf(await paced(deps, row.installation_id).repoHost.readFile(repo, row.config_sha, ".factory/config.yml")) };
       } catch (e) {
         throw new GatewayUnavailable(`can't read ${key}:.factory/config.yml: ${String(e)}`);
       }
@@ -2192,7 +2195,7 @@ export function cellApi(given: CellApiDeps): Handler {
           const run = uuid.test(m[1]) ? await lockRun(c, m[1]) : null;
           if (!current(deps.secret, run, token)) throw new Fenced();
           if (body instanceof Error) throw body;
-          return route(deps, { c, run, body, query: url.searchParams, now: now() });
+          return route(paced(deps, run.installation_id), { c, run, body, query: url.searchParams, now: now() });
         });
         json(res, 200, result);
       } catch (e) {
@@ -2218,10 +2221,13 @@ export function cellApi(given: CellApiDeps): Handler {
  * #826: `deps` whose repo host, backlogs and flaky tracker send GitHub nothing once it has said the installation's
  * limit is reached, or a board's token's, throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
  * running cell's work isn't starved by the background reads. A used-up search budget stops searchIssues alone (#1556). Without a tracker, `deps` as they are.
+ * #447: the installation is `of`, the one the run's repo is in, and its routes' `rateLimits` name it, or the one of
+ * config/sources.yml when the repo's row has none. Flaky-test issues are filed through the latter whatever the repo.
  */
-function paced(deps: CellApiDeps): CellApiDeps {
-  const scope = deps.rateLimits;
-  if (!scope) return deps;
+function paced(deps: CellApiDeps, of: string | null): CellApiDeps {
+  if (!deps.rateLimits) return deps;
+  const configured = deps.rateLimits.installation;
+  const scope = { ...deps.rateLimits, installation: of ?? configured };
   // Each key the target's calls may go on is checked, so even a hold short enough for the Octokit hook to sleep out is
   // answered 503 here, rather than slept with the cell's transaction open.
   const guard = <T extends object>(target: T, keys: string[]): T => new Proxy(target, {
@@ -2237,15 +2243,17 @@ function paced(deps: CellApiDeps): CellApiDeps {
       };
     },
   });
-  const installation = [scope.installation];
+  const only = (id: string | null) => (id === null ? [] : [id]);
+  const installation = only(scope.installation);
   return {
     ...deps,
+    rateLimits: scope,
     repoHost: guard(deps.repoHost, installation),
     backlogFor: (id) => {
       const board = deps.boardOf?.(id) ?? scope.board;
       return guard(deps.backlogFor(id), board ? [...installation, board] : installation);
     },
-    ...(deps.flakyTracker ? { flakyTracker: guard(deps.flakyTracker, installation) } : {}),
+    ...(deps.flakyTracker ? { flakyTracker: guard(deps.flakyTracker, only(configured)) } : {}),
   };
 }
 

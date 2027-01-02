@@ -2263,8 +2263,10 @@ A task that touches one of them follows this section and does not restate it.
       so the tracker records GitHub's 304 and its rate-limit headers, not the remembered answer's.
       `backgroundHold` holds the board poll (`pollOnce`) and the scheduler's CI reads (`tick`) while 10% or less of the budget is left, until the reset, and while a refusal's wait stands.
       The tracker logs one line per hold, naming the installation, what is left and the reset time.
-      #1165: `scopeHold` answers the hold on a `RateLimitScope`'s installation, its `board` key or any of its `boards` keys, each an owner's board token, whichever ends latest.
+      #1165: `scopeHold` answers the hold on a `RateLimitScope`'s installation, its `board` key or any of its `boards` keys, each an owner's board token, or any of its `installations` (#447), whichever ends latest.
       The worker's tick passes `boards`, the `board` key of every source on a user's board, so a hold on any owner's board token alone stops it claiming.
+      #447: on each pass it adds what `rateLimitKeys` in `src/store/workspaces.ts` answers: the installation of every repo's row as `installations`, and the board token of each user whose board a Workspace takes PBIs from.
+      With no installation from `config/sources.yml`, the first of those repos' takes its place.
       While it answers one, `tick` returns before `startNext`, so no item is claimed, a Start now item and a red main's bug item included, and no item changes.
       The first tick after the reset claims in the usual order.
       A board token's line names the owner's board token, not an installation, and every hold's line says the scheduler claims no item.
@@ -2315,7 +2317,7 @@ A task that touches one of them follows this section and does not restate it.
       The worker prints the line in `src/worker/start-lines/1320.ts` as it starts.
     - **Cells pace their GitHub calls through the one tracker (#1166).**
       `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/rate-limit.ts`.
-      Before each request it asks `rateLimitHold`, the cell API's `GET /rate-limit`, which answers the cell API tracker's `limitReached` for the run's installation, refreshed from the hold store before the route's transaction as for every route.
+      Before each request it asks `rateLimitHold`, the cell API's `GET /rate-limit`, which answers the cell API tracker's `limitReached` for the run's installation, `repo.installation_id` or else that of `config/sources.yml` (#447), refreshed from the hold store before the route's transaction as for every route.
       It keeps the later of that hold and one of its own, from the refusals it was given and the holds the cell API answered, so a cell API that can't be asked leaves it to the last hold it knew of.
       Under a hold a read waits out a minute or less and throws `RateLimitedCall` for longer, sending nothing, so the attempt stops as #1167 says; a write, any request but a GET or a GraphQL query, sleeps the hold out, at most `HELD_WRITE_LEASE_CHECK_MS` (a minute) at a time, and asks again before it goes.
       After each sleep a held write calls `lease`, the cell API's lease renewal: a lease that moved on throws `LeaseLost` and an answer with `stop` throws `Stop` from `src/cell/retry.ts`, so a write never goes once its cell is fenced off or stopped, and the wait ends with nothing sent.
@@ -4279,7 +4281,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   Write failing tests:**
   - **Claim order.**
     #447: of the items of a `github-repo` source, it picks only those a Workspace owns or has a `workspace_match` row for (`WORKSPACE_CLAIMABLE` in `src/store/workspaces.ts`).
-    `ownAtClaim` then gives an unowned one to the Workspace that matched it first, in the claim's transaction.
+    `ownAtClaim` then gives an unowned one to the Workspace that matched it first, in the claim's transaction and before its other writes.
+    It answers false when an owner's change took the last match away after the pick, and `claimNext` then claims nothing and answers null.
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
     With `bugOnly`, it picks nothing else (PBI 562).
     Then it picks an item that counts as Start now,
@@ -5732,6 +5735,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     #447: `PollDeps.takes`, which the Workspaces' poll gives, decides it instead for a repo in a Workspace.
     `workspaces(deps).poll()` in `src/watcher/workspaces.ts` reads the Workspaces, stores which issues each one matches in `workspace_match`, and runs `pollOnce` over each of their repos.
     It lists every matched issue on every poll, so a new or changed Workspace takes in older issues too.
+    An owned item is listed only while `takes` holds, its owner's label still on, so another Workspace's match never returns a withdrawn one.
+    `boards()` there keeps one adapter per board and repo until one of its calls fails, and then looks the App's installation up again.
     After each repo's `pollOnce` it sets `workspace_released_at` on each owned item that is Done, Abandoned or Failed and whose issue is closed.
     The worker runs it on `POLL_INTERVAL_MS` as "polling the Workspaces".
     `takeIn` in `src/watcher/poller.ts` inserts no item for an issue that the other kind of source, a board of `config/sources.yml` or a Workspace's repo, holds already.
@@ -8873,6 +8878,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The poller writes `item.board_priority` on each poll through `boardPriority(fields)`:
     the `Priority` field when it's a whole number from 1 to 5,
     else 3.
+    #447: an item whose copy carries `priorityUnread`, as `repoBacklog` reads it, keeps the `board_priority` it has.
+    The Workspaces' poll takes the mark off an item it lists that no Workspace with a board matches, so that one gets 3.
     Null,
     before any poll,
     counts as 3.
@@ -10809,7 +10816,8 @@ from spec §6 rows 1 to 7:
   and for a setting change its actor,
   setting,
   old and new values and reason,
-  and for a priority change its actor and its old and new priority (#755).
+  and for a priority change its actor and its old and new priority (#755),
+  and for a Workspace change its actor, `change`, `workspace` (the name), `from` and `to` (#447).
   No other field of a payload reaches the response.
   `POST /v1/items/{id}/decisions` takes `{kind, text}` and runs `decide`,
   answering 403 when it's forbidden and 409 when it's ignored.
@@ -11201,7 +11209,7 @@ from spec §6 rows 1 to 7:
   and `POST /v1/workspaces/{id}/repos` and `POST /v1/workspaces/{id}/repos/remove` take `{ repo }` as `owner/name`.
   A `source` is `{ kind, value }`, with the kind `board`, `label` or `all` and a board's address or a label as its value.
   They answer 400 for a value that can't be used, 404 for an unknown Workspace or a repo that isn't in it, and 409 for a name another Workspace has or a repo already in it.
-  Each change writes an event of kind `workspace`, and `submitWorkspace` in `web/src/forms.ts` sends the forms.
+  Each change writes an event of kind `workspace`, whose payload holds `change`, `workspaceId`, `name`, `from` and `to`, and `submitWorkspace` in `web/src/forms.ts` sends the forms.
   The page ends with a Global settings section that says there are none yet.
   `GET /v1/items/{id}` answers `workspace`, the name of the Workspace that owns the item or null, which Run detail shows as "Workspace: <name>".
   The API and the SPA now take PBI 439's acceptance of a proposed rewrite too.

@@ -434,22 +434,26 @@ describe("the worker lock", dbTest, () => {
     const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('fake', 'https://github.com/acme/held') returning id")).rows[0].id;
     const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [source])).rows[0].id;
     await db.pool.query("insert into run (item_id, next_stage, config_sha, repo_id, sop_version) values ($1, 'green', 'pinned', $2, 'v0')", [itemId, repo]);
+    // The board holds the item, so no poll between the runs withdraws it.
+    const board = fakeBacklog();
+    await board.seed({ externalId: "1" });
     const reset = new Date(Date.now() + 3_600_000);
     const budget = (remaining: number) => ({
       status: 200,
       headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": String(Math.floor(reset.getTime() / 1000)) },
     });
-    const run = async (app: string, octoLeft: number) => {
+    const run = async (app: string, octoLeft: number, o: { installation?: string; otherLeft?: number } = { installation: "acme" }) => {
       const holds: string[] = [];
       const rateLimits = new GitHubRateLimits({ log: (l) => void holds.push(l) });
       rateLimits.record("acme", budget(4800));
       rateLimits.record(boardKey("octo"), budget(octoLeft));
+      if (o.otherLeft !== undefined) rateLimits.record("4471", budget(o.otherLeft));
       const started: string[] = [];
       const launcher = { start: async (env: Record<string, string>) => (started.push(env.ITEM_ID), "cell"), stop: async () => {} };
       const one = deps(app);
       const w = await start({
-        ...one.d, launcher, tickMs: 600_000, pollMs: 600_000, rateLimits, installation: "acme",
-        sources: [{ id: source, adapter: fakeBacklog().adapter, installation: "acme", board: boardKey("octo") }],
+        ...one.d, launcher, tickMs: 600_000, pollMs: 600_000, rateLimits, ...(o.installation ? { installation: o.installation } : {}),
+        sources: [{ id: source, adapter: board.adapter, installation: "acme", board: boardKey("octo") }],
       });
       await waitFor("the worker ticks", () => ticks(w) > 0);
       await w.stop();
@@ -459,6 +463,12 @@ describe("the worker lock", dbTest, () => {
     assert.deepEqual(held.started, [], "a cell started under a hold on the owner's board token");
     assert.equal((await db.pool.query<{ state: string }>("select state from item where id = $1", [itemId])).rows[0].state, "Queued");
     assert.ok(held.holds.some((l) => l.includes("owner octo's board token") && l.includes("the scheduler claims no item")), held.holds.join("\n"));
+    // #447: so does a hold on the installation of a repo in a Workspace, with or without a sources file's own.
+    await db.pool.query("insert into repo (host_adapter, url, installation_id) values ('github', 'https://github.com/globex/gears', 4471)");
+    for (const installation of ["acme", undefined]) {
+      const other = await run(`other-held-${installation}`, 4800, { ...(installation ? { installation } : {}), otherLeft: 400 });
+      assert.deepEqual(other.started, [], `a cell started under a hold on another repo's installation (${installation})`);
+    }
     const free = await run("board-free", 4800);
     assert.deepEqual(free.started, [itemId], "a worker with nothing held claims the item");
   });
@@ -629,7 +639,7 @@ describe("the worker lock", dbTest, () => {
     /** Stands in for the tracker, counting the times the worker starts and stops its reads. */
     function shared() {
       const n = { started: 0, stopped: 0 };
-      const rateLimits = { share: () => (n.started++, () => void n.stopped++) } as unknown as NonNullable<WorkerDeps["rateLimits"]>;
+      const rateLimits = { share: () => (n.started++, () => void n.stopped++), refresh: async () => {}, backgroundHold: () => null } as unknown as NonNullable<WorkerDeps["rateLimits"]>;
       return { n, rateLimits };
     }
 

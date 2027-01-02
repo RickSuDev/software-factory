@@ -18,7 +18,7 @@ export type ItemWait = { before: string; reason: WaitReason; from: Date; to: Dat
 /** Every wait recorded before one stage: how many there are, and how long the ended ones lasted together. */
 export type WaitTotal = { before: string; count: number; endedMs: number };
 
-/** The most waits read before one stage. An item low in the queue gains a few each time others are claimed past it. */
+/** The most waits read before one stage. A claim of another item adds none while every slot is taken again (`stillFull`). */
 export const WAITS_PER_STAGE = 50;
 
 /**
@@ -47,23 +47,31 @@ export async function itemWaits(c: pg.Pool | pg.PoolClient, itemId: string): Pro
   return (await waitsWithTotals(c, itemId)).waits;
 }
 
-/** An item a tick left unclaimed though it's ready for `before`: Queued, or SignOff or NeedsInput with an answer. */
-export type ReadyItem = { id: string; before: string; held: boolean; blocked: boolean };
+/**
+ * An item a tick left unclaimed though it's ready for `before`: Queued, or SignOff or NeedsInput with an answer.
+ * `stillFull` is set when its open wait before that stage is on the WIP limit and every slot is taken as the tick ends,
+ * so the limit that held it holds it still, though a slot may have been free and filled in between.
+ */
+export type ReadyItem = { id: string; before: string; held: boolean; blocked: boolean; stillFull: boolean };
 
 /**
  * Records why each ready item is still unclaimed as the tick at `now` ends, with `why` giving each one's reason. A wait
  * that goes on with the same reason before the same stage is left as it is, so a tick that changes nothing writes
  * nothing. Any other open wait ends at `now`, that of an item no longer ready included. A wait that this tick's own
  * claim ended goes on when the claim's cell failed to start and the reason is the same, so an item whose cell fails to
- * start on every tick has one wait. An item whose row another
- * session holds locked is left for a later tick, since a new row's reference to it would wait for that lock.
+ * start on every tick has one wait. `why` is told when an open wait on the WIP limit may go on (`stillFull`), so that a
+ * slot freed and filled again adds no waits to the items left. An item whose row another session holds locked is left
+ * for a later tick, since a new row's reference to it would wait for that lock.
  */
 export async function recordWaits(pool: pg.Pool, now: Date, why: (i: ReadyItem) => WaitReason): Promise<void> {
   await withTx(pool, async (c) => {
     const ready = (await c.query<ReadyItem>(
-      `select i.id, i.held, cardinality(i.blocked_by) > 0 as blocked, coalesce(
-         (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1), 'understand') as before
-       from item i where i.state = 'Queued' or ${ANSWERED}`,
+      `select i.*, i.before is not distinct from w.stage_id
+           and (select count(*) from item where state = 'InProgress') >= (select current_wip from wip_policy limit 1) as "stillFull"
+       from (select i.id, i.held, cardinality(i.blocked_by) > 0 as blocked, coalesce(
+           (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1), 'understand') as before
+         from item i where i.state = 'Queued' or ${ANSWERED}) i
+       left join item_wait w on w.item_id = i.id and w.to_at is null and w.reason = 'wip_limit'`,
     )).rows;
     const found = [ready.map((i) => i.id), ready.map((i) => i.before), ready.map(why)];
     // Only the items whose record changes are locked, so a claim seldom finds one locked and passes it over.

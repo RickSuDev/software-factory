@@ -9278,6 +9278,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     With every slot taken, no Start now item to claim and no slot handed back on a loan, the scheduler reads CI and PRs only to decide whether to recall a loan and to report a CI wait that has ended, so an item that also waits on CI is recorded as waiting on the WIP limit.
 
+    An item already waiting on the WIP limit goes on waiting on it when a slot frees and the tick's claims take every slot again, so the claims of other items add no waits to its record.
+
+    It does so whatever the tick found while that slot was free: items ahead in the claim order, the review capacity, CI on its commit, GitHub's rate limit on its stage, or a PR that merged or closed.
+
+    Its hold, its blocker, a failure, or anything that stops every claim is still recorded as a new reason, and a Start now item over the limit never goes on this way.
+
     Recording never waits for a locked item: a later tick records the reason of an item whose row another session holds locked.
 
     Recording a reason changes neither when an item is claimed nor in what order.</li>

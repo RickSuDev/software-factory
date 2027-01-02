@@ -595,6 +595,108 @@ describe("scheduler", dbTest, () => {
       assert.deepEqual(await reasons(openPr), [["open-pr", "review_capacity", true]]);
     });
 
+    /** An item that holds a slot, its lease good for the whole test. */
+    const running = (externalId: string) => item(externalId, "InProgress", `lease_generation = 1, lease_owner = 'scheduler', lease_expires = '${later(99_999).toISOString()}'`);
+    const done = (id: string) => db.pool.query("update item set state = 'Done' where id = $1", [id]);
+    /** Frees the slot `holder` has, and ticks as another item, first in line, takes it. Then ticks with the slot taken. */
+    const claimPast = async (holder: string, externalId: string, at: number) => {
+      await done(holder);
+      const ahead = await item(externalId, "Queued", "backlog_rank = 1");
+      await run(later(at));
+      assert.equal((await state(ahead)).state, "InProgress");
+      await db.pool.query("update item set lease_expires = $2 where id = $1", [ahead, later(99_999)]);
+      await run(later(at + 1));
+      return ahead;
+    };
+
+    test("a long usage pause stays on Run detail after other items were claimed past it", async () => {
+      const low = await item("99", "Queued", "backlog_rank = 99");
+      await db.pool.query("update wip_policy set usage_paused_until = $1", [later(720)]);
+      await run();
+      let holder = await running("98");
+      await done(holder);
+      for (let i = 0; i < 26; i++) holder = await claimPast(holder, String(i + 1), 720 + i * 40);
+      const { waits, totals } = await waitsWithTotals(db.pool, low);
+      assert.deepEqual(waits, [
+        { before: "understand", reason: "usage_pause", from: NOW, to: later(720) },
+        { before: "understand", reason: "claim_order", from: later(720), to: later(721) },
+        { before: "understand", reason: "wip_limit", from: later(721), to: null },
+      ]);
+      assert.equal(totals[0].count, 3);
+    });
+
+    /** A PR item whose CI still runs. */
+    const onCi = async (externalId: string) => {
+      const id = await prItem(externalId, "Queued");
+      Object.assign(repoHost.prs.find((p) => p.branch === `b${externalId}`)!, { headSha: "abc1234" });
+      repoHost.ciChecks.set(`${REPO}@abc1234`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(60_000),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "pr-review", attempt: 1, sha: "abc1234", since: ago(60_000).toISOString(), capMinutes: 90 } }));
+      return id;
+    };
+    // Each reason that only a tick with a slot to fill finds, with an item it holds.
+    const needsASlot: [string, string, () => Promise<string>][] = [
+      ["claim_order", "understand", () => item("50", "Queued", "backlog_rank = 99")],
+      // The InReview item lends its slot, so at review capacity a claim still fills it.
+      ["review_capacity", "open-pr", async () => {
+        await db.pool.query("update wip_policy set review_capacity = 1");
+        await prItem("51", "InReview");
+        return atOpenPr("50");
+      }],
+      ["ci", "pr-review", () => onCi("50")],
+      ["rate_limit", "understand", async () => {
+        const id = await item("50", "Queued", "backlog_rank = 99");
+        await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(60_000),
+          payload: { event: "rate_limited", from: "InProgress", to: "Queued", stageId: "understand", attempt: 1, until: later(1000).toISOString() } }));
+        return id;
+      }],
+      ["pr_gone", "pr-review", async () => {
+        const id = await prItem("50", "Queued");
+        Object.assign(repoHost.prs.find((p) => p.branch === "b50")!, { open: false, merged: true });
+        return id;
+      }],
+    ];
+    for (const [reason, before, left] of needsASlot) {
+      test(`an item left on ${reason} as a slot fills gets no more waits each time the slot frees and fills again`, async () => {
+        const id = await left();
+        let holder = await running("98");
+        for (let i = 0; i < 4; i++) holder = await claimPast(holder, String(i + 1), i * 10);
+        assert.deepEqual(await itemWaits(db.pool, id), [{ before, reason, from: NOW, to: later(1) }, { before, reason: "wip_limit", from: later(1), to: null }]);
+      });
+    }
+
+    test("a wait on the WIP limit ends when the freed slot stays free, and when something else stops every claim", async () => {
+      const id = await onCi("50");
+      const holder = await running("98");
+      await run();
+      await db.pool.query("update wip_policy set usage_paused_until = $1", [later(2)]);
+      await run(later(1));
+      await run(later(2));
+      await done(holder);
+      await run(later(3));
+      assert.deepEqual((await itemWaits(db.pool, id)).map((w) => [w.reason, w.from]),
+        [["wip_limit", NOW], ["usage_pause", later(1)], ["wip_limit", later(2)], ["ci", later(3)]]);
+    });
+
+    test("with every slot taken, GitHub's rate limit on the whole tick still ends a wait on the WIP limit", async () => {
+      const id = await item("50", "Queued");
+      await running("98");
+      await run();
+      await tick({ pool: db.pool, launcher, now: later(1), killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: () => ({ until: later(9) }), hold: () => ({ until: later(9) }) }, installation: "acme" } as never });
+      assert.deepEqual(await reasons(id), [["understand", "wip_limit", false], ["understand", "rate_limit", true]]);
+    });
+
+    test("an item marked Start now while it waits on the WIP limit stops waiting on it, and the one behind it doesn't", async () => {
+      const [id, plain] = [await onCi("50"), await onCi("51")];
+      await running("98");
+      await run();
+      await override("start_now", id);
+      for (let i = 1; i <= 2; i++) await run(later(i));
+      assert.deepEqual(await reasons(id), [["pr-review", "wip_limit", false], ["pr-review", "ci", true]]);
+      assert.deepEqual(await reasons(plain), [["pr-review", "wip_limit", true]]);
+    });
+
     test("only the newest waits before each stage are read, and the totals count them all", async () => {
       const id = await item("1", "Queued");
       const n = WAITS_PER_STAGE + 10;

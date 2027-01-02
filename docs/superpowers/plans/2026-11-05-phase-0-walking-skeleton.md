@@ -8889,6 +8889,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     a Start now item over the limit, a PR item into its own kept slot, and other work into a slot left over or lent, though at review capacity never an item that resumes at open-pr into a lent one.
     The rest wait on `review_capacity` or `claim_order`, as they would had the cell started.
     `claimFree` shares the slots even when the claim of a returned loan's lender halts, so this holds there too.
+    An open wait on `wip_limit` goes on when every slot is taken again as the tick ends, though the tick had a slot to fill.
+    `recordWaits` marks such an item `stillFull`, and `whyLeft` then keeps `wip_limit` over the reasons a tick finds only with a slot to fill:
+    `claim_order`, `review_capacity`, and the item's own `ci`, `rate_limit` or `pr_gone`.
+    So another item's claim adds no rows to the items left.
+    A hold, a blocker, a failure and whatever stops every claim are recorded all the same, and an item that counts as Start now never keeps `wip_limit` this way.
+    An item with no open wait on `wip_limit` gets the reason the tick found.
     `WAIT_REASONS` in `src/core/wait-reasons.ts` holds the words for each.
     A wait with the same reason before the same stage is left as it is, so ten ticks write one row and a restarted scheduler carries it on.
     A tick that throws before it reaches the WIP limit records `failed_tick` too, unless it had found the reason already.

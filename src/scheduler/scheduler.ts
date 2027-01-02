@@ -139,8 +139,23 @@ function couldTake(left: Left, i: ReadyItem): boolean {
   return left.open.lent.length > 0 && !left.startNow.has(i.id) && !(left.capped && i.before === "open-pr");
 }
 
-/** #603: why the tick left `i` unclaimed. Its own hold or blocker comes first, since it's held back with or without a free slot. */
+/** #603: the reasons a tick finds only once it has a slot to fill, so a tick that finds every slot taken misses them. */
+const NEEDS_A_SLOT: ReadonlySet<WaitReason> = new Set(["claim_order", "review_capacity", "ci", "rate_limit", "pr_gone"]);
+
+/**
+ * #603: why the tick left `i` unclaimed. An item that waited on the WIP limit still does when the tick's claims filled
+ * every slot again: the next tick would find the limit full, so any reason seen only while the slot was free would add
+ * two waits to every item left, each time another is claimed. Whatever stops every claim is recorded all the same, and
+ * so is a failure. An item the limit doesn't hold never goes on waiting on it.
+ */
 function whyLeft(left: Left, i: ReadyItem): WaitReason {
+  const found = whyNow(left, i);
+  const limitApplies = (left.rest === "claim_order" || left.rest === "wip_limit") && !left.overLimit.has(i.id);
+  return i.stillFull && limitApplies && NEEDS_A_SLOT.has(found) ? "wip_limit" : found;
+}
+
+/** #603: what this tick alone found to hold `i`. Its own hold or blocker comes first, since it's held back with or without a free slot. */
+function whyNow(left: Left, i: ReadyItem): WaitReason {
   if (i.held) return "hold";
   if (i.blocked) return "blocker";
   const own = left.each.get(i.id);

@@ -20,6 +20,7 @@ import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
+import { judgedChecks, readinessRecords } from "../store/readiness-records.ts";
 import { itemPolicies } from "../store/policy-results.ts";
 import { proposedRewrites } from "../store/rewrites.ts";
 
@@ -101,10 +102,13 @@ export async function itemDetail(
     ? [...new Set<string>([...stored.map((f) => f.path), ...(run.locked_files ?? [])])].sort()
       .map((path) => stored.find((f) => f.path === path) ?? { path, text: MISSING })
     : stored;
+  const readiness = await readinessChecks(pool, id);
   return {
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null },
     run, stages, files, policies, question,
-    readiness: await readinessChecks(pool, id),
+    readiness,
+    // #528: what each readiness check of the item judged and why, or null for one from before that was kept.
+    judged: judgedChecks(readiness, await readinessRecords(pool, id)),
     durations: await itemTime(pool, id, item.state, now),
     canOperate,
     criteria: signing && run?.acceptance_criteria ? criteriaWithScenarios(run.acceptance_criteria, pending) : null,

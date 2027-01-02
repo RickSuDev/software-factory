@@ -179,6 +179,18 @@ export type ReadinessCheck = {
   effort?: string | null; tokensIn: number; tokensOut: number; costUsd: number; ranAt: string; verdict?: CheckVerdict; child?: string;
 };
 
+/** #528: one readiness check of the item, with the record of what it judged and why, or null when none was kept. */
+export type JudgedCheck = {
+  at: string; verdict?: CheckVerdict;
+  record: {
+    verdict: "passed" | "failed";
+    criteria: { line: string; result: "passed" | "failed"; reason: string }[];
+    acceptanceCriteria: { text: string; canBeScenario: boolean; reason: string }[];
+    openQuestions: string[];
+    otherFailures?: string[];
+  } | null;
+};
+
 export type ItemDurations = {
   totalMs: number | null;
   queuedMs: number;
@@ -197,6 +209,8 @@ export type ItemData = {
   policies: { file: string; source: string; criterion: string; status: string; reason: string | null }[];
   stages: Stage[];
   readiness: ReadinessCheck[];
+  /** #528: what each readiness check of the item judged, oldest first. */
+  judged?: JudgedCheck[];
   /** The open question: kind "sign_off" shows the Sign off form, and "needs_input" the Answer form. */
   question: { kind: string; body: string } | null;
   criteria: { criterion: string; scenarios: { name: string; regression: boolean }[] }[] | null;

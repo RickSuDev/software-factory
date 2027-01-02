@@ -881,7 +881,7 @@ stateDiagram-v2
   NotReady --> Split: split filed, last child filed and label off
   Abandoned --> Split: split filed before PBI 225, every child among its sub-issues
   Split --> Done: every filed child Done, or closed as completed
-  Eligible --> Queued: ready
+  Eligible --> Queued: ready, on a passed readiness record that holds an entry for each criterion it judged
   Queued --> Eligible: its rules section no longer reads as the owner approved it, as from InProgress, SignOff, NeedsInput and InReview
   Queued --> InProgress: WIP slot + claim
   InProgress --> SignOff: scenarios written
@@ -1955,7 +1955,7 @@ stateDiagram-v2
 
     each named by its stage:
 
-    each readiness check with its verdict and when it ran,
+    each readiness check with when it ran and its whole readiness record, or its verdict when it has none (#528),
 
     each stage attempt's transcript with how it ended,
 
@@ -6646,6 +6646,10 @@ Feature: Export invoices to CSV
 
     In <code>dor.md</code> the readiness model judges each line against the item text and its readiness fields.
 
+    Each readiness check writes a record that holds its verdict, <code>passed</code> or <code>failed</code>, one entry per <code>dor.md</code> line it judged with the line's text, its result and the reason, each of the item's acceptance criteria as judged with whether it can become a Given/When/Then scenario and why, and the open questions left when the check ended, which may be an empty list.
+
+    A <code>passed</code> verdict with no criteria entries is invalid, so the factory never saves it, and the item doesn't move to Queued on it.
+
     In <code>pr-review.md</code> the reviewer judges each line against the diff,
 
     and stage 6 passes only when it reports <code>APPROVED</code>,
@@ -9911,6 +9915,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       names the child.
 
       A split proposal's Verdict cell is empty (PBI 348).
+
+      Below the table, each readiness check of the item itself shows its readiness record apart from the others (#528):
+
+      when it ran,
+
+      its verdict,
+
+      each engine rule or flag that failed beside the <code>dor.md</code> lines,
+
+      each <code>dor.md</code> line with its result and reason,
+
+      each acceptance criterion with whether it can become a scenario and the reason,
+
+      and the open questions, or that there are none.
+
+      A check from before records were kept says that what it judged wasn't recorded.
 
       Tokens show in thousands or millions to 1 decimal place,
 
@@ -13583,6 +13603,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Both are null on a split call and on a check recorded before PBI 348.</td></tr>
 
+      <tr><td>readiness_record</td>
+
+      <td>id,
+
+      item_id,
+
+      checked_at,
+
+      verdict,
+
+      criteria,
+
+      acceptance_criteria,
+
+      open_questions,
+
+      other_failures.
+
+      One row per readiness check of an item,
+
+      with what it judged and why (#528).
+
+      <code>verdict</code> is <code>passed</code> or <code>failed</code>,
+
+      and the table turns down a passed row with no <code>criteria</code>.
+
+      <code>checked_at</code> is the <code>ran_at</code> of the check's judge call,
+
+      when it made one.
+
+      <code>other_failures</code> holds each engine rule and flag that failed beside the <code>dor.md</code> lines.</td></tr>
+
       <tr><td>retro</td>
 
       <td>id,
@@ -13992,6 +14044,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   an API error or its timeout still records what it spent,
 
   and one that never started records a cost of nothing.
+
+  Each check that ends also writes its readiness record as a <code>readiness_record</code> row,
+
+  even when no judge was asked (#528):
+
+  every line and criterion then says why it passed without the judge,
+
+  or which engine rule failed before the judge could be asked.
+
+  An answer the judge left out,
+
+  or a reply that can't be read,
+
+  counts as failed,
+
+  or as no for an acceptance criterion,
+
+  with that as its reason.
+
+  A <code>dor.md</code> with no line to judge fails the item.
+
+  A record that can't be saved leaves the item Eligible,
+
+  and the next poll checks it again.
 
   Run detail lists an item's readiness checks next to its stages,
 

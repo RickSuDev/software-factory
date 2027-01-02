@@ -371,7 +371,7 @@ describe("the Retro queue", dbTest, () => {
     );
     await db.pool.query("insert into ci_rerun (run_id, sha, checks, requested_at) values ($1, 'abcdef123456', '{ci}', '2026-12-05T11:30:00Z')", [run]);
     assert.deepEqual(await stageRecords(db.pool, id), [
-      { stage: "Readiness", record: "Readiness check 1", detail: "judged the item at 2026-12-05T09:00:00.000Z: failed. @ac-1: vague" },
+      { stage: "Readiness", record: "Readiness check 1", detail: "judged the item at 2026-12-05T09:00:00.000Z: failed. @ac-1: vague. What this check judged wasn't recorded" },
       {
         stage: "green", record: "green attempt 1 transcript",
         detail: "failed, started 2026-12-05T10:00:00.000Z, ended 2026-12-05T10:30:00.000Z, 10 tokens in, 2 out, $0.5000. No transcript was stored. Its last message: Lint failed",

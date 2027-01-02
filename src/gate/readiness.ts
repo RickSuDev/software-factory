@@ -2,6 +2,7 @@
 import type { BacklogAdapter, FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult, JudgeSpend } from "../agent/run.ts";
 import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind } from "../store/readiness-checks.ts";
+import type { ReadinessRecord } from "../store/readiness-records.ts";
 import { jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { authoringFaults, RULES_LINE, rulesOnMain, type RulesFile } from "./auth
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type FoundBy, type RewriteOf } from "./repair.ts";
 import { proposedBody } from "./propose.ts";
+import { readinessRecord, type Basis } from "./record.ts";
 import { checkRuleChanges, coversRule, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
 import { codingModelOf, itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, WITH_RULES_TIMEOUT_MS, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
@@ -26,6 +28,11 @@ export type GateContext = {
   judge: (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void) => Promise<string>;
   /** Records each judge or split call's spend for the item, even when the call failed (PBI 132). */
   recordCheck?: (item: FactoryItem, check: ReadinessCheck) => Promise<void>;
+  /**
+   * #528: saves what each check of the item judged and why, as soon as the check has decided, so a later step that
+   * fails doesn't lose it. A save that throws fails the gate, so the item is never ready on a record that isn't saved.
+   */
+  saveRecord?: (item: FactoryItem, record: ReadinessRecord) => Promise<void>;
   /** When a judge or split call runs. Defaults to the wall clock. */
   now?: () => Date;
   adapter: BacklogAdapter;
@@ -110,6 +117,8 @@ function engineRules(item: FactoryItem, ctx: GateContext): Verdict[] {
   if (!ctx.repoKnown) failed.push(engine("The factory doesn't know this item's repo"));
   for (const e of policyErrors) failed.push(engine(e));
   if (ctx.repoKnown && !ctx.dor && policyErrors.length === 0) failed.push(engine("dor.md couldn't be loaded"));
+  // #528: a dor.md with no line judges nothing, and a passed record has to hold what was judged.
+  if (ctx.dor && ctx.dor.criteria.length === 0) failed.push(engine("dor.md has no \"- [ ]\" line to judge the item against"));
   if (!ctx.dodExists) failed.push(engine("No .factory/dod.md in this repo"));
   if (!ctx.configValid) failed.push(engine(`No valid .factory/config.yml in this repo${configDetail(ctx.configError)}`));
   if (item.acceptanceCriteria.length === 0) failed.push(engine("The item has no acceptance criteria"));
@@ -120,8 +129,11 @@ function engineRules(item: FactoryItem, ctx: GateContext): Verdict[] {
 /**
  * What a judge call records beside its spend (PBI 348): `verdict` reads what the call decided from what it returned,
  * and a call that threw records an error verdict. `child` is the title of the proposed child judged for its parent.
+ * `ranAt` is when the call ran, for a caller that keeps the time too (#528), and now when it's left out.
  */
-type Judged<T> = { verdict: (r: T) => CheckVerdict; child?: string };
+type Judged<T> = { verdict: (r: T) => CheckVerdict; child?: string; ranAt?: Date };
+
+const nowOf = (ctx: GateContext) => (ctx.now ?? (() => new Date()))();
 
 /**
  * Makes one AI call for the gate, then records what it spent as a readiness check of `kind`, whether it answered or
@@ -131,7 +143,7 @@ type Judged<T> = { verdict: (r: T) => CheckVerdict; child?: string };
  */
 async function recorded<T>(item: FactoryItem, ctx: GateContext, kind: ReadinessCheckKind, call: (spent: (s: JudgeSpend) => void) => Promise<T>,
   judged?: Judged<T>): Promise<T> {
-  const ranAt = (ctx.now ?? (() => new Date()))();
+  const ranAt = judged?.ranAt ?? nowOf(ctx);
   let spend: JudgeSpend | null = null;
   let verdict: CheckVerdict | undefined = judged ? { outcome: "error" } : undefined;
   try {
@@ -213,12 +225,14 @@ function readJudgement(reply: string, dor: Policy): Judgement {
 /**
  * The judge's verdicts on `subject` against `dor`, with its reading of the subject's size. The call is recorded as a
  * `judge` check against `owner`, the item whose row pays for it: the subject itself, or the parent of a proposed child,
- * whose check then names the child (PBI 348).
+ * whose check then names the child (PBI 348). The reply and the time it was asked for go into the item's record (#528).
  */
-async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: JudgedRule[]; outside: boolean; readable: boolean }> {
-  const { results, oversized, rules, outside, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(await ctx.judge(subject, dor, spent), dor),
-    { verdict: (j) => j.verdict, child: subject === owner ? undefined : subject.title });
-  return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable" };
+async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: JudgedRule[]; outside: boolean; readable: boolean; reply: string; ranAt: Date }> {
+  const ranAt = nowOf(ctx);
+  let reply = "";
+  const { results, oversized, rules, outside, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(reply = await ctx.judge(subject, dor, spent), dor),
+    { verdict: (j) => j.verdict, child: subject === owner ? undefined : subject.title, ranAt });
+  return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable", reply, ranAt };
 }
 
 export { RULES_LINE };
@@ -493,15 +507,21 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
   let oversized = false;
   let ruleChanges: RuleChangeRead[] = [];
   let rulesApproved = false;
+  let basis: Basis = null;
+  let checkedAt: Date | undefined;
   if (results.length === 0 && ctx.dor && ctx.filedForRedMain) {
     results = ctx.dor.criteria.map((cr) => ({ index: cr.index, criterion: cr.text, status: "passed" as const, reason: FILED_FOR_RED_MAIN }));
+    basis = { passedBecause: FILED_FOR_RED_MAIN };
   } else if (results.length === 0 && ctx.dor) {
     let found: JudgedRule[];
     let outside: boolean;
     let readable: boolean;
-    ({ results, oversized, rules: found, outside, readable } = await judgement(item, item, ctx.dor, ctx));
+    let reply: string;
+    ({ results, oversized, rules: found, outside, readable, reply, ranAt: checkedAt } = await judgement(item, item, ctx.dor, ctx));
+    basis = { reply, readable };
     ({ results, changes: ruleChanges, approved: rulesApproved } = await ruleVerdicts(item, ctx, results, found, outside, readable));
   } else ruleChanges = await checkRuleChanges(parseRuleChanges(item.body), ctx.factoryRules);
+  await ctx.saveRecord?.(item, readinessRecord(item, ctx.dor, results, basis, checkedAt ?? nowOf(ctx)));
   // PBI 143: an oversized item gets a proposed split, posted as its own comment, once per item text and split prompt.
   // PBI 144: when splits are filed, a split already kept for this text is the one filed, so the coding model isn't
   // asked again and a filing that stopped partway is finished with the same children, after a restart too. A kept

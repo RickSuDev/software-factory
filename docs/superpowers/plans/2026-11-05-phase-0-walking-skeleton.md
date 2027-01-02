@@ -5852,6 +5852,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       "No valid .factory/config.yml in this repo".
     - There are zero acceptance criteria.
       The engine keeps this rule because scenarios trace to criteria.
+    - `dor.md` has no `- [ ]` line (#528),
+      since a passed readiness record needs its criteria entries.
     - The repo is unknown.
   - A judge reply with every criterion passed but `flags: ["asks for credentials"]` makes the item not ready,
     and the results include the flag.
@@ -6033,14 +6035,16 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     This is an engine rule too,
     so #1581 raised `READINESS_VERSION` to 8.
     Holding the section to a rule named in words beside a policy file's path (#1646) is one as well,
-    so `READINESS_VERSION` is 9,
+    so #1646 raised `READINESS_VERSION` to 9.
+    Failing an item whose `dor.md` has no line to judge (#528) is one too,
+    so `READINESS_VERSION` is 10,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
     so `READINESS_VERSION` stays as it is,
     and the new text changes the readiness sha, which re-checks the repo's NotReady items.
   - **Oversized items (PBI 143).**
-    The judge's last line is `{"flags":[...],"oversized":true|false}`.
+    The judge's last line is `{"flags":[...],"oversized":true|false}`, with the `rules` of PBI 395 and the `doubts` of #528 beside them.
     The gate reads `oversized` from the last flags line,
     and only a literal `true` counts.
     It never becomes a verdict,
@@ -6424,6 +6428,30 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Migration `016_readiness_check_verdict.sql` adds the nullable `verdict jsonb` and `child text` columns,
     and `readinessChecks` leaves a null one off the check it returns,
     so a check recorded before the migration has no verdict.
+  - **Readiness records (#528).**
+    Each check of an item also writes a record of what it judged and why, a `ReadinessRecord` from `src/store/readiness-records.ts`:
+    `{ checkedAt, verdict, criteria, acceptanceCriteria, openQuestions, otherFailures? }`.
+    `readinessRecord` in `src/gate/record.ts` builds it from the gate's verdicts, after `ruleVerdicts`, and the judge's reply.
+    `criteria` has one `{ line, result, reason }` per `dor.md` line in the file's order,
+    and `acceptanceCriteria` one `{ text, canBeScenario, reason }` per acceptance criterion in the item's order.
+    A line or criterion the judge left out is failed, or not a scenario, with a reason that says it wasn't judged.
+    An unreadable reply gives every entry a reason that says so,
+    a missing reason becomes "The judge gave no reason.",
+    and a no wins over a yes for the same acceptance criterion.
+    A red main's bug item gives every entry `FILED_FOR_RED_MAIN` as its reason.
+    When an engine rule failed first, every entry says it wasn't judged and quotes the rule.
+    `openQuestions` holds each of the judge's `doubts` once, or `[]`.
+    `otherFailures` holds each engine rule and flag that failed, so a failed record whose lines all passed says why.
+    The verdict is `passed` when every verdict passed, so an oversized item that's split can have a passed record and still not be queued.
+    `gateOnce` hands the record to `ctx.saveRecord` before any split or rewrite, so a later failure doesn't lose it,
+    and a child that's rewritten and gated again has a record for each.
+    A proposed split child's check writes none, since it isn't an item yet.
+    The poller's `saveRecord` is `saveReadinessRecord`,
+    which rejects a passed record with no criteria entries, as does a check constraint on `readiness_record`,
+    the table migration `046_readiness_record.sql` adds.
+    A save that throws fails the gate, so the item stays Eligible.
+    `checkedAt` is the judge call's `ranAt`, which `readinessEntries` uses to list a call and its record as one check.
+    The worker prints a line saying so as it starts, from `src/worker/start-lines/528.ts`, as #528's live evidence.
   - **Validate everything at readiness.**
     The caller also runs `loadPolicy` on `scenarios`,
     `pr-review` and `risk`.
@@ -6747,8 +6775,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   so item text can't close it.
   It asks for one JSON line per `dor.md` criterion,
   per Run contract 11,
-  then a last line `{"flags":[],"oversized":false}`,
-  where `oversized` says whether the item is too big for one Sprint (PBI 143).
+  then one per acceptance criterion of the item, `{"criterion":<k>,"scenario":true|false,"reason":"<why>"}`, with `k` counting from 1 in the item's order (#528),
+  then a last line `{"flags":[],"oversized":false,"doubts":[]}`,
+  where `doubts` holds each doubt the judge still has about the item (#528) and changes no verdict,
+  and `oversized` says whether the item is too big for one Sprint (PBI 143).
   `flags` covers requests for credentials,
   CI or workflow changes,
   and access outside the repo,
@@ -11635,7 +11665,13 @@ from spec §6 rows 1 to 7:
       "The call failed with no verdict";
       or "No verdict was recorded" for a check with none.
       A call on a split child starts "On the proposed child “title”:".
-      A split proposal's cell is empty (PBI 348);
+      A split proposal's cell is empty (PBI 348).
+      Under the table, each check of the item itself has an `<article>` with its readiness record (#528):
+      when it ran, "Verdict: Passed" or "Verdict: Failed", what failed beside the lines,
+      a table of the `dor.md` lines, a table of the acceptance criteria, and the open questions or "No open questions".
+      A check with no record shows its judge call's verdict and says that what it judged wasn't recorded,
+      or that nothing was judged when the call failed.
+      `GET /v1/items/{id}` answers them as `judged`, from `judgedChecks`;
     - **Readable numbers and local times (PBI 189).**
       Both tables show tokens as is under 1,000,
       else in thousands or millions to 1 decimal place,
@@ -12228,7 +12264,7 @@ from spec §6 rows 1 to 7:
 - The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
-  `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  `stageRecords` gives each readiness check with its whole readiness record, uncut, or its verdict and that what it judged wasn't recorded (#528), each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
   Since PBI 917 it also gives each review round's findings and each feature change request.
   #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
   `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.

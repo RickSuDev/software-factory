@@ -45,6 +45,8 @@ import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import { botKey, loginKey } from "../adapters/types.ts";
+import { readinessChecks } from "../store/readiness-checks.ts";
+import { judgedItem, readinessEntries, readinessRecords, type ReadinessRecord } from "../store/readiness-records.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { withTx } from "../store/db.ts";
@@ -387,7 +389,7 @@ const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /**
  * The records of the item's runs a Retro cites, in the order they were kept:
- * - Each readiness check, under Readiness, with its verdict and when it ran.
+ * - Each readiness check, under Readiness, with when it ran and its whole record (#528), or its verdict when it has none.
  * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
  *   (#1052) When `sources.transcript` finds its stored transcript, the record holds its digest, and when none is
  *   stored the record says so. The digests share RETRO_DIGESTS_LIMIT (digestLimits), each up to TRANSCRIPT_DIGEST_LIMIT.
@@ -420,12 +422,13 @@ export async function stageRecords(
   /** The record `name`, its detail written with the cut that name gets. */
   const recordOf = (stage: string, record: string, detail: (cut: Cut) => string): RetroRecord =>
     ({ stage, record, detail: detail(cutFor(record)), ...(isWhole(record) ? { whole: true as const } : {}) });
-  const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; ran_at: Date }>(
-    "select kind, child, verdict, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],
-  )).rows;
-  checks.forEach((k, i) => {
-    const what = k.kind === "split" ? "a split" : k.child ? `the split child ${JSON.stringify(k.child)}` : "the item";
-    out.push(recordOf("Readiness", `Readiness check ${i + 1}`, (cut) => `judged ${what} at ${iso(k.ran_at)}: ${verdictText(k.verdict, cut)}`));
+  readinessEntries(await readinessChecks(c, itemId), await readinessRecords(c, itemId)).forEach(({ at, call, record }, i) => {
+    const what = call?.kind === "split" ? "a split" : call?.child ? `the split child ${JSON.stringify(call.child)}` : "the item";
+    out.push(recordOf("Readiness", `Readiness check ${i + 1}`, (cut) => {
+      const judged = record ? readinessRecordText(record)
+        : `${verdictText(call?.verdict ?? null, cut)}${call && judgedItem(call) && call.verdict?.outcome !== "error" ? ". What this check judged wasn't recorded" : ""}`;
+      return `judged ${what} at ${iso(at)}: ${judged}`;
+    }));
   });
 
   const rows = (await c.query<{
@@ -729,6 +732,19 @@ function verdictText(v: Verdict | null, cut: Cut): string {
   const lines = (v.lines ?? []).map((l) => `${l.criterion ?? "?"}: ${l.reason ?? ""}`);
   const flags = (v.flags ?? []).map((f) => (typeof f === "string" ? f : JSON.stringify(f)));
   return cut([v.outcome, ...lines, ...(flags.length ? [`flags: ${flags.join("; ")}`] : [])].join(". "));
+}
+
+/** #528: the whole of a readiness record, on one line. Nothing in it is cut, since the Retro traces why the item was let through. */
+function readinessRecordText(r: ReadinessRecord): string {
+  const list = (entries: string[]) => entries.map((e, i) => `${i + 1}) ${e}`).join("; ") || "none";
+  const reason = (s: string) => JSON.stringify(s);
+  return [
+    `verdict: ${r.verdict}`,
+    ...(r.otherFailures ? [`Failed besides its dor.md lines: ${list(r.otherFailures.map(reason))}`] : []),
+    `Definition of Ready lines judged: ${list(r.criteria.map((e) => `${reason(e.line)}: ${e.result}, because ${reason(e.reason)}`))}`,
+    `Acceptance criteria judged, with whether each can become a scenario: ${list(r.acceptanceCriteria.map((a) => `${reason(a.text)}: ${a.canBeScenario ? "yes" : "no"}, because ${reason(a.reason)}`))}`,
+    r.openQuestions.length ? `Open questions: ${list(r.openQuestions.map(reason))}` : "No open questions",
+  ].join(". ");
 }
 
 function featureChangeText(at: Date, files: FeatureChangeFile[], cut: Cut): string {

@@ -6,6 +6,7 @@ import type { RetroView } from "../control/retro-filing.ts";
 import type { RuleChangeRead } from "../gate/rule-changes.ts";
 import type { ClaimKey } from "../store/items.ts";
 import type { StoredReadinessCheck } from "../store/readiness-checks.ts";
+import type { JudgedCheck } from "../store/readiness-records.ts";
 import type { SplitChildView } from "../store/splits.ts";
 
 /** The issue an item is: its number, and its GitHub repo as owner/name, or null when the factory can't tell (PBI 131). */
@@ -51,6 +52,8 @@ export type RunDetail = {
     message?: string | null }[];
   /** Every readiness judge and split call on the item, oldest first, a failed one's included (PBI 132). */
   readiness: (Omit<StoredReadinessCheck, "effort"> & { effort?: string | null })[];
+  /** #528: each readiness check of the item itself, oldest first, with its record of what it judged, or null when none was kept. */
+  judged?: JudgedCheck[];
   question: { kind: string; body: string } | null;
   criteria: { criterion: string; scenarios: Scenario[] }[] | null;
   /** The issue's body as written on GitHub, shown at sign-off, or null when it's blank or no form shows. */

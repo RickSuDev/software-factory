@@ -201,6 +201,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "It checks that the test command Red's brief gives runs only the item's scenarios, so it runs that command, `npm run bdd` with its tags, as the agent would, in a scratch repo whose `npm run bdd` is cucumber-js over small step files of its own, nothing from features/steps.",
   },
   {
+    file: "features/steps/pbi-546.steps.ts",
+    reason: "It checks that #376's step fails when `holds()` doesn't see its fault, so it starts bdd:repeat through #376's repeat; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
+  },
+  {
     file: "features/steps/pbi-548.steps.ts",
     reason: "A @local step that runs `npm run bdd` over the whole suite inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
   },

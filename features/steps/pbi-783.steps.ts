@@ -107,7 +107,7 @@ type Ctx = {
   cleanup: string[];
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi783?: Ctx };
   w.pbi783 ??= { floorDone: false, cleanup: [] };
   return w.pbi783;

@@ -115,8 +115,10 @@ as revised on this plan's branch with the 14 flow-review fixes.
   Each gets a stand-in for its run and sends model calls to the control plane's model gateway,
   which swaps in the real token (issue #33).
   Cells never run with `--bare`.
-- The triage model's ID lives in the SOP file only: `triage: claude-haiku-5-5`.
+- The triage model is chosen in the SOP file only: `triage: claude-haiku-5-5`.
   The SOP's `coding: claude-opus-5-5` is used while no coding model is set on the Configuration page (#1404).
+  The models' prices are in `src/agent/rates.ts`, which needs an entry for any new model, in the SOP or on that page.
+  It costs what a call used that no result covers (#1217) and a running attempt's usage so far (#1525).
 - Phase 0 dogfoods:
   the target repo is this repo,
   `RickSuDev/software-factory`,
@@ -2407,6 +2409,8 @@ policy/dor.md, scenarios.md, pr-review.md, risk.md   the factory's defaults
 src/bdd/messages.ts, lock.ts
 src/risk/shadow.ts
 src/agent/run.ts                   the only file that imports the Agent SDK
+src/agent/rates.ts                 each model's API rates (#1525, #1217)
+src/agent/usage-tally.ts           what a call has used so far, and what a response's tokens cost (#1525, #1217)
 src/cell/engine.ts, api-client.ts, retry.ts, main.ts
 src/control/cell-api.ts            /internal/cells/* routes
 src/control/model-gateway.ts       the model gateway that keeps the Claude token out of cells (issue #33)
@@ -2482,10 +2486,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `shareOf` in `src/bdd/shares.ts` gives the scenarios out from the longest to the shortest, each to the machine with the least time so far,
   so no machine's total is above the even share by more than the longest scenario.
   Each machine works out its own share from the same scenarios and the same times file, so each scenario goes to exactly one.
-  The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
+  The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> --run <url> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
   Machine 1 runs `npm test` as well, so the file also holds what those `<seconds>` count as in scenarios' time, and machine 1 starts from it and gets that much less of the suite.
   Even so, no machine's scenarios go above the even share by more than the longest one.
-  The times the repo holds come from CI's run 53055341531, on `main` at 839f5d8 on 2026-12-31.
+  The file names the CI run its times came from, by the URL the script takes as `--run <url>` (#1636).
+  The script writes nothing without that URL, or when a report holds a failed scenario.
+  `src/bdd/scenario-times.test.ts`, which `npm test` runs, fails when the file names no GitHub Actions run of this repo.
+  It reads only the file, so it can't show that the times match that run.
   Downloading a run's artifacts needs a GitHub credential.
   The script can write it again from a CI run's reports.
   A scenario with no time in it counts as the mean of those that have one.
@@ -6848,9 +6855,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `SDKResultMessage`),
     and PBI 11's usage-limit scenario expects it after a rejection.
     A stream with no `result` gives `ok: false`.
-  - `transcript` is the JSONL of every message,
+  - `transcript` is the JSONL of every message but the `stream_event` ones (#1217),
     for Blob upload.
-    `foldMessages(msgs, onMessage)` tells `onMessage` of each message's line,
+    `foldMessages(msgs, onMessage)` tells `onMessage` of each such message's line,
     without its newline,
     as the message arrives,
     and `runAgent` passes `AgentArgs.onMessage` through,
@@ -6929,8 +6936,20 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so the call still ends with its result message and the stage's meter counts its cost and tokens.
     A call still going at 5 minutes is aborted on a signal of its own,
     so the run's abort stays for stops and lost leases.
-    `foldMessages` counts a result-less call's tokens from its assistant messages' usage, once per message id,
-    though its cost, which only the result carries, stays 0.
+    `foldMessages` counts a result-less call's tokens from its responses' usage, once per message id,
+    and since #1217 its cost too: `spentOn` in `src/agent/usage-tally.ts` prices each response's tokens
+    at its own model's input, output, cache read and cache write rates from `src/agent/rates.ts`,
+    or at the call's model's when its own has none there, and gives 0 when neither has.
+    A result's cost and tokens, when one comes, replace those of every response before it.
+    Responses after it, as in a turn a background task's end started, add to it until the next result,
+    so a later turn that is cut off still counts.
+    A result whose usage is zeroed, as after a crash, replaces nothing.
+    The assistant messages hold the usage a response began with, whose output count is only a placeholder,
+    so `agentOptions` sets `includePartialMessages` and `foldMessages` takes each response's output
+    from the `message_delta` of its `stream_event` messages,
+    which it leaves out of the transcript and `onMessage`.
+    Claude Code sends no such event for a subagent's responses, and none ends a response cut off midway,
+    so the output of both is left out, and so is a subagent response that calls no tool, which sends no message at all.
     Once the call is over and every run it started has ended,
     `ask` makes a next call, resuming the session,
     whose prompt is `backgroundRunResult`'s:
@@ -6971,7 +6990,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and adds it to a "Claude Code process ..." failure whenever the process dies.
     The call returns its result message's cost, tokens and session, and lists the commands it stopped in `stoppedTasks`.
     A turn that hasn't ended 20 s after the interrupt is cut off: the call returns `ok: false`,
-    saying the cell ended its agent, with only the tokens its messages reported and no result message's cost.
+    saying the cell ended its agent, with the tokens its responses reported and their cost by `spentOn` (#1217).
     The next call, which resumes that session, gets `stoppedTasksNote` after `interruptedNote`, naming each command the cell stopped.
     A call the cell didn't interrupt still returns only once its tasks have ended.
     Since #1247 `runAgent` reads such a call's messages through `waitOnBackground`,
@@ -7480,6 +7499,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     or none when it sent none,
     to `run.scenario_notes`,
     replacing what an earlier pass kept (PBI 152).
+    A `passed`, `failed` or `stopped` report with `tokensIn` or `tokensOut` above 0 and a `costUsd` of 0 is stored as sent,
+    and the cell API logs one line naming the run, the stage and the attempt (#1217).
+    The worker prints the line in `src/worker/start-lines/1217.ts` once as it starts, as #1217's live evidence.
     `message` is the stage agent's final text for the attempt,
     and Floor shows it as the item's last agent message (Task 15).
     PBI 15b adds the `stage_run.message` column,
@@ -9587,6 +9609,13 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and no call goes out.
   Every agent call goes through `stageMeter(agent)`,
   which charges it to the stage attempt that `begin` opened and hands the sums and transcript back when `end` closes it.
+  A result's cost and tokens are its session's running totals, which `foldMessages` gives as `sessionTotals`,
+  and a resumed session's go on from the totals its earlier calls left.
+  So the meter keeps two totals for each session: its last result's, and that with what was used since.
+  `addedTo` in `src/agent/usage-tally.ts`, which `usageTally` uses too, takes off the larger one the result can hold
+  on top of the tokens in of the call's own responses before it.
+  A result that can hold neither is charged whole,
+  and so is what a call used after its last result, or without one (#1217).
   A call made while no stage is open throws "An AI call was made while no stage was open" and never reaches the model,
   so no call goes unrecorded (PBI 132).
   `runCell` builds the meter as `stageMeter(agent, api)`.
@@ -9620,8 +9649,8 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and counts whole.
   The client tries each report once.
   A failed one is logged and the next tick sends the whole sum again.
-  `close()` still hands back the sums of the calls' own results,
-  which are the attempt's final figures.
+  `close()` hands back the sums of what each call was charged, as above,
+  which are the attempt's final figures, and the usage so far never changes them.
   As it starts, the worker prints the line in `src/worker/start-lines/1525.ts`, since such a close is rare.
   Before the first stage of a claim that needs the base,
   `runCell` calls `git.fetchBase(ctx.base)` once and merges the commit it returns with `git.mergeAt`.

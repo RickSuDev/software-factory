@@ -1810,6 +1810,11 @@ const routes: Record<string, Route> = {
         values,
       );
     }
+    // #1217: tokens cost something, so a finished attempt with tokens and no cost is a mistake in what the cell counted.
+    const [tokensIn, tokensOut] = [num(body.tokensIn) ?? 0, num(body.tokensOut) ?? 0];
+    if (status !== "started" && tokensIn + tokensOut > 0 && (num(body.costUsd) ?? 0) === 0) {
+      console.error(`cell API: run ${run.run_id}'s ${stageId} attempt ${attempt} ended ${status} with ${tokensIn} tokens in, ${tokensOut} tokens out and a cost of $0`);
+    }
     // PBI 549: an attempt that ends passed or failed shows the cell lived to report it, so its deaths in a row start again.
     if (status === "passed" || status === "failed") {
       await c.query("update run set cell_deaths = 0, cell_death_stage = null where id = $1", [run.run_id]);

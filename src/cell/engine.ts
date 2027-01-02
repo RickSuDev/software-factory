@@ -54,6 +54,7 @@ import { alreadyRerunNote, failedNames, firstRunNotes, firstRuns, flakyNotes, no
 import { commitRulesNote } from "./commit-rules.ts";
 import { docsToCompareBrief } from "./docs-to-compare.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
+import type { GreenHandoff } from "./green-handoff.ts";
 import { headFromFiles, refFromFiles, type Git } from "./git.ts";
 import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
@@ -231,6 +232,8 @@ export type CellContext = {
    * unused answers only the newer (src/core/answered-question.ts). Absent or null when there is none.
    */
   answered?: AnsweredQuestion | null;
+  /** #522: the handoff of the run's last Green attempt when it was stopped or failed, for the next one's brief. Absent or null otherwise. */
+  greenHandoff?: GreenHandoff | null;
   /**
    * #638: the item's body, as GET /context reads it from the board item, handed over only while its rules section is
    * the one the owner last approved, so the section a run sees is the approved one. Its "## Changes the factory's rules" section gives the After

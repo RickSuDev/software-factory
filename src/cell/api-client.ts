@@ -1,5 +1,6 @@
 // The cell's side of the cell API (plan Task 12), over HTTP with the run token. A 409 means the lease generation
 // moved on, so the cell must stop at once (Run contract 2). Any other 4xx means the call is wrong as sent (#806).
+import type { GreenHandoff } from "./green-handoff.ts";
 import type { EvidenceBack } from "./live-evidence-back.ts";
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
@@ -213,6 +214,11 @@ export type StageReport = {
    * attempt, and each expected scenario's verdict from it, `not run` for one with none.
    */
   redEvidence?: RedEvidence;
+  /**
+   * #522: set on a stopped or failed Green attempt, the handoff of its findings. The next claim's context hands the run's
+   * newest back as `greenHandoff`, for the next Green attempt's brief.
+   */
+  handoff?: GreenHandoff;
 };
 /** #820: a Red attempt's red evidence: the report it read, and each scenario Red expects with its verdict. */
 export type RedEvidence = { report: string; scenarios: { name: string; verdict: "red" | "green" | "crash" | "not run" }[] };
@@ -297,6 +303,8 @@ export type CellApi = {
   release(): Promise<void>;
   /** Gets a write-only URL from /upload-url and puts `body` there. */
   upload(b: { kind: "transcript" | "report"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /** #522: stores `body` as an artifact on the run's own item, under `name`, and answers the link to it. */
+  storeArtifact?(b: { stageId: string; attempt: number; name: string; body: string }): Promise<{ url: string }>;
   /** #1525: reports the usage so far of the attempt that runs, in one try. A cell whose claim was lost gets LeaseLost, as from every other call. */
   usage?(b: UsageReport): Promise<void>;
   /**

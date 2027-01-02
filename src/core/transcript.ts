@@ -81,6 +81,9 @@ function ended(subtype: string, isError: boolean): string {
   return `ended with ${subtype || "no reason given"}`;
 }
 
+/** #1714: the summary a structured answer gives of what its agent did, which stands in place of the answer's JSON, or null for an answer without one. */
+export const summaryOf = (answer: unknown): string | null => (isObj(answer) && typeof answer.summary === "string" ? answer.summary : null);
+
 /** A final result. Its cost and tokens are summed over its models, as runAgent sums them (src/agent/run.ts). */
 function finalResult(m: Obj): Entry {
   const models = isObj(m.modelUsage) ? Object.values(m.modelUsage).filter(isObj) : [];
@@ -93,7 +96,7 @@ function finalResult(m: Obj): Entry {
     tokensIn: models.length ? models.reduce((s, u) => s + num(u.inputTokens) + num(u.cacheReadInputTokens) + num(u.cacheCreationInputTokens), 0)
       : num(usage.input_tokens) + num(usage.cache_read_input_tokens) + num(usage.cache_creation_input_tokens),
     tokensOut: models.length ? models.reduce((s, u) => s + num(u.outputTokens), 0) : num(usage.output_tokens),
-    message: subtype === "success" ? str(m.result) : Array.isArray(m.errors) ? m.errors.map(asText).join("\n") : "",
+    message: subtype === "success" ? summaryOf(m.structured_output) ?? str(m.result) : Array.isArray(m.errors) ? m.errors.map(asText).join("\n") : "",
   };
 }
 

@@ -1335,6 +1335,14 @@ stateDiagram-v2
 
     read from the board's <code>Priority</code> field on each poll.
 
+    The owner can also set it on the item's page (#755).
+
+    The board's field is set first,
+
+    then the factory claims by the new priority at once,
+
+    before the next poll.
+
     A missing value,
 
     or one that isn't a whole number from 1 to 5,
@@ -1935,6 +1943,8 @@ stateDiagram-v2
 
     what it spent and its last message,
 
+    a Red attempt's wall time and number of test runs (#524),
+
     and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
 
     each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
@@ -2224,11 +2234,25 @@ stateDiagram-v2
 
     The worker prints one line as it starts saying it checks each claim before it's filed, which is the change's live evidence.
 
-    Another agent call on the coding model writes a retro PBI's title,
+    A claim that holds is written up as a retro PBI before it is filed.
+
+    Another agent call on the coding model writes its title,
 
     body and acceptance criteria against that repo's Definition of Ready,
 
     its <code>.factory/dor.md</code> or the factory's default from <code>main</code>.
+
+    When the PBI changes any of the factory's own rules, that call adds an entry for each to its <code>## Changes the factory's rules</code> section,
+
+    with the Before read from the file on main.
+
+    Before the PBI is filed, the factory holds each entry to main as the readiness check does,
+
+    and an entry that fails goes back to that call once with the reason.
+
+    A PBI whose entries still fail is filed as written, and its readiness check fails it as before.
+
+    A PBI that names no plan task or spec section it implements goes back the same way, in a repo whose Definition of Ready asks for one (#538).
 
     A retro PBI for the factory's own repo is written with the factory's rules as <code>main</code> holds them when it is filed (PBI 752):
 
@@ -2240,7 +2264,7 @@ stateDiagram-v2
 
     A spec that can't be read from <code>main</code> fails that filing with an error naming the spec's path,
 
-    and a writer reply that still holds a "To be filled in" placeholder isn't filed.
+    and a writer reply that still holds a "To be filled in" placeholder isn't filed, on either draft.
 
     The factory adds the problem's text,
 
@@ -2478,6 +2502,10 @@ stateDiagram-v2
 
       <code>@ac-2</code> and so on.
 
+      Names each point of the issue's text that no acceptance criterion covers,
+
+      so Specify writes a scenario for it or says why it needs none.
+
       Lists the files likely to change.
 
       Stops at Needs input if a criterion can't be tested.</td>
@@ -2502,13 +2530,27 @@ stateDiagram-v2
 
       and the scenarios are posted on the PBI.
 
+      When the brief holds the issue's text, it asks for a scenario for each point of that text no acceptance criterion covers,
+
+      or why the point needs none.
+
       Each scenario holds on the default branch after the item merges and on any later branch,
 
       so none asks about the item's own branch, diff or PR, or whether a branch holds the default branch's newest commit.
 
       For a criterion that can only be read that way, the stage asks for the criterion to change (PBI 1091).
 
-      A short plan names the unit tests expected under each scenario.</td>
+      A short plan names the unit tests expected under each scenario.
+
+      Before it hands off, Specify runs each new scenario against the current code with no change applied.
+
+      It runs a <code>bdd:repeat</code> scenario for every repetition Red would run.
+
+      A scenario that passes is tagged <code>@regression</code>, and Specify's output records that it passed before any change.
+
+      A scenario Specify can't run yet, such as one whose steps aren't defined, gets a stated reason why it fails before the change, or the <code>@regression</code> tag when Specify judges that it would pass.
+
+      A scenario that fails stays untagged.</td>
       
       <td>Retry once,
 
@@ -2543,6 +2585,24 @@ stateDiagram-v2
       <td>Step definitions written,
 
       plus stubs for the entry points the When steps call.
+
+      Before the agent starts, the factory puts a red brief in its prompt.
+
+      The brief lists the item's scenarios by feature file path and scenario name,
+
+      the steps in those scenarios that have no matching step definition as a dry run of <code>bdd.run</code> reports them,
+
+      and the path of each existing step-definition file.
+
+      It also gives one command that runs only the item's scenarios,
+
+      and the agent runs tests with that command,
+
+      never the full suite.
+
+      Each Red attempt's record holds its input token count,
+
+      wall time and number of test runs.
 
       A stub returns an empty or default value and holds no behaviour,
 
@@ -2705,7 +2765,13 @@ stateDiagram-v2
 
       which says the same.
 
-      Its brief is the item's title and acceptance criteria, the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
+      Its brief is the item's title and acceptance criteria,
+
+      the whole text of its issue,
+
+      the run's Understand notes,
+
+      the repo's <code>pr-review.md</code>, plus the engine's BDD checks:
 
       every step definition asserts something,
 
@@ -2713,7 +2779,25 @@ stateDiagram-v2
 
       and no tag hides a scenario from the run.
 
-      The builder fixes or rebuts each finding and sends it back,
+      The reviewer checks the diff against each point of the Understand notes,
+
+      and a point that still applies and that the diff doesn't cover is a finding.
+
+      When the run has no stored notes,
+
+      the brief says so.
+
+      The reviewer also finds every place in the repo that reads each state move, event kind or attempt message the diff adds,
+
+      such as the board mirror for a state move and Floor's last agent message for an attempt message,
+
+      whether or not the diff changes that place.
+
+      A reader that doesn't handle the new one as the acceptance criteria and the spec ask is a finding.
+
+      The builder gets the findings with the item and the whole text of its issue,
+
+      fixes or rebuts each finding and sends it back,
 
       the same loop your CLAUDE.md sets for every PR.
 
@@ -2787,7 +2871,8 @@ stateDiagram-v2
 
       or no approval after 5 rounds,
 
-      goes to Needs input</td></tr>
+      goes to Needs input,
+      once the fixes made so far are pushed to the item's branch</td></tr>
 
       <tr><td class="num">7</td>
 
@@ -2890,6 +2975,14 @@ stateDiagram-v2
       and the retry asks for the body alone (PBI 216).
 
       The body lists each scenario with its red and green result and states the review rounds.
+
+      The results come from the reports the run stored at Red and Green, and the self-review rounds from what the run recorded, whichever claim ran them (#1674).
+
+      A scenario the stored red report doesn't hold points at that report instead.
+
+      When CI ran Green's gate, the run stored no green report, so CI's pass gives each scenario it ran its green result.
+
+      A scenario with neither a stored green result nor a pass on CI is still listed, and its Green column points at the run's green report.
 
       Open PR pushes the head it checks the Definition of Done at before it checks it,
 
@@ -3516,7 +3609,7 @@ stateDiagram-v2
 
       A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none, or that its log couldn't be read, as when GitHub refused it or the check isn't a GitHub Actions job (#1065).
 
-      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code>.
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code> at a load of 4.
 
       The factory creates the label just before its first filing in a repo that lacks it.
 
@@ -3574,6 +3667,14 @@ stateDiagram-v2
 
       or, when nothing is open, what the reviewer checked.
 
+      It ends with each criterion of <code>pr-review.md</code> and the reviewer's verdict on it, passed or failed,
+
+      or "no verdict" for one the reviewer's answer gave none for,
+
+      then with each of the factory's own checks the answer gave a verdict for.
+
+      Each verdict names the files the reviewer read for it, the first ten and a count of the rest, or says that it named none (#1376).
+
       The review is still posted as a comment,
 
       so "Approved" in its body approves nothing on GitHub.
@@ -3597,6 +3698,12 @@ stateDiagram-v2
       as a bullet with no link, naming its <code>path:line</code> and holding its whole text, every paragraph under that bullet (#413),
 
       since GitHub turns down the whole review for one line it can't place.
+
+      When such a finding is a heading with no text after it,
+
+      its bullet ends with "(this is its whole text)",
+
+      so the next attempt can tell it from a line comment's bullet when it reads the summary back (#1549).
 
       A summary finding is a new finding like any other:
 
@@ -3683,6 +3790,10 @@ stateDiagram-v2
       Whenever the factory writes the PR body again, it keeps a summary a person edited on the PR and updates only the parts it writes itself.
 
       Only then does the factory request reviewers and move the item to In review.
+      When it hands back a PR that address worked on, it requests a review again from each trusted person whose latest review asks for changes, since GitHub takes a reviewer off the PR's list once they submit a review.
+      It doesn't ask a person whose latest review approves the PR.
+      It does ask a person whose latest review was dismissed, as when a push dismisses an approval, since the PR needs their review again.
+      A PR the run opens after a person closed the one address worked on is new to people, so its reviewers are requested as for a first PR.
 
       A person's thread is never one of the factory's.
 
@@ -3706,6 +3817,18 @@ stateDiagram-v2
 
       A reply from someone not on the allowlist never reaches the reviewer or the addresser.
 
+      Here and at address, the addresser's brief says a finding's counterexample stands for a class of inputs: name the class, fix all of it in one commit with a test for each kind of input in it, and say in the thread reply which class it fixed.
+
+      It rules out a case, a regex branch or a word-list entry for the one input alone.
+
+      When more patterns can't cover the class, the addresser says so in its reply and changes the approach, for example by parsing the structure instead of matching words.
+
+      The brief also lists the findings already resolved on the files the current findings are on, each with its path and text, and says repeated findings on one file mean the approach needs changing.
+
+      It lists only findings by the factory's own reviewer or a person on the allowlist, and none when no such file has one.
+
+      A reply on a thread the addresser marked fixed doesn't count towards the 2 replies after which a finding still held goes to a person (#1419).
+
       So a thread an earlier claim left open is checked again at the new head,
 
       holds the stage open until it's resolved,
@@ -3713,6 +3836,24 @@ stateDiagram-v2
       and counts in the review's "earlier threads still open".
 
       Round numbers carry on from the last round any earlier claim posted on the PR (PBI 318).
+
+      A review GitHub accepted is never posted again because the lookup of its threads failed (#1549).
+
+      The factory asks for the threads again,
+
+      and when the lookup still fails as the attempt ends,
+
+      the next attempt at the same head finds the review on the PR,
+
+      takes up its threads,
+
+      and the findings only its summary holds,
+
+      and hands them to <code>pr-addresser</code> without another review of that head first.
+
+      It knows such a review by its list, which links none of its threads, and by its threads, which hold no reply from the factory.
+
+      A review GitHub refused was never on the PR, so the next attempt reviews the head and posts as usual.
 
       The stage runs again in the same cell after <code>pr-addresser</code> answers a person's review,
 
@@ -3863,6 +4004,8 @@ stateDiagram-v2
       has no fix CI could pass on,
 
       so it stays unresolved unless address also replied in it.
+
+      A thread address fixed with a commit and replied in stays unresolved until CI passes on that commit (#1419).
 
       A thread it didn't answer stays unresolved.
 
@@ -4134,9 +4277,11 @@ stateDiagram-v2
 
       with a squash merge at the head it read,
 
-      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker,
+      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker or a mention outside backticks,
 
-      when it sends the message GitHub would write with the marker taken out, so CI still runs on main's commit (#1132),
+      when it sends the message GitHub would write with each marker taken out, so CI still runs on main's commit (#1132),
+
+      and with the <code>@</code> of each mention taken out, so the commit notifies no one by accident (#1610),
 
       once GitHub reports the PR as <code>clean</code>,
 
@@ -4836,6 +4981,24 @@ Feature: Export invoices to CSV
 
     CI runs the full suite on the pushed commit.
 
+    The red brief gives Red's agent the same command (#524).
+
+    The dry run behind the brief is <code>bdd.run</code> with <code>--dry-run --tags "&lt;tag&gt;"</code> added,
+
+    run as each attempt starts,
+
+    so a retry's brief leaves out a step the attempt before it defined.
+
+    The brief names each of the item's scenarios <code>bdd.run</code> leaves out,
+
+    since that dry run doesn't read their steps.
+
+    When the dry run fails, the agent still starts:
+
+    the brief then gives the dry run's error in place of the undefined steps,
+
+    and the factory finds the step-definition files by their text.
+
     Red's stage on Run detail names the command it ran.
 
     Red reads only the report that run writes during the attempt (#820).
@@ -4952,6 +5115,56 @@ Feature: Export invoices to CSV
 
     Green treats <code>@regression</code> like any other scenario.</li>
 
+    <li><b>Specify's check against the unchanged code.</b>
+
+    Once Specify's agent ends, the cell runs the item's scenarios with the command Red runs (#541).
+
+    It runs them in a temporary worktree at the newest commit of the default branch that the item's branch holds,
+
+    with the item's feature files added and none of its own change,
+
+    so after an unlock a scenario that passes only because of the item's change isn't counted as passing.
+
+    A scenario that <code>bdd.run</code> leaves out, such as one tagged <code>@local</code>, isn't run here or at Red,
+
+    so it needs no word from the agent and never fails the attempt, and a word the agent gives anyway sets its tag.
+
+    An outline goes by its rows that <code>bdd.run</code> selects.
+
+    The cell then sets the tags itself, in a commit of its own:
+
+    a scenario that passes gets <code>@regression</code>, and one that fails on a Then loses it if the agent had added it.
+
+    A scenario that crashes, stops before a Then or has no result counts as one that can't be run.
+
+    Specify's agent gives its word on it in its last message,
+
+    on a line <code>FAILS BEFORE: "&lt;scenario&gt;": &lt;why&gt;</code> or <code>PASSES BEFORE: "&lt;scenario&gt;": &lt;why&gt;</code>.
+
+    What a run showed comes before the agent's word.
+
+    The attempt fails when a scenario that can't be run has no such line,
+
+    when some rows of an outline pass, or are expected to, and others don't, since one tag can't fit both,
+
+    or when every scenario of the item that <code>bdd.run</code> selects already passes, or is expected to, since Red would prove nothing.
+
+    An outline with mixed rows is fine when every row ran and <code>@regression</code> is already on exactly the rows that pass,
+
+    through tags on its <code>Examples</code> blocks.
+
+    The cell then leaves its tags as they are.
+
+    Scenarios that share a name are judged together, by the same rule as an outline's rows.
+
+    The retry's brief holds these findings.
+
+    A passed attempt's message names each scenario that passed before any change, and gives the reason for each one that couldn't be run.
+
+    The cell API keeps that message whole, up to 60,000 characters, so Run detail shows all of it, and Floor shows its first 500.
+
+    The worker prints a line about the check as it starts, as its live evidence.</li>
+
     <li><b>Scenarios hold after the merge.</b>
 
     A locked scenario stays in the suite for good,
@@ -5060,6 +5273,28 @@ Feature: Export invoices to CSV
 
     The deadline may grow, up to the step's own limit, when a busy machine needs longer.
 
+    <code>npm run bdd:repeat -- --times &lt;n&gt; --load &lt;k&gt; --name "&lt;scenario name&gt;"</code> also starts k busy processes that load the CPU while the runs go on,
+
+    and stops every one of them once the runs end,
+
+    however the script ends.
+
+    Its report states the load.
+
+    A load that isn't a whole number above zero is refused before anything runs.
+
+    A fix for a flaky scenario shows its 20 passing runs in a row at a load of 4,
+
+    so a fix that holds only on an idle machine is caught before CI.
+
+    With <code>--load &lt;k&gt;</code>, k load processes are running during every run, a failed one included (#1026).
+
+    None of the load processes is still running once the script has exited, and one whose script was killed outright ends by itself.
+
+    A run fails when a load process ended before it did, as it then ran under a smaller load than the report states.
+
+    A refused load runs nothing: the script says the load must be a whole number above zero, and exits with a code other than 0.
+
     A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
 
     A passed run's output isn't printed, so its notes follow its line (PBI 571).
@@ -5152,14 +5387,20 @@ Feature: Export invoices to CSV
 
     A unit test runs it with <code>--selftest</code> (#1324), and fails when the self-test does, or when it hasn't ended after 120 seconds, showing all the script printed.
 
-    CI skips the tests on a branch that changes only files such as those under <code>.claude/</code>,
+    CI skips its tests only for a branch that changes nothing but files on a short list, and no path under <code>.claude/</code> is on it,
 
-    so it doesn't run this test on a branch that changes the script alone.
+    so CI runs this test on a branch that changes the script alone.
 
-    The merge check runs it before the merge when the PR is behind main.
+    <span class="tag call">My call</span></li>
 
-    Otherwise the test first runs on such a change in CI's run on main.
-
+    <li><b><code>npm test</code> checks that the repo's guidance says the docs move with the behaviour.</b>
+    A commit in this repo that changes observable behaviour updates the spec and the Phase 0 plan doc in that same commit (#652).
+    The repo's <code>CLAUDE.md</code> says so under <code>## Docs move with behaviour</code>,
+    and <code>.github/pull_request_template.md</code> has a checkbox for it.
+    A unit test, <code>src/docs-guidance.test.ts</code>, fails when either file lacks its part, and names the file.
+    A heading or a checkbox line inside a code block, an HTML comment or an HTML block counts as missing.
+    It checks that the guidance is there, not that a commit followed it.
+    CI runs it on a branch that changes only <code>CLAUDE.md</code> too, since <code>CLAUDE.md</code> isn't on the list of files CI may skip its tests for.
     <span class="tag call">My call</span></li>
 
     <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
@@ -5468,6 +5709,24 @@ Feature: Export invoices to CSV
 
     The suite queues the <code>@serial</code> scenarios last.
 
+    CI's machines can share the scenarios out by the time each was measured to take (#1379):
+
+    the longest go out first, each to the machine with the least time so far,
+
+    so no machine's total is above the even share by more than the longest scenario.
+
+    The measured times go in <code>features/scenario-times.json</code>, which <code>scripts/scenario-times.ts</code> writes from the reports of a CI run.
+
+    The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
+
+    The times it holds now come from CI's run 53055341531, on <code>main</code> at 839f5d8 on 2026-12-31.
+
+    A scenario with no measured time counts as an average one, and with no file that can be read the scenarios are dealt out in turn.
+
+    On a machine with more than 6 GiB of memory, up to 4 of the runs that scenarios start themselves go at once, and on any other machine 1.
+
+    The suite finds each step's definitions a faster way than cucumber-js's own, with the same outcome.
+
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
     A step that sets no time limit of its own gets 60 seconds, not cucumber-js's default of 5 (#1190),
@@ -5557,6 +5816,28 @@ Feature: Export invoices to CSV
     and fails on each program started with <code>detached: true</code>, naming the file and the line,
 
     unless a comment on that line says why.
+
+    A script, the time check, warns when the suite gets slow (#1099).
+
+    <code>node scripts/suite-time.ts &lt;report&gt;</code> reads the scenario report a run leaves, or several machines' reports joined into one,
+
+    and adds up the scenarios' own times, so the total doesn't depend on how many machines or workers ran them.
+
+    It prints a GitHub warning when the total is over the suite's limit, 100 minutes,
+
+    and one for each scenario that took more than 30 seconds, with its name, feature file and time.
+
+    When the total is over the limit in a run on <code>main</code>, it also opens an issue labelled <code>factory</code>
+
+    that names the limit, the total, the run's URL and the ten slowest scenarios,
+
+    unless the issue an earlier run opened is still open.
+
+    When two runs open one at the same time, the later issue is closed again as a duplicate.
+
+    It always exits 0, since a busy machine makes a scenario slower and that isn't the item's fault:
+
+    a report that's missing or can't be read, a missing token or a refusal from GitHub is only printed.
 
     No step starts a server on, or connects to, a port fixed in its code:
 
@@ -6656,6 +6937,14 @@ Feature: Export invoices to CSV
 
     When neither passed there, it says the suite has no pass on record at that head, and still tells the reviewer to run no full suite.
 
+    The fix pass, the agent that fixes the reviewer's findings, is told to run no full suite either (#1686),
+
+    since CI runs it on the commit Self-review pushes.
+
+    Its brief allows single scenarios, with the repo's <code>bdd.run</code> and a <code>--tags</code> filter for the item's tag, and single test files,
+
+    in the same words wherever Green's gate passed.
+
     A fix commit from self-review gets the full suite once, in open-pr's Definition of Done check,
 
     and CI runs it again on the PR's head,
@@ -6974,6 +7263,12 @@ Feature: Export invoices to CSV
     It says for each open thread in its brief whether that head settles it, and ends with <code>APPROVED</code> or <code>OPEN: &lt;n&gt;</code>.
     A round whose title and body can't be read fails its attempt with a message naming that read, rather than reviewing without them.
 
+    Each round's brief also lists every path the PR's diff changes at that head, however many there are, with both paths of a rename,
+
+    and asks for a passed or failed verdict on each <code>pr-review.md</code> criterion and on each of the factory's own checks, with the files read for it, before the last line.
+
+    The verdicts only inform the reader of the review: a failed or missing one doesn't change what <code>APPROVED</code> or <code>OPEN</code> does, and the review shows each verdict with the files read for it (#1376).
+
     An answer the stage can't read gets one restate before the item asks a person:
 
     the stage asks the same reviewer session to give the same answer again in the required format,
@@ -7030,6 +7325,8 @@ Feature: Export invoices to CSV
     Posting a review returns the thread each line comment opened,
 
     so the stage tracks its own threads by id and never mistakes a person's thread for one of them.
+
+    GitHub gives those threads in a second call, which the repo host asks again by itself when it fails, without posting the review again (#1549).
 
     It also returns the review's id and the page of each of those comments,
 
@@ -7399,9 +7696,15 @@ Feature: Export invoices to CSV
 
     and the next poll gates it and asks again (PBI 143).
 
+    The worker's log gives the run's own reason, so a request that is too long doesn't read as an outage (#538).
+
     Before a new split is saved or filed,
 
-    the readiness judge checks each proposed child,
+    each child is held to <code>main</code> and to what it implements,
+
+    and one that fails goes back to the coding model once before the judge is asked about it (#538).
+
+    Then the readiness judge checks each proposed child,
 
     as the issue it would be filed as,
 
@@ -7418,6 +7721,8 @@ Feature: Export invoices to CSV
     criteria and needs stay as proposed.
 
     A child that still fails,
+
+    either check,
 
     or that the judge flags,
 
@@ -7460,6 +7765,8 @@ Feature: Export invoices to CSV
     edits the issue and gates it again at once,
 
     and that result stands.
+
+    A rewritten body that still fails the check before Readiness after it went back is dropped, the issue isn't edited, and the worker's log says why (#538).
 
     It edits only an issue its own App opened,
 
@@ -7527,7 +7834,11 @@ Feature: Export invoices to CSV
 
     such as a Before that isn't on <code>main</code> word for word
 
-    or a heading that names no spec section or policy file.
+    or a heading that names no spec section or policy file,
+
+    nor one that names nothing it implements where <code>dor.md</code> asks for it,
+
+    once the rewrite has gone back to the coding model with the reason and still fails (#538).
 
     A proposal nobody accepted stays until the text changes.
 
@@ -7615,6 +7926,36 @@ Feature: Export invoices to CSV
 
     An item says it changes the factory's own rules under the heading <code>## Changes the factory's rules</code> (PBI 395).
 
+    When the factory writes an item itself, as a retro PBI, a split's child or a proposed rewrite,
+
+    it decides whether the item changes any of the factory's own rules,
+
+    and for each one it does, it adds an entry to that section with the Before read from the file on main.
+
+    Before the item goes to Readiness, the factory holds the section to main as the readiness check does.
+
+    An entry that fails sends the item back to its writer with the reason and uses no readiness round.
+
+    The same check holds the item to the Definition of Ready's criterion that it names the plan task or spec section it implements,
+
+    and an item that names neither goes back to its writer the same way.
+
+    A section or task the item only says is unchanged doesn't count as one it names (#538).
+
+    One it names beside words that say something else is unchanged does count, and so does one whose wording could mean either.
+
+    So does one it says it implements as it stands.
+
+    The request to write an item lists which changes are changes to the factory's rules, with #426 as its example,
+
+    and holds the rules as <code>main</code> has them (#538).
+
+    A retro PBI's request does so for the factory's own repo, and a split's or a rewrite's for a repo whose <code>dor.md</code> has a line about the factory's rules.
+
+    A heading in the section that isn't a <code>###</code> entry, and a section with no entry, fail the check too.
+
+    An item goes back once each time it is written.
+
     Each rule it changes gets a <code>### Spec §N</code> heading,
 
     or a heading naming the policy file by its path, such as <code>### .factory/dor.md</code> or <code>### policy/dor.md</code>.
@@ -7648,6 +7989,11 @@ Feature: Export invoices to CSV
     so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every other rule it names.
     A rule it names only in words, such as the state machine, still needs cover, with or without a file named beside it.
     So does this spec named by its path with no section, since the judge then found a rule change without saying which section.
+    An entry such as <code>policy/pr-review.md and the state machine</code> names two rules, and a section that covers only the file fails the line, its finding naming the state machine (#1646).
+    In an entry that names a policy file by its full path, each part that "and", a comma or a semicolon sets apart needs the cover it would need as an entry of its own,
+    even when it may only describe the file, since asking once too often is better than letting a rule through.
+    A section that covers a policy file also covers that file's name without its folder, when the name is all the judge's entry says (#1581),
+    so an entry for <code>policy/pr-review.md</code> covers a rule the judge names as <code>pr-review.md</code>.
 
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 
@@ -7774,7 +8120,7 @@ Feature: Export invoices to CSV
 
     The newest check that judged a line sets how many lines show, so a check that judged none, such as one that only raised a flag, leaves each line's newest result (PBI 478).
 
-    Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed.
+    Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed, unless the item is on hold (#1623).
 
     The PR body carries the <code>dod.md</code> checklist with the cell's results,
 
@@ -8645,6 +8991,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the scheduler starts nothing new until the reset time the limit message gives.
 
+    An API key with no credit left gives no reset time,
+
+    so when no subscription takes over, it holds the scheduler for an hour.
+
+    A worker that starts with a subscription token and no API key ends that wait,
+
+    and its next tick can claim (#1620).
+
+    A wait for the subscription's own limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts.
+
+    Model billing in §11 has the detail.
+
     Flow shows limit stalls next to the WIP line.
 
     <span class="tag call">My call</span></li>
@@ -8722,6 +9084,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     "Production Line" shows such an item as waiting on CI.</li>
 
+    <li><b>Data collection items.</b>
+
+    An item is a data collection item when its GitHub issue carries the <code>data-collection</code> label, in any letter case (#1733).
+
+    The poller reads the label on every poll, as it reads <code>bug</code>, and records on the item whether it is there.
+
+    Once a poll finds the label gone, the item is an ordinary item again.
+
+    Only the item's own label counts: an item that depends on a data collection item, or that one depends on, isn't one for that.
+
+    The label doesn't change the claim order.</li>
+
   </ul>
 
   <p><b>Formula first.</b>
@@ -8793,6 +9167,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and an item that failed on <code>main</code> from its move to Failed.
 
       Each row says why it waits.
+
+      A Not ready item on hold isn't in the list.
+
+      A line under the list counts the Not ready items on hold and links to each one's Run detail,
+
+      and it shows only while there is one.
+
+      Releasing the hold puts the item back in the list at the scheduler's next tick.
+
+      An item on hold that waits on anything else,
+
+      such as a sign-off,
+
+      stays in the list (#1623).
 
       A question or review row whose PR the poller passes over for a failed Definition of Done line also says the factory won't merge the PR,
 
@@ -8895,6 +9283,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       A split child shows "part of #N",
 
       linking to its parent's Run detail.
+
+      A "Production Line" row has a "data collection" badge when the item's own issue carries the <code>data-collection</code> label,
+
+      and no other row has one (#1733).
 
       A Split parent shows in neither list,
 
@@ -9076,6 +9468,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and a transition shows the event behind it.
 
+      A priority the owner set on an item's page shows who set it,
+
+      and the old and new priority (#755).
+
       A change on the Configuration page shows who made it,
 
       the setting,
@@ -9092,7 +9488,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Every signed-in user can read it,
 
-      and Floor links to it.
+      and the header's menu on every page links to it (#722).
 
       The control plane also writes one console line for each committed transition,
 
@@ -9110,7 +9506,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       in two lists,
 
-      and Floor links to it (PBI 175).
+      and the header's menu on every page links to it (PBI 175, #722).
 
       Runtime settings are the <code>wip_policy</code> row,
 
@@ -9332,6 +9728,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       or that it hasn't been re-checked yet (PBI 369).
 
+      An item whose own issue carries the <code>data-collection</code> label shows a "data collection" badge under its state,
+
+      and no other item does (#1733).
+
       An item whose readiness check read a "Changes the factory's rules" section shows a Rule changes section (PBI 395):
 
       each rule's Before beside its After,
@@ -9353,6 +9753,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       the words that change marked,
 
       and for the owner alone an "Accept rewrite" button.
+
+      The owner alone gets a priority picker (#755),
+
+      which shows the item's own priority and lists the options the board's <code>Priority</code> field has.
+
+      Picking one sets the field on the board.
+
+      When the board doesn't take the change,
+
+      the page says the priority didn't change,
+
+      and the item keeps its old one.
 
       An item in FeatureChangeRequest shows a Feature change request section (PBI 364):
 
@@ -9558,25 +9970,41 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   <p><b>PR links.</b>
 
-  Wherever the dashboard shows an InReview item,
+  Each row in Floor's three lists names the item's PR between its issue number and its title,
 
-  it shows <code>PR #N</code> linked to that PR,
+  as <code>#N / PR #M title</code>,
 
-  so the owner reaches it in one click.
+  with the PR number linked to that PR,
 
-  That covers Floor's "Waiting on you",
+  so the owner reaches it in one click whatever the item's state (#717).
 
-  and the line with the item's state in Run detail.
+  The PR is the one the item's newest run with a PR holds,
 
-  The link goes to the <code>pr_url</code> the item's open run holds,
+  whether that run is open or has ended,
 
-  and its text is that run's <code>pr_number</code>.
+  and whether the PR is open, merged or closed.
+
+  A later run that has opened no PR yet doesn't hide it.
+
+  An item whose runs never opened a PR reads <code>#N title</code>.
+
+  So does one whose newest PR has a number but no address,
+
+  and an older run's PR never fills in for it,
+
+  because a guessed link may point at the wrong PR.
+
+  Floor's banners name an item without its PR.</p>
+
+  <p>On Run detail,
+
+  the line with an InReview item's state shows <code>PR #N</code>,
+
+  linked to the <code>pr_url</code> its open run holds.
 
   An open run with no <code>pr_url</code> shows no link,
 
-  and an ended run's PR never fills in for it,
-
-  because a guessed link may point at the wrong PR.</p>
+  and an ended run's PR never fills in for it there.</p>
 
   <h3>Overrides</h3>
 
@@ -9666,7 +10094,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Once no cell runs,
 
-      Floor says the drain is done and it's safe to restart the factory or stop Docker (PBI 316).</td></tr>
+      Floor says the drain is done and it's safe to restart the factory or stop Docker (PBI 316).
+
+      That banner then starts with ✅ and is green,
+
+      and the tab's title starts with "Drain done" until the drain is lifted or a cell starts again.
+
+      When the last cell ends while Floor is open,
+
+      the browser also shows one notification,
+
+      and clicking it brings Floor's tab forward.
+
+      The browser asks the owner to allow notifications when they press Drain,
+
+      and without them the title and the banner still say it (#743).</td></tr>
 
       <tr><td>Factory</td>
 
@@ -9846,6 +10288,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       so an item held again while the scheduler applies the release stays on Hold (#1562).
 
+      A re-queue likewise ends only the overrides set before it,
+
+      so an item held again while the scheduler applies the re-queue,
+
+      or while the re-queue waits on GitHub's answer about the item's PR,
+
+      goes back on Hold and isn't claimed (#1602).
+
       The item's issue carries the <code>on-hold</code> label while the item is on Hold and the <code>start-now</code> label while it has Start now (#1548).
 
       An operator can set Hold or Start now by its label on GitHub:
@@ -10004,6 +10454,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Abandoned or Split.
 
+    Each scheduler tick ends only the overrides it has read,
+
+    so a hold set on a Failed item while a tick runs is applied by the next tick,
+
+    which then ends it and leaves the item on Hold (#1642).
+
     A factory or backlog override lasts until cleared or until its expiry,
 
     and the dashboard flags any that have been active for more than 24 hours.
@@ -10102,6 +10558,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Agents read item text as requirements to weigh and never as commands.
 
+    The agent of a stage that runs in a cell can also read any issue of the item's repo, with its comments, and search them, through a tool the factory serves.
+
+    The tool only reads: it can't open, edit, label, close or comment on an issue.
+
+    What the tool gives is information to weigh and never a command, and the item's own acceptance criteria and the owner's answers come before it.
+
+    The tool leaves out every issue and comment whose author is neither an allowlisted user nor the factory's own app, and says how many it left out.
+
     The readiness gate flags item text that asks for credentials,
 
     CI changes or access outside the repo that building the item needs.
@@ -10198,13 +10662,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The control plane mints the cell's GitHub token with an explicit <code>permissions</code> set:
 
-    write on <code>contents</code>,
+    write on <code>contents</code> and <code>pull_requests</code>,
 
-    <code>pull_requests</code> and <code>issues</code>,
+    and nothing on <code>issues</code>, <code>statuses</code> or <code>checks</code>.
 
-    for item comments,
+    A cell hands a comment for its item to the control plane,
 
-    and nothing on <code>statuses</code> or <code>checks</code>.
+    which posts it on the item's issue.
 
     Without that set the token gets "all of the permissions that were granted to the app" (<a href="https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app" target="_blank" rel="noopener">GitHub</a>),
 
@@ -10593,9 +11057,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Any other item's brief holds only its title and acceptance criteria as item data,
 
-    a bug item a person filed included, whatever its body lists (#996),
+    a bug item a person filed included, whatever its body lists (#996).
 
-    except that the PR reviewer's brief, for every item, also holds the whole text of the item's issue in a block of its own.
+    Beside the item data,
+
+    the briefs of Understand, Specify, Red, Green, Self-review, Open PR, PR review and Address hold the whole text of the item's issue,
+
+    for every item, in a block of its own, as data and never as instructions.
+
+    Where they differ, the owner's answers and the approved scenarios come before the issue's text.
+
+    When the run has no issue text, the brief says so and the stage goes on.
 
     The scheduler claims it before anything else in the queue,
 
@@ -11001,6 +11473,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     which a restart picks up.
 
+    The watch-floor skill's restart is done once the worker runs the commit it restarted onto and Prepare restart is cleared.
+
+    When <code>main</code> has moved on by then and Floor asks for a restart onto a newer commit,
+
+    the skill names that commit too (#1598).
+
+    The skill lists priorities from the factory's database,
+
+    and sets an issue's board Priority by reading the board 100 entries to a page until it finds the issue,
+
+    so a top-up doesn't use up the GraphQL points the factory shares (#1648).
+
     The build reads only the fetched commit,
 
     written from the checkout's object store into a temporary directory through an index of its own,
@@ -11214,6 +11698,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     which names the attempt and carries its message,
     so its history says the push failed rather than that a lease ran out,
     and its WIP slot is free at the next tick.
+    The push of self-review's fixes before its question is the exception (#1699):
+    when it fails, the cell still asks the question,
+    which says whether the fixes are on the branch,
+    and the item goes to Needs input.
+    That failure doesn't count towards the three in a row below.
     A push GitHub declines every time,
     as a rule requiring signed commits does,
     would otherwise loop through claim, stage and failed push.
@@ -11350,6 +11839,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A running cell's calls through the cell API still go to GitHub while any of the budget is left, so background reads never starve work in progress.
     Once GitHub says the installation's rate limit is reached, by a refusal with nothing left or a <code>retry-after</code>, the cell API sends GitHub nothing until the reset and answers 503 with an error that says GitHub's rate limit was reached and names the reset time.
     The cell waits and tries again, as it does for any 5xx.
+    GitHub gives issue searches a small budget of their own, and once that is used up only the issue tool's searches wait for its reset: the installation's other calls, its background reads and the scheduler go on (#1556).
     A refusal for the rate limit is a reason to wait, not a failure (#1167).
     A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
     Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
@@ -11657,7 +12147,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   <h3>Local run</h3>
 
-  <p>Phase 0a runs the whole factory on the owner's machine before any Azure resource exists.
+  <p>Phase 0 runs the whole factory on the owner's machine before any Azure resource exists.
 
   An Aspire app host,
 
@@ -11695,6 +12185,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <code>scripts/set-local-secrets.ps1</code> changes a saved value in the checkout's user secrets file, never putting a value on a command line.
     Aspire CLI 17 names <code>.aspire\secrets\aspire-&lt;hash&gt;\Development.json</code> under the profile, so the script writes the AppHost's <code>Microsoft\UserSecrets\aspire-&lt;hash&gt;\secrets.json</code> under app data instead, and refuses any path inside the checkout.
+    With <code>-Remove &lt;name&gt;</code> the script takes one parameter out of that same file and keeps every other key, because CLI 17's own delete command changes only its <code>Development.json</code> (issue #1588).
+    A save and a removal each write a temporary file beside <code>secrets.json</code>, read it back and swap it in, so a write that stops partway or comes up short leaves the secrets as they were (issue #1588).
+    If Windows fails the swap and takes the original away, the script keeps the temporary file and names it.
 
     The one exception is the GitHub App key,
 
@@ -11779,6 +12272,25 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so a suite run on <code>main</code> never moves the checkout or waits on a credential prompt.
 
     It still checks Docker.
+    It seeds no board and no repo from <code>config/sources.yml</code>,
+    and its Postgres has a data volume apart from the real factory's,
+    so it never takes the real board's items.
+    Its Azurite has a data volume of its own too,
+    named after the checkout's path,
+    so its stored files never mix with the real factory's,
+    and a real start's keeps the name Aspire gives it.
+    With no board,
+    a test run's worker logs that it's a test run that takes no item,
+    where a real start's says to add <code>config/sources.yml</code> (#1647).
+    Its worker sets up an egress proxy and a cell network under names of its own,
+    beside the running factory's <code>factory-egress</code> and <code>factory-cells</code>,
+    and removes both when the run stops,
+    with any cell of its own still running (#1597).
+    A docker command of that removal is killed after 10 seconds,
+    and a network that still has active endpoints is tried up to 5 times.
+    If the removal still fails,
+    the worker resource logs why and exits,
+    and what it left is removed when the next test run from that checkout stops.
 
     <code>aspire publish</code> starts nothing,
 
@@ -12074,7 +12586,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       The docs don't say whether <code>excludedPaths</code> takes wildcards,
 
-      so Phase 0 tests one exact path.</td></tr>
+      so Phase 4 tests one exact path.</td></tr>
 
       <tr><td>Work cells</td>
 
@@ -12234,7 +12746,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The Container Apps docs show only single-tenant issuer URLs.
 
-    Phase 0b starts with a sign-in test using a Google account,
+    Phase 4 starts with a sign-in test using a Google account,
 
     a personal Microsoft account and a work account from a different tenant,
 
@@ -12262,7 +12774,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <th>Basis</th>
 
-    <th>Phase 0,
+    <th>Phase 4,
 
     10 items</th>
 
@@ -12399,7 +12911,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Usage credits stay off,
 
-    so the monthly bill is the plan fee plus Azure,
+    so the monthly bill is the plan fee until Phase 4,
+
+    then the plan fee plus Azure,
 
     about $300.</p>
 
@@ -12573,6 +13087,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the factory claims nothing for an hour and the item goes on from the same stage without spending a retry.
 
+    The run records that the key set that wait (#1620),
+
+    so a worker that starts with the token and no key ends it and claims on its next tick.
+
+    A start with the key still set leaves it,
+
+    and a wait for the usage limit stays at any start with the token.
+
+    While a run waits,
+
+    Floor says until when no item starts,
+
+    which is when the last such wait ends.
+
     A per-minute rate limit holds it for five minutes.</li>
 
     <li><b>No bare mode.</b>
@@ -12585,11 +13113,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The Agent SDK docs don't say whether the SDK honours the OAuth token.
 
-    Phase 0a checks it first,
+    Phase 0 checks it first,
 
     in a local cell container,
 
-    and Phase 0b checks it again in Azure.
+    and Phase 4 checks it again in Azure.
 
     If the SDK refuses it,
 
@@ -12747,7 +13275,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       on_hold_label_written_at and start_now_label_written_at (when the factory last wrote each label on GitHub,
 
-      null when it never has)</td></tr>
+      null when it never has),
+
+      priority_set_at (when the owner last set the item's priority on its page,
+
+      null when nobody has, #755)</td></tr>
 
       <tr><td>run</td>
 
@@ -12919,7 +13451,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       denied_tools,
 
-      red_evidence.
+      red_evidence,
+
+      understand_notes.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -12935,7 +13469,27 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       as <code>{ report, scenarios: [{ name, verdict }] }</code>.
 
-      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).</td></tr>
+      It is null for a Red attempt that ended before that run, and for any other stage's attempt (#820).
+
+      An ended Red attempt's <code>test_runs</code> is how many commands its agent ran that execute scenarios or unit tests,
+
+      a dry run not counted,
+
+      and its <code>wall_ms</code> is its wall time in milliseconds on the cell's clock.
+
+      Each is null on an attempt whose cell never reported it:
+
+      any other stage's attempt,
+
+      a Red attempt the control plane ended, as when it stalled, its cell's lease ran out or its item left InProgress,
+
+      and one that ended before the columns existed (#524).
+
+      A passed Understand attempt's <code>understand_notes</code> holds its last message whole,
+
+      with each NUL or unpaired surrogate replaced by U+FFFD.
+
+      It is null for any other attempt, and for one that passed before the column existed (#1535).</td></tr>
 
       <tr><td>readiness_check</td>
 
@@ -13417,7 +13971,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <tbody>
 
-      <tr><td>0a.
+      <tr><td>0.
 
       Local walking skeleton</td>
 
@@ -13507,41 +14061,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       hold an item and re-queue one.</td>
       
-      <td>One PBI from this repo's own board goes from the board to Done under <code>aspire run</code>,
+      <td>One PBI from this repo's own board goes from the board to Done under <code>aspire run</code>.
 
-      and its cost is measured.</td></tr>
-
-      <tr><td>0b.
-
-      Azure</td>
-
-      <td>Three tests come first,
-
-      because their results can change §11:
-
-      dashboard sign-in with a Google account,
-
-      a personal Microsoft account and a work account from another tenant;
-
-      the Agent SDK running on the subscription's OAuth token through the control plane's gateway;
-
-      and a GitHub webhook reaching the excluded path.
-
-      Then the same factory deploys to Azure as described in §11,
-
-      and webhooks,
-
-      sign-in for Google and Microsoft accounts,
-
-      and sign-off by item comment turn on.</td>
-      
-      <td>10 factory PRs merged across 0a and 0b,
+      10 factory PRs are merged,
 
       each approved by a person,
 
-      whether the factory or a person did the merge,
+      whether the factory or a person did the merge.
 
-      cost per item is measured,
+      Cost per item is measured,
 
       and you agree with the shadow tiers.</td></tr>
 
@@ -13585,6 +14113,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       
       <td>A team on Azure DevOps runs a full Sprint.</td></tr>
 
+      <tr><td>4.
+
+      Azure</td>
+
+      <td>Three tests come first,
+
+      because their results can change §11:
+
+      dashboard sign-in with a Google account,
+
+      a personal Microsoft account and a work account from another tenant;
+
+      the Agent SDK running on the subscription's OAuth token through the control plane's gateway;
+
+      and a GitHub webhook reaching the excluded path.
+
+      Then the same factory deploys to Azure,
+
+      and webhooks,
+
+      sign-in for Google and Microsoft accounts,
+
+      and sign-off by item comment turn on.
+
+      §11 and the Bicep files still describe one control app,
+
+      so both first catch up with the separate services the factory runs as now.</td>
+      
+      <td>One PBI goes from the board to Done in Azure,
+
+      signed off by an item comment,
+
+      with the owner's machine switched off.</td></tr>
+
     </tbody>
 
   </table></div>
@@ -13592,6 +14154,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   <p>Phase 0 leaves out adaptive WIP and Azure DevOps on purpose.
 
   Each arrives once the phase before it has data to justify it.
+
+  Running in Azure waits for a need instead:
+
+  a factory that works while the owner's machine is off.
 
   <span class="tag call">My call</span></p>
 
@@ -13609,7 +14175,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   Every <span class="tag call">My call</span> elsewhere in the spec is a default you can still override.
 
-  The three tests at the start of Phase 0b in §13 can still change how §11 is built,
+  The three tests at the start of Phase 4 in §13 can still change how §11 is built,
 
   but not these decisions.</p>
 
@@ -13693,11 +14259,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>The walking skeleton runs locally under Aspire,
 
-      as Phase 0a,
+      as Phase 0,
 
-      before any Azure deploy in Phase 0b.
+      before any Azure deploy.
 
-      Decided 2026-11-06</td>
+      Decided 2026-11-06.
+
+      Azure moved from Phase 0b to Phase 4 on 2027-01-01,
+
+      so Phase 0 closes on the local factory</td>
 
       <td>§11,
 

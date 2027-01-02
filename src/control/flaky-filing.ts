@@ -16,6 +16,7 @@
 // run's item and its repo, so the cell sends only the commit and its re-runs: each check, both runs' URLs and the tests.
 import { githubFailed } from "../adapters/github/errors.ts";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
+import { codeSpan } from "../core/fence.ts";
 import type { RepoLabel, RetroIssue, RetroTracker } from "./retro-filing.ts";
 
 /**
@@ -87,16 +88,6 @@ export function flakyMarker(rerun: Pick<FlakyRerun, "check" | "sha" | "firstRunU
   return `<!-- factory-flaky-run: ${rerun.firstRunUrl || `${rerun.check}@${rerun.sha}`} test: ${encodeURIComponent(test)} -->`;
 }
 
-/**
- * A test's name as GitHub shows it without acting on it: in a code span, so an `@name` in it mentions no one and a `#12`
- * links nothing. The span's fence is one backtick longer than any run of backticks in the name.
- */
-export function codeSpan(test: string): string {
-  const fence = "`".repeat(Math.max(0, ...[...test.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
-  const pad = test.startsWith("`") || test.endsWith("`") ? " " : "";
-  return `${fence}${pad}${test}${pad}${fence}`;
-}
-
 const quoteChecks = (runs: FlakyRerun[]) => {
   const xs = runs.map((r) => `"${r.check}"`);
   return xs.length === 1 ? `the check ${xs[0]}` : `the checks ${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`;
@@ -119,7 +110,7 @@ export function flakyIssue(test: string, item: string, runs: FlakyRerun[]): { ti
     body: [
       `The test ${codeSpan(test)} failed on ${quoteChecks(runs)} on commit ${short(runs[0].sha)}, and ${pass} when the factory re-ran it, so the test is flaky and needs looking into.`,
       "",
-      "Show the fix with 20 passing runs in a row of `npm run bdd:repeat -- --times 20 --name \"<scenario name>\"`, as \"Proving a scenario steady\" in the design spec requires.",
+      "Show the fix with 20 passing runs in a row of `npm run bdd:repeat -- --times 20 --load 4 --name \"<scenario name>\"`, as \"Proving a scenario steady\" in the design spec requires.",
       "",
       ...facts(test, item, runs),
     ].join("\n"),

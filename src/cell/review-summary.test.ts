@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linkFindings, reviewBody, reviewFirstLine, roundIn, SEVERITY_ICONS } from "./review-summary.ts";
+import { linkFindings, reviewBody, reviewFirstLine, roundIn, SEVERITY_ICONS, summaryFindings } from "./review-summary.ts";
 
 const HEAD = "abcdef0123456789abcdef0123456789abcdef01";
 const COMMIT = `[abcdef0](https://github.com/o/r/commit/${HEAD})`;
@@ -63,6 +63,8 @@ describe("the review's bullets (#1533)", () => {
     const body = reviewBody({ ...base, findings: [{ ...at(`### ${Medium} Reliability · Hangs\r\n\r\nWhy.\n\n\`\`\`\na\n\n  b\n\`\`\`\n`, 90), outside: true }] });
     assert.ok(body.endsWith(`\n\n- ${Medium} **Reliability** · Hangs · \`a.ts:90\`\n\n  Why.\n\n  \`\`\`\n  a\n\n    b\n  \`\`\``), body);
     assert.match(body, /outside the PR's diff/);
+    const alone = reviewBody({ ...base, findings: [{ ...at(`### ${Low} Standards · Vague name`, 90), outside: true }] });
+    assert.deepEqual(bulletsOf(alone), [`- ${Low} **Standards** · Vague name · \`a.ts:90\` (this is its whole text)`]);
   });
 
   test("a title's brackets, code, backslashes and stray marks can't end or break its link", () => {
@@ -86,6 +88,59 @@ describe("the review's bullets (#1533)", () => {
     assert.deepEqual(bulletsOf(approved), ["- The VAT, in `a.ts:4`", "- Two lines"]);
     assert.ok(!reviewBody({ ...base, checked: ["The VAT"], findings: [at("Plain.")] }).includes("The VAT"));
     assert.ok(!reviewBody(base).includes("\n"));
+  });
+});
+
+describe("summaryFindings (#1549)", () => {
+  const heading = `### ${High} Correctness · \`x[0]\` · No VAT`;
+  const outside = [at(`${heading}\n\nWhy.\n\n- one\n  - two\n\n\`\`\`\n- a\n\n  b\n\`\`\``, 90), at(`### ${Low} Standards · Vague name`, 91),
+    at("Plain.", 92), at("Plain.\n\n- more", 93)];
+  const placed = [at(`### ${Medium} Reliability · Hangs\n\nWhy.`), at("Line comment.", 5)];
+
+  test("reads back each finding outside the diff as it was written, and no line comment's", () => {
+    const body = reviewBody({ ...base, findings: [...placed, ...outside.map((f) => ({ ...f, outside: true }))], held: [at("Held.", 6)] });
+    for (const b of [body, body.replace(/\n/g, "\r\n")]) assert.deepEqual(summaryFindings(b, []), [outside[0], outside[1], outside[2], outside[3]]);
+    assert.deepEqual(summaryFindings(reviewBody({ ...base, findings: placed }), []), []);
+  });
+
+  test("a held finding's text comes from the newest earlier review that has it in full", () => {
+    const earlier = outside.map((f, i) => reviewBody({ ...base, why: i % 2 ? "422" : "diff", findings: [{ ...f, outside: true }] }));
+    const old = reviewBody({ ...base, findings: [{ ...at("Older.", 92), outside: true }] });
+    const body = reviewBody({ ...base, findings: placed, held: outside.map((f) => ({ ...f, inSummary: true })) });
+    assert.deepEqual(summaryFindings(body, [old, ...earlier]), outside);
+  });
+});
+
+describe("the verdicts on the criteria and the factory's checks (#1376)", () => {
+  const criteria = [{ index: 1, criterion: "It works", check: false, status: "failed" as const, files: ["src/a.ts", "a `b`"] },
+    { index: 2, criterion: "It has a test", check: false, status: "no verdict" as const, files: [] }];
+  const check = { index: 4, criterion: "No scenario is skipped.", check: true, status: "passed" as const, files: [] as string[] };
+  const verdicts = [...criteria, check];
+  const criteriaList = "\n\nThe reviewer's verdict on each `pr-review.md` criterion:\n\n1. **failed** · It works · read `src/a.ts`, `` a `b` ``\n2. **no verdict** · It has a test";
+  const checksList = "\n\nThe reviewer's verdict on each of the factory's own checks it judged:\n\n4. **passed** · No scenario is skipped. · no file named";
+
+  test("close the body, after the findings or what was checked", () => {
+    for (const p of [{ findings: [at("Plain.")] }, { checked: ["The VAT"] }, {}]) {
+      assert.equal(reviewBody({ ...base, ...p, verdicts }), reviewBody({ ...base, ...p }) + criteriaList + checksList);
+      assert.equal(reviewBody({ ...base, ...p, verdicts: criteria }), reviewBody({ ...base, ...p }) + criteriaList);
+      assert.equal(reviewBody({ ...base, ...p, verdicts: [check] }), reviewBody({ ...base, ...p }) + checksList);
+    }
+  });
+
+  test("a verdict names ten of its files and counts the rest, so a large PR's body stays within GitHub's limit", () => {
+    const line = (n: number) => reviewBody({ ...base, verdicts: [{ ...check, files: Array.from({ length: n }, (_, i) => `f${i}`) }] }).split("\n").at(-1)!;
+    assert.ok(line(10).endsWith("`f8`, `f9`"), line(10));
+    assert.ok(line(400).endsWith("`f8`, `f9` and 390 more"), line(400));
+  });
+
+  test("are no part of the last finding read back from the body", () => {
+    const f = at("Plain.\n\nMore.", 90);
+    for (const given of [verdicts, criteria, [check]]) {
+      const body = reviewBody({ ...base, findings: [{ ...f, outside: true }], verdicts: given });
+      for (const b of [body, body.replace(/\n/g, "\r\n")]) assert.deepEqual(summaryFindings(b, []), [f]);
+      // A line comment's bullet mustn't look like a finding in full because the verdicts follow it.
+      assert.deepEqual(summaryFindings(reviewBody({ ...base, findings: [at(`### ${High} Spec · No VAT`)], verdicts: given }), []), []);
+    }
   });
 });
 

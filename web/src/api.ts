@@ -23,8 +23,8 @@ export type Call = Shell["call"];
 /** The issue an item is: its number, and its GitHub repo as owner/name, or null when the factory can't tell. */
 export type Issue = { external_id: string; repo: string | null };
 export type Named = Issue & { id: string; title: string };
-/** The PR an item's open run holds. A row with no open run, or a run with no PR yet, leaves these null. */
-export type OpenPr = { pr_number?: number | null; pr_url?: string | null };
+/** The PR the item's newest run with one holds (#717), whether that run is open or has ended. Null or absent without one. */
+export type ItemPr = { pr_number?: number | null; pr_url?: string | null };
 
 /** An item's claim key (PBI 320, PBI 378). */
 export type ClaimKey = {
@@ -59,8 +59,10 @@ export type MainBreak = {
 };
 
 export type FloorData = {
-  /** PBI 430: every item that waits on the owner, oldest first by when it began waiting. */
+  /** PBI 430: every item that waits on the owner, but a Not ready one on hold (#1623), oldest first by when it began waiting. */
   waitingOnYou: WaitingOnYouRow[];
+  /** #1623: the Not ready items on hold, which aren't in waitingOnYou, oldest first. Absent from an API older than #1623. */
+  notReadyOnHold?: Named[];
   /** PBI 430: up to 10 rows, the InProgress items, then the claimable ones in claim order, then the rest of the queue, then those waiting on another PBI. */
   productionLine: ProductionLineRow[];
   /** PBI 430: how many queued items didn't fit in productionLine. */
@@ -81,6 +83,8 @@ export type FloorData = {
   restart: { running: number; reason?: string } | null;
   /** The cells still running, while a drain or a restart is in force. Absent when the factory gives no count. */
   running?: number;
+  /** #1620: when the last wait of an open run ends, before which no item starts, or null while none waits. Absent from an older API. */
+  runWaitsUntil?: string | null;
   cellImage: { started?: string; built: string | null; restart: string | null } | null;
   canOperate: boolean;
   claudeToken: { createdAt: string; ageDays: number; banner: string | null } | null;
@@ -98,7 +102,7 @@ export type PartOf = { id: string; external_id: string } | null;
  * PBI 430: a row of "Waiting on you". `since` is when it began waiting, as an ISO time: the oldest open question's
  * asked_at, the move to InReview, FeatureChangeRequest, NotReady or Failed. `why` says what it waits on.
  */
-export type WaitingOnYouRow = Named & OpenPr & {
+export type WaitingOnYouRow = Named & ItemPr & {
   state: string;
   since: string | null;
   why: "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
@@ -124,10 +128,10 @@ export type WaitingOnYouRow = Named & OpenPr & {
  * PBI 337: a row of "Failed". `failed_at` is its last move to Failed, as an ISO time, and `event` the event it moved on:
  * `retries_exhausted`, `dod_failed`, or another. `stage` is the stage that move names, as `cell_died` does (PBI 549).
  */
-export type FailedRow = Named & { failed_at: string | null; event: string | null; stage?: string | null; partOf: PartOf };
+export type FailedRow = Named & ItemPr & { failed_at: string | null; event: string | null; stage?: string | null; partOf: PartOf };
 
 /** PBI 430: a row of "Production Line", with In flight's columns for an InProgress item and null ones for a queued item. */
-export type ProductionLineRow = Named & OpenPr & {
+export type ProductionLineRow = Named & ItemPr & {
   state: string;
   stage: string | null;
   since: string | null;
@@ -147,6 +151,8 @@ export type ProductionLineRow = Named & OpenPr & {
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
+  /** #1733: whether the item's own issue carries the "data-collection" label, so the row is marked. */
+  data_collection?: boolean;
 };
 
 export type Stage = {
@@ -213,6 +219,8 @@ export type ItemData = {
   unlocked?: { reason: string; by: string | null; at: string } | null;
   moveEnded?: { control: "Move up" | "Move down"; at: string } | null;
   claim?: ClaimKey | null;
+  /** #1733: whether the item's own issue carries the "data-collection" label. */
+  dataCollection?: boolean;
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
   openDependencies?: OpenDependency[];
   durations?: ItemDurations;
@@ -234,6 +242,11 @@ export type ItemData = {
    * it here, which needs an API that can edit the issue.
    */
   rewrite?: { id?: string; canAccept?: boolean; current: DiffWord[][]; proposed: DiffWord[][] } | null;
+  /**
+   * #755: the owner's priority picker: the item's own priority and the board's Priority options, in its order, none when
+   * the board couldn't be read. Null for anyone else.
+   */
+  priority?: { own: number; options: number[] } | null;
   /** PBI 453: the item's Retro, pending until it has run. Without it, no Retro section shows. */
   retro?: RetroData;
 };
@@ -312,6 +325,8 @@ export type FeatureChangeSent = { decision: "approve" | "changes"; note: string 
 export type RuleApprovalSent = { ruleChangesHash: string };
 /** What POST /bff/v1/items/{id}/rewrite-acceptance takes: the id of the proposed rewrite the page showed (PBI 439). */
 export type RewriteAcceptanceSent = { rewrite: string };
+/** What POST /bff/v1/items/{id}/priority takes: the priority the owner picked (#755). */
+export type PrioritySent = { priority: number };
 
 /**
  * What a form's submit handler did:
@@ -328,7 +343,7 @@ export type Submitted<T> =
 /** What each page draws with. `zone` is the viewer's IANA time zone, and `now` the time ages and running attempts count to. */
 /** `onSubmit` takes a form's submit, with the button pressed by its text and the form's field as typed. Without it, as
  * when react-dom/server renders the page, a submit does nothing. */
-export type FormName = "Controls" | "Sign off" | "Answer" | "Feature change" | "Rule approval" | "Rewrite acceptance";
+export type FormName = "Controls" | "Sign off" | "Answer" | "Feature change" | "Rule approval" | "Rewrite acceptance" | "Priority";
 export type OnSubmit = (form: FormName, button: string, value: string) => void;
 export type FloorProps = {
   data: FloorData; zone: string; now: Date; message?: string | null; onSubmit?: OnSubmit;
@@ -362,6 +377,7 @@ export type RunDetailModule = {
   submitFeatureChange(call: Call, item: ItemData, button: string, note: string): Promise<Submitted<ItemData>>;
   submitRuleApproval(call: Call, item: ItemData, button: string, value: string): Promise<Submitted<ItemData>>;
   submitRewriteAcceptance(call: Call, item: ItemData, button: string, value: string): Promise<Submitted<ItemData>>;
+  submitPriority(call: Call, item: ItemData, priority: string): Promise<Submitted<ItemData>>;
 };
 
 /** Reads `path` from the BFF as JSON. Any answer but a 2xx rejects, naming the status and the API's error. */

@@ -386,6 +386,17 @@ describe("the Retro queue", dbTest, () => {
     ]);
   });
 
+  test("a Red attempt's record gives its wall time and test runs when it has them (#524)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, tokens_in, tokens_out, cost_usd, started_at, wall_ms, test_runs) values
+       ($1, 'red', 1, 'failed', 10, 2, 0.5, '2026-12-05T10:00:00Z', 1890000, 0), ($1, 'red', 2, 'passed', 10, 2, 0.5, '2026-12-05T11:00:00Z', 60000, 1),
+       ($1, 'red', 3, 'passed', 10, 2, 0.5, '2026-12-05T12:00:00Z', null, null)`, [run]);
+    const details = (await stageRecords(db.pool, id)).filter((r) => r.stage === "red").map((r) => /\$0\.5000(.*?)\./.exec(r.detail!.replace("31.5", "31,5"))![1]);
+    assert.deepEqual(details, [", a wall time of 31,5 minutes, 0 test runs", ", a wall time of 1 minute, 1 test run", ""]);
+  });
+
   test("closeRecord says who closed the item, how and when, from its latest close, and an open item has none (#879)", async () => {
     const id = await item("SignOff");
     assert.equal(await closeRecord(db.pool, id), null);

@@ -7,6 +7,9 @@
 // cucumber-js runs from the directory `npm run bdd` starts in, with the suite's support code and step definitions,
 // writing the Cucumber Messages report Red and Green read to reports/bdd.ndjson, and any arguments after `--` on top.
 //
+// With `--shard <machine>/<machines>`, as CI runs it, the run holds one machine's share of the scenarios, shared out by
+// the time each was measured to take (#1379, src/bdd/shares.ts).
+//
 // Every local Postgres server the run starts is stopped by the time the run ends, however it ends (PBI 486). The run
 // names a registry of its own in REGISTRY_ENV, where startTestDb records each server, and stops what is left there once
 // cucumber-js exits. A guard in a session of its own does the same once the pipe from this process closes, so a run
@@ -43,6 +46,7 @@ import { exitAfterCleanup, runCleanup } from "./cleanup.ts";
 import { drained } from "./drained.ts";
 import { RUN_PROCESSES, sweepRunProcesses } from "./scenario-processes.ts";
 import { budgetFrom, enforcesBudget, MEMORY_RECORD, memoryRecord, overBudget, REPORTED_ONLY, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
+import { SHARE_OPTION } from "./share-plugin.ts";
 import { WATCH_FILE, WATCH_PARENT } from "./watch-file.ts";
 import { descendants, FileTail, idleWindow, IdleClock, IDLE_SETTING, loadingWindow, Progress, STOPPED_EXIT, stopReport, takeReport, workerStacks, type Envelope } from "./watchdog.ts";
 
@@ -50,6 +54,8 @@ export { IDLE_SETTING };
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
 export const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
+/** The plugin that keeps the scenarios of one machine's share (#1379). */
+const SHARE_PLUGIN = pathToFileURL(join(import.meta.dirname, "share-plugin.ts")).href;
 /** The plugin that writes the run's progress for the watchdog (#649). */
 const WATCH_PLUGIN = pathToFileURL(join(import.meta.dirname, "watch-plugin.ts")).href;
 
@@ -66,16 +72,39 @@ export function workerCount(env: NodeJS.ProcessEnv): { workers: number } | { err
   return { workers: Number(raw) };
 }
 
-/** cucumber-js's arguments for `npm run bdd -- <extra>` in `workers` workers. An explicit --parallel in `extra` wins. */
+/**
+ * `extra` with its --shard, if it names a machine from 1 to how many there are, taken out, and that machine. Any other
+ * --shard stays, so cucumber-js answers it itself.
+ */
+function takeShard(extra: string[]): { share?: string; rest: string[] } {
+  const rest: string[] = [];
+  let share: string | undefined;
+  for (let i = 0; i < extra.length; i++) {
+    const given = extra[i] === "--shard" ? extra[i + 1] : /^--shard=(.*)$/.exec(extra[i]!)?.[1];
+    const m = /^(\d+)\/(\d+)$/.exec(given ?? "");
+    if (m && Number(m[1]) >= 1 && Number(m[1]) <= Number(m[2])) {
+      share = given;
+      if (extra[i] === "--shard") i++;
+    } else rest.push(extra[i]!);
+  }
+  return { share, rest };
+}
+
+/**
+ * cucumber-js's arguments for `npm run bdd -- <extra>` in `workers` workers. An explicit --parallel in `extra` wins, and
+ * --shard shares the scenarios out by time (#1379, src/bdd/shares.ts), not in turn as cucumber-js's own does.
+ */
 export function cucumberArgs(workers: number, extra: string[]): string[] {
+  const { share, rest } = takeShard(extra);
   const own = extra.some((a) => a === "--parallel" || a.startsWith("--parallel="));
   return [
     "--import", "features/support/**/*.ts",
     "--import", "features/steps/**/*.ts",
     "--format", "message:reports/bdd.ndjson",
     "--plugin", SERIAL_LAST,
+    ...(share ? ["--plugin", SHARE_PLUGIN, "--plugin-options", JSON.stringify({ [SHARE_OPTION]: share })] : []),
     ...(own ? [] : ["--parallel", String(workers)]),
-    ...extra,
+    ...rest,
   ];
 }
 

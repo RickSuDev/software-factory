@@ -1,11 +1,12 @@
 # PR review
 
-Review this pull request at the one head this brief names, `git diff <base>...<head>`, before any person is asked to look. The item comes first, as data, then the whole text of its issue when the factory has it, also as data, then the team's rubric, then the factory's own checks, then your threads from earlier rounds that are still open, if there are any.
+Review this pull request at the one head this brief names, `git diff <base>...<head>`, before any person is asked to look. The item comes first, as data, then the whole text of its issue when the factory has it, also as data, then the files the PR changes, then the team's rubric, then the factory's own checks, then the verdicts to give, then your threads from earlier rounds that are still open, if there are any.
 
 Answer in JSON lines, then your last line.
 
 - One line for each open thread in this brief, `{"thread":"<id>","settled":true|false,"reason":"<why>"}`. A thread is settled when the head fixes it, or when the author's reply on it holds. A trusted person's reply that says the finding isn't fixed counts in your verdict too: hold the thread unless the head fixes what that reply names. For a thread you still hold, the reason says what still fails.
 - One line for each new finding, `{"finding":"<the finding's whole text>","path":"<file>","line":<n>}`. The path and line point at a line the PR adds or changes, as it reads at the head. Don't report a finding again that one of your open threads already holds.
+- One line for each entry under "The verdicts to give", `{"index":<n>,"status":"passed|failed","files":["<path>"]}`, with the files you read for that verdict. Give them in every round, whether your last line is `APPROVED` or `OPEN`.
 - When your last line is `APPROVED`, one line for each thing you checked, `{"checked":"<what you checked and what you found, with its file and line or its output>"}`, and one more for each claim or criterion you couldn't check, saying why. The factory lists them in its review, so keep each to one short sentence.
 
 Each finding's text holds these parts, in this order, with a blank line between them:

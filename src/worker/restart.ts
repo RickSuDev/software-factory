@@ -13,6 +13,7 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { realClock, type Clock } from "../clock.ts";
+import { cellDocker } from "../scheduler/cell-docker.ts";
 
 /** A worker the supervisor started: as src/worker/main.ts's startWorker returns one. */
 export type SupervisedRun = { done: Promise<void>; stop(): Promise<void> };
@@ -24,6 +25,11 @@ export type SuperviseDeps = {
   clock?: Clock;
   /** Where the supervisor's lines go: the worker resource's console. The console by default. */
   log?: Pick<Console, "log" | "warn" | "error">;
+  /**
+   * #1597: what stop() does last, once no worker runs: removes a test run's egress proxy and cell network. The worker
+   * removes them as it stops too, but one that crashed, or that was waiting to be started again, never got to.
+   */
+  takeDown?: () => Promise<void>;
 };
 
 export type Supervisor = {
@@ -112,6 +118,7 @@ export function superviseWorker(d: SuperviseDeps): Supervisor {
         await r.done.catch(() => {});
         log.log("The worker exited cleanly with code 0, so it won't be started again.");
       }
+      await d.takeDown?.().catch((e: unknown) => log.error(`The worker resource couldn't remove the test run's egress proxy and cell network: ${why(e)}`));
     },
   };
 }
@@ -145,7 +152,8 @@ export function startWorkerProcess(script = join(import.meta.dirname, "main.ts")
 
 /** The worker resource's process: supervises the worker, and stops it with code 0 when `aspire run` ends. */
 export function runSupervisor(): void {
-  const sup = superviseWorker({ start: () => startWorkerProcess() });
+  const docker = cellDocker(process.env, { image: process.env.CELL_IMAGE ?? "" });
+  const sup = superviseWorker({ start: () => startWorkerProcess(), takeDown: () => docker.stop() });
   let ending = false;
   const end = () => {
     if (ending) return;

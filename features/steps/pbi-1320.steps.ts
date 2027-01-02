@@ -275,7 +275,8 @@ function cellFetch(world: object, base: typeof fetch): typeof fetch {
         }
       }
       if (lost) return json(409, { error: "this run's lease generation has moved on" });
-      const own = m.answer?.(call, raw ? JSON.parse(raw) : {}, c.t);
+      // A blob's body is the attempt's transcript, one JSON value a line, so it isn't one a scenario's answer can read.
+      const own = url.pathname.startsWith("/blob/") ? undefined : m.answer?.(call, raw ? JSON.parse(raw) : {}, c.t);
       if (own) return own;
       const res = await base(input, init);
       if (res.status < 400 && call === "POST /stage") {

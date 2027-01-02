@@ -9776,6 +9776,25 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `close()` stops the uploads,
   and `end` waits for `meter.settled()` before its own uploads,
   so the complete transcript lands last at the same path (PBI 209).
+  The meter's `step(kind, name, run, passed?)` runs a step of the cell's own and writes a start line and an end line of it to the open attempt's transcript (#1575).
+  `src/core/factory-steps.ts` gives the lines' shape: type `factory_step`, the step's `id`, `kind` and `name`, then `startedAt`, or `endedAt`, `durationMs` and `result`.
+  It records a step only once one of the attempt's agent calls has ended and while none is running, on the cell's clock `d.now`, and hands back what the step answers or throws unchanged.
+  A line written counts as new to the next upload, so a cell that dies in a step leaves the step's start in the stored transcript.
+  `runCell` puts through it its `shell`, which runs every gate, bdd, setup and Definition of Done command, each `git.commitAll` and `git.mergeAt` and the commit of Specify's `@regression` tags, each shared push and side-ref push, each cell API request in `REQUEST_STEPS`, each call of `repoHost`, and the git reads in `FETCH_STEPS`: `fetchBase`, `fetchRef` and `branchHead`.
+  A `repoHost` call and a git read are steps of kind `github`.
+  The GitHub client and git's credential helper send cell API requests that don't go through `runCell`'s `api`, so the step's name says which it covers, from `hostStep` or `FETCH_STEPS`: `GET /rate-limit`, `POST /rate-limit` and `POST /github-token` for a `repoHost` call, and `POST /github-token` for a git read.
+  One pair of lines spans the call and its wait for a rate-limit hold, however many times it asks about the hold.
+  A `git.mergeAt` step is named by its commit's message, from `mergeMessage`, and passes when it leaves no path in conflict.
+  A shared push's one pair of lines spans its retries and its wait for GitHub's rate limit to reset.
+  The lines of the git reads a push makes, and of the merge that takes in a branch that moved on GitHub, stand between the push's two.
+  That list leaves out `lease`, `upload`, `usage` and `stage`, which are the background renewals, uploads and usage reports, the progress reports and the attempt's own start and end.
+  The one `stage` report it does record is `askMergedLock`'s, which stores a merge's feature change request and which the push waits for, as `POST /stage`.
+  A command passes when it exits 0 and the cell didn't stop it at its limit, and any other step when it doesn't throw.
+  `stepName` takes the credentials it can tell by their shape out of a name before it's written: what `removeCredentials` finds (GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password), and an authorization header's whole value whatever its scheme.
+  A secret of any other shape, such as the value in `--token abc` or `NPM_TOKEN=abc npm ci`, stays as the repo's config gives it, and `$NPM_TOKEN` stays a name, since the command is recorded unexpanded.
+  It reads the name as shell words, so a header's quotes may open before its name, after its colon or part way through its value.
+  A value whose first character is quoted ends with its shell word, any other at the end of its line, and one with a command substitution at the end of the name.
+  The worker prints the line in `src/worker/start-lines/1575.ts` once as it starts, as #1575's live evidence.
   On the same interval the meter sends the attempt's usage so far through `api.usage`,
   when the sum differs from the one in the last report that worked and none is under way (#1525).
   Messages that carry no new usage send nothing.
@@ -11076,6 +11095,12 @@ from spec §6 rows 1 to 7:
   and a task that isn't a subagent's, such as a background shell's, doesn't show,
   and each call's final result shows how it ended,
   its cost and its tokens as Run detail formats them.
+  A step the cell ran itself (#1575) shows where its start line stands as an element with `data-entry="factory-step"`,
+  labelled "Factory step",
+  with its name,
+  start time,
+  duration and "passed" or "failed",
+  or "not finished" and no duration when the transcript holds no end line for it.
   A line that isn't a JSON object shows as itself,
   and no other message shows.
   A text longer than 10 lines or 1,000 characters shows its head and a `<details>` that opens to the rest (`clip`).
@@ -12570,6 +12595,10 @@ from spec §6 rows 1 to 7:
   Since PBI 917 it also gives each review round's findings and each feature change request.
   #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
   `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.
+  Each step the cell ran itself (#1575) is a `factory step` entry at its start time, whose text is its result, its duration and its name, such as `passed in 7m 0s: npm test`, or `didn't finish: npm test`.
+  The digest's limits and credential removal apply to it as to any entry, and the prompt says such a step is the cell's work and not the agent's.
+  `FACTORY_STEP_NOTES` in `src/control/retro.ts` holds those words, which `retroPrompt` and `checkPrompt` both give.
+  They also say that a step's `failed` tells only how the command, call or merge ended, and that Red's run of the item's scenarios and Specify's run of them on the unchanged code are meant to fail, so such a step isn't a problem by itself.
   Each entry is cut to 2,000 characters, and a digest over its limit keeps entries from its start up to half the limit and from its end for the rest, and its record's detail counts those left out.
   A digest's size counts each entry as the prompt lists it: its time, kind and quoted text.
   Every digest of an item shares `RETRO_DIGESTS_LIMIT` (160,000 characters), so an item with many attempts still gets a prompt within the model's context window: `digestLimits` keeps a digest that needs no more than an equal share whole and splits the rest equally among the larger ones, each up to `TRANSCRIPT_DIGEST_LIMIT` (40,000).
@@ -12676,7 +12705,7 @@ A claim, one entry under "What can be improved", that no issue covers is checked
   A claim with a row isn't checked again: one that `holds` goes on to the writer, and any other is dropped before the repo's issues are read.
   A failed check throws and writes no row, so the claim is tried again with the backoff any failed improvement gets, and a GitHub rate limit on a lookup waits for the reset.
 - `checkClaim` in `src/control/retro-check.ts` runs the check through `RetroFilingDeps.check`, `runAgent` in judge mode with one turn and no tools, on the coding model.
-  Each request is a new call whose prompt holds everything: the claim, the records, and what each earlier round of lookups found.
+  Each request is a new call whose prompt holds everything: the claim, the records, what their factory steps are (`FACTORY_STEP_NOTES`, #1575), and what each earlier round of lookups found.
   The reply is `{"verdict", "evidence"}` or `{"lookups": [...]}`, each lookup `{"search"}` or `{"path", "from", "to"}`, read by `parseCheckReply`.
   An answer other than `can't tell` needs evidence, and any other reply counts as a failed check.
   Evidence is kept on one line, with credentials removed, up to `EVIDENCE_MAX_CHARS` (2,000).

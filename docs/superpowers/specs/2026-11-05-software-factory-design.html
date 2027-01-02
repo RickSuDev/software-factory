@@ -1999,6 +1999,8 @@ stateDiagram-v2
 
     and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
 
+    and each step the cell ran itself after an agent call, as a factory step with its name, start time, duration and result, or that it didn't finish (#1575),
+
     each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
 
     each CI failure an attempt was sent back to fix,
@@ -2063,7 +2065,13 @@ stateDiagram-v2
 
     and when neither the PR nor the branch lists them, the records say they're unknown.
 
-    The call is told that a finding about what an attempt did must agree with that attempt's transcript digest.
+    The call is told that a finding about what an attempt did must agree with that attempt's transcript digest,
+
+    and that a factory step is the cell's own work, which can name what a delay after the agent's last message went on (#1575).
+
+    It is also told that a step's <code>failed</code> says only how the command, call or merge ended,
+
+    and that Red's run of the item's scenarios and Specify's run of them on the unchanged code are meant to fail, so such a step isn't a problem by itself.
 
     Each review finding on its own with its verdict isn't kept apart by the factory yet,
 
@@ -2282,6 +2290,8 @@ stateDiagram-v2
     and the item's other records come as the Retro read them, their digests sharing what it leaves of the 160,000 characters.
 
     A readiness check given in full takes its size out of the readiness checks' 60,000 characters in the same way (#528).
+
+    The check is told what a factory step is, and which ones are meant to fail, in the same words as the Retro (#1575).
 
     A search answers with each matching line's path, line number and text, or says it matched nothing.
 
@@ -14280,13 +14290,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   the cell uploads the transcript so far,
 
-  every message its agent calls have written,
+  every message its agent calls have written and every entry for a step of the cell's own,
 
   to the attempt's usual path.
 
   It does so at most every 15 seconds,
 
-  and only when new messages have arrived since the last upload that worked.
+  and only when a message or a step's entry is new since the last upload that worked.
 
   Run detail links the transcript from the first upload,
 
@@ -14314,13 +14324,87 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   The next upload tries again,
 
-  even with no new messages.
+  even with no new message or step entry.
 
   A stage whose cell dies mid-run keeps its last upload,
 
   and Run detail shows that attempt as stopped,
 
   with the transcript as far as it got (PBI 209).</p>
+
+  <p><b>The transcript records the cell's own steps (#1575).</b>
+
+  Once a stage's agent call has finished,
+
+  the cell goes on with work of its own,
+
+  and it writes an entry to the attempt's transcript when each such step starts and another when it ends.
+
+  A step is a command the cell runs, such as one of the gate, bdd, setup or the Definition of Done,
+
+  a commit or a merge,
+
+  a push,
+
+  a request to the cell API for the stage,
+
+  or a call to GitHub, such as a reply to a review thread or a fetch.
+
+  A start entry holds the step's name and start time.
+
+  An end entry holds its name, its end time, how long it took and whether it passed or failed.
+
+  A command's name is the command that ran,
+
+  and a request's is its method and route, such as <code>GET /ci-checks</code>.
+
+  A call to GitHub asks the cell API for its token and, other than a fetch, about the rate limit.
+
+  Its name is the call and those requests, such as <code>GitHub replyToThread, with any GET /rate-limit, POST /rate-limit and POST /github-token it makes</code>.
+
+  Its one pair of entries covers them all, and any wait for the rate limit to reset.
+
+  A commit's or merge's name is its commit message,
+
+  and a merge that leaves conflicts reads as failed.
+
+  A push to the branch is one step from its first try to its last,
+
+  so its time includes any wait for GitHub's rate limit to reset.
+
+  The push first reads where the branch stands on GitHub,
+
+  and when the branch moved it fetches and merges the new commits in,
+
+  so the entries of those reads and of that merge stand between the push's own.
+
+  A command passes when it exits 0 within its time limit,
+
+  so Red's run of its failing scenarios reads as failed while the attempt passes.
+
+  The entries change neither which steps run nor how an attempt ends.
+
+  Lease checks and renewals, progress reports, reports of the usage so far and the uploads of the transcript so far get no entries,
+
+  nor does a command or request made while an agent's call is running, or before the attempt's first one.
+
+  The report that stores a merge's feature change request is recorded, as <code>POST /stage</code>,
+
+  since the push waits for it.
+
+  The final uploads and the report that ends the attempt come too late to be recorded.
+
+  A start entry goes out with the next upload of the transcript so far, with or without a new message,
+
+  so a cell that dies during a step leaves it behind.
+
+  A step's name has the credentials that can be told by their shape replaced with <code>[removed]</code> before the entry is written:
+
+  GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an authorization header's whole value, a Bearer value, and a URL's password.
+
+  A secret of any other shape that a repo writes into a command, such as one after a <code>--token</code> flag, stays as the repo's config gives it.
+
+  A variable such as <code>$NPM_TOKEN</code> stays a name, since a command is recorded before the shell reads it.</p>
 
   <p><b>Usage while a stage runs.</b>
 
@@ -14441,6 +14525,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   and each call's final result shows its cost,
 
   its tokens and how it ended.
+
+  Each step the cell ran itself after a call shows in its place, marked as a factory step and not as the agent's,
+
+  with its name, start time, duration and whether it passed or failed,
+
+  or as not finished, with no duration, when the transcript holds no end for it (#1575).
 
   Everything from the transcript shows as text,
 

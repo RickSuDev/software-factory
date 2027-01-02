@@ -69,6 +69,17 @@ const policy = (name: PolicyName, text: string): Policy =>
 type Call = { route: string; body: any };
 type Script = (a: AgentArgs, stage: string) => Partial<AgentResult> | undefined | void | Promise<Partial<AgentResult> | undefined | void>;
 
+/** #1575: keeps the transcripts `h`'s cell uploads, and reads the step entries of a stage's last one. Called before the run. */
+function keepSteps(h: { deps: CellDeps }): (stage: string) => Record<string, unknown>[] {
+  const last = new Map<string, string>();
+  const real = h.deps.api.upload;
+  h.deps.api.upload = async (b) => {
+    if (b.kind === "transcript") last.set(b.stageId, String(b.body));
+    return real(b);
+  };
+  return (stage) => (last.get(stage) ?? "").split("\n").filter((l) => l.startsWith('{"type":"factory_step"')).map((l) => JSON.parse(l) as Record<string, unknown>);
+}
+
 /** A signed-off run (or a fresh one) in a real repo, with every dependency recorded. */
 function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; ctx?: Partial<CellContext>; deps?: Partial<CellDeps>;
   lease?: () => Promise<{ stop: boolean; restarting?: boolean }>; failOn?: string; failUpload?: boolean; conflict?: boolean } = {}) {
@@ -589,6 +600,63 @@ describe("stageMeter", () => {
     meter.close();
     await assert.rejects(meter.ask(args("between")), /AI call was made while no stage was open/);
     assert.deepEqual(asked, []);
+  });
+});
+
+describe("stageMeter's steps of the cell's own (#1575)", () => {
+  const args: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+  const agent = async (): Promise<AgentResult> => ({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: '{"said":1}\n' });
+  const T0 = Date.parse("2027-01-02T08:19:20Z");
+  const lines = (transcript: string) => transcript.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  test("a step after an agent call writes its start and its end, and hands back its answer", async () => {
+    let clock = T0;
+    const meter = stageMeter(agent, undefined, undefined, () => clock);
+    meter.open("green", 1);
+    await meter.ask(args);
+    assert.equal(await meter.step("command", "npm test", async () => { clock += 7 * 60_000; return 3; }, (r) => r === 0), 3);
+    const head = { type: "factory_step", id: "step-1", kind: "command", name: "npm test" };
+    assert.deepEqual(lines(meter.close()!.transcript), [{ said: 1 },
+      { ...head, event: "start", startedAt: "2027-01-02T08:19:20.000Z" },
+      { ...head, event: "end", endedAt: "2027-01-02T08:26:20.000Z", durationMs: 420_000, result: "failed" }]);
+  });
+
+  test("a step that throws is recorded as failed, and its error comes back as it was", async () => {
+    const meter = stageMeter(agent);
+    meter.open("green", 1);
+    await meter.ask(args);
+    const refused = new Error("refused");
+    await assert.rejects(meter.step("request", "POST /pr", async () => { throw refused; }), (e) => e === refused);
+    assert.equal(lines(meter.close()!.transcript).at(-1)?.result, "failed");
+  });
+
+  test("no step is recorded before the attempt's first call, while a call runs or with no attempt open", async () => {
+    let inCall: Promise<unknown> | undefined;
+    const meter = stageMeter(async () => { inCall = meter.step("command", "during", async () => 1); await inCall; return agent(); });
+    assert.equal(await meter.step("command", "closed", async () => 1), 1);
+    meter.open("red", 1);
+    await meter.step("command", "before", async () => 1);
+    await meter.ask(args);
+    assert.equal(await inCall, 1);
+    assert.deepEqual(lines(meter.close()!.transcript), [{ said: 1 }]);
+    // The next attempt starts with no call of its own.
+    meter.open("red", 2);
+    await meter.step("command", "before again", async () => 1);
+    assert.equal(meter.close()!.transcript, "");
+  });
+
+  test("a step that ends after its attempt closed leaves only its start", async () => {
+    const meter = stageMeter(agent);
+    meter.open("green", 1);
+    await meter.ask(args);
+    let finish = () => {};
+    const step = meter.step("command", "npm test", () => new Promise<void>((r) => { finish = r; }));
+    const closed = meter.close()!;
+    meter.open("green", 2);
+    finish();
+    await step;
+    assert.deepEqual(lines(closed.transcript).slice(1).map((l) => l.event), ["start"]);
+    assert.equal(meter.close()!.transcript, "");
   });
 });
 
@@ -1299,6 +1367,15 @@ describe("runCell", () => {
     assert.ok(h.calls.some((c) => c.route === "/upload-url" && c.body.stageId === "merge" && c.body.kind === "transcript"));
   });
 
+  test("a merge the cell makes again after the agent gave the merge up reads as a failed step, and the item still blocks (#1575)", async () => {
+    const h = harness({ conflict: true, script: (a, stage) => { if (stage === "merge") git(a.cwd, "merge", "--abort"); } });
+    const steps = keepSteps(h);
+    assert.equal(await h.run(), "waiting");
+    assert.match(h.transitions().at(-1).question.body, /Merging main left conflicts in: app\.txt/);
+    const again = steps("merge").filter((l) => String(l.name).startsWith("Merge origin/main at "));
+    assert.deepEqual(again.map((l) => [l.event, l.kind, l.result]), [["start", "commit", undefined], ["end", "commit", "failed"]]);
+  });
+
   test("a base conflict the agent resolves lets the run go on", async () => {
     const h = harness({ conflict: true, script: (a, stage) => {
       if (stage === "merge" && a.prompt.includes("merge conflict")) {
@@ -1323,7 +1400,16 @@ describe("runCell", () => {
       }
     } });
     const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    const steps = keepSteps(h);
     assert.equal(await h.run(), "waiting");
+    // #1575: the report that stores the request is a step of its own, between the restore commit and the push.
+    const read = "git ls-remote origin, with any POST /github-token it makes";
+    assert.deepEqual(steps("merge").slice(-8).map((l) => [l.event, l.kind, l.name, l.result]), [
+      ["start", "commit", "merge(@pbi-482): restore the locked feature files", undefined], ["end", "commit", "merge(@pbi-482): restore the locked feature files", "passed"],
+      ["start", "request", "POST /stage", undefined], ["end", "request", "POST /stage", "passed"],
+      ["start", "branch-push", `push to ${BRANCH}`, undefined],
+      ["start", "github", read, undefined], ["end", "github", read, "passed"],
+      ["end", "branch-push", `push to ${BRANCH}`, "passed"]]);
     const t = h.transitions().at(-1)!;
     assert.equal(t.event, "feature_change_requested");
     assert.equal(t.featureChange.length, 1);
@@ -4458,6 +4544,7 @@ describe("runCell", () => {
     } });
     const log = fwd(join(s.root, "setup.log"));
     s.deps.config.commands.setup = `pwd >> "${log}"`;
+    const steps = keepSteps(s);
     assert.equal(await s.run(), "waiting");
     const dirs = readFileSync(log, "utf8").trim().split("\n");
     assert.equal(dirs.length, 2, "setup ran in the checkout and in the worktree");
@@ -4465,6 +4552,11 @@ describe("runCell", () => {
     assert.equal(git(s.dir, "status", "--porcelain"), "");
     assert.equal(git(s.dir, "show", `origin/${BRANCH}:${FEATURE}`), TWO().trim());
     assert.match(specifyEnds(s)[0].message, /"Criterion 1 holds" fails on a Then before the change, so its @regression tag was removed/);
+    // #1575: the commit that changes the tag is a step of the cell's own, as the stage's commit before it is.
+    assert.deepEqual(steps("specify").filter((l) => l.kind === "commit").map((l) => [l.event, l.name, l.result]), [
+      ["start", "specify(@pbi-482): scenarios", undefined], ["end", "specify(@pbi-482): scenarios", "passed"],
+      ["start", "specify(@pbi-482): tag each scenario by how it ran on the unchanged code", undefined],
+      ["end", "specify(@pbi-482): tag each scenario by how it ran on the unchanged code", "passed"]]);
   });
 
   test("when the unchanged code can't be set up, specify asks for a word on each scenario and says what failed (#541)", async () => {
@@ -5196,6 +5288,23 @@ describe("runCell", () => {
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body), [{ threadId: "t1", body: "kept, it matches the spec" }]);
   });
 
+  for (const fails of [false, true]) test(`a git read and a reply on GitHub after the addresser are steps, and the reply reads as ${fails ? "failed when GitHub refuses it" : "passed"} (#1575)`, async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment], prNumber: 7 }, script: (a) => {
+      const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
+      if (!file) return;
+      writeFileSync(join(a.cwd, "app.txt"), "bar\n");
+      writeFileSync(file, '{"threadId":"t1","body":"kept, it matches the spec"}\n');
+    } });
+    if (fails) h.deps.repoHost.replyToThread = () => { throw new Error("GitHub answered 502"); };
+    const steps = keepSteps(h);
+    if (fails) await assert.rejects(h.run(), { message: "GitHub answered 502" });
+    else assert.equal(await h.run(), "done");
+    const github = steps("address").filter((l) => l.kind === "github").map((l) => [l.event, l.name, l.result]);
+    const read = "git ls-remote origin, with any POST /github-token it makes";
+    const reply = "GitHub replyToThread, with any GET /rate-limit, POST /rate-limit and POST /github-token it makes";
+    assert.deepEqual(github.slice(0, 4), [["start", read, undefined], ["end", read, "passed"], ["start", reply, undefined], ["end", reply, fails ? "failed" : "passed"]]);
+  });
+
   test("an address run with no trusted review text and a clean merge passes without a question, and the PR review hands the PR back (PBI 258)", async () => {
     const h = harness({ nextStage: "address", ctx: { prNumber: 7 } });
     assert.equal(await h.run(), "done");
@@ -5793,8 +5902,17 @@ describe("runCell", () => {
         if (declined) throw Object.assign(new Error("Command failed: git push"), { stderr: ` ! [remote rejected] HEAD -> ${BRANCH} (pre-receive hook declined)` });
         await own.push(f);
       } };
+      const steps = keepSteps(h);
       await assert.rejects(h.run(), (e) => e instanceof PushFailure && !e.clash);
       assert.equal(pushes, declined ? 1 : 2);
+      // #1575: the side ref's push is a step of its own, after the branch's push that failed.
+      const sideRef = "push the reviewed commit to its side ref";
+      assert.deepEqual(steps("self-review").filter((l) => l.kind === "branch-push").map((l) => [l.event, l.name, l.result]), [
+        ["start", `push to ${BRANCH}`, undefined], ["end", `push to ${BRANCH}`, "failed"],
+        ["start", sideRef, undefined], ["end", sideRef, "passed"]]);
+      // The merge the push makes to take the moved branch in is a commit, recorded between the push's own two entries.
+      const taken = `Merge origin/${BRANCH} at ${git(other, "rev-parse", "HEAD~1").slice(0, 7)}`;
+      assert.deepEqual(steps("self-review").filter((l) => l.kind === "commit" && l.name === taken).map((l) => [l.event, l.result]), declined ? [] : [["start", undefined], ["end", "passed"]]);
       const tip = git(other, "rev-parse", "HEAD");
       assert.throws(() => git(h.dir, "cat-file", "-e", tip), "the checkout holds the branch's newest commit, so this test proves nothing");
       const failed = h.calls.findLast((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed")!.body;
@@ -6940,6 +7058,21 @@ describe("runCell", () => {
     const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green").map((c) => c.body.status);
     assert.deepEqual(green, ["started", "stopped"]);
     assert.ok(!h.transitions().length);
+  });
+
+  test("a stopped attempt's transcript holds the step entries of the work-in-progress commit and push (#1575)", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    const h = stopMidGreen(["stop"]);
+    const steps = keepSteps(h);
+    assert.equal(await h.run(), "stopped");
+    const commit = "work in progress, stopped";
+    // The push reads where the branch stands on GitHub, inside its own two entries.
+    const read = "git ls-remote origin, with any POST /github-token it makes";
+    assert.deepEqual(steps("green").map((l) => [l.event, l.kind, l.name, l.result]), [
+      ["start", "commit", commit, undefined], ["end", "commit", commit, "passed"],
+      ["start", "branch-push", `push to ${BRANCH}`, undefined],
+      ["start", "github", read, undefined], ["end", "github", read, "passed"],
+      ["end", "branch-push", `push to ${BRANCH}`, "passed"]]);
   });
 
   // A stopped report during a restart ends the claim, so the stopped attempt's uploads go first, while its token holds.
@@ -9123,7 +9256,12 @@ describe("a stage's agent rewriting a pushed commit (PBI 614)", () => {
       git(a.cwd, "add", "-A");
       git(a.cwd, "-c", "core.editor=true", "rebase", "--continue");
     } });
+    const steps = keepSteps(h);
     assert.equal(await h.run(), "done");
+    // #1575: the merge the cell makes again after the agent is a step named by its commit's message.
+    const message = `Merge origin/main at ${git(h.root, "--git-dir", h.origin, "rev-parse", "main").slice(0, 7)}`;
+    assert.ok(git(h.root, "--git-dir", h.origin, "log", "--format=%s", BRANCH).split("\n").includes(message), "the cell made no merge commit");
+    assert.deepEqual(steps("merge").filter((l) => l.name === message).map((l) => [l.event, l.kind, l.result]), [["start", "commit", undefined], ["end", "commit", "passed"]]);
     const merge = h.agentCalls.find((a) => a.stage === "merge")!;
     assert.match(merge.prompt, /## Commits already on GitHub/);
     git(h.root, "--git-dir", h.origin, "merge-base", "--is-ancestor", pushed, BRANCH);
@@ -10371,6 +10509,16 @@ describe("a stage's push refused for GitHub's rate limit", () => {
     assert.ok(x.started() >= 14, `the attempt reported progress ${x.started() - 1} times while it waited`);
   });
 
+  test("its one pair of step entries spans the wait for the reset (#1575)", async () => {
+    const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z" });
+    const steps = keepSteps(x.h);
+    assert.equal(await x.h.run(), "done");
+    const [start, end, ...more] = steps("green").filter((l) => l.kind === "branch-push");
+    assert.deepEqual([start?.event, start?.startedAt], ["start", "2026-12-25T14:26:30.000Z"]);
+    assert.deepEqual([end?.event, end?.endedAt, end?.durationMs, end?.result], ["end", "2026-12-25T14:40:00.000Z", 810_000, "passed"]);
+    assert.deepEqual(more, []);
+  });
+
   test("waits an hour at most when the refusal names a later reset", async () => {
     const x = rig({ reset: "2026-12-25T16:26:30Z", okFrom: "2026-12-25T15:00:00Z" });
     assert.equal(await x.h.run(), "done");
@@ -10522,7 +10670,13 @@ test("#1166: a review held for 20 minutes by GitHub's rate limit reports the att
     }) as typeof fetch,
   });
   h.deps.repoHost.postReview = async (p) => { held = true; const r = await host.postReview!(p); held = false; return r; };
+  const steps = keepSteps(h);
   assert.equal(await h.run(), "done");
+  // #1575: one pair of entries spans the whole wait and names the cell API requests the GitHub client made in it.
+  const review = steps("pr-review").filter((l) => String(l.name).startsWith("GitHub postReview"));
+  assert.deepEqual(review.map((l) => [l.event, l.kind, l.startedAt ?? l.endedAt, l.durationMs, l.result]), [
+    ["start", "github", "2026-12-24T14:10:00.000Z", undefined, undefined], ["end", "github", "2026-12-24T14:30:00.000Z", 20 * 60_000, "passed"]]);
+  for (const l of review) for (const route of ["GET /rate-limit", "POST /rate-limit", "POST /github-token"]) assert.ok(String(l.name).includes(route), `${l.name} names no ${route}`);
   assert.deepEqual(sent, ["POST /repos/acme/app/pulls/7/reviews 2026-12-24T14:30:00.000Z"]);
   assert.ok(beats.length >= 2, `a 20-minute hold, past the 10-minute stall timeout, reported progress ${beats.length} times`);
 });

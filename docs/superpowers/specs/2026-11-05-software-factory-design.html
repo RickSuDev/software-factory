@@ -2057,6 +2057,10 @@ stateDiagram-v2
 
     and that a factory step is the cell's own work, which can name what a delay after the agent's last message went on (#1575).
 
+    It is also told that a step's <code>failed</code> says only how the command, call or merge ended,
+
+    and that Red's run of the item's scenarios and Specify's run of them on the unchanged code are meant to fail, so such a step isn't a problem by itself.
+
     Each review finding on its own with its verdict isn't kept apart by the factory yet,
 
     so the call doesn't get it.
@@ -2272,6 +2276,8 @@ stateDiagram-v2
     A transcript given in full holds everything the agent said and each command it ran, with no entry cut or left out,
 
     and the item's other records come as the Retro read them, their digests sharing what it leaves of the 160,000 characters.
+
+    The check is told what a factory step is, and which ones are meant to fail, in the same words as the Retro (#1575).
 
     A search answers with each matching line's path, line number and text, or says it matched nothing.
 
@@ -14202,9 +14208,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   so a cell that dies during a step leaves it behind.
 
-  No entry holds a credential:
+  A step's name has the credentials that can be told by their shape replaced with <code>[removed]</code> before the entry is written:
 
-  tokens, an authorization header's value and a URL's password are replaced with <code>[removed]</code> before the entry is written.</p>
+  GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an authorization header's whole value, a Bearer value, and a URL's password.
+
+  A secret of any other shape that a repo writes into a command, such as one after a <code>--token</code> flag, stays as the repo's config gives it.
+
+  A variable such as <code>$NPM_TOKEN</code> stays a name, since a command is recorded before the shell reads it.</p>
 
   <p><b>Usage while a stage runs.</b>
 

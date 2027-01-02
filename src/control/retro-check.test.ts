@@ -6,7 +6,7 @@ import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import {
   answerLookups, checkClaim, checkPrompt, codeOnce, EVIDENCE_MAX_CHARS, LOOKUP_LINE_CHARS, parseCheckReply, type CheckCode,
 } from "./retro-check.ts";
-import type { RetroImprovement, RetroRecord } from "./retro.ts";
+import { FACTORY_STEP_NOTES, type RetroImprovement, type RetroRecord } from "./retro.ts";
 
 const claim: RetroImprovement = { text: "Green broke a lint rule", kind: "mistake", stage: "Green", record: "green attempt 1 transcript", about: "code", part: "src/a.ts", lines: { from: 3, to: 9 } };
 const records: RetroRecord[] = [
@@ -71,7 +71,7 @@ describe("what lookups find", () => {
 describe("the check's request", () => {
   test("holds the claim, the cited record apart from the others, the repo and what each lookup found", () => {
     const p = checkPrompt({ claim, title: "Checkout", repo: "acme/shop", records, answers: ["FIRST", "SECOND"] });
-    for (const s of [claim.text, "src/a.ts, lines 3 to 9", "acme/shop", "What lookup 1 found there:\nFIRST", "What lookup 2 found there:\nSECOND", "one more time at most", "10 lookups at most, and 20,000 characters", ISSUE_REFERENCE_RULE]) {
+    for (const s of [claim.text, "src/a.ts, lines 3 to 9", "acme/shop", "What lookup 1 found there:\nFIRST", "What lookup 2 found there:\nSECOND", "one more time at most", "10 lookups at most, and 20,000 characters", ...FACTORY_STEP_NOTES, ISSUE_REFERENCE_RULE]) {
       assert.ok(p.includes(s), s);
     }
     assert.ok(p.indexOf("in full:") < p.indexOf("all of it") && p.indexOf("all of it") < p.indexOf("cut short:"));

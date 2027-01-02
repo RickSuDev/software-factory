@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STEP_TYPE, stepName, stepReader } from "./factory-steps.ts";
 
-test("a step's name keeps no token, URL password or authorization header's value", () => {
+test("a step's name keeps no GitHub token, URL password or authorization header's value", () => {
   assert.equal(stepName("npm test"), "npm test");
   assert.equal(stepName(`npm test ghp_${"x".repeat(36)}`), "npm test [removed]");
   assert.equal(stepName("npm test https://me:pw@host/x"), "npm test https://[removed]@host/x");
@@ -43,6 +43,10 @@ test("a step's name keeps no part of an authorization header's value, however th
     [`curl -H Authorization:"Basic c2VjcmV0" -H "Proxy-Authorization: Basic c2VjcmV0" https://h`, `curl -H Authorization:"[removed]" -H "Proxy-Authorization: [removed]" https://h`],
   ];
   for (const [command, name] of cases) assert.equal(stepName(command), name);
+});
+
+test("a secret of a shape no one can tell stays in the name as the repo's config gives it", () => {
+  for (const c of ["npm run check-docs -- --token made-up", "NPM_TOKEN=made-up npm ci", "NPM_TOKEN=$CI_TOKEN npm ci"]) assert.equal(stepName(c), c);
 });
 
 test("a command that holds no authorization header's value keeps its name", () => {

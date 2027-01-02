@@ -17,7 +17,8 @@ export type StepKind = "command" | "commit" | "branch-push" | "request" | "githu
 /**
  * A step's start entry. `id` tells the attempt's steps apart, since a command may run twice. `name` is the command as
  * the repo's config gives it, with any flag the cell adds, for a request its method and route, such as `GET /ci-checks`,
- * for a commit its message, for a push where it goes, and for a call to GitHub the call and the cell API requests it covers. It holds no credential (stepName). Times are ISO strings.
+ * for a commit its message, for a push where it goes, and for a call to GitHub the call and the cell API requests it covers.
+ * stepName takes the credentials it can tell by their shape out of it. Times are ISO strings.
  */
 export type StepStart = { type: typeof STEP_TYPE; event: "start"; id: string; kind: StepKind; name: string; startedAt: string };
 
@@ -79,7 +80,11 @@ function removeAuthorization(text: string): string {
   return out + text.slice(done);
 }
 
-/** A step's name as its entries hold it, with no credential in it: no authorization header's value, nor what removeCredentials finds. */
+/**
+ * A step's name as its entries hold it, without the credentials that can be told by their shape: an authorization
+ * header's whole value, and what removeCredentials finds, such as a GitHub token or a URL's password. A secret of any
+ * other shape, such as the value in `--token abc` or `NPM_TOKEN=abc npm ci`, stays as the repo's config gives it.
+ */
 export const stepName = (name: string): string => removeCredentials(removeAuthorization(name));
 
 /** A step as a reader of the transcript shows it. Its duration and result are null when its cell never wrote its end. */

@@ -9635,7 +9635,8 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   That list leaves out `lease`, `upload`, `usage` and `stage`, which are the background renewals, uploads and usage reports, the progress reports and the attempt's own start and end.
   The one `stage` report it does record is `askMergedLock`'s, which stores a merge's feature change request and which the push waits for, as `POST /stage`.
   A command passes when it exits 0 and the cell didn't stop it at its limit, and any other step when it doesn't throw.
-  `stepName` takes credentials out of a name before it's written: what `removeCredentials` finds, and an authorization header's whole value whatever its scheme.
+  `stepName` takes the credentials it can tell by their shape out of a name before it's written: what `removeCredentials` finds (GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password), and an authorization header's whole value whatever its scheme.
+  A secret of any other shape, such as the value in `--token abc` or `NPM_TOKEN=abc npm ci`, stays as the repo's config gives it, and `$NPM_TOKEN` stays a name, since the command is recorded unexpanded.
   It reads the name as shell words, so a header's quotes may open before its name, after its colon or part way through its value.
   A value whose first character is quoted ends with its shell word, any other at the end of its line, and one with a command substitution at the end of the name.
   The worker prints the line in `src/worker/start-lines/1575.ts` once as it starts, as #1575's live evidence.
@@ -12424,6 +12425,8 @@ from spec §6 rows 1 to 7:
   `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.
   Each step the cell ran itself (#1575) is a `factory step` entry at its start time, whose text is its result, its duration and its name, such as `passed in 7m 0s: npm test`, or `didn't finish: npm test`.
   The digest's limits and credential removal apply to it as to any entry, and the prompt says such a step is the cell's work and not the agent's.
+  `FACTORY_STEP_NOTES` in `src/control/retro.ts` holds those words, which `retroPrompt` and `checkPrompt` both give.
+  They also say that a step's `failed` tells only how the command, call or merge ended, and that Red's run of the item's scenarios and Specify's run of them on the unchanged code are meant to fail, so such a step isn't a problem by itself.
   Each entry is cut to 2,000 characters, and a digest over its limit keeps entries from its start up to half the limit and from its end for the rest, and its record's detail counts those left out.
   A digest's size counts each entry as the prompt lists it: its time, kind and quoted text.
   Every digest of an item shares `RETRO_DIGESTS_LIMIT` (160,000 characters), so an item with many attempts still gets a prompt within the model's context window: `digestLimits` keeps a digest that needs no more than an equal share whole and splits the rest equally among the larger ones, each up to `TRANSCRIPT_DIGEST_LIMIT` (40,000).
@@ -12530,7 +12533,7 @@ A claim, one entry under "What can be improved", that no issue covers is checked
   A claim with a row isn't checked again: one that `holds` goes on to the writer, and any other is dropped before the repo's issues are read.
   A failed check throws and writes no row, so the claim is tried again with the backoff any failed improvement gets, and a GitHub rate limit on a lookup waits for the reset.
 - `checkClaim` in `src/control/retro-check.ts` runs the check through `RetroFilingDeps.check`, `runAgent` in judge mode with one turn and no tools, on the coding model.
-  Each request is a new call whose prompt holds everything: the claim, the records, and what each earlier round of lookups found.
+  Each request is a new call whose prompt holds everything: the claim, the records, what their factory steps are (`FACTORY_STEP_NOTES`, #1575), and what each earlier round of lookups found.
   The reply is `{"verdict", "evidence"}` or `{"lookups": [...]}`, each lookup `{"search"}` or `{"path", "from", "to"}`, read by `parseCheckReply`.
   An answer other than `can't tell` needs evidence, and any other reply counts as a failed check.
   Evidence is kept on one line, with credentials removed, up to `EVIDENCE_MAX_CHARS` (2,000).

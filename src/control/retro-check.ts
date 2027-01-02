@@ -20,7 +20,7 @@ import { removeCredentials } from "../core/credentials.ts";
 import { fenced } from "../core/fence.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import type { Effort } from "../store/effort.ts";
-import { recordLine, type RetroImprovement, type RetroRecord } from "./retro.ts";
+import { FACTORY_STEP_NOTES, recordLine, type RetroImprovement, type RetroRecord } from "./retro.ts";
 
 /** The worker's startup line (src/worker/start-lines/1346.ts), the live evidence that claims are checked. */
 export const RETRO_CLAIMS_CHECKED_LINE =
@@ -189,6 +189,8 @@ export function checkPrompt(p: { claim: RetroImprovement; title: string; repo: s
       : ["The factory no longer holds the record it cites."]),
     "",
     ...(others.length ? ["The item's other records, with long ones cut short:", fenced(others.map(recordLine).join("\n"))] : ["The factory holds no other record of the item."]),
+    "",
+    ...FACTORY_STEP_NOTES,
     "",
     `The repo to check it against is ${p.repo}, at the newest commit of its default branch.`,
     ...p.answers.flatMap((a, i) => ["", `What lookup ${i + 1} found there:`, a]),

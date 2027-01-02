@@ -810,6 +810,15 @@ export function recordLine(r: RetroRecord): string {
   return `- Stage: ${r.stage}. Record: ${r.record}${r.detail ? `. ${r.detail}` : ""}${digestText(r.digest)}`;
 }
 
+/**
+ * #1575: what a digest's factory steps are, for each prompt that lists records, the Retro's and the check of its claims.
+ * A step's `failed` is its command's exit or its call's throw, which a passing attempt may hold, as Red's does.
+ */
+export const FACTORY_STEP_NOTES = [
+  "A digest entry marked factory step is work the factory's cell did itself after an agent call, such as a command, a commit, a push, a cell API request or a call to GitHub, not something the agent did. Its time is when it started, and its text says how long it took and whether it passed or failed, or that it didn't finish.",
+  "A factory step's failed says only how the command, call or merge ended, and the attempt may still have passed. Red's run of the item's scenarios, and Specify's run of them on the unchanged code, are meant to fail, since the change isn't made yet. Such a failed step isn't a problem by itself.",
+];
+
 /** The Retro agent's prompt for the item: its title, each record by stage and name, and the reply shape asked for. */
 export function retroPrompt(title: string, records: RetroRecord[]): string {
   const list = records.length === 0
@@ -837,7 +846,8 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     "Still list a problem in the factory's process, such as a stage that cost a retry, even when a later record shows the item's code fixed.",
     "",
     "A stage attempt's record holds its transcript digest when its transcript was stored: what the agent said and the commands it ran, in order, each with its time. When the record says entries were left out of the middle, the attempt did more than its digest shows, so never say it skipped something because the digest doesn't show it.",
-    "A digest entry marked factory step is work the factory's cell did itself after an agent call, such as a command, a commit, a push, a cell API request or a call to GitHub, not something the agent did. Its time is when it started, and its text says how long it took and whether it passed or failed, or that it didn't finish. Use these to name the step behind a delay after the agent's last message.",
+    ...FACTORY_STEP_NOTES,
+    "Use the factory steps to name the step behind a delay after the agent's last message.",
     "A finding about what an attempt did must agree with that attempt's transcript digest, so never say an attempt ran or skipped a command its digest shows otherwise.",
     "A record of the commits the branch gained between two attempts says which of them merged the base. Never call a base merge a fix, or a fix a base merge.",
     "Never quote a credential, such as a token, key or password, from a record. Where a record shows [removed], a credential was taken out.",

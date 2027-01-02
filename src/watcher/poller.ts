@@ -24,7 +24,7 @@ import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
 import { askAgain, heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
-import { blockerWaits, startCount, uncounted, type CommitMemo, type CountingDeps, type RunningCode } from "../store/data-count.ts";
+import { blockerWaits, dropReopened, startCount, uncounted, type CommitMemo, type CountingDeps, type RunningCode } from "../store/data-count.ts";
 import { appendEvent } from "../store/events.ts";
 import { answeredOnHead, rerunNotShown, unfinishedOnHead, type AnsweredCi } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
@@ -608,7 +608,12 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
 
   // 2b. #1731: the count of each data collection PBI that is Done starts once the factory runs its merge, whether or not an
   //     item waits for it yet. None with a merge to look for starts when what the factory runs isn't known.
+  //     First the count of each one that was closed before it was finished, and is open again, goes.
   const now = deps.clock?.now() ?? new Date();
+  await each([sourceId], () => "dropping the counts of reopened data collection items", () => dropReopened(pool, (p) => {
+    const fi = onBoard?.get(p.externalId);
+    return fi !== undefined && !fi.closed && fi.repo?.toLowerCase() === p.repo;
+  }));
   const counting: CountingDeps | undefined = deps.factory && { pool, sourceId, repoHost, factory: deps.factory, now, memo: deps.commitMemo ?? new Map() };
   if (counting) {
     w.step("starting the counts of collected data");

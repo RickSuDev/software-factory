@@ -14,7 +14,7 @@
   - When an item you file depends on a fact no record holds, also file an item labelled `data-collection` and `factory` that collects it.
   - When a decision depends on a fact no record holds, do the same, and decide once the data is in.
   - The data collection item says what to record, where, and which decision needs it.
-  - It also holds a `## Enough data` section with one line that says how much data is enough, in one of three forms: `20 red attempts`, where the word before "attempts" is any stage that runs attempts, `10 finished items` or `7 days`. With no such line, it holds nothing back once it closes.
+  - It also holds a `## Enough data` section with one line that says how much data is enough, in one of three forms: `20 red attempts`, where the word before "attempts" is one of `understand`, `specify`, `red`, `green`, `self-review`, `open-pr`, `pr-review` or `address`, `10 finished items` or `7 days`. With no such line, it holds nothing back once it closes.
   - File the item that needs the fact as blocked by the data collection item, and name that item in its body.
   - Check every issue with the `data-collection` label, open or closed, whoever filed it, before you file one.
   - An open one that covers the fact blocks the item that needs it, and you file no second one.

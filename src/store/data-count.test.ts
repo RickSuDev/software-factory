@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { headWaits } from "./ci-wait.ts";
-import { amountHeldTo, blockerWaits, COMMIT_REREAD_MS, dataWait, startCount, uncounted, type CountingDeps, type DataIssue } from "./data-count.ts";
+import { amountHeldTo, blockerWaits, COMMIT_REREAD_MS, dataWait, dropReopened, startCount, uncounted, type CountingDeps, type DataIssue } from "./data-count.ts";
 import { withTx } from "./db.ts";
 import { claimNext, factoryQueue, prWork } from "./items.ts";
 import { prWaits } from "./pr-gone.ts";
@@ -124,6 +124,54 @@ describe("the count of a data collection PBI", dbTest, () => {
     assert.deepEqual(await since("400"), T0);
   });
 
+  const DAY = 86_400_000;
+  /** One poll's read of issue 400 as a blocker of an item. */
+  const readAs = (open: boolean, now: Date, line = "7 days") => {
+    const d = deps("run", ["m1"], now);
+    return blockerWaits(db.pool, now, d)(closed("400", line, { open }));
+  };
+
+  test("one closed by mistake and reopened starts a new count once it's closed again", async () => {
+    const id = await item("400", "Abandoned");
+    await readAs(false, T0);
+    assert.deepEqual(await since("400"), T0);
+    for (const ms of [1000, 2000]) {
+      assert.equal(await readAs(true, later(ms)), null);
+      assert.equal(await since("400"), undefined, "an open one has no count");
+    }
+    await db.pool.query("update item set state = 'Done' where id = $1", [id]);
+    await db.pool.query("insert into run (item_id, run_number, next_stage, config_sha, sop_version, scenarios_sha, repo_id, merge_sha) values ($1, 1, 'green', 'c', 's', 'x', $2, 'm1')", [id, repos[REPO]]);
+    assert.equal((await readAs(false, later(30 * DAY)))?.have, 0);
+    assert.equal((await readAs(false, later(31 * DAY)))?.have, 1, "a later poll keeps the count");
+  });
+
+  test("one with no item that is reopened loses its count, whatever its amount", async () => {
+    await readAs(false, T0);
+    await readAs(true, later(1000), "soon");
+    assert.equal(await since("400"), undefined);
+  });
+
+  test("a Done one keeps its count when its issue is reopened", async () => {
+    await item("400", "Done", "m1");
+    await readAs(false, T0);
+    await readAs(true, later(1000));
+    await dropReopened(db.pool, () => true);
+    assert.deepEqual(await since("400"), T0);
+  });
+
+  test("with no item waiting, a count goes once the factory is at work on the PBI again or its issue is read as open", async () => {
+    const id = await item("400", "Abandoned");
+    await item("401", "Failed");
+    for (const ext of ["400", "401", "999"]) await start(deps("run"), ext, true);
+    await dropReopened(db.pool, () => false);
+    for (const ext of ["400", "401", "999"]) assert.deepEqual(await since(ext), T0, "it's still closed");
+    await db.pool.query("update item set state = 'Eligible' where id = $1", [id]);
+    for (let pass = 0; pass < 2; pass++) {
+      await dropReopened(db.pool, (p) => p.externalId === "401" && p.repo === REPO);
+      assert.deepEqual([await since("400"), await since("401"), await since("999")], [undefined, undefined, T0]);
+    }
+  });
+
   test("one with a merge doesn't start while the factory's repo is unknown", async () => {
     await item("400", "Done", "m1");
     await start({ ...deps("m1"), factory: { repo: null, commit: async () => ({ sha: "m1" }) } }, "400", true);
@@ -160,8 +208,8 @@ describe("the count of a data collection PBI", dbTest, () => {
   test("counts nothing before it starts, then attempts, finished items and days after it", async () => {
     const id = await item("400", "Done", "m1");
     const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
-    const attempt = (stage: string, n: number, ended: Date | null) => db.pool.query(
-      "insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at) values ($1, $2, $3, 'passed', $4, $5)", [run, stage, n, T0, ended]);
+    const attempt = (stage: string, n: number, ended: Date | null, status = "passed") => db.pool.query(
+      "insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at) values ($1, $2, $3, $6, $4, $5)", [run, stage, n, T0, ended, status]);
     await attempt("red", 1, T0);
     await attempt("red", 2, later(1));
     await attempt("red", 3, null);
@@ -171,6 +219,10 @@ describe("the count of a data collection PBI", dbTest, () => {
     await start(deps("m1"), "400");
     assert.equal(await have("9 red attempts"), 1);
     assert.equal(await have("1 red attempts"), undefined);
+    await attempt("red", 4, later(2), "stopped");
+    assert.equal(await have("9 red attempts"), 1, "a stopped attempt neither passed nor failed");
+    await attempt("red", 5, later(3), "failed");
+    assert.equal(await have("9 red attempts"), 2);
 
     const moved = (itemId: string, to: string, at: Date) => db.pool.query(
       "insert into event (item_id, actor, actor_id, kind, payload, at) values ($1, 'system', 'unit', 'transition', $2, $3)", [itemId, JSON.stringify({ from: "Accepted", to }), at]);

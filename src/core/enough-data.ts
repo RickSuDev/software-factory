@@ -9,11 +9,11 @@ export type Amount = { need: number; what: string; stage?: string };
 /** The heading of the section that holds the amount. */
 export const ENOUGH_DATA_HEADING = "Enough data";
 
-/** The three forms, as the Retro's writer is told them. */
-export const AMOUNT_FORMS = 'a whole number above zero and what it counts, in one of three forms: "20 red attempts", where the word before "attempts" is any stage that runs attempts, "10 finished items" or "7 days"';
-
 // Sign-off waits on a person and records no attempt, so an item waiting for some would never be let go.
 const COUNTED_STAGES: readonly string[] = STAGE_IDS.filter((s) => s !== "sign-off");
+
+/** The three forms, as the Retro's writer is told them. It sees stages by other names, such as "Self Review", so it's given each id. */
+export const AMOUNT_FORMS = `a whole number above zero and what it counts, in one of three forms: "20 red attempts", where the word before "attempts" is one of ${COUNTED_STAGES.slice(0, -1).join(", ")} or ${COUNTED_STAGES.at(-1)}, spelled exactly so, "10 finished items" or "7 days"`;
 
 /** The amount `line` gives, or null when it's in none of the three forms. */
 export function amountOf(line: string): Amount | null {

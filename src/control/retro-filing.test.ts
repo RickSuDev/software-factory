@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import { STAGE_IDS } from "../config/sop.ts";
+import { amountOf } from "../core/enough-data.ts";
 import { authoringFaults, PLACEHOLDER, specForWriter } from "../gate/authoring.ts";
 import { RULES_HEADING, SPEC_PATH } from "../gate/rule-changes.ts";
 import type { Policy } from "../policy/policy.ts";
@@ -94,6 +96,14 @@ describe("where a retro PBI goes and what it says", () => {
       assert.equal(parseWrittenPbi(JSON.stringify({ ...ok, ...broken })), null, JSON.stringify(broken));
     }
     assert.equal(parseWrittenPbi("no"), null);
+  });
+
+  test("the writer is told each stage id an amount can use, and each is read (#1731)", () => {
+    const dor: Policy = { name: "dor", source: "repo", sha: "s", text: "- [ ] x", criteria: [] };
+    const p = writerPrompt({ source, imp, repo: "acme/shop", dor, closed: [] });
+    const told = /the word before "attempts" is one of ([^"]*), spelled exactly so/.exec(p)?.[1].split(/, | or /);
+    assert.deepEqual(told, STAGE_IDS.filter((s) => s !== "sign-off"));
+    for (const id of told!) assert.ok(amountOf(`20 ${id} attempts`), id);
   });
 
   test("a missing fact is read from the reply, and one that lacks a part makes it unreadable (#1735)", () => {

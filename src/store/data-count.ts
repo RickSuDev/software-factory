@@ -26,10 +26,13 @@ export function amountHeldTo(i: DataIssue): Amount | null {
   return readAmount(i.body);
 }
 
-/** How much of `a` has come in after `since`. */
+/**
+ * How much of `a` has come in since `since`. An attempt counts once it passed or failed. One that was stopped, as when it
+ * waits for CI or its cell drains, did neither, and the attempt that takes the work up again is the one that counts.
+ */
 async function countSince(pool: pg.Pool, a: Amount, since: Date, now: Date): Promise<number> {
   if (a.stage !== undefined) {
-    return (await pool.query<{ n: number }>("select count(*)::int as n from stage_run where stage_id = $1 and ended_at > $2", [a.stage, since])).rows[0].n;
+    return (await pool.query<{ n: number }>("select count(*)::int as n from stage_run where stage_id = $1 and status in ('passed', 'failed') and ended_at > $2", [a.stage, since])).rows[0].n;
   }
   if (a.what === "days") return Math.max(0, Math.floor((now.getTime() - since.getTime()) / DAY_MS));
   return (await pool.query<{ n: number }>(
@@ -83,6 +86,33 @@ export async function uncounted(pool: pg.Pool, sourceId: string): Promise<{ exte
   )).rows;
 }
 
+// In SQL, whether the PBI of the data_count row `c` is Done on any board. What its code recorded still counts when its
+// issue is reopened, so its count is never dropped.
+const DONE = "exists (select from item i where i.external_id = c.external_id and lower(i.repo) = c.repo and i.state = 'Done')";
+
+/**
+ * Drops the count of a PBI whose issue was read as open, so that the next close starts a new one: it was closed before it
+ * was finished, as by mistake, and nothing recorded since then came from its code. One that is Done keeps its count.
+ */
+export async function dropCount(pool: pg.Pool, p: { externalId: string; repo: string }): Promise<void> {
+  await pool.query(`delete from data_count c where c.repo = lower($1) and c.external_id = $2 and not ${DONE}`, [p.repo, p.externalId]);
+}
+
+/**
+ * Drops the count of each PBI the factory is at work on again, whether or not an item waits for it, and of each
+ * other one that isn't Done and whose issue the poll read as open, as `isOpen` says.
+ */
+export async function dropReopened(pool: pg.Pool, isOpen: (p: { externalId: string; repo: string }) => boolean): Promise<void> {
+  await pool.query(
+    `delete from data_count c where not ${DONE}
+       and exists (select from item i where i.external_id = c.external_id and lower(i.repo) = c.repo and i.state <> all($1))`, [GIVEN_UP],
+  );
+  const rest = (await pool.query<{ externalId: string; repo: string }>(
+    `select distinct c.external_id as "externalId", c.repo from data_count c where not ${DONE}`,
+  )).rows;
+  for (const p of rest) if (isOpen(p)) await dropCount(pool, p);
+}
+
 /** The states a PBI rests in when the factory didn't finish it, so one whose issue is then closed as completed was finished by hand. */
 const GIVEN_UP = ["Abandoned", "Failed"];
 
@@ -125,16 +155,20 @@ export async function startCount(d: CountingDeps, p: { externalId: string; repo:
 
 /**
  * One poll's answer to what each blocker still waits for. However many items a PBI blocks, its count is started and read
- * once. With no `counting`, no count starts.
+ * once. With no `counting`, no count starts. One that is open again loses a count its earlier close started.
  */
 export function blockerWaits(pool: pg.Pool, now: Date, counting?: CountingDeps): (i: DataIssue) => Promise<DataWait | null> {
   const asked = new Map<string, Promise<DataWait | null>>();
   const read = async (i: DataIssue) => {
+    if (i.open) {
+      await dropCount(pool, i);
+      return null;
+    }
     if (counting) await startCount(counting, i, true);
     return dataWait(pool, i, now);
   };
   return async (i) => {
-    if (amountHeldTo(i) === null) return null;
+    if (!i.open && amountHeldTo(i) === null) return null;
     const key = `${i.repo.toLowerCase()}#${i.externalId}`;
     if (!asked.has(key)) asked.set(key, read(i));
     return asked.get(key)!;

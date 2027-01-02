@@ -2334,7 +2334,7 @@ stateDiagram-v2
 
     A reply that names a fact and leaves one of those out counts as one that can't be read.
 
-    So does one whose amount of data is in none of the three forms §6 gives.
+    So does one whose amount of data is in none of the three forms §6 gives, and the request names each stage id an amount can use.
 
     The data collection PBI's body holds the amount under <code>## Enough data</code>.
 
@@ -7297,7 +7297,7 @@ Feature: Export invoices to CSV
 
         The PBI gives that amount in a <code>## Enough data</code> section with one line, a whole number above zero and what it counts:
 
-        <code>20 red attempts</code>, where the word before "attempts" is the id of any stage that runs attempts, <code>10 finished items</code> or <code>7 days</code>.
+        <code>20 red attempts</code>, where the word before "attempts" is the id of a stage that runs attempts, one of <code>understand</code>, <code>specify</code>, <code>red</code>, <code>green</code>, <code>self-review</code>, <code>open-pr</code>, <code>pr-review</code> or <code>address</code>, <code>10 finished items</code> or <code>7 days</code>.
 
         Sign-off runs no attempt, so a line that names it is in none of the forms.
 
@@ -7311,7 +7311,13 @@ Feature: Export invoices to CSV
 
         A PBI that a person finished by hand, closed as completed while the factory holds no item for it or its item is Abandoned or Failed, starts counting at the first poll that reads it as a blocker and finds the factory running any merge it has.
 
+        When a PBI that isn't Done is open again, as after a close by mistake, the poll that finds it so drops its count, and the next close starts a new one.
+
+        A Done PBI whose issue is reopened keeps its count.
+
         Attempts count when they end after that, whichever item they were on and whether they passed or failed,
+
+        but one that was stopped, as when it waits for CI, doesn't count,
 
         finished items count when they reach Done after that, and days count from it.
 

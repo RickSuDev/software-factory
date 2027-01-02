@@ -204,6 +204,19 @@ describe("pollOnce", dbTest, () => {
     };
   }
 
+  test("a poll drops the count of a data collection PBI its board read gives as open, unless it's Done (#1731)", async () => {
+    const [reopened, shut, done] = [await held("Failed"), await held("Failed"), await held("Done")];
+    const all = [reopened.ext, shut.ext, done.ext];
+    await fake.closeAs(shut.ext, "completed");
+    for (const ext of all) await db.pool.query("insert into data_count (source_id, repo, external_id, since) values ($1, lower($2), $3, now())", [sourceId, REPO, ext]);
+    boardReads(() => wholeBoard(all));
+    for (let pass = 0; pass < 2; pass++) {
+      await poll();
+      const left = (await db.pool.query<{ external_id: string }>("select external_id from data_count where source_id = $1", [sourceId])).rows.map((r) => r.external_id);
+      assert.deepEqual(left.sort(), [shut.ext, done.ext].sort());
+    }
+  });
+
   test("an item a board read leaves out, its issue open and labelled, stays put with its PR open, read directly (PBI 520)", async () => {
     const review = await held("InReview", { pr: true });
     const eligible = await held("Eligible");

@@ -12534,6 +12534,7 @@ from spec §6 rows 1 to 7:
 The writer's reply gives `missingFact`, `{"fact", "where", "decision", "enough"}`, or null when the fix depends on none.
 `parseWrittenPbi` reads a fact that lacks any of the four as no PBI, so that improvement is tried again.
 `enough` is how much data is enough, and one `amountOf` can't read counts as lacking (#1731).
+`AMOUNT_FORMS` tells the writer the three forms and each stage id an amount can use, since it sees stages by names such as "Self Review".
 `dataCollectionPbi` writes it as the one line of a `## Enough data` section.
 It may also give `ready`, what the repo's Definition of Ready asks an item to name, such as the spec section the recording implements, and `dataCollectionPbi` prints it.
 `fileImprovement` runs `authoringFaults` on the body `dataCollectionPbi` builds as well as on the draft, and a fault in either sends the draft back once, with the data collection PBI's reasons naming `ready`.
@@ -12571,10 +12572,14 @@ The second draft is filed as written, its data collection PBI included.
   `startCount` looks the item up by repo and number on every board, so a PBI another board holds is held to the same rules.
   With the factory's repo unknown, a PBI with any merge gets no row.
   `blockerWaits` also calls `startCount` for each blocker closed as completed, so one a person finished by hand, with no item or an Abandoned or Failed one, is counted from then, or from when the running commit holds any merge it has.
+  A PBI that isn't Done on any board loses its row once it's open again, so the next close starts a new count.
+  `blockerWaits` calls `dropCount` for each open blocker.
+  `dropReopened`, before the counts start, does the same for each counted PBI the factory is at work on again or whose issue the board read gives as open.
   It works out each blocker once per poll, however many items the blocker holds back.
   `PollDeps.commitMemo`, one map for the worker's life, keeps what `holdsCommit` said for each running commit and merge, and a no is asked again after `COMMIT_REREAD_MS` (an hour).
 - `dataWait` gives how much has come in since the row's `since`, or null when the PBI holds nothing back.
-  Attempts are `stage_run` rows of the stage with a later `ended_at`.
+  Attempts are `stage_run` rows of the stage that passed or failed, with a later `ended_at`.
+  A `stopped` one, as when an attempt waits for CI, doesn't count.
   Finished items are the items with a later `event` that moved them to Done.
   Days are whole days.
   With no row, nothing is in.

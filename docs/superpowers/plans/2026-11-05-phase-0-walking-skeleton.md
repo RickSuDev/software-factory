@@ -4097,6 +4097,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.priority_set_at`,
     added by `044_item_priority_set.sql`,
     holds when the owner last set the item's priority on its page (#755).
+    `item.data_collection_label`,
+    added by `045_item_data_collection_label.sql`,
+    holds whether the item's issue carried the `data-collection` label at the last poll that read it (#1733).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -8688,6 +8691,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     in any case.
     Labels aren't in the readiness hash,
     so adding or removing it doesn't re-gate the item.
+    The same two writes set `item.data_collection_label` (migration 045) through `carriesDataCollection(labels)`,
+    true when the labels include `data-collection` in any case.
+    `CLAIM_KEYS` doesn't read it,
+    so it changes no claim order (#1733).
   - `claimNext(c, owner, now, { only })` claims only from `only`,
     which `tick` uses to claim a PR item into the slot it keeps (PBI 711).
     With `lentBy`,
@@ -11743,6 +11750,8 @@ from spec §6 rows 1 to 7:
       after a `bug` badge when the item itself carries the `bug` label (PBI 378),
       and, in "Production Line" for an item still to be claimed, `first as a bug item` after that (PBI 491),
       and "part of #N" linking to the parent's Run detail for a split child.
+      A "Production Line" row also has a `data collection` badge when the item's own issue carries the `data-collection` label,
+      which `GET /v1/floor` carries as the row's `data_collection` (#1733).
       A Split parent shows in neither list,
       since its work goes on in its children;
     - the waiting count beside the WIP number,
@@ -11851,6 +11860,10 @@ from spec §6 rows 1 to 7:
     A page whose item isn't final-stage never has the word on it.
     A page whose item carries the `bug` label itself says so and where that puts it first,
     and a page whose item doesn't never has the word `bug` on it (PBI 378).
+  - **Data collection (#1733).**
+    A page whose item's own issue carries the `data-collection` label has a `data collection` badge and says the issue carries the label,
+    from the `dataCollection` of `GET /v1/items/{id}`,
+    and no other item's page does.
 - [ ] **Step 2:
   Run the tests.**
   Expected:

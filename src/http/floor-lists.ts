@@ -67,6 +67,8 @@ export type ProductionLineRow = Issue & ItemPr & {
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
+  /** #1733: whether the item's own issue carries the "data-collection" label, so the row is marked. */
+  data_collection?: boolean;
 };
 
 /** #1623: a Not ready item on hold, which Floor's on-hold line counts and links to in place of a "Waiting on you" row. */

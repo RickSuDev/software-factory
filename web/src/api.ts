@@ -151,6 +151,8 @@ export type ProductionLineRow = Named & ItemPr & {
   claimable?: boolean;
   /** PBI 515: true on a Queued row the factory passes over while CI on its stage's commit still runs. */
   waiting_on_ci?: boolean;
+  /** #1733: whether the item's own issue carries the "data-collection" label, so the row is marked. */
+  data_collection?: boolean;
 };
 
 export type Stage = {
@@ -217,6 +219,8 @@ export type ItemData = {
   unlocked?: { reason: string; by: string | null; at: string } | null;
   moveEnded?: { control: "Move up" | "Move down"; at: string } | null;
   claim?: ClaimKey | null;
+  /** #1733: whether the item's own issue carries the "data-collection" label. */
+  dataCollection?: boolean;
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
   openDependencies?: OpenDependency[];
   durations?: ItemDurations;

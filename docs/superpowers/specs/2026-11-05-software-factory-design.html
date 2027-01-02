@@ -8965,6 +8965,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     "Production Line" shows such an item as waiting on CI.</li>
 
+    <li><b>Data collection items.</b>
+
+    An item is a data collection item when its GitHub issue carries the <code>data-collection</code> label, in any letter case (#1733).
+
+    The poller reads the label on every poll, as it reads <code>bug</code>, and records on the item whether it is there.
+
+    Once a poll finds the label gone, the item is an ordinary item again.
+
+    Only the item's own label counts: an item that depends on a data collection item, or that one depends on, isn't one for that.
+
+    The label doesn't change the claim order.</li>
+
   </ul>
 
   <p><b>Formula first.</b>
@@ -9152,6 +9164,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       A split child shows "part of #N",
 
       linking to its parent's Run detail.
+
+      A "Production Line" row has a "data collection" badge when the item's own issue carries the <code>data-collection</code> label,
+
+      and no other row has one (#1733).
 
       A Split parent shows in neither list,
 
@@ -9592,6 +9608,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       An item Failed after <code>dod_failed</code> shows under its state when it was last re-checked,
 
       or that it hasn't been re-checked yet (PBI 369).
+
+      An item whose own issue carries the <code>data-collection</code> label shows a "data collection" badge under its state,
+
+      and no other item does (#1733).
 
       An item whose readiness check read a "Changes the factory's rules" section shows a Rule changes section (PBI 395):
 

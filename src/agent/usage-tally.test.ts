@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { loadSop } from "../config/sop.ts";
 import { apiRates, type ApiRates } from "./rates.ts";
 import { usageTally, type Spent } from "./usage-tally.ts";
 
@@ -140,4 +142,9 @@ test("apiRates passes over a snapshot date and a context suffix, and knows no ma
   for (const older of ["claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6"]) assert.ok(apiRates(older), older);
   assert.equal(apiRates("m"), null);
   assert.equal(apiRates("constructor"), null);
+});
+
+test("every model the default SOP names has API rates (#1217)", () => {
+  const { models } = loadSop(readFileSync(new URL("../../sop/default.yml", import.meta.url), "utf8"));
+  for (const model of Object.values(models)) assert.ok(apiRates(model), model);
 });

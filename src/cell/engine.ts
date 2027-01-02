@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, latestReviews, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { apiRates, type ApiRates } from "../agent/rates.ts";
-import { sum, usageTally, type SessionSpent, type Spent } from "../agent/usage-tally.ts";
+import { addedTo, NOTHING, sum, usageTally, type SessionSpent, type Spent } from "../agent/usage-tally.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
@@ -1143,7 +1143,7 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * A call that resumes a session counts only what it used itself, though its result gives the session's whole total. A
  * reply from a model with no known rates is costed at the call's own model's, and when that has none either, the report
  * says its cost is partial.
- * What close() hands back is as it was: the sums of the calls' own results.
+ * These figures never change what close() hands back, which is the sum of what each call is charged (#1217, below).
  *
  * PBI 739: with `progress`, the attempt's first agent message, and after that the first one PROGRESS_REPORT_MS or more
  * after the last report, is reported to the cell API at once as the attempt's progress, so the stall check sees the
@@ -1162,6 +1162,12 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * agent's turn has ended, and each time is reported as progress when one is due, so an agent that ended its turn to wait
  * for a build isn't failed as stalled. `now`, the cell's clock, spaces those reports; every other report is spaced by
  * Date.now(), so a CI wait on a fast clock doesn't report on each poll.
+ *
+ * #1217: a result's cost and tokens are its session's running totals, so a call that resumes a session can give again
+ * what the session's earlier calls were charged for, whether those gave a result or were cut off. The meter keeps each
+ * session's totals and charges a resumed call's result only for what it adds to them, as `addedTo` works out. A result
+ * too small to hold them carried nothing over, so it is charged whole. So is what a call used after its last result, or
+ * without one, which is its own responses' alone.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
   now: () => number = () => Date.now(), rates: (model: string) => ApiRates | null = apiRates): {
@@ -1196,6 +1202,26 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   // the attempt reports at most once a minute while a call waits.
   let sentAtCell: number | null = null;
   let openedAtCell = 0;
+  // #1217: the totals behind what each session's calls were charged, by session id. They are kept apart from `sessions`,
+  // whose counts leave out most of the output of a reply no result covers.
+  const totals = new Map<string, SessionSpent>();
+  /** What a call adds to its attempt: all it reported, less what its session's earlier calls were already charged for. */
+  const charge = (resumed: string | undefined, r: AgentResult): Spent => {
+    const own: Spent = { costUsd: r.costUsd, tokensIn: r.tokensIn, tokensOut: r.tokensOut };
+    const earlier = resumed === undefined ? undefined : totals.get(resumed);
+    const session = r.sessionId ?? resumed;
+    const last = r.sessionTotals;
+    if (session !== undefined) {
+      totals.set(session, last ? { reported: last.total, used: own }
+        : { reported: earlier?.reported ?? NOTHING, used: sum([earlier?.used ?? NOTHING, own]) });
+    }
+    if (!last) return own;
+    const added = addedTo(earlier, last.total, last.heardIn);
+    return {
+      costUsd: added.costUsd + own.costUsd - last.total.costUsd, tokensIn: added.tokensIn + own.tokensIn - last.total.tokensIn,
+      tokensOut: added.tokensOut + own.tokensOut - last.total.tokensOut,
+    };
+  };
   const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
   const send = (stage: MeteredStage) => {
     reportedAt = Date.now();
@@ -1303,9 +1329,10 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       });
       const session = r.sessionId ?? a.resume;
       if (session) sessions.set(session, tally.session());
-      stage.costUsd += r.costUsd;
-      stage.tokensIn += r.tokensIn;
-      stage.tokensOut += r.tokensOut;
+      const spent = charge(a.resume, r);
+      stage.costUsd += spent.costUsd;
+      stage.tokensIn += spent.tokensIn;
+      stage.tokensOut += spent.tokensOut;
       stage.transcript += r.transcript;
       if (r.usage) stage.usage = r.usage;
       return r;

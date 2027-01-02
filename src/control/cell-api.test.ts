@@ -2174,6 +2174,22 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.failedCiHeads, [{ ...a, answeredSince: true }, { ...b, green: true }]);
   });
 
+  test("a finished attempt with tokens and a cost of zero is logged, and no other report is (#1217)", async (t) => {
+    const cell = await claimed("address");
+    const logged = t.mock.method(console, "error", () => {});
+    const report = async (attempt: number, status: string, tokensIn: number, tokensOut: number, costUsd: number) => {
+      const before = logged.mock.callCount();
+      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "address", attempt, status, model: "m", effort: "medium", tokensIn, tokensOut, costUsd })).status, 200);
+      return logged.mock.calls.slice(before).map((c) => String(c.arguments[0]));
+    };
+    assert.deepEqual(await report(1, "started", 0, 0, 0), []);
+    assert.deepEqual(await report(1, "failed", 0, 0, 0), []);
+    assert.deepEqual(await report(2, "failed", 900, 40, 0.01), []);
+    assert.deepEqual(await report(3, "failed", 900, 40, 0),
+      [`cell API: run ${cell.runId}'s address attempt 3 ended failed with 900 tokens in, 40 tokens out and a cost of $0`]);
+    assert.equal((await report(4, "failed", 0, 40, 0)).length, 1);
+  });
+
   test("a started report's briefed findings are stored, a malformed list gets 400, and other reports keep none (#1292)", async () => {
     const cell = await claimed("green");
     const report = (attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",

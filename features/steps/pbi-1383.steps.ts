@@ -3,6 +3,7 @@
 // Every scenario but the last two runs the engine through #18's harness, with #128's fake repo host and scripted PR
 // reviewer and PR addresser, and #152's scripted self-reviewer. Their steps, #258's, #318's, #1376's and #1419's own the
 // words they share with this feature. The start lines are the ones #1340's "the worker prints its start lines" read.
+// The allowlist is the cell context's `trustedLogins`, through #328's hook, which this item's tag runs too.
 //
 // What the Thens read:
 // - The section is a Markdown heading "How to judge the lines", at any level, and what follows it up to the next heading

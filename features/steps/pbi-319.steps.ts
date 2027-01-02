@@ -57,6 +57,7 @@ import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as prReview } from "./pbi-128.steps.ts";
 import { ctx as configCtx, get, text } from "./pbi-175.steps.ts";
 import { loggedOneSettingEvent } from "./pbi-176.steps.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 const SECRET = "pbi-319-cell-secret";
 const CODING = "claude-opus-5-5";
@@ -541,7 +542,7 @@ export async function judgeItem(world: object, name: string, oversized = false, 
   p132.pbi132 ??= { checks: [], items: new Map() };
   try {
     await gate(item, {
-      readinessSha: "pbi-319", dor, dodExists: true, configValid: true, repoKnown: true,
+      readinessSha: "pbi-319", dor, dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord,
       judge: haikuJudge({ models: { triage } }, run, effort),
       adapter: c.board.adapter,
       recordCheck: async (fi: FactoryItem, check: ReadinessCheck) => {

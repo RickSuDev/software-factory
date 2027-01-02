@@ -14,6 +14,8 @@
 //   { t: "advance", id, worker, ms }, { t: "stop", id, worker }, { t: "exit" }, { t: "answer", id, ok, value | error }
 //   { t: "fault", fault: { name: "first-keeps-working", firstWorker, through } }: #376's fault, set in this process
 //   { t: "fault", fault: { name: "late-notice", firstWorker, lateMs } }: #435's late lock-loss notice, set in this process
+//   { t: "fault", fault: { name: "first-notices-late", firstWorker } }: #392's fault, set in this process
+//   { t: "hear", id }: the first worker may hear of its lost lock now, under #392's fault
 //   { t: "lost", id, at }: the lock loss happened at `at` on the real clock, which the late notice counts from
 //   { t: "late-record", id }: what the late notice saw, for the test process's check that it took hold, or null
 // The host holds every fault it's sent at once, #571's runs in CI's conditions setting both, and undoes them last first.
@@ -31,6 +33,7 @@ import { fakeClock, type FakeClock } from "../../src/clock.ts";
 import { createPool } from "../../src/store/db.ts";
 import { startWorker, type Worker } from "../../src/worker/main.ts";
 import { keepFirstWorking } from "./pbi-376-first-keeps-working.ts";
+import { holdNotice, type HeldNotice } from "./pbi-392-first-notices-late.ts";
 import { delayNotice, type LateNotice } from "./pbi-435-late-notice.ts";
 
 type Msg = Record<string, unknown> & { t: string };
@@ -43,6 +46,7 @@ let nextAsk = 0;
 /** The undo of each fault set, in the order they were set. */
 const undos: (() => Promise<void> | void)[] = [];
 let late: LateNotice | undefined;
+let heldNotice: HeldNotice | undefined;
 /** When the lock loss happened, on the real clock, as the test process said. */
 let lostAt: number | undefined;
 
@@ -140,11 +144,18 @@ async function handle(m: Msg): Promise<unknown> {
         if (late) throw new Error("the worker host already holds a late notice");
         late = delayNotice(firstApp, () => f.lateMs, () => lostAt);
         undos.push(late.undo);
+      } else if (f.name === "first-notices-late") {
+        heldNotice = holdNotice(firstApp, () => lostAt !== undefined);
+        undos.push(heldNotice.undo);
       } else throw new Error(`the worker host has no fault ${f.name}`);
       return null;
     }
     case "lost":
       lostAt = m.at as number;
+      return null;
+    case "hear":
+      if (!heldNotice) throw new Error("the worker host holds no first-notices-late fault");
+      heldNotice.hear();
       return null;
     case "late-record":
       return late?.record ?? null;

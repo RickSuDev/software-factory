@@ -12157,7 +12157,8 @@ The writer's reply gives `missingFact`, `{"fact", "where", "decision"}`, or null
   `RetroTracker.addBlockedBy` then adds the blocker, and the retro PBI goes on the board last.
 - A data collection PBI holds `dataMarker`, and a blocked retro PBI holds `blockerMarker` beside its `filingMarker`.
   A try that finds its own `dataMarker` uses that PBI whatever the writer says, and never counts it as covering the problem.
-  It adds that PBI to the board again only when no `item` row shows the factory took it in, since adding it sets its status back.
+  `ensureBoarded` first puts that PBI on the board, before the coverage check, so a try that ends in a comment doesn't leave it on no board.
+  It skips one that is closed, and one an `item` row shows the factory took in, since adding it again sets its status back.
   A try that finds its own retro PBI reads the blocker from `blockerMarker` with `blockerIn`, and adds it when `RetroTracker.blockedBy` doesn't list it.
 - `coveringPrompt` marks each `data-collection` issue and says one that only collects data about a problem doesn't cover it.
 - `CLAUDE.md` tells every session to do the same for an item it files or a decision it makes.

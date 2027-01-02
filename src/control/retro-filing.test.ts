@@ -618,6 +618,37 @@ describe("filing a Retro", dbTest, () => {
     assert.deepEqual(shop.added, ["acme/shop#1000"]);
   });
 
+  test("a data collection PBI filed but refused by the board is put on it on the next try, before the PBI it blocks (#1735)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    const shop = boardOf("go", 1);
+    await fileDueRetros({ ...deps(t, [], at, { "acme/shop": shop }), writer: writing(fact) });
+    assert.deepEqual(t.issues.map((i) => i.labels), [[DATA_COLLECTION_LABEL, RETRO_LABEL, "go"]]);
+    assert.deepEqual(shop.added, []);
+    await fileDueRetros({ ...deps(t, [], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }), writer: writing(fact) });
+    assert.equal(t.issues.length, 2);
+    assert.deepEqual(t.blocked, [[1001, 1000]]);
+    assert.deepEqual(shop.added, ["acme/shop#1000", "acme/shop#1001"]);
+  });
+
+  for (const [what, covering] of [
+    ["an open issue", {}],
+    ["one closed as not planned", { open: false, closedAs: "not_planned" }],
+  ] as const) {
+    test(`a data collection PBI the board refused is put on it on the next try when ${what} then covers the problem (#1735)`, async () => {
+      const id = await recorded([imp]);
+      const t = fake();
+      const shop = boardOf("go", 1);
+      await fileDueRetros({ ...deps(t, [], at, { "acme/shop": shop }), writer: writing(fact) });
+      t.issues.push({ ...issue(900), ...covering, comments: [] });
+      await fileDueRetros({ ...deps(t, [900], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }), writer: writing(fact) });
+      assert.deepEqual(t.issues.map((i) => [i.number, i.comments.length]), [[1000, 0], [900, 1]]);
+      assert.deepEqual(shop.added, ["acme/shop#1000"]);
+      const { rows } = await db.pool.query<{ filed_at: Date | null }>("select filed_at from retro where item_id = $1", [id]);
+      assert.ok(rows[0].filed_at);
+    });
+  }
+
   test("a covered problem only gets a comment, and puts nothing on the board", async () => {
     await recorded([imp]);
     const t = fake();

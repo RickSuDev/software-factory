@@ -867,6 +867,16 @@ async function ensureLabel(tracker: RetroTracker, repo: string, def: RepoLabel):
 }
 
 /**
+ * #1735: puts `own`, a data collection PBI an earlier try filed, on the board, since that try may have stopped before it
+ * did. Once the factory has taken it in, it is there, and adding it again would set its status back.
+ */
+async function ensureBoarded(d: RetroFilingDeps, repo: string, board: RetroBoard | null, own: RetroIssue): Promise<void> {
+  if (!board || !own.open) return;
+  const taken = await d.pool.query("select 1 from item where repo = $1 and external_id = $2 limit 1", [repo, String(own.number)]);
+  if (taken.rowCount === 0) await board.add(repo, own.number);
+}
+
+/**
  * #1735: what covers the fact a retro PBI depends on. `own` is the data collection PBI an earlier try filed for this
  * improvement, and it counts whatever the writer says now. Otherwise the repo's data collection issues and those in
  * `collecting` are weighed: the newest open one that covers the fact, else every closed one. When none covers it, a data
@@ -876,13 +886,7 @@ async function coverFact(
   d: RetroFilingDeps, p: { repo: string; board: RetroBoard | null; source: RetroSource; fact: MissingFact | undefined; own: RetroIssue | undefined; marker: string; collecting: RetroIssue[] },
 ): Promise<FactCover | undefined> {
   const { repo, board, fact, own } = p;
-  if (own) {
-    // An earlier try may have filed it and not put it on the board. Once the factory has taken it in, it is there, and
-    // adding it again would set its status back.
-    const taken = await d.pool.query("select 1 from item where repo = $1 and external_id = $2 limit 1", [repo, String(own.number)]);
-    if (own.open && taken.rowCount === 0) await board?.add(repo, own.number);
-    return own.open ? { blocker: own.number } : { closed: [own] };
-  }
+  if (own) return own.open ? { blocker: own.number } : { closed: [own] };
   if (!fact) return undefined;
   const listed = await d.tracker.issuesWithLabel(repo, DATA_COLLECTION_LABEL);
   const known = [...listed, ...p.collecting.filter((i) => i.repo === repo && !listed.some((x) => x.number === i.number))];
@@ -940,6 +944,9 @@ async function fileImprovement(
   // and a comment there would leave the problem with no PBI of its own.
   const needed = dataMarker(r.id, index);
   const own = candidates.find((i) => i.body.includes(needed));
+  // Before anything below can comment and end the improvement: no later try would put it on the board, and another
+  // improvement's retro PBI may be blocked by it.
+  if (own) await ensureBoarded(d, repo, board, own);
   const others = candidates.filter((i) => i !== own && !(i.repo === source.repo && String(i.number) === source.externalId));
   const covering = new Set(others.length ? await d.covering(imp, others) : []);
   const covered = others.filter((i) => covering.has(i.number)).sort((a, b) => b.number - a.number);

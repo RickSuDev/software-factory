@@ -64,13 +64,24 @@ describe("gate", () => {
     assert.deepEqual(out.results.map((r) => r.reason), Array(3).fill("readiness check output unreadable"));
   });
 
-  test("a dor.md with no criteria fails the item without asking the judge, a red main's bug item too (#528)", async () => {
+  const NO_LINE = 'dor.md has no "- [ ]" line to judge the item against';
+
+  test("an unreadable reply fails even a dor.md with no criteria, so the flag check can't be skipped", async () => {
+    const s = await setup("Items must be small.\n* [ ] Has a title\n");
+    const out = await gate(s.item, s.ctx("I refuse"));
+    assert.equal(out.ready, false);
+    assert.deepEqual(out.results.map((r) => r.reason), ["readiness check output unreadable", NO_LINE]);
+  });
+
+  test("a dor.md with no criteria fails the item once the judge has passed it, a red main's bug item too (#528)", async () => {
     for (const filedForRedMain of [false, true]) {
       const s = await setup("Items must be small.\n* [ ] Has a title\n");
-      const out = await gate(s.item, s.ctx(passAll(0), { filedForRedMain }));
+      const saved: ReadinessRecord[] = [];
+      const out = await gate(s.item, s.ctx(passAll(0), { filedForRedMain, saveRecord: async (_i, r) => { saved.push(r); } }));
       assert.equal(out.ready, false);
-      assert.deepEqual(out.results.map((r) => r.reason), ['dor.md has no "- [ ]" line to judge the item against']);
-      assert.deepEqual(s.judged, []);
+      assert.deepEqual(out.results.map((r) => r.reason), [NO_LINE]);
+      assert.equal(s.judged.length, filedForRedMain ? 0 : 1);
+      assert.deepEqual(saved.map((r) => [r.verdict, r.criteria, r.otherFailures]), [["failed", [], [NO_LINE]]]);
     }
   });
 

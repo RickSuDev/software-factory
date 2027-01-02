@@ -5852,9 +5852,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       "No valid .factory/config.yml in this repo".
     - There are zero acceptance criteria.
       The engine keeps this rule because scenarios trace to criteria.
-    - `dor.md` has no `- [ ]` line (#528),
-      since a passed readiness record needs its criteria entries.
     - The repo is unknown.
+  - A `dor.md` with no `- [ ]` line fails the item too (#528),
+    since a passed readiness record needs its criteria entries.
+    `gateOnce` adds this engine rule after the judge has answered,
+    so an oversized item still gets its split proposed,
+    with the file's own text in the split request (PBI 202).
   - A judge reply with every criterion passed but `flags: ["asks for credentials"]` makes the item not ready,
     and the results include the flag.
     This is Review Focus 1.

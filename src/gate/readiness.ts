@@ -117,8 +117,6 @@ function engineRules(item: FactoryItem, ctx: GateContext): Verdict[] {
   if (!ctx.repoKnown) failed.push(engine("The factory doesn't know this item's repo"));
   for (const e of policyErrors) failed.push(engine(e));
   if (ctx.repoKnown && !ctx.dor && policyErrors.length === 0) failed.push(engine("dor.md couldn't be loaded"));
-  // #528: a dor.md with no line judges nothing, and a passed record has to hold what was judged.
-  if (ctx.dor && ctx.dor.criteria.length === 0) failed.push(engine("dor.md has no \"- [ ]\" line to judge the item against"));
   if (!ctx.dodExists) failed.push(engine("No .factory/dod.md in this repo"));
   if (!ctx.configValid) failed.push(engine(`No valid .factory/config.yml in this repo${configDetail(ctx.configError)}`));
   if (item.acceptanceCriteria.length === 0) failed.push(engine("The item has no acceptance criteria"));
@@ -521,6 +519,9 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
     basis = { reply, readable };
     ({ results, changes: ruleChanges, approved: rulesApproved } = await ruleVerdicts(item, ctx, results, found, outside, readable));
   } else ruleChanges = await checkRuleChanges(parseRuleChanges(item.body), ctx.factoryRules);
+  // #528: a dor.md with no line judges nothing, and a passed record has to hold what was judged. This engine rule comes
+  // after the judge, unlike engineRules, so an oversized item still gets its split proposed (#202).
+  if (ctx.dor && ctx.dor.criteria.length === 0) results = [...results, engine("dor.md has no \"- [ ]\" line to judge the item against")];
   await ctx.saveRecord?.(item, readinessRecord(item, ctx.dor, results, basis, checkedAt ?? nowOf(ctx)));
   // PBI 143: an oversized item gets a proposed split, posted as its own comment, once per item text and split prompt.
   // PBI 144: when splits are filed, a split already kept for this text is the one filed, so the coding model isn't

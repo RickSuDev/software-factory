@@ -14063,7 +14063,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   with that as its reason.
 
-  A <code>dor.md</code> with no line to judge fails the item.
+  A <code>dor.md</code> with no line to judge fails the item,
+
+  but only once the judge has answered,
+
+  so an item too big for one Sprint still gets its split proposed.
 
   A record that can't be saved leaves the item Eligible,
 

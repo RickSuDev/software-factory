@@ -77,8 +77,9 @@ function mine(world: object): Mine {
   return w.pbi980;
 }
 
-// #1217's scenarios run on this file's run too, and script what the PR addresser's calls spend on top of it.
-Before({ tags: "@pbi-980 or @pbi-1217" }, function () {
+// #1217's scenarios run on this file's run too, and script what the PR addresser's calls spend on top of it. So do
+// #553's scenarios of a later address attempt, which read the briefs of the attempts this file fails.
+Before({ tags: "@pbi-980 or @pbi-1217 or (@pbi-553 and @ac-2)" }, function () {
   (this as { pbi980?: Mine }).pbi980 = {
     extra: new Map(), queued: new Map(), standing: new Map(), actions: new Map(), every: "none", labels: new Map(), shas: new Map(),
     addresser: [], shellLog: [], installed: false, judgeFree: false,
@@ -182,7 +183,7 @@ function install(world: object) {
   };
 }
 
-BeforeStep({ tags: "@pbi-980" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-980 or (@pbi-553 and @ac-2)" }, function ({ pickleStep }) {
   if (pickleStep.text === "the cell runs" && (this as { pbi18?: unknown }).pbi18) install(this);
 });
 

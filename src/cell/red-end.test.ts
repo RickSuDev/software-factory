@@ -29,6 +29,16 @@ test("a question or unread results give a question that holds the whole answer (
   for (const part of [question, couldNotReadResults, SUMMARY]) assert.ok(both.includes(part), both);
 });
 
+test("a FEATURE CHANGE line of an earlier turn joins the question, unless the summary asks for the same file (#1714)", () => {
+  const earlier = ["Done.\nFEATURE CHANGE: a.feature: old", "FEATURE CHANGE: b.feature: held"];
+  const last = { ...answer, summary: "FEATURE CHANGE: a.feature: new", question: "Name the currency." };
+  const asked = redAnswerQuestion(last, earlier)!;
+  assert.ok(asked.includes("FEATURE CHANGE: b.feature: held") && asked.includes("FEATURE CHANGE: a.feature: new"), asked);
+  assert.doesNotMatch(asked, /a\.feature: old/);
+  assert.doesNotMatch(redAnswerQuestion(last, ["Done."])!, /Earlier in the session/);
+  assert.equal(redAnswerQuestion(answer, earlier), null);
+});
+
 test("an answer that is missing, or that lacks a field or gives one the wrong type, is none (#1714)", () => {
   const without = (key: string) => Object.fromEntries(Object.entries(answer).filter(([k]) => k !== key));
   for (const a of [null, undefined, "done", ...RED_ANSWER_SCHEMA.required.map(without), { ...answer, question: 3 }]) assert.equal(redAnswer(a), null, JSON.stringify(a));

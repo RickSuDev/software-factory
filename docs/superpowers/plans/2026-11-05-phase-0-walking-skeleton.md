@@ -6444,8 +6444,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Red's `say` passes `RED_ANSWER_SCHEMA` as `answerSchema`, and no other stage passes one.
     Its three required fields are `summary`, a string, and `couldNotReadResults` and `question`, each a string or null.
     `redAnswer(said.answer)` checks the last turn's answer, taking a blank field as null,
-    and `redAnswerQuestion(answer)` gives the Needs input question when either of the last two fields holds text:
-    the question, what the agent couldn't read and the summary.
+    and `redAnswerQuestion(answer, said.earlierResults)` gives the Needs input question when either of the last two fields holds text:
+    the question, what the agent couldn't read, the summary,
+    and each `FEATURE CHANGE` line of an earlier turn for a file the summary doesn't ask to change.
     That pushes the attempt's work and blocks the item, whatever the report holds.
     The summary is never read for a question.
     `sop/prompts/red.md` says what goes in each field.
@@ -9502,7 +9503,7 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   read by `sessionReport` from the call's `earlierResults` and its `text`,
   which `foldMessages` keeps for each turn of one call and `ask` gathers across the calls it resumes the session with,
   a path named again keeping the later result's reason,
-  unless Red's last answer gives a question or names results it couldn't read, which goes to the owner instead (#1714),
+  unless Red's last answer gives a question or names results it couldn't read, which goes to the owner instead, with the line in the question (#1714),
   the engine reads that file's version before the restore,
   and after the restore's commit it pushes,
   ends the attempt failed,

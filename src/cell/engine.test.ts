@@ -2937,6 +2937,19 @@ describe("runCell", () => {
     assert.equal(git(h.dir, "show", `${pushed}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
   });
 
+  test("a FEATURE CHANGE line in an earlier turn of a red session reaches the owner in the question its last turn gives (#1714)", async () => {
+    const line = `FEATURE CHANGE: ${FEATURE}: An empty order is held`;
+    const h = harness({ nextStage: "red", script: (a, stage) => {
+      if (stage !== "red") return;
+      appendFileSync(join(a.cwd, FEATURE), "# edited\n");
+      return { earlierResults: [`Written.\n${line}`], answer: { summary: "The run ended.", couldNotReadResults: null, question: "Name the currency." } };
+    } });
+    await h.run();
+    const q = h.transitions().at(-1)!.question!;
+    assert.equal(q.kind, "needs_input");
+    for (const part of ["Name the currency.", line, "undid an edit to"]) assert.ok(q.body.includes(part), q.body);
+  });
+
   test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
     const h = harness({ nextStage: "open-pr", ctx: answeredCtx });
     await h.run();

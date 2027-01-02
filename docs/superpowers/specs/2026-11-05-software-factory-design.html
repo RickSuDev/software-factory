@@ -4711,7 +4711,9 @@ Feature: Export invoices to CSV
 
     When its last answer gives a question or names results it couldn't read,
 
-    that goes to the owner in place of the request.
+    that goes to the owner in place of the request,
+
+    and the question holds the line, whichever turn of the session gave it.
 
     The factory still restores the locked files to the lock commit,
 
@@ -5048,6 +5050,10 @@ Feature: Export invoices to CSV
     An attempt that also edited a locked feature file still moves to Needs input,
 
     with the file restored and the question saying so.
+
+    The question also holds each <code>FEATURE CHANGE</code> line an earlier turn's summary gave,
+
+    unless the last summary asks to change the same file.
 
     A Red attempt that reaches its real run of <code>bdd.run</code> keeps red evidence on its record:
 
@@ -6184,13 +6190,17 @@ Feature: Export invoices to CSV
 
     and never on what the agent says about the run.
 
-    An attempt whose agent ends by saying it couldn't read the run's results,
+    An attempt whose agent's last structured answer names results it couldn't read,
 
-    or by asking how to go on,
+    or gives a question,
 
     never passes Red:
 
-    the stage goes to Needs input with the agent's question.
+    the stage goes to Needs input with the agent's whole answer.
+
+    The answer's summary is never read for either,
+
+    and an attempt that ends with no answer the schema accepts fails (#1714).
 
     The red evidence kept for the Increment names the report it was read from and each expected scenario's verdict.
 

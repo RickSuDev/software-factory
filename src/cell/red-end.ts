@@ -6,6 +6,7 @@
 import { z } from "zod";
 import type { RedEvidence } from "./api-client.ts";
 import type { Results } from "../bdd/messages.ts";
+import { FEATURE_CHANGE, featureChangeAsks } from "../core/feature-change.ts";
 
 /** #820's live evidence, printed once as the worker starts: the change acts only when a Red attempt ends. */
 export const RED_END_LINE = "worker: Red passes only on its own red verdict for every expected scenario from a report written during the attempt, and an agent that couldn't read the run's results or asks how to go on moves the item to Needs input (#820)";
@@ -37,15 +38,19 @@ export function redAnswer(answer: unknown): RedAnswer | null {
 
 /**
  * #1714: the Needs input question for an answer that gives a question or names results its agent couldn't read, holding
- * the whole answer, or null for one that does neither.
+ * the whole answer, or null for one that does neither. `earlierResults` are the summaries of the session's earlier turns:
+ * a `FEATURE CHANGE` request in one joins the question, unless the last summary asks for the same file (#843).
  */
-export function redAnswerQuestion({ summary, couldNotReadResults, question }: RedAnswer): string | null {
+export function redAnswerQuestion({ summary, couldNotReadResults, question }: RedAnswer, earlierResults: string[] = []): string | null {
   if (question === null && couldNotReadResults === null) return null;
   const why = [question === null ? "" : "its agent asked a question", couldNotReadResults === null ? "" : "its agent couldn't read the run's results"].filter(Boolean).join(" and ");
+  const inSummary = featureChangeAsks(summary);
+  const earlier = [...featureChangeAsks(earlierResults.join("\n"))].filter(([path]) => !inSummary.has(path));
   return [`Red didn't pass: ${why}, so the factory needs your answer before Red runs again.`,
     ...(question === null ? [] : [`The agent's question:\n\n${question}`]),
     ...(couldNotReadResults === null ? [] : [`What the agent couldn't read of the run's results:\n\n${couldNotReadResults}`]),
-    `The agent's summary:\n\n${summary}`].join("\n\n");
+    `The agent's summary:\n\n${summary}`,
+    ...(earlier.length ? [`Earlier in the session, the agent asked to change a feature file:\n\n${earlier.map(([path, reason]) => `${FEATURE_CHANGE} ${path}: ${reason}`).join("\n")}`] : [])].join("\n\n");
 }
 
 /**

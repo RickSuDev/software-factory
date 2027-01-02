@@ -3527,9 +3527,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
       const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)), undefined, undefined, { answerSchema: RED_ANSWER_SCHEMA });
       // #1714: the answer of the session's last turn. One that asks the owner, or names results the agent couldn't read,
-      // goes to Needs input, so a FEATURE CHANGE line beside it asks for nothing of its own: the question holds the summary.
+      // goes to Needs input, so a FEATURE CHANGE line in any turn asks for nothing of its own: the question holds
+      // the summary, and each such line of an earlier turn.
       const answer = redAnswer(said.answer);
-      const asked = answer && redAnswerQuestion(answer);
+      const asked = answer && redAnswerQuestion(answer, said.earlierResults);
       const undone = await keepLock("red", `red(${tag}): step definitions`, asked ? "" : sessionReport(said));
       // #820: such an agent never passes Red, whatever the report holds. Its work is pushed for the next claim. That holds
       // for one that also edited a locked file, and the question says the edit was undone.

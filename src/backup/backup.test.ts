@@ -1,7 +1,7 @@
 // #1732: what the scenarios don't show of the daily backup and the restore: odd values, leftovers, and the order of events.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -98,7 +98,15 @@ describe("backing up and restoring", dbTest, () => {
     return pool;
   }
 
-  const restore = (pool: pg.Pool, to: BlobAccount, log: string[] = []) => restoreBackup({ pool, blob: to.connection, folder: dir, name: NAME, log: (l) => void log.push(l) });
+  const restore = (pool: pg.Pool, to: BlobAccount, log: string[] = [], o: { folder?: string; name?: string } = {}) =>
+    restoreBackup({ pool, blob: to.connection, folder: dir, name: NAME, log: (l) => void log.push(l), ...o });
+
+  /** Writes `n` backups, one a day from the `from`th day on. */
+  async function daily(n: number, from = 0, pool = db.pool): Promise<void> {
+    for (let i = from; i < from + n; i++) await backUp(later(i * 25), { pool });
+  }
+  const nameOn = (day: number) => backupName(later(day * 25));
+  const days = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => nameOn(from + i));
 
   test("values that read alike come back apart: a null, a JSON null, the text null, an empty array, microseconds and large numbers", async () => {
     await db.pool.query(`insert into event (actor, actor_id, kind, payload, at) values
@@ -158,6 +166,51 @@ describe("backing up and restoring", dbTest, () => {
     assert.equal((await pool.query("select 1 from pg_tables where schemaname = 'public'")).rowCount, 0);
   });
 
+  test("a restore from the owner's renamed copy leaves that copy the owner's, and the original the factory's to delete", async () => {
+    await backUp(T0);
+    copyFileSync(join(dir, NAME), join(dir, "my own copy.gz"));
+    const pool = await emptyDb();
+    const to = await blobAccount();
+    extra.push(() => to.close());
+    await restore(pool, to, [], { name: "my own copy.gz" });
+    assert.deepEqual((await backupTries(pool)).map((t) => [t.outcome, t.name]), [["good", NAME]]);
+    await daily(7, 1, pool);
+    assert.deepEqual(readdirSync(dir).sort(), [...days(1, 7), "my own copy.gz"]);
+  });
+
+  test("a restore from another folder takes over its files only when the recorded folder no longer holds them", async () => {
+    await backUp(T0);
+    const other = mkdtempSync(join(tmpdir(), "backup-other-"));
+    extra.push(async () => rmSync(other, { recursive: true, force: true }));
+    copyFileSync(join(dir, NAME), join(other, NAME));
+    const folderAfter = async () => {
+      const pool = await emptyDb();
+      const to = await blobAccount();
+      extra.push(() => to.close());
+      await restore(pool, to, [], { folder: other });
+      return (await pool.query("select folder, file from backup_try")).rows;
+    };
+    assert.deepEqual(await folderAfter(), [{ folder: dir, file: NAME }], "the owner's second copy isn't the factory's");
+    rmSync(join(dir, NAME));
+    assert.deepEqual(await folderAfter(), [{ folder: other, file: NAME }], "the backups have moved");
+  });
+
+  test("a backup from a newer factory is refused, and nothing is changed", async () => {
+    blob.put("transcripts/a", "a");
+    await backUp(T0);
+    const path = join(dir, NAME);
+    const text = gunzipSync(readFileSync(path)).toString("latin1");
+    const newer = text.replace('"migrations":[', '"migrations":["9999_from_the_future.sql",');
+    assert.notEqual(newer, text);
+    writeFileSync(path, gzipSync(Buffer.from(newer, "latin1")));
+    const pool = await emptyDb();
+    const to = await blobAccount();
+    extra.push(() => to.close());
+    await assert.rejects(restore(pool, to), /from a newer factory than this one, which has no migration 9999_from_the_future\.sql\./);
+    assert.equal((await pool.query("select 1 from pg_tables where schemaname = 'public'")).rowCount, 0);
+    assert.equal(to.blobs.size, 0);
+  });
+
   test("a database that isn't a factory's is refused and keeps its tables", async () => {
     await backUp(T0);
     const pool = await emptyDb();
@@ -203,6 +256,69 @@ describe("backing up and restoring", dbTest, () => {
     } });
     assert.deepEqual((await backupTries(db.pool)).map((t) => [t.outcome, t.reason]), [["failed", "The factory stopped."]]);
     assert.deepEqual(readdirSync(dir), []);
+  });
+
+  test("a backup that reads nothing for 10 minutes fails, and the next one isn't held up", { timeout: 60_000 }, async () => {
+    const path = "transcripts/stuck";
+    blob.put(path, randomBytes(200_000));
+    const hung = blob.hangOn(path);
+    const timers = new Set<{ end: () => void; ms: number }>();
+    const startTimer = (end: () => void, ms: number) => {
+      const t = { end, ms };
+      timers.add(t);
+      return () => void timers.delete(t);
+    };
+    const running = backUp(T0, { startTimer });
+    await hung;
+    assert.deepEqual([...timers].map((t) => t.ms), [600_000], "one timer runs, and what was read restarted it");
+    // Whatever still arrives of the blob's first half restarts the timer, so the newest one is ended until the backup is.
+    const ending = setInterval(() => [...timers].forEach((t) => t.end()), 20);
+    await running.finally(() => clearInterval(ending));
+    assert.deepEqual((await backupTries(db.pool)).map((t) => [t.outcome, t.reason]), [["failed", "Nothing could be read or written for 10 minutes."]]);
+    assert.deepEqual(readdirSync(dir), []);
+    assert.equal(timers.size, 0, "no timer outlives the backup");
+    blob.blobs.delete(path);
+    await backUp(later(1));
+    assert.deepEqual((await backupTries(db.pool)).map((t) => t.outcome), ["failed", "good"]);
+  });
+
+  test("an 8th backup that is recorded as good only at a later check still replaces the oldest", async () => {
+    await daily(7);
+    await db.pool.query(`create function refuse_good() returns trigger language plpgsql as $$ begin raise exception 'the database stopped'; end $$;
+      create trigger refuse_good before update on backup_try for each row when (new.outcome = 'good') execute function refuse_good()`);
+    try {
+      await daily(1, 7);
+    } finally {
+      await db.pool.query("drop function refuse_good cascade");
+    }
+    assert.deepEqual(readdirSync(dir).sort(), days(0, 7), "the 8th is there and not recorded as good yet");
+    await backUp(later(7 * 25 + 1));
+    assert.deepEqual(readdirSync(dir).sort(), days(1, 7));
+    assert.equal((await backupTries(db.pool)).filter((t) => t.outcome === "good").length, 8);
+  });
+
+  test("a factory that stopped before it deleted the oldest of 8 deletes it at its next check, with no backup due", async () => {
+    await daily(8);
+    copyFileSync(join(dir, nameOn(7)), join(dir, NAME));
+    await db.pool.query("update backup_try set removed_at = null");
+    await backUp(later(7 * 25 + 0.01));
+    assert.deepEqual(readdirSync(dir).sort(), days(1, 7));
+  });
+
+  test("an old backup that can't be deleted is tried again an hour later, not at every check", async () => {
+    await daily(7);
+    // A folder in its place, which deleting a file fails on.
+    rmSync(join(dir, NAME));
+    mkdirSync(join(dir, NAME));
+    const errors: unknown[] = [];
+    const log = { log: () => {}, error: (...a: unknown[]) => void errors.push(a[0]) };
+    await backUp(later(7 * 25), { log });
+    await backUp(later(7 * 25 + 0.5), { log });
+    assert.equal(errors.length, 1);
+    rmdirSync(join(dir, NAME));
+    await backUp(later(7 * 25 + 1), { log });
+    assert.equal((await db.pool.query("select 1 from backup_try where removed_at is not null")).rowCount, 1);
+    assert.equal(errors.length, 1);
   });
 
   test("two checks at once write one backup", async () => {

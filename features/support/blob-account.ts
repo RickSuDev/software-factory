@@ -15,6 +15,8 @@ export type BlobAccount = {
   put(path: string, bytes: Buffer | string): void;
   /** From now on it answers `reads` more blob reads, then drops every request's connection. */
   stopAnsweringAfter(reads: number): void;
+  /** From now on a read of the blob at `path` gives half of it and then nothing more. Resolves once one has. */
+  hangOn(path: string): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -32,6 +34,7 @@ export async function blobAccount(): Promise<BlobAccount> {
   /** The blocks staged for each blob and not committed yet. */
   const staged = new Map<string, Map<string, Buffer>>();
   let readsLeft = Infinity;
+  let hanging: { path: string; reached: () => void } | undefined;
   const at = new Date(0).toUTCString();
 
   const send = (res: ServerResponse, status: number, headers: Record<string, string | number> = {}, body?: Buffer | string) =>
@@ -103,6 +106,10 @@ export async function blobAccount(): Promise<BlobAccount> {
     const props = { ...written, "content-type": "application/octet-stream", "x-ms-blob-type": "BlockBlob", "accept-ranges": "bytes" };
     if (head) return send(res, 200, { ...props, "content-length": blob.length });
     readsLeft--;
+    if (hanging?.path === path) {
+      res.writeHead(200, { "x-ms-version": "2025-01-05", "x-ms-request-id": "stand-in", date: at, ...props, "content-length": blob.length });
+      return void res.write(blob.subarray(0, Math.floor(blob.length / 2)), hanging.reached);
+    }
     const range = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers["x-ms-range"] ?? req.headers.range ?? ""));
     if (!range) return send(res, 200, { ...props, "content-length": blob.length }, blob);
     const from = Number(range[1]);
@@ -124,6 +131,7 @@ export async function blobAccount(): Promise<BlobAccount> {
     stopAnsweringAfter(reads) {
       readsLeft = reads;
     },
+    hangOn: (path) => new Promise<void>((reached) => void (hanging = { path, reached })),
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

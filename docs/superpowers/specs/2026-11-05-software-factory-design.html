@@ -11932,6 +11932,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and takes back the files it stored when it stops partway,
     so a restore that stops with an error changes nothing.
 
+    A copy that the owner renamed can be restored from too,
+    and it stays the owner's:
+    the factory never deletes it.
+
     The restored factory holds what the factory held when the backup was taken,
     and everyone signs in again.
 
@@ -12248,6 +12252,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The folder keeps the newest 7 good backups,
     and the factory deletes only files that <code>backup_try</code> says it wrote.
+
+    Each check deletes what is past the newest 7, whether or not a backup is due.
+
+    A file that can't be deleted is tried again an hour later.
 
     A backup that fails deletes no older one and is tried again an hour after it started,
     and so is one cut off when the factory stops.

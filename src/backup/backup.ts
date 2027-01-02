@@ -12,7 +12,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createGzip } from "node:zlib";
 import type pg from "pg";
-import { backupDue, backupFolder } from "../store/backups.ts";
+import { backupDue, backupFolder, RETRY_AFTER_MS } from "../store/backups.ts";
 import { backupName, FORMAT, partialName, VERSION } from "./format.ts";
 
 /** The name the worker's loop runs the check under, in its log and its `runs`. */
@@ -38,25 +38,34 @@ export type BackupDeps = {
   createFile?: (path: string) => Writable;
   /** Ends the backup under way when the worker stops. */
   signal?: AbortSignal;
+  /** Calls `end` in `ms`, unless the function it returns is called first: what ends a stuck backup. A timer by default. */
+  startTimer?: (end: () => void, ms: number) => () => void;
   log?: Pick<Console, "log" | "error">;
+};
+
+const realTimer = (end: () => void, ms: number) => {
+  const t = setTimeout(end, ms).unref();
+  return () => clearTimeout(t);
 };
 
 type Left = { id: string; folder: string; file: string; outcome: string | null };
 
 /**
  * Writes a backup when one is due, and returns once it's finished, has failed or isn't due. A failed backup is recorded
- * (src/store/backups.ts) and doesn't throw.
+ * (src/store/backups.ts) and doesn't throw. Due or not, it deletes the good backups past the newest 7, since the factory
+ * may have stopped after it recorded one as good and before it deleted the oldest.
  */
 export async function backUpIfDue(d: BackupDeps): Promise<void> {
   const folder = await backupFolder(d.pool);
-  if (!folder || !(await backupDue(d.pool, d.now()))) return;
+  if (!folder || !((await backupDue(d.pool, d.now())) || (await older(d)).length)) return;
   const c = await d.pool.connect();
   try {
     if (!(await c.query<{ got: boolean }>("select pg_try_advisory_lock($1) as got", [BACKUP_LOCK_KEY])).rows[0]!.got) return;
     await clearLeftovers(d);
-    // A backup that was complete when the factory stopped may have just been recorded as good.
-    if (!(await backupDue(d.pool, d.now()))) return;
-    if (await writeOne(d, c, folder)) await deleteOlder(d);
+    // A backup that was complete when the factory stopped may have just been recorded as good, so there may be one too many
+    // now, and none due.
+    await deleteOlder(d);
+    if ((await backupDue(d.pool, d.now())) && (await writeOne(d, c, folder))) await deleteOlder(d);
     // Given back by name: Postgres frees a closed session's lock only a moment later, and the next check could come first.
     // A connection that stopped answering isn't waited for longer than that.
     await Promise.race([c.query("rollback; select pg_advisory_unlock_all()").catch(() => {}), sleep(UNLOCK_WAIT_MS, undefined, { ref: false })]);
@@ -90,21 +99,33 @@ async function clearLeftovers(d: BackupDeps): Promise<void> {
   }
 }
 
-/** Deletes a file the factory wrote and records that it's gone. One that can't be deleted now is tried again next time. */
+/** When each file that couldn't be deleted was last tried, by its try's id. */
+const notDeleted = new Map<string, number>();
+
+/** Deletes a file the factory wrote and records that it's gone. One that can't be deleted now is tried again later. */
 async function removed(d: BackupDeps, id: string, path: string): Promise<void> {
   try {
     await rm(path, { force: true, maxRetries: 5, retryDelay: 200 });
     await d.pool.query("update backup_try set removed_at = $2 where id = $1", [id, d.now()]);
+    notDeleted.delete(id);
   } catch (e) {
+    notDeleted.set(id, d.now().getTime());
     d.log?.error(`backup: ${path} couldn't be deleted:`, e);
   }
 }
 
-/** Deletes each good backup the factory wrote that isn't among the newest 7. */
-async function deleteOlder(d: BackupDeps): Promise<void> {
+/**
+ * Each good backup the factory wrote that isn't among the newest 7. One that couldn't be deleted in the last hour is left
+ * out, so a file that stays locked isn't tried, and logged, at every check.
+ */
+async function older(d: BackupDeps): Promise<Left[]> {
   const old = (await d.pool.query<Left>(
     "select id, folder, file, outcome from backup_try where outcome = 'good' and removed_at is null order by finished_at desc, started_at desc offset $1", [KEPT])).rows;
-  for (const t of old) await removed(d, t.id, join(t.folder, t.file));
+  return old.filter((t) => Math.abs(d.now().getTime() - (notDeleted.get(t.id) ?? -Infinity)) >= RETRY_AFTER_MS);
+}
+
+async function deleteOlder(d: BackupDeps): Promise<void> {
+  for (const t of await older(d)) await removed(d, t.id, join(t.folder, t.file));
 }
 
 /** A name for a try that starts at `at` that no file in the folder has: its own second's, or the next free one's. */
@@ -124,10 +145,10 @@ async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promis
     "insert into backup_try (started_at, folder, file) values ($1, $2, $3) returning id", [startedAt, folder, file])).rows[0]!.id;
   const stalled = new AbortController();
   const signal = d.signal ? AbortSignal.any([d.signal, stalled.signal]) : stalled.signal;
-  let timer: NodeJS.Timeout | undefined;
+  let stopTimer = () => {};
   const moving = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => stalled.abort(new Error("Nothing could be read or written for 10 minutes.")), STALL_MS).unref();
+    stopTimer();
+    stopTimer = (d.startTimer ?? realTimer)(() => stalled.abort(new Error("Nothing could be read or written for 10 minutes.")), STALL_MS);
   };
   try {
     signal.throwIfAborted();
@@ -168,7 +189,7 @@ async function writeOne(d: BackupDeps, c: pg.PoolClient, folder: string): Promis
     }
     return false;
   } finally {
-    clearTimeout(timer);
+    stopTimer();
   }
 }
 

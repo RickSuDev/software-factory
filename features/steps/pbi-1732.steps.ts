@@ -462,8 +462,13 @@ Given(re(`a factory with its backup folder set, whose backup failed at ${WHEN}`)
   await check(c, when(time, day), { createFile: onFullDisk });
 });
 
-Given("what made it fail has been put right", function () {
+Given("what made it fail has been put right", long, async function () {
+  const c = ctx(this);
+  assert.equal((await backupTries(src(c).pool)).at(-1)?.outcome, "failed", "the last try at a backup didn't fail");
   // The next check writes to the real folder, whose disk has room.
+  const probe = join(folderOf(c), "probe");
+  writeFileSync(probe, "room");
+  rmSync(probe);
 });
 
 Given("its first backup failed because the disk was full", long, async function () {
@@ -478,8 +483,8 @@ Given(re(`a later try wrote a good backup that finished at ${WHEN}`), long, asyn
   await check(ctx(this), when(time, day));
 });
 
-Given("no backup has been tried since", function () {
-  // Nothing in this scenario checks again.
+Given("no backup has been tried since", long, async function () {
+  assert.deepEqual((await backupTries(src(ctx(this)).pool)).map((t) => t.outcome), ["good"]);
 });
 
 Given("a factory with its backup folder set, which has written 1 good backup", long, async function () {

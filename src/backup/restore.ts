@@ -2,7 +2,7 @@
 // written, the database changes in one transaction that commits last, and a restore that stops deletes each blob and
 // container it made. So a restore that stops changes nothing.
 import { BlobServiceClient, type ContainerClient } from "@azure/storage-blob";
-import { readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Readable } from "node:stream";
@@ -131,12 +131,18 @@ function databaseWriter(c: pg.PoolClient, log: (line: string) => void) {
 }
 
 /**
- * The backup holds its own try as one still under way, since it was. Records it as the good backup it became, and the
- * folder each good backup is in now, so the next backups still delete the older ones.
+ * The backup holds its own try as one still under way, since it was. Records it as the good backup it became, under the
+ * name the factory gave it: the file restored from may be the owner's own copy, which the factory must never delete. A good
+ * backup that's no longer in its recorded folder, such as on a new machine, is recorded as in this one when it's here, so
+ * the next backups still delete the older ones.
  */
 async function recordRestored(c: pg.PoolClient, d: RestoreDeps, h: Header, at: string, size: number): Promise<void> {
-  await c.query("update backup_try set outcome = 'good', finished_at = $2, file = $3, size = $4, folder = $5 where id = $1", [h.try, at, d.name, size, d.folder]);
-  await c.query("update backup_try set folder = $1 where outcome = 'good' and removed_at is null and file = any($2)", [d.folder, readdirSync(d.folder)]);
+  await c.query("update backup_try set outcome = 'good', finished_at = $2, size = $3 where id = $1", [h.try, at, size]);
+  const good = (await c.query<{ id: string; folder: string; file: string }>("select id, folder, file from backup_try where outcome = 'good' and removed_at is null")).rows;
+  for (const t of good) {
+    if (existsSync(join(t.folder, t.file)) || !existsSync(join(d.folder, t.file))) continue;
+    await c.query("update backup_try set folder = $2 where id = $1", [t.id, d.folder]);
+  }
 }
 
 function blobWriter(connection: string) {

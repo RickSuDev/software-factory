@@ -8732,6 +8732,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   each blob with its size,
   and a last line with the counts.
   After a good one, `deleteOlder` deletes the good backups past the newest 7 (`KEPT`) that `backup_try` names.
+  Each check does so too when there are more than 7, whether or not a backup is due,
+  so a stop before the deletion leaves no 8th behind.
+  One that can't be deleted is tried again an hour later.
   A try that fails gets `outcome = 'failed'` with its reason, and its partial file is deleted.
   The next try settles one that was cut off:
   good when its file already had the finished name,
@@ -8743,6 +8746,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   drops the tables and applies the backup's own migrations (`applyMigrations` in `src/store/db.ts`),
   then loads the rows and blobs,
   and commits last.
+  The restored backup keeps the name the factory gave it in `backup_try`,
+  so a renamed copy it was restored from stays the owner's.
+  A good backup that isn't in its recorded folder any more is recorded as in the `--folder` one when it's there.
   It deletes the blobs it stored when it stops partway.
   The next start's `migrate` applies any later migration.
 

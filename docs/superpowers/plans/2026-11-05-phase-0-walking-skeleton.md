@@ -4785,6 +4785,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       or NotReady's.
       A retry finds the App's own issue with that marker through `findIssues` and files none,
       but still adds it to the board.
+      `repoBacklog`'s `fileItem`, in `src/adapters/github/repo-backlog.ts`, does this for a repo in a Workspace (#447),
+      with the label and board that `filing()` in `src/watcher/workspaces.ts` answers for the oldest Workspace that holds the repo:
+      the Workspace's own label for a label source and `factory` for any other,
+      and its board, in the Eligible status, for a board source only.
+      With no Workspace holding the repo, the label is `factory` and there's no board.
     - **`commitsAfter` (PBI 260).**
       The same compare,
       `{sha}...{branch}`,
@@ -9124,6 +9129,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A log that can't be read names no test.
     A later step files the bug item of each standing break that has none through `fileItem`,
     which adds the board's own opt-in label,
+    or, for an item from a Workspace's repo, the label of the oldest Workspace that holds the repo,
+    and puts the issue on a board only when that Workspace's source is one (#447),
     with the key `main-break:<sha>`,
     so a filing that fails is retried next tick and never files twice.
     A break that has cleared by then,
@@ -9147,7 +9154,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The poller takes it in like any item,
     and the tick sets `bug_item_id` once it does.
     The poller's readiness step passes `filedForRedMain` to `gate`
-    when the item is a break's bug item on that board, by `bug_external_id`,
+    when the item is a break's bug item on that board, or in that Workspace's repo (#447), by `bug_external_id`,
     and `filedAsIs` finds its body unchanged but for line endings, trailing space
     and the GitHub adapter's dedupe marker line above it.
     The gate then still applies the engine's rules,

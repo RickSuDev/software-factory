@@ -9342,6 +9342,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     A column the board doesn't have, or an item no longer on it, is passed over and logged.</li>
 
+    <li><b>Red main.</b>
+
+    When an item from a Workspace's repo breaks <code>main</code> (§10), its bug item is filed so that the oldest Workspace holding that repo takes it,
+
+    whichever Workspace owns the item that broke it.
+
+    The bug item carries that Workspace's own label when its PBI source is a label, and the <code>factory</code> label otherwise.
+
+    It goes on a board only when that Workspace's PBI source is a board, in the Backlog column.
+
+    If no Workspace holds the repo any more, it carries the <code>factory</code> label and goes on no board.</li>
+
     <li><b>GitHub App.</b>
 
     Each poll looks up the App's installation on each repo, so a Workspace's repos can be in several installations.
@@ -11310,6 +11322,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The item moves to Failed,
 
     and the factory files one bug item with the opt-in label.
+
+    For an item from a Workspace's repo, "Workspaces" in §7 says which label and board the bug item gets (#447).
 
     The bug item names the merge commit,
 

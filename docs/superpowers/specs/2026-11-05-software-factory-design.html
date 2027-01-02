@@ -5903,7 +5903,9 @@ Feature: Export invoices to CSV
 
     and adds up the scenarios' own times, so the total doesn't depend on how many machines or workers ran them.
 
-    It prints a GitHub warning when the total is over the suite's limit, 100 minutes,
+    A job in <code>ci.yml</code> runs it on each push to <code>main</code> whose tests passed, and it isn't a required check.
+
+    It prints a GitHub warning when the total is over the suite's limit, 480 minutes,
 
     and one for each scenario that took more than 30 seconds, with its name, feature file and time.
 

@@ -190,3 +190,43 @@ jobs:
           done
           node scripts/ci-failures.ts logs/*.txt
       - run: exit 1
+
+  # Warns when the scenario suite got slow, and opens an issue about it (#1099). Not a required check. Every step has
+  # continue-on-error, because the factory reads any failed check on a commit as a red main.
+  suite-time:
+    needs: tests
+    if: github.ref == 'refs/heads/main' && needs.tests.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - continue-on-error: true
+        uses: actions/checkout@v4
+      - continue-on-error: true
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.0
+          cache: npm
+      # Only opening the issue needs the packages.
+      - continue-on-error: true
+        timeout-minutes: 5
+        run: npm ci
+      - continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bdd-report-*
+          path: shards
+      # A missing report would read as a faster suite, so all of them have to be here, as in the `ci` job.
+      - continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p shards reports
+          if [ "$(grep -rl --include=bdd.ndjson '^{"testRunFinished"' shards | wc -l)" = "${{ needs.tests.outputs.machines }}" ]; then
+            cat shards/*/bdd.ndjson > reports/bdd.ndjson
+            node scripts/suite-time.ts reports/bdd.ndjson
+          else
+            echo "::warning::A machine's scenario report is missing or cut short, so the suite's time wasn't measured."
+          fi

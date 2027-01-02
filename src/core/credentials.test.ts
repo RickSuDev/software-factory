@@ -38,3 +38,43 @@ test("a text still arriving keeps a credential that reaches its end, and loses e
   assert.equal(removeEndedCredentials(`Authorization: Bearer ${token}`), `Authorization: Bearer ${token}`);
   assert.equal(removeEndedCredentials("AccountKey=abc;x"), "AccountKey=[removed];x");
 });
+
+const UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const LEADING: [string, string][] = [
+  [`ghp_${"Q".repeat(36)}`, "[removed]"],
+  [`github_pat_${"Q".repeat(36)}`, "[removed]"],
+  [`sk-ant-${"Q".repeat(36)}`, "[removed]"],
+  [`${UUID}.3.${"a1".repeat(32)}`, "[removed]"],
+  ["a1".repeat(32), "[removed]"],
+  ["AccountKey=QQQQ==", "AccountKey=[removed]"],
+  ["Authorization: Basic QQQQ", "Authorization: Basic [removed]"],
+  ["Bearer QQQQQQQQQQ", "Bearer [removed]"],
+  ["https://me:QQQQ@host", "https://[removed]@host"],
+];
+
+test("a credential of any shape right after a JSON escape is removed (#1803)", () => {
+  for (const [held, left] of LEADING) {
+    for (const before of ["\n", "\t", "\r", "\b", "\f", "\u001f", "\r\n"]) {
+      const json = JSON.stringify({ finding: `see:${before}${held} end` });
+      assert.equal(removeCredentials(json), JSON.stringify({ finding: `see:${before}${left} end` }));
+      // JSON held in a string of other JSON.
+      assert.equal(removeCredentials(JSON.stringify(json)), JSON.stringify(JSON.stringify({ finding: `see:${before}${left} end` })));
+    }
+  }
+  assert.equal(removeCredentials(String.raw`\u000A${LEADING[0]![0]}`), String.raw`\u000A[removed]`);
+  assert.equal(removeCredentials(String.raw`https:\/\/me:QQQQ@host\/a`), String.raw`https:\/\/[removed]@host\/a`);
+});
+
+test("a token's letters inside a longer word stay", () => {
+  const word = `xghp_${"Q".repeat(36)}`;
+  assert.equal(removeCredentials(word), word);
+});
+
+test("a text that arrives in two parts, split anywhere, keeps no part of a URL's password (#1803)", () => {
+  for (const url of ["https://me@corp.com:QQQQ@QQQQ@npm.corp.com/", "https://me:QQ@QQ@QQ@npm.corp.com/", "https://me:QQQQ@npm.corp.com/"]) {
+    for (let i = 0; i <= url.length; i++) {
+      const first = removeEndedCredentials(`see ${url.slice(0, i)}`);
+      assert.equal(removeCredentials(`${first}${url.slice(i)} tail`), "see https://[removed]@npm.corp.com/ tail", `split at ${i}`);
+    }
+  }
+});

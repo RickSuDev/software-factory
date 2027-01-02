@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ContainerAppsAPIClient } from "@azure/arm-appcontainers";
+import { cellExitDetail } from "../store/items.ts";
 import { cacheVolume, containerAppsLauncher, dockerCacheFill, dockerLauncher, ensureEgress, fakeLauncher, mergeLogs, watchCell, type CacheFillJob, type CellExit, type Follow, type JobsClient, type Run } from "./launcher.ts";
 
 const token = "a".repeat(64);
@@ -316,6 +317,25 @@ describe("watchCell (PBI 719)", () => {
       const said = await output(...chunks);
       assert.doesNotMatch(said, /ghp_|QQ/);
       assert.match(said, /\[removed\] x/);
+    }
+  });
+
+  test("a timestamp Docker prints inside a long line is taken out, so it splits no credential (#1803)", async () => {
+    const { run } = stub(() => "1\n");
+    const token = `ghp_${"Q".repeat(36)}`;
+    const first = "2026-12-11T05:00:00.000000001Z ";
+    for (const inner of ["2026-12-11T05:00:00.000000002Z ", "2026-12-11T05:00:00.000000002+01:00 "]) {
+      for (const lead of ["x".repeat(16_000), "x".repeat(33_000)]) {
+        const line = `${first}${lead} ${token.slice(0, 30)}${inner}${token.slice(30)} end`;
+        const from = line.indexOf("ghp_");
+        // Whole, then in two chunks split at each place in the token and the timestamp, with and without the line's end.
+        for (let at = from; at <= line.length; at++) {
+          for (const end of ["\n", ""]) {
+            const said = (await watchCell("abc123", run, async (_args, onOut) => { onOut(line.slice(0, at)); onOut(line.slice(at) + end); }))!.output;
+            assert.match(cellExitDetail({ code: 1, output: said }), /x \[removed\] end$/, `split at ${at - from}`);
+          }
+        }
+      }
     }
   });
 

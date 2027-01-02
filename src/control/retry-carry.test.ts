@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BRIEFED_FINDING_CHARS, retryCarryOf } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, retryCarryOf } from "./cell-api.ts";
 
 const REFUSED = { message: "retryCarry must be { tried, findings }" };
 
@@ -45,4 +45,10 @@ test("a carried finding's NULs and unpaired surrogates are replaced, since Postg
 test("a finding too long to keep whole loses its credentials before the cut (#1803)", () => {
   const long = `${"x".repeat(3988)} ghp_${"Q".repeat(36)} ${"y".repeat(BRIEFED_FINDING_CHARS)}`;
   assert.deepEqual(retryCarryOf({ tried: 0, findings: [long] }).findings, [`${"x".repeat(3988)} [removed] y`]);
+});
+
+test("a briefed finding loses its credentials, as the same finding in a carry does (#1803)", () => {
+  const finding = `the log shows:\nghp_${"Q".repeat(36)}`;
+  assert.deepEqual(briefedFindingsOf("started", [finding]), ["the log shows:\n[removed]"]);
+  assert.deepEqual(briefedFindingsOf("started", [finding]), retryCarryOf({ tried: 0, findings: [finding] }).findings);
 });

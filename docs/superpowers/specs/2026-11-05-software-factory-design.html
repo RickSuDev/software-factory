@@ -2068,7 +2068,9 @@ stateDiagram-v2
 
     The credentials taken out are
 
-    GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
+    GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password,
+
+    each also when it stands right after an escape in JSON text, such as <code>\n</code> (#1803).
 
     The call is told never to quote a credential from a record,
 

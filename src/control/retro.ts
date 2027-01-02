@@ -667,8 +667,8 @@ export function transcriptEntries(jsonl: string, cut: Cut = clip): DigestEntry[]
         all.push({ kind: "agent message", text: cut(removeCredentials(b.text), ENTRY_MAX), at });
       } else if (b?.type === "tool_use") {
         const input = (b.input ?? {}) as { command?: unknown };
-        // Each string of another tool's input loses its credentials before it's turned into JSON, which writes a line
-        // break as `\n` and so leaves a token at a line's start against an `n`, where no pattern's `\b` matches.
+        // Each string of another tool's input loses its credentials before it's turned into JSON, whose escapes could
+        // stand inside a credential and split it.
         const text = b.name === "Bash" && typeof input.command === "string"
           ? removeCredentials(input.command)
           : `${String(b.name)} ${JSON.stringify(b.input ?? {}, (_k, v) => (typeof v === "string" ? removeCredentials(v) : v))}`;

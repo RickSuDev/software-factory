@@ -7694,6 +7694,13 @@ describe("readReview", () => {
     assert.equal(r.verdicts.get("T2")!.reason, "still skips zero");
   });
 
+  test("a broken finding line's quote holds no part of a token after an escaped line break that lies across its cut (#1803)", () => {
+    const r = readReview(`{"finding": "a "quoted" word ${"x".repeat(150)}\\nghp_${"Q".repeat(36)}", "path": "a.ts", "line": 1}\nOPEN: 1`, []);
+    assert.ok("unreadable" in r);
+    assert.match(r.unreadable, /x\\n\[removed\]/);
+    assert.doesNotMatch(r.unreadable, /ghp_|QQ/);
+  });
+
   test("what an unreadable answer quotes holds no part of a credential that lies across its cut (#1803)", () => {
     const across = (start: string) => `${start}${"x".repeat(188 - start.length)} ghp_${"Q".repeat(36)} end`;
     for (const text of [across("Fine. "), `${across('{"finding": ')}\nOPEN: 1`, `${across("Approval is provisional until the full suite passes ")}\nAPPROVED`]) {

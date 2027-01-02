@@ -238,6 +238,26 @@ const TAIL_LINE_CHARS = 32_000;
 /** How far into a line its `docker logs --timestamps` prefix may end. Docker's RFC 3339 timestamps run to 35 characters. */
 const STAMP_CHARS = 64;
 
+/** A timestamp as `docker logs --timestamps` prints it, with the space after it. */
+const STAMP = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}(?:Z|[+-]\d\d:\d\d) /g;
+const WHOLE_STAMP = new RegExp(`^${STAMP.source}$`);
+const STAMPS = ["2026-01-01T00:00:00.000000000Z ", "2026-01-01T00:00:00.000000000+00:00 "];
+
+/**
+ * #1803: `line` with only its first timestamp. Docker keeps a line over 16 KiB in pieces and prints a timestamp before
+ * each one, in the middle of the line, where it would split a credential in two.
+ */
+const oneStamp = (line: string): string => line.replace(STAMP, (stamp: string, at: number) => (at === 0 ? stamp : ""));
+
+/** How many of the last characters of `line` may be the start of a timestamp whose rest is still to come. */
+function startedStamp(line: string): number {
+  for (let n = Math.min(line.length, STAMPS[1]!.length - 1); n > 0; n--) {
+    const end = line.slice(-n);
+    if (STAMPS.some((s) => n < s.length && WHOLE_STAMP.test(end + s.slice(n)))) return n;
+  }
+  return 0;
+}
+
 /**
  * A line cut to the last TAIL_LINE_CHARS characters of its text, keeping the timestamp prefix before its first space,
  * so mergeLogs still sorts it by its timestamp and keeps all its text's last characters. #1803: `remove` takes the
@@ -258,9 +278,12 @@ function lineTail() {
   return {
     push(chunk: string) {
       const parts = (partial + chunk).split("\n");
-      partial = clipLine(parts.pop()!, removeEndedCredentials);
+      // A timestamp that has only begun to arrive is set aside, so a credential before it still counts as unfinished.
+      const line = oneStamp(parts.pop()!);
+      const end = line.length - startedStamp(line);
+      partial = clipLine(line.slice(0, end), removeEndedCredentials) + line.slice(end);
       for (const l of parts) {
-        lines.push(clipLine(l, removeCredentials));
+        lines.push(clipLine(oneStamp(l), removeCredentials));
         if (lines.length > TAIL_LINES) lines.shift();
       }
     },

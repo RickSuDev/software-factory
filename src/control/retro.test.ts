@@ -713,6 +713,21 @@ describe("the Retro queue", dbTest, () => {
     assert.ok((await by("green attempt 1 transcript")).get("Run 1 green attempt 1 transcript")?.whole);
   });
 
+  test("a token after an escaped line break in a PR review's JSON finding doesn't reach the prompt (#1803)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const finding = { path: "README.md", line: 3, finding: `The example holds a real token:\nghp_${"Q".repeat(36)}\nTake it out.` };
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, message)
+       values ($1, 'pr-review', 1, 'passed', '2026-12-05T08:00:00Z', $2)`, [run, `${JSON.stringify(finding)}\nOPEN: 1`],
+    );
+    const records = await stageRecords(db.pool, id);
+    assert.doesNotMatch(retroPrompt("T", records), /ghp_|QQ/);
+    for (const name of ["pr-review attempt 1 transcript", "pr-review round 1 findings"]) {
+      assert.ok(records.find((r) => r.record === name)?.detail?.includes("real token:\\n[removed]\\nTake it out."), name);
+    }
+  });
+
   test("no last message, answer or feature change request brings a credential into the Retro's prompt, whole or cut (#1803)", async () => {
     const id = await item("Done", false);
     const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;

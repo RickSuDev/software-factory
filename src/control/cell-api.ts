@@ -168,7 +168,7 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[]; u
   return { tried: r.tried as number, findings: kept(r.findings as string[]), ...(unread?.length ? { unreadFindings: kept(unread) } : {}) };
 }
 
-/** One carried finding as retryCarryOf stores it. Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD.
+/** One carried finding as retryCarryOf stores it, and one of the PR body's held findings. Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD.
  * #1803: a later claim can put it in a question, so its credentials are removed before the cut. */
 function carriedFinding(f: string): string {
   const chars = Array.from(removeCredentials(withoutNul(f.toWellFormed())));
@@ -221,14 +221,14 @@ export const BRIEFED_FINDING_CHARS = 40_000;
  * can hand them to the attempt's retry. Each is kept whole: a CI failure's log finding ends in its log's last lines,
  * which name the error, inside fenced blocks, and a cut copy would lose that tail and leave a fence open, so the rest of
  * the retry's brief would read as CI output (PBI 232). A finding longer than BRIEFED_FINDING_CHARS is left out rather
- * than cut. Each NUL or unpaired surrogate is replaced by U+FFFD. Null on any other report, or when the brief holds none.
+ * than cut. Each NUL or unpaired surrogate is replaced by U+FFFD, and each credential is removed (#1803). Null on any other report, or when the brief holds none.
  */
 export function briefedFindingsOf(status: string, v: unknown): string[] | null {
   if (v === undefined || status !== "started") return null;
   if (!Array.isArray(v) || !v.every((f) => typeof f === "string")) throw new BadRequest("briefedFindings must be a list of strings");
   // Postgres refuses NUL and unpaired surrogates in jsonb, as half an emoji left where a CI log was cut, so each becomes
   // U+FFFD before the finding is measured: one such finding never fails the whole `started` report with a 500.
-  const kept = (v as string[]).map((f) => withoutNul(f.toWellFormed())).filter((f) => Array.from(f).length <= BRIEFED_FINDING_CHARS).slice(0, 50);
+  const kept = (v as string[]).map((f) => removeCredentials(withoutNul(f.toWellFormed()))).filter((f) => Array.from(f).length <= BRIEFED_FINDING_CHARS).slice(0, 50);
   return kept.length ? kept : null;
 }
 
@@ -1773,7 +1773,8 @@ const routes: Record<string, Route> = {
     // #1075: a failed Open PR or PR review attempt's PR body findings, held for Open PR's next brief.
     const bodyFindings = body.bodyFindings === undefined || status !== "failed" || (stageId !== "open-pr" && stageId !== "pr-review") ? null
       : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")
-        ? JSON.stringify(body.bodyFindings)
+        // #1803: read as the carry's findings are, since unreadOf tells the two apart by comparing their texts.
+        ? JSON.stringify(body.bodyFindings.map(carriedFinding))
         : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
     // #1322: why a failed Open PR attempt sends the item back to Green, and the line a Green attempt that didn't fail named.
     const evidenceBack = body.evidenceBack === undefined || status !== "failed" || stageId !== "open-pr" ? null : JSON.stringify(evidenceBackOf(body.evidenceBack));

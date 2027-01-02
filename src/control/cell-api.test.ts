@@ -2302,6 +2302,18 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, undefined);
   });
 
+  test("a held PR body finding reads the same as its copy in the carry, whatever it holds (#1803)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "open-pr", attempt: 1, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["The body doesn't name the Bearer authentication log line.", "a\u0000b", "half \uDE16 an emoji", "x".repeat(BRIEFED_FINDING_CHARS + 1)];
+    await report("started");
+    assert.equal((await report("failed", { bodyFindings: held, retryCarry: { tried: 0, findings: held } })).status, 200);
+    const { heldBodyFindings, retry } = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(heldBodyFindings[0], "The body doesn't name the Bearer [removed] log line.");
+    assert.deepEqual(heldBodyFindings, retry.findings);
+  });
+
   test("context hands a claim the PR body's findings PR review held when it went back to Open PR (#1075)", async () => {
     const cell = await claimed("open-pr");
     const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",

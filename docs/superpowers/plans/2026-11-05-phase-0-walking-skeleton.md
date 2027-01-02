@@ -1790,7 +1790,7 @@ A task that touches one of them follows this section and does not restate it.
       and a failure only address was sent to fix isn't counted as Green's try (#1292).
       Each attempt's `started` report names the findings its brief holds, `briefedFindings`,
       which the cell API stores on `stage_run.briefed_findings` (`briefedFindingsOf` in `src/control/cell-api.ts`).
-      It keeps at most 50, each whole up to 40,000 characters (`BRIEFED_FINDING_CHARS`, the size `CI_LOGS_CHARS` keeps a CI log finding under),
+      It keeps at most 50, each with its credentials removed (#1803) and whole up to 40,000 characters (`BRIEFED_FINDING_CHARS`, the size `CI_LOGS_CHARS` keeps a CI log finding under),
       and leaves out a longer one rather than cut it,
       since a cut CI log finding would lose its last lines, which name the error, and leave a fence open, so the rest of the retry's brief would read as CI output.
       A `briefedFindings` that isn't a list of strings gets a 400 and `/stage` stores nothing.
@@ -7608,7 +7608,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A malformed one gets 400 and stores nothing.
     It keeps at most 500 scenarios and cuts the path and each name to 1,000 characters.
     A `started` report's `briefedFindings` is kept as the stall check's carry above says (#1292):
-    at most 50, each whole up to 40,000 characters, a longer one left out rather than cut,
+    at most 50, each with its credentials removed (#1803) and whole up to 40,000 characters, a longer one left out rather than cut,
     and a list that isn't all strings answers 400 with nothing stored.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.
@@ -8462,6 +8462,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       `watchCell` runs `docker logs --follow --timestamps --tail 100` and `docker wait`,
       keeps the last 100 lines of each stream,
       each cut to its last 32,000 characters once its credentials are removed (#1803),
+      and without the timestamps Docker prints inside a line over 16 KiB, before each piece it keeps of it, since one could split a credential,
       and resolves with `{ code, output }`, the two streams merged by timestamp,
       or null when `docker wait` fails.
       `exited` returns what the watch saw, or null while the cell runs.
@@ -9219,6 +9220,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     With only lines about the PR body failing, the attempt fails like a summary `summaryOf` turns down: the next attempt's brief names the finding, and its body is checked by `checkDod(stageId, attempt, aboutBody)` alone, at the same head, keeping the other lines' verdicts, with no push of a new commit and no new CI read.
     Once Open PR's retries are spent, the attempt ends `blocked`, so the item goes to Needs input with the finding and the body it wrote last.
     Each Open PR attempt sets `bodyFindings` on its `/stage` report to the body's findings its brief holds as it begins, and the check that judges its body replaces them, so a usage limit or a block keeps them for the next claim.
+    The cell API stores each as `retryCarryOf` stores a carry's finding, its credentials removed (#1803), since `unreadOf` tells a carry's body findings from its unread ones by comparing their texts.
     PR review's `afterFixCi` splits its findings the same way: a failed line about the branch goes back to Green, and lines about the PR body alone set `bodyBack`, store `bodyFindings` on the failed `pr-review` attempt, and send the run back to Open PR without Green or Self-review.
     `/context` reads `heldBodyFindings` from the newest failed or passed `open-pr` or `pr-review` attempt.
     Such a body is rare, so the worker's `main` prints `BODY_REWRITE_LINE` from `src/cell/engine.ts` once as it starts, as #1075's live evidence.
@@ -12613,6 +12615,8 @@ from spec §6 rows 1 to 7:
   `sh` and `runAgent` look for credentials in the last 20,000 characters, so a token across the start of the 2,000 they keep is still whole.
   So do the texts the factory cuts before they become a last message or part of a question: a dead cell's output (`clipLine` in `src/scheduler/launcher.ts` and `cellExitDetail`), a failed check's log (both `logTail`s), its name and URL (`ciLogs`), and a finding kept for a retry (`retryCarryOf`).
   `clipLine` cuts a line still being printed too, so there a credential that reaches the line's end so far stays until the rest has come (`removeEndedCredentials`).
+  A URL's password may hold an `@`, so when more of one comes after its start was replaced, that part goes too, up to the last `@` before the path.
+  Each shape also matches right after a JSON escape, such as the `\n` before a token at a line's start in a PR reviewer's JSON finding.
   A feature change request's lines lose theirs after the diff, so a line whose only change is its token still shows as changed.
   The worker prints the line in `src/worker/start-lines/1803.ts` once as it starts, as #1803's live evidence.
   The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.

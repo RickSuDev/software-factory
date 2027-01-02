@@ -5817,8 +5817,14 @@ describe("runCell", () => {
         if (declined) throw Object.assign(new Error("Command failed: git push"), { stderr: ` ! [remote rejected] HEAD -> ${BRANCH} (pre-receive hook declined)` });
         await own.push(f);
       } };
+      const steps = keepSteps(h);
       await assert.rejects(h.run(), (e) => e instanceof PushFailure && !e.clash);
       assert.equal(pushes, declined ? 1 : 2);
+      // #1575: the side ref's push is a step of its own, after the branch's push that failed.
+      const sideRef = "push the reviewed commit to its side ref";
+      assert.deepEqual(steps("self-review").filter((l) => l.kind === "branch-push").map((l) => [l.event, l.name, l.result]), [
+        ["start", `push to ${BRANCH}`, undefined], ["end", `push to ${BRANCH}`, "failed"],
+        ["start", sideRef, undefined], ["end", sideRef, "passed"]]);
       const tip = git(other, "rev-parse", "HEAD");
       assert.throws(() => git(h.dir, "cat-file", "-e", tip), "the checkout holds the branch's newest commit, so this test proves nothing");
       const failed = h.calls.findLast((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed")!.body;
@@ -6964,6 +6970,17 @@ describe("runCell", () => {
     const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green").map((c) => c.body.status);
     assert.deepEqual(green, ["started", "stopped"]);
     assert.ok(!h.transitions().length);
+  });
+
+  test("a stopped attempt's transcript holds the step entries of the work-in-progress commit and push (#1575)", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    const h = stopMidGreen(["stop"]);
+    const steps = keepSteps(h);
+    assert.equal(await h.run(), "stopped");
+    const commit = "work in progress, stopped";
+    assert.deepEqual(steps("green").map((l) => [l.event, l.kind, l.name, l.result]), [
+      ["start", "commit", commit, undefined], ["end", "commit", commit, "passed"],
+      ["start", "branch-push", `push to ${BRANCH}`, undefined], ["end", "branch-push", `push to ${BRANCH}`, "passed"]]);
   });
 
   // A stopped report during a restart ends the claim, so the stopped attempt's uploads go first, while its token holds.

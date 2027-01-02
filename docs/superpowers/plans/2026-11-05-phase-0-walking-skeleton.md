@@ -9604,6 +9604,8 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   That list leaves out `lease`, `upload`, `usage` and `stage`, which are the background renewals, uploads and usage reports, the progress reports and the attempt's own start and end.
   A command passes when it exits 0 and the cell didn't stop it at its limit, and any other step when it doesn't throw.
   `stepName` takes credentials out of a name before it's written: what `removeCredentials` finds, and an authorization header's whole value whatever its scheme.
+  It reads the name as shell words, so a header's quotes may open before its name, after its colon or part way through its value.
+  A value whose first character is quoted ends with its shell word, any other at the end of its line, and one with a command substitution at the end of the name.
   The worker prints the line in `src/worker/start-lines/1575.ts` once as it starts, as #1575's live evidence.
   On the same interval the meter sends the attempt's usage so far through `api.usage`,
   when the sum differs from the one in the last report that worked and none is under way (#1525).

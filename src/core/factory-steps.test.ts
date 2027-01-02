@@ -13,6 +13,42 @@ test("a step's name keeps no token, URL password or authorization header's value
   }
 });
 
+test("a step's name keeps no part of an authorization header's value, however the shell quotes it", () => {
+  const cases: [string, string][] = [
+    // The quote opens after the colon.
+    [`curl -H Authorization:"Basic c2VjcmV0" https://h`, `curl -H Authorization:"[removed]" https://h`],
+    [`curl -H Authorization:'ApiKey c2VjcmV0' https://h`, `curl -H Authorization:'[removed]' https://h`],
+    [`curl -H Authorization:$'Basic it\\'s c2VjcmV0' https://h`, `curl -H Authorization:$'[removed]' https://h`],
+    [`curl -H Authorization:" Basic c2VjcmV0"; npm test`, `curl -H Authorization:" [removed]"; npm test`],
+    // The value is in several parts.
+    [`curl -H Authorization:"Basic "'c2Vj cmV0' https://h`, `curl -H Authorization:"[removed]" https://h`],
+    [`curl -H "Authorization: Basic "'c2VjcmV0' https://h`, `curl -H "Authorization: [removed]" https://h`],
+    [`curl -H "Authorization: "c2VjcmV0 https://h`, `curl -H "Authorization: "[removed]`],
+    [`curl -H 'Author'"ization: Basic c2VjcmV0" https://h`, `curl -H 'Author'"ization: [removed]" https://h`],
+    // The value holds quotes of its own.
+    [`curl -H "Authorization: Digest username=\\"me\\", response=\\"c2VjcmV0\\"" https://h`, `curl -H "Authorization: [removed]" https://h`],
+    [`curl -H "Authorization: Basic $(echo -n "me c2VjcmV0" | base64)" https://h`, `curl -H "Authorization: [removed]"`],
+    // The header's name is quoted by itself, as in JSON.
+    [`curl -d '{"Authorization": "Basic c2VjcmV0"}' https://h`, `curl -d '{"Authorization": [removed]' https://h`],
+    [`curl -H "Authorization":"Basic c2VjcmV0" https://h`, `curl -H "Authorization":"[removed]" https://h`],
+    // The value isn't quoted, or its quote is in a word of its own.
+    ["curl -H Authorization:Basic\\ c2VjcmV0", "curl -H Authorization:[removed]"],
+    ["note Authorization: Basic c2VjcmV0\nnpm test", "note Authorization: [removed]\nnpm test"],
+    [`note Authorization: "Basic c2VjcmV0"`, "note Authorization: [removed]"],
+    ["it's sent Authorization:'Basic c2VjcmV0'", "it's sent Authorization:'[removed]"],
+    // A command in a command, and an apostrophe that opens no string.
+    [`bash -c "curl -H 'Authorization: Basic c2VjcmV0'"`, `bash -c "curl -H 'Authorization: [removed]"`],
+    ["don't send Authorization: Basic c2VjcmV0", "don't send Authorization: [removed]'"],
+    // Two headers in one command.
+    [`curl -H Authorization:"Basic c2VjcmV0" -H "Proxy-Authorization: Basic c2VjcmV0" https://h`, `curl -H Authorization:"[removed]" -H "Proxy-Authorization: [removed]" https://h`],
+  ];
+  for (const [command, name] of cases) assert.equal(stepName(command), name);
+});
+
+test("a command that holds no authorization header's value keeps its name", () => {
+  for (const c of [`npm test -- --grep "authorization works" && echo 'it''s' \\`, "echo Authorization:", `a "b`, ""]) assert.equal(stepName(c), c);
+});
+
 test("an end line fills in the step its id names, when a command ran twice, and a step with no end stays unfinished", () => {
   const read = stepReader();
   const line = (id: string, more: object) => read({ type: STEP_TYPE, id, kind: "command", name: "npm test", ...more });

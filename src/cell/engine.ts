@@ -13,6 +13,7 @@ import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type A
 import { itemScenarios, judgeUnchanged, retag, wordsIn, type Word } from "./already-passing.ts";
 import { asItWas } from "./as-it-was.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
+import { checkoutFiles, dryRunFacts, redBrief, scenariosTagged, stepFilesByText, testRunsIn } from "./red-brief.ts";
 import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
@@ -1985,6 +1986,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     gate?: GateLine[];
     /** PBI 545: how an address attempt's agent ended: whether it finished, its denied tool calls, and why it failed. */
     addressEnd?: AddressEnd;
+    /** #524: when the attempt began, on the cell's clock, which its wall time is counted from. */
+    startedAt?: number;
     /** #820: a Red attempt's red evidence, the report its real run of bdd.run wrote and each expected scenario's verdict. */
     redEvidence?: RedEvidence;
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
@@ -2121,12 +2124,22 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   });
   // #713: puts back a locked feature file that a commit from outside the cell edited, in a commit of its own, as keepLock
   // does. It commits nothing when the lock held. True when it restored one.
+  // #1699: restoreLock sees only committed edits, and commitAll also commits whatever was left uncommitted, such as an
+  // edit to another locked file. So a second pass puts that back, and it's the last: the first left nothing uncommitted,
+  // so a third could find no more. A file git can't store as the lock commit holds it, as when a later line-ending rule
+  // rewrites it, still differs then, so waiting for the lock to hold might never end.
   const restoreOutsideEdit = async (): Promise<boolean> => {
-    const restored = ctx.lockSha && ctx.lockedFiles.length ? await restoreLock(dir, ctx.lockSha, ctx.lockedFiles) : [];
-    if (!restored.length) return false;
-    await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+    if (!ctx.lockSha || !ctx.lockedFiles.length) return false;
+    const all = new Set<string>();
+    for (let pass = 0; pass < 2; pass++) {
+      const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
+      if (!restored.length) break;
+      await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+      for (const path of restored) all.add(path);
+    }
+    if (!all.size) return false;
     await rewordNew();
-    restoredNote(restored, []);
+    restoredNote([...all], []);
     return true;
   };
   // #1132, #1560: the commits it adds are reworded first, by rewordNew, so CI runs on them and they mention no one, and
@@ -2151,8 +2164,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     pushedTip = tip;
     // #713: a commit the push step took in may have edited a locked feature file, and no keepLock ran since. The file is
     // put back in a commit of its own, as keepLock does, and pushed, so no push leaves such an edit at the branch's head.
-    while (tip !== head && await restoreOutsideEdit()) {
+    // Only a push that took a commit in is followed by another restore, so a file that never matches its lock ends it too.
+    let sent = head;
+    while (tip !== sent && await restoreOutsideEdit()) {
       await guard();
+      sent = await git.head();
       await afterReset(once);
       pushedTip = tip;
     }
@@ -2218,7 +2234,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #962: a request held at a stage carries to its next attempt, which goes on from the same commits.
     if (heldAt !== stageId) heldAsk = new Map();
     heldAt = stageId;
-    current = { stageId, attempt, report: null, ...(briefed.length ? { briefedWith: { tried, findings: briefed } } : {}) };
+    current = { stageId, attempt, report: null, startedAt: d.now().getTime(), ...(briefed.length ? { briefedWith: { tried, findings: briefed } } : {}) };
     meter.open(stageId, attempt);
     // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
@@ -2300,6 +2316,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
+      // #524: what a Red attempt cost beside its tokens, so a later Retro can tell whether the red brief helped.
+      ...(c.stageId === "red" ? { testRuns: testRunsIn(m.transcript, { bdd: config.bdd.run, test: config.commands.test }),
+        ...(c.startedAt === undefined ? {} : { wallMs: Math.max(0, d.now().getTime() - c.startedAt) }) } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address
       // agent that didn't finish gives its last message, unless the call's own failure detail says more.
@@ -2604,9 +2623,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
   // bdd.run with `--dry-run` added (PBI 185). The report is removed first, so a dry run that writes none isn't read
   // as the report bdd.parse left behind.
-  const dryRun = async () => {
+  const dryRun = async (filter = "") => {
     await rm(join(dir, config.bdd.report), { force: true });
-    const r = await exec(`${config.bdd.run} --dry-run`);
+    const r = await exec(`${config.bdd.run} --dry-run${filter}`);
     const path = join(dir, config.bdd.report);
     return { ...r, report: existsSync(path) ? await readFile(path, "utf8") : null };
   };
@@ -3487,9 +3506,26 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await sendTransition({ event: "scenarios_written", question: { kind: "sign_off", body }, scenariosSha: sha, lockedFiles: locked });
   };
 
+  // #524: the red brief, worked out as each Red attempt starts, so a retry's leaves out what the attempt before it
+  // defined. Its dry run is bdd.run's with the item's tag added. One that fails costs the brief its undefined steps only.
+  const redBriefNow = async (): Promise<string> => {
+    const command = `${config.bdd.run} --dry-run --tags "${tag}"`;
+    const r = await dryRun(` --tags "${tag}"`);
+    // The attempt's commit takes whatever git doesn't ignore, and this report is no evidence of Red's.
+    await rm(join(dir, config.bdd.report), { force: true });
+    const real = r.report === null ? null : notDryRun(r.report);
+    const texts = await features(dir);
+    const facts = r.stopped || r.report === null || real ? null
+      : dryRunFacts(r.report, tag, { dir, features: texts, files: await checkoutFiles(dir), report: config.bdd.report });
+    const error = r.stopped ? stoppedFinding("bdd.run with --dry-run added", command, limitMinutes, r.out)
+      : real ? `\`${command}\` didn't do a dry run (${real})`
+      : `\`${command}\` exited ${r.code}: ${r.out.trim() || "it printed nothing"}`;
+    return redBrief({ scenarios: scenariosTagged(texts, tag), dry: facts ?? { error, stepFiles: await stepFilesByText(dir) }, command: itemRun(config.bdd.run, tag) });
+  };
+
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
+      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), await redBriefNow(), resumed("red"), retryNote(last)));
       const undone = await keepLock("red", `red(${tag}): step definitions`, sessionReport(said));
       // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
       // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
@@ -3915,6 +3951,42 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return docsToCompareBrief(changed, [ctx.title, ...ctx.acceptanceCriteria, ctx.itemBody ?? ""].join("\n\n"));
   };
 
+  // #1699: the newest commit since `from` on the branch's own line that changes a file other than a locked feature file,
+  // empty when none does. It goes by the paths, not the message, so an agent's message can't pass for the factory's.
+  const lastFix = async (from: string): Promise<string> => {
+    const locked = ctx.lockSha ? ctx.lockedFiles.map((p) => `:(top,exclude,literal)${p}`) : [];
+    return (await run("git", ["log", "-1", "--first-parent", "--format=%H", `${from}..HEAD`, "--", ":(top)", ...locked], { cwd: dir })).stdout.trim();
+  };
+
+  /**
+   * #1699: self-review stops with no approval, so the commits its fix passes made since `from` are pushed before the
+   * question, since the cell's checkout goes once it's asked and the claim after the answer clones the branch. Returns
+   * the sentence on them for the question, empty when there's no fix, and then nothing is pushed. A commit that changes only
+   * locked feature files is no fix: it's an edit the factory undid, or keepLock's commit that undid it. A stop, a lost
+   * lease or GitHub's rate limit still in force after its wait ends the claim as at any other push, without the question.
+   */
+  const leaveFixes = async (from: string): Promise<string> => {
+    let last = await git.head();
+    if (last === from) return "";
+    try {
+      // Reworded first, as the push does, so the question names the SHA GitHub gets, and not a merge the push makes.
+      last = await rewordNew().then(() => lastFix(from)).catch((e: unknown) => { throw new PushFailed(e); });
+      if (!last) return "";
+      // No keepLock ran since the turn that answered DEADLOCK, and the push restores a locked feature file only when it
+      // took a commit in, so one a commit of that turn edited is put back here. The last fix is read before, so the
+      // question never names the restore.
+      await restoreOutsideEdit().catch((e: unknown) => { throw new PushFailed(e); });
+      await push();
+    } catch (e) {
+      if (!(e instanceof PushFailed)) throw e;
+      console.error("pushing self-review's fixes before its question failed:", e.error);
+      // A push that restores a locked feature file may fail after the first one put the fixes on the branch.
+      if (!pushedTip || !await git.holds(pushedTip, last).catch(() => false))
+        return `The fixes it made aren't on the item's branch, so the next claim starts without them, because the push failed: ${e.message.replace(/\s+/g, " ").trim()}`;
+    }
+    return `The fixes it made are on the item's branch, and the last one is commit ${last.slice(0, 7)}.`;
+  };
+
   const selfReview = async () => {
     const pr = policies.prReview;
     const rubric = rubricOf(true);
@@ -3979,7 +4051,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const verdicts = parseJudgement(r.text, pr);
       await sendPolicyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
-      if (last === "DEADLOCK") throw new Blocked(`Self-review deadlocked:\n${r.text.slice(-2000)}`);
+      if (last === "DEADLOCK") {
+        const left = await leaveFixes(installedAt);
+        throw new Blocked(`Self-review deadlocked${left && `. ${left}\n\nThe reviewer's last answer`}:\n${r.text.slice(-2000)}`);
+      }
       // `OPEN: 0` says the same as APPROVED: no finding is open. A reviewer wrote it for five clean rounds on PBI 105.
       if ((last === "APPROVED" || /^OPEN:\s*0$/.test(last)) && verdicts.every((v) => v.status === "passed")) {
         scenarioNotes = [...r.text.matchAll(/^\s*SCENARIO NOTE:\s*(.+)$/gm)].map((m) => m[1]!.trim());
@@ -4016,7 +4091,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${sessionReport(r)}\n${sessionReport(fix)}`));
       history += `\n\n## Earlier round ${round}\n\nYour findings:\n\n${fenced(r.text)}\n\nThe author's reply:\n\n${fenced(fix.text)}`;
     }
-    throw new Blocked(`Self-review didn't approve in ${rounds} rounds`);
+    const left = await leaveFixes(installedAt);
+    throw new Blocked(`Self-review didn't approve in ${rounds} rounds${left && `. ${left}`}`);
   };
 
   // The shadow risk tier for the branch's change against the base (plan Task 16). Classified before the PR body is
@@ -5915,7 +5991,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     if (r) {
       await failedReport(api.stage({ stageId: r.stageId, attempt: r.attempt, status: "failed", model: r.model, effort: r.effort, tokensIn: r.tokensIn, tokensOut: r.tokensOut,
-        costUsd: r.costUsd, message: e.message, failureReason: failureReason({ error: e.message, message: r.failureReason }), ...(r.usage ? { usage: r.usage } : {}) }),
+        costUsd: r.costUsd, message: e.message, failureReason: failureReason({ error: e.message, message: r.failureReason }), ...(r.usage ? { usage: r.usage } : {}),
+        ...(r.testRuns === undefined ? {} : { testRuns: r.testRuns }), ...(r.wallMs === undefined ? {} : { wallMs: r.wallMs }) }),
       `${r.stageId} attempt ${r.attempt}'s failed report`);
     } else if (current) {
       const what = `${current.stageId} attempt ${current.attempt}'s failed report`;

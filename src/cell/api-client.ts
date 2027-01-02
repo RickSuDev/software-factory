@@ -70,6 +70,10 @@ export type StageReport = {
    * stage_run.failure_reason. PBI 545: an address attempt whose agent didn't finish gives the agent's last message.
    */
   failureReason?: string;
+  /** #524: on an ended Red attempt, how many commands its agent ran that execute scenarios or unit tests, dry runs not counted. */
+  testRuns?: number;
+  /** #524: on an ended Red attempt, its wall time in milliseconds on the cell's clock. */
+  wallMs?: number;
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
   scenarioNotes?: string[];
   /**

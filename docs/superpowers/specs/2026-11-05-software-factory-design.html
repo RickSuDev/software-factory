@@ -401,6 +401,8 @@ mermaid.initialize({ startOnLoad: true, theme: dark ? "dark" : "neutral" });
 
       <code>factory</code> by default.
 
+      A Workspace can take its PBIs by a label of its own instead (§7, #447).
+
       <span class="tag call">My call</span></td></tr>
 
       <tr><td>Ready</td>
@@ -9274,6 +9276,90 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   <span class="tag call">My call</span></p>
 
+  <h3>Workspaces</h3>
+
+  <p>A Workspace is a named set of repos with one PBI source (#447).
+
+  An owner keeps the Workspaces on the Configuration page (§8).
+
+  The worker polls them on the board poll's interval, beside the boards <code>config/sources.yml</code> names, and reads them afresh on each poll.
+
+  So a change reaches the next poll with no restart.</p>
+
+  <ul>
+
+    <li><b>PBI source.</b>
+
+    A board takes the open issues of the Workspace's repos that are on that GitHub Project and carry the <code>factory</code> label.
+
+    A label takes the open issues of its repos that carry that label, on a board or not.
+
+    All labelled takes the open issues of its repos that carry the <code>factory</code> label, on a board or not.
+
+    Labels match in any letter case.
+
+    A board a user owns is read with <code>GITHUB_PROJECT_TOKEN</code>.</li>
+
+    <li><b>One item per issue.</b>
+
+    A repo can be in several Workspaces, and an issue two of them match is still one item.
+
+    Issues with the same number in two repos are two items.
+
+    An issue held through a board in <code>config/sources.yml</code> gets no second item from a Workspace, nor the reverse, whatever state the held item is in.</li>
+
+    <li><b>Owner.</b>
+
+    The first Workspace to claim an item owns it until its issue closes, and the others take no action on it.
+
+    When several match an item as it is claimed, the one that matched it first gets it.
+
+    The claim sets the owner in its own transaction, and the lease works as it does for any item.
+
+    "Claim order" above holds across every Workspace and board.</li>
+
+    <li><b>Leaving a source.</b>
+
+    An item no Workspace owns can be claimed only while one matches it, and goes to Abandoned once none does.
+
+    An issue that leaves a board counts as gone once two reads in a row leave it out.
+
+    A source that can't be read keeps what it matched before.
+
+    An owned item stays with its owner when that Workspace's source or repos change.
+
+    It is withdrawn only when its issue closes or loses the label it was taken by.</li>
+
+    <li><b>After the issue closes.</b>
+
+    Once the item is Done, Abandoned or Failed and its issue is closed, the Workspace no longer owns it.
+
+    If the issue is reopened and the item re-queued, the next Workspace to claim it owns it.</li>
+
+    <li><b>Status.</b>
+
+    An item owned by a Workspace with a board has its status set there, by GitHub's default column names.
+
+    A column the board doesn't have, or an item no longer on it, is passed over and logged.</li>
+
+    <li><b>GitHub App.</b>
+
+    Each poll looks up the App's installation on each repo, so a Workspace's repos can be in several installations.
+
+    A repo the App isn't installed on is logged and tried again on the next poll, and the other repos are polled as usual.</li>
+
+    <li><b>Limits for now.</b>
+
+    An oversized item's split is proposed on its issue, and no child issue is filed.
+
+    Retro PBIs and flaky test issues still go through the boards and the installation of <code>config/sources.yml</code>,
+
+    and package caches are filled only when that file gives an installation.
+
+    <span class="tag call">My call</span></li>
+
+  </ul>
+
 </section>
 
 <section id="dashboard">
@@ -9628,6 +9714,34 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       ready for Sprint Review.</td></tr>
 
+      <tr><td>Configuration: Workspaces</td>
+
+      <td>Every Workspace with its name,
+
+      its PBI source and its repos (#447).
+
+      An owner creates and renames Workspaces,
+
+      changes a Workspace's PBI source,
+
+      and adds and removes its repos by <code>owner/name</code>.
+
+      Viewers and operators see the Workspaces and get no form,
+
+      and the API answers 403 to a change from either.
+
+      Two Workspaces can't share a name,
+
+      in any letter case.
+
+      A change is logged as an event of kind <code>workspace</code>,
+
+      and the next poll uses it.</td></tr>
+
+      <tr><td>Configuration: Global settings</td>
+
+      <td>Says there are no global settings yet (#447).</td></tr>
+
       <tr><td>Activity</td>
 
       <td>The 100 newest events in the event log,
@@ -9947,6 +10061,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       the page says the priority didn't change,
 
       and the item keeps its old one.
+
+      An item from a Workspace has no options there,
+
+      so its priority is set on the Workspace's board, where the poll reads it (#447).
+
+      An item a Workspace owns shows "Workspace:" and that Workspace's name (#447).
 
       An item in FeatureChangeRequest shows a Feature change request section (PBI 364):
 
@@ -12473,7 +12593,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     named after the checkout's path,
     so its stored files never mix with the real factory's,
     and a real start's keeps the name Aspire gives it.
-    With no board,
+    With no board and no Workspace (#447),
     a test run's worker logs that it's a test run that takes no item,
     where a real start's says to add <code>config/sources.yml</code> (#1647).
     Its worker sets up an egress proxy and a cell network under names of its own,
@@ -13349,7 +13469,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <td>id,
 
-      adapter (github first),
+      adapter (<code>github</code> for a board,
+
+      <code>github-repo</code> for the issues of one repo in a Workspace, #447),
 
       url,
 
@@ -13393,7 +13515,53 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       from the <code>trustedBot</code> of the repo's entry in <code>config/sources.yml</code>.
 
-      An entry without one leaves it as it was</td></tr>
+      An entry without one leaves it as it was.
+
+      For a repo added to a Workspace,
+
+      the poll writes it from the App itself when it is null,
+
+      and keeps the App's installation on the repo up to date (#447)</td></tr>
+
+      <tr><td>workspace</td>
+
+      <td>id,
+
+      name (unique in any letter case),
+
+      source_kind (board,
+
+      label or all),
+
+      source_value (the board's address or the label,
+
+      null for all),
+
+      created_at (#447)</td></tr>
+
+      <tr><td>workspace_repo</td>
+
+      <td>workspace_id,
+
+      repo_id,
+
+      added_at.
+
+      A repo can be in several Workspaces (#447)</td></tr>
+
+      <tr><td>workspace_match</td>
+
+      <td>source_id,
+
+      external_id,
+
+      workspace_id,
+
+      matched_at,
+
+      missed (whether the last read of the Workspace's board left the issue out).
+
+      One row for each issue a Workspace's PBI source matched at the last poll (#447)</td></tr>
 
       <tr><td>user</td>
 
@@ -13473,7 +13641,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       priority_set_at (when the owner last set the item's priority on its page,
 
-      null when nobody has, #755)</td></tr>
+      null when nobody has, #755),
+
+      workspace_id (the Workspace that claimed the item first,
+
+      null when none has),
+
+      workspace_label (the label it was taken by),
+
+      workspace_released_at (when that Workspace stopped owning it because its issue closed,
+
+      null while it owns it, #447)</td></tr>
 
       <tr><td>run</td>
 

@@ -5,11 +5,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { readActivity, readFloor, readItem, readPhase0, readTranscript, type Call, type FormName, type ItemData, type Submitted } from "./api.ts";
+import { readActivity, readFloor, readItem, readPhase0, readTranscript, type Call, type FormName, type ItemData, type Submitted, type WorkspaceChange } from "./api.ts";
 import { submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitPriority, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "./forms.ts";
 import { askToNotify, startDrainWatch, type DrainWatch } from "./drain-done.ts";
 import { readConfiguration } from "./api.ts";
-import { submitSetting } from "./forms.ts";
+import { submitSetting, submitWorkspace } from "./forms.ts";
 import { Activity } from "./pages/Activity.tsx";
 import { Configuration } from "./pages/Configuration.tsx";
 import { emptiedOnAccept, startLiveFloor, type LiveClock, type LiveFloor } from "./live.ts";
@@ -142,7 +142,7 @@ function ActivityPage({ call }: { call: Call }) {
 
 /** The Configuration page (PBI 175): a change the factory saves draws the settings read again, with which one it saved. */
 function ConfigurationPage({ call }: { call: Call }) {
-  const [state, , setState] = useRead(() => readConfiguration(call), "configuration");
+  const [state, took, setState] = useRead(() => readConfiguration(call), "configuration");
   const [notice, setNotice] = useState<string | null>(null);
   const onChange = (setting: string, value: string, reason: string) => {
     submitSetting(call, setting, value, reason).then((r) => {
@@ -155,9 +155,13 @@ function ConfigurationPage({ call }: { call: Call }) {
       }
     }, (e: unknown) => setState((s) => ({ ...s, message: `It wasn't sent: ${e instanceof Error ? e.message : String(e)}` })));
   };
+  const onWorkspace = (change: WorkspaceChange) => {
+    setNotice(null);
+    took(submitWorkspace(call, change));
+  };
   return (
     <Shown state={state} what="configuration">
-      {(data) => <Configuration data={data} message={state.message} notice={notice} onChange={onChange} />}
+      {(data) => <Configuration data={data} message={state.message} notice={notice} onChange={onChange} onWorkspace={onWorkspace} />}
     </Shown>
   );
 }

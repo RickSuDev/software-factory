@@ -26,7 +26,7 @@ import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
-import { blobReader, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
+import { blobReader, githubSources, missing, pacedApps, repoHosts, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
 import { CACHE_FILLED_LABEL, CACHE_VOLUME_PREFIX, dockerCacheFill, watchCell, type Launcher } from "../scheduler/launcher.ts";
 import { isTestRun } from "../apphost/start.ts";
@@ -37,9 +37,10 @@ import { repoName } from "../store/runs.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
+import { listWorkspaces } from "../store/workspaces.ts";
 import { clearNoCreditWaits, clearRestartOnStart, clearSubscriptionWaits } from "../store/overrides.ts";
 import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
-import type { Workspaces } from "../watcher/workspaces.ts";
+import { workspaces, type Workspaces } from "../watcher/workspaces.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { printStartLines } from "./start-lines.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
@@ -144,7 +145,10 @@ export type WorkerDeps = {
    * each cell of a repo with a filled cache starts with it mounted read-only. Without it, no cell has a cache mount.
    */
   setupCache?: SetupCacheKeeper;
-  /** #447: the Workspaces' PBI sources, polled on each board poll's interval. Nothing polls them yet. */
+  /**
+   * #447: the Workspaces' PBI sources, polled on each board poll's interval. Each poll reads the Workspaces afresh, so an
+   * owner's change needs no restart. Absent, none is polled.
+   */
   workspaces?: Workspaces;
 };
 
@@ -590,7 +594,7 @@ function jobs(
   d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>,
   claimTx: NonNullable<TickDeps["claimTx"]>,
 ): Stop & { firstTick: Promise<void>; abandon(): void; busy(): boolean } {
-  const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
+  const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? d.workspaces?.backlogFor(id) ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
   const filesMemo: FilesMemo = new Map();
@@ -615,6 +619,8 @@ function jobs(
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
     try {
+      // A worker that just started or took over hasn't polled yet, and its first tick already needs each item's backlog.
+      await d.workspaces?.load?.();
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
@@ -700,12 +706,16 @@ function jobs(
     polls.set(s.id, poll);
     loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, `polling source ${s.id}`, poll, runs, log));
   }
+  // #447: one poll covers every Workspace, so an accepted rewrite of an item one took is rechecked by it too.
+  const pollWorkspaces = async () => void (await d.workspaces?.poll());
+  if (d.workspaces) loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling the Workspaces", pollWorkspaces, runs, log));
+  const pollOf = { get: (id: string) => polls.get(id) ?? (d.workspaces?.backlogFor(id) ? pollWorkspaces : undefined) };
   // PBI 439: a rewrite the owner accepted on the dashboard is checked again at once: its rewrite_accepted event wakes
   // the worker. The tick runs the same recheck too, for an acceptance whose notification was missed. Rechecks run one
   // at a time, and each is counted in runs as "rechecking accepted rewrites".
   const RECHECK = "rechecking accepted rewrites";
   let rechecking: Promise<unknown> = Promise.resolve();
-  const recheck = () => (rechecking = rechecking.catch(() => undefined).then(() => recheckAccepted(d.pool, polls, log)));
+  const recheck = () => (rechecking = rechecking.catch(() => undefined).then(() => recheckAccepted(d.pool, pollOf, log)));
   loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, RECHECK, recheck, runs, log));
   const listening = onRewriteAccepted(d.pool, () => {
     if (abandoned) return;
@@ -799,10 +809,10 @@ export async function main(env: NodeJS.ProcessEnv, egress?: Egress): Promise<Wor
   const counts = new GitHubRequestCounts({ process: "worker", etag: GITHUB_ETAG_CACHE });
   const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
   const appFor = pacedApps(rateLimits, appId, appKey);
-  const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
-  if (!sources.length) console.warn(noBoardLine(env));
+  const { sources, installationId, access } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
+  if (!sources.length && !(await listWorkspaces(pool)).length) console.warn(noBoardLine(env));
   const app = installationId === null ? jwtApp(appId, appKey) : appFor(installationId);
-  const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
+  const repoHost = repoHosts(pool, (id) => githubRepoHost(appFor(id), id), installationId);
   const effort = () => currentEffort(pool);
   const checkout = join(import.meta.dirname, "..", "..");
   const factoryRepo = env.FACTORY_REPO || await factoryRepoName({ checkout });
@@ -840,17 +850,28 @@ export async function main(env: NodeJS.ProcessEnv, egress?: Egress): Promise<Wor
   // The hourly timer starts with the worker and stops with it, as one that stopped, lost its lock or failed to start;
   // a request before then is still counted, since a count ends the hour under way itself.
   const stopCounting = counts.start();
+  const flakyTracker = installationId === null ? undefined
+    : githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
+  // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
+  const judge = haikuJudge(sop, runAgent, effort);
+  // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
+  // #1404: each split and rewrite reads the coding model setting as it runs too, the SOP's while none is set.
+  const split: SplitDeps = { sop, agent: runAgent, seen: new Map(), effort, codingModel: () => currentCodingModel(pool) };
+  // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
+  const cellImage = { checkout, builder: dockerBuilder(), tag: image };
   const started = startWorker({
     pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }),
     // A main check that passes on its re-run (#1019), and a re-run the poller asked for that passes (#1137), file their
     // tests as flaky through the same paced installation.
-    ...(installationId === null ? {} : { flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>) }),
+    ...(flakyTracker ? { flakyTracker } : {}),
     launcher: docker.launcher, egress: egress ?? docker.egress, image, controlUrl, blob,
-    // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
-    judge: haikuJudge(sop, runAgent, effort),
-    // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
-    // #1404: each split and rewrite reads the coding model setting as it runs too, the SOP's while none is set.
-    split: { sop, agent: runAgent, seen: new Map(), effort, codingModel: () => currentCodingModel(pool) },
+    judge, split,
+    // #447: the Workspaces an owner keeps on the Configuration page. Their polls read the same default policies and spec
+    // as a board's. A split of an item one took is proposed on its issue and not filed.
+    workspaces: workspaces({
+      ...access, judge, repoHost, split, slow: { clock: realClock }, defaults: mainDefaults(cellImage), factoryRepo: factoryRepoAt(cellImage),
+      ...(flakyTracker ? { flakyTracker } : {}),
+    }),
     // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451): the coding model setting as it
     // is then, or the SOP's while none is set (#1404).
     // #1052: its records read each attempt's stored transcript and the commits the item's branch gained between attempts.
@@ -864,8 +885,7 @@ export async function main(env: NodeJS.ProcessEnv, egress?: Egress): Promise<Wor
     ...(setupCache ? { setupCache } : {}),
     // PBI 519: the worker logs each item whose cell hit its memory cap or its process cap.
     cellEvents: (signal) => dockerCellEvents(signal),
-    // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
-    cellImage: { checkout, builder: dockerBuilder(), tag: image },
+    cellImage,
     // PBI 960: the live evidence check reads this process's output, its checkout's HEAD, and the API's answers from the
     // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
     runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env }, sop }) }),

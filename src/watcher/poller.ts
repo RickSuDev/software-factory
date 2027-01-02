@@ -30,7 +30,8 @@ import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type Hea
 import { retryFailedFilings, tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { readCloseDetail } from "./close-detail.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
-import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue, type NewItem } from "../store/items.ts";
+import { REPO_SOURCE } from "../store/workspaces.ts";
 import { labelClock, takeInLabels } from "../store/control-labels.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
@@ -84,6 +85,11 @@ export type PollDeps = {
    * Unset, nothing is filed.
    */
   flakyTracker?: FlakyTracker;
+  /**
+   * #447: whether an open issue is still one the source takes, for a repo in a Workspace: the Workspace that owns its item
+   * took it by a label of its own, or a Workspace still matches it. Unset, it's whether the issue has the opt-in label.
+   */
+  takes?: (fi: FactoryItem) => boolean;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */
@@ -366,7 +372,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   }
   // The same field Task 7's adapter lists by, so the two can't disagree about which items are in.
   const label = src.label ?? "factory";
-  const eligible = (fi: FactoryItem | null): boolean => fi !== null && !fi.closed && fi.labels.includes(label);
+  const eligible = (fi: FactoryItem | null): boolean => fi !== null && !fi.closed && (deps.takes ? deps.takes(fi) : fi.labels.includes(label));
   // The board is read once, before any step, and every step looks its items up in that read (PBI 470). A change made
   // on the board while the poll runs is newer than the cursor this read saves, so the next poll lists it.
   w.step("listing new and changed items");
@@ -499,8 +505,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   const firsts = new Map<string, FactoryItem>();
   for (const fi of [...listed.items, ...missed]) if (!firsts.has(fi.externalId)) firsts.set(fi.externalId, onBoard?.get(fi.externalId) ?? fi);
   const unlisted = await each([...firsts.values()], (fi) => `listing item ${fi.externalId}`, async (fi) => {
+    const id = await takeIn(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
+    if (id === null) return;
     fetched.set(fi.externalId, fi);
-    const id = await upsertItem(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
     await pool.query(
       `update item set board_priority = ${priorityRead("$2", "$4")}, bug_label = $3, data_collection_label = $5
        where id = $1 and (board_priority is distinct from ${priorityRead("$2", "$4")} or bug_label is distinct from $3
@@ -787,6 +794,28 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // What short reads missed is listed, so the next poll lists from its cursor alone again.
   if (caughtUp !== undefined) await pool.query("update backlog_source set short_cursor = null, full_count = $2 where id = $1", [sourceId, caughtUp]);
   return { seen: listed.items.length, cursor: listed.cursor };
+}
+
+/**
+ * Inserts or refreshes a listed item, or answers null when another source holds the issue already (#447). A board in
+ * config/sources.yml and a repo in a Workspace can both list one issue, and the first to take it in keeps it. Two boards
+ * of config/sources.yml go on as before. The lock is the issue's, so two polls at once can't both take it in.
+ */
+async function takeIn(pool: pg.Pool, item: NewItem): Promise<string | null> {
+  if (!item.repo) return upsertItem(pool, item);
+  return withTx(pool, async (c) => {
+    await c.query("select pg_advisory_xact_lock(447, hashtext(lower($1)))", [`${item.repo}#${item.externalId}`]);
+    const elsewhere = await c.query(
+      `select 1 from item i join backlog_source s on s.id = i.source_id
+       where i.source_id <> $1 and i.external_id = $2 and lower(i.repo) = lower($3)
+         and $4 in (s.adapter, (select adapter from backlog_source where id = $1))
+         and not exists (select from item own where own.source_id = $1 and own.external_id = $2)`,
+      [item.sourceId, item.externalId, item.repo, REPO_SOURCE],
+    );
+    if (elsewhere.rowCount) return null;
+    // Committed before the lock goes, so the poll that takes it next sees the item.
+    return upsertItem(pool, item);
+  });
 }
 
 /**

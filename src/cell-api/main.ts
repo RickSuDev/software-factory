@@ -19,7 +19,7 @@ import { blobUploadUrl, cellApi } from "../control/cell-api.ts";
 import { apiKeyFirst } from "../control/model-gateway.ts";
 import { platformProbes } from "../control/probes.ts";
 import { startServer, type Handler } from "../http/server.ts";
-import { blobOpener, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
+import { blobOpener, githubSources, missing, pacedApps, repoHosts, sop, type Source } from "../sources.ts";
 import { createPool } from "../store/db.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 
@@ -35,6 +35,8 @@ export const reportOpener = (connectionString: string) => blobOpener(connectionS
 export type CellApiDeps = {
   pool: pg.Pool;
   sources: Source[];
+  /** #447: the backlog of a source `sources` doesn't hold, such as a Workspace's repo. Unset, there's none. */
+  backlogFor?: (sourceId: string) => BacklogAdapter;
   repoHost: RepoHost;
   /** Signs each cell's run token (CELL_SECRET). */
   secret: string;
@@ -59,7 +61,7 @@ export type CellApiDeps = {
 export function cellApiHandler(d: CellApiDeps): Handler {
   return cellApi({
     pool: d.pool, secret: d.secret, repoHost: d.repoHost,
-    backlogFor: (id) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`),
+    backlogFor: (id) => d.sources.find((s) => s.id === id)?.adapter ?? d.backlogFor?.(id) ?? missing<BacklogAdapter>(`no backlog source ${id}`),
     boardOf: (id) => d.sources.find((s) => s.id === id)?.board,
     stageAfter: (_version, stageId) => stageAfter(sop, stageId),
     uploadUrl: d.uploadUrl,
@@ -115,13 +117,13 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     stopCounting = counts.start();
     const limits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
     const appFor = pacedApps(limits, appId, appKey);
-    const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
-    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
+    const { sources, installationId, backlogFor } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
+    const repoHost = repoHosts(pool, (id) => githubRepoHost(appFor(id), id), installationId);
     // #1065: flaky-test issues are filed through the same paced installation.
     const flakyTracker = installationId === null ? undefined
       : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
     const served = await serveCellApi({
-      pool, sources, repoHost, flakyTracker, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
+      pool, sources, backlogFor, repoHost, flakyTracker, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
       claudeApiKey,
       ...(installationId === null ? {} : { rateLimits: { limits, installation: String(installationId) } }),
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",

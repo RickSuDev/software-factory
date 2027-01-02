@@ -6,10 +6,10 @@ import { acceptRewrite } from "../store/rewrites.ts";
 
 /** What accepting a proposed rewrite needs from the board, and how the item is checked again after. */
 export type RewriteDeps = {
-  /** Reads the item's issue body as it is now, or null when the issue isn't on the board. */
-  readBody(externalId: string): Promise<string | null>;
+  /** Reads the item's issue body as it is now, or null when the issue isn't on the board. `sourceId` is the item's source: two sources can each have an issue of that number. */
+  readBody(externalId: string, sourceId: string): Promise<string | null>;
   /** Writes the accepted text over the item's issue body, as the factory. */
-  editBody(externalId: string, body: string): Promise<void>;
+  editBody(externalId: string, body: string, sourceId: string): Promise<void>;
   /** Runs the readiness check on the item again, without waiting for the poller. */
   recheck(itemId: string): Promise<void>;
 };
@@ -29,13 +29,13 @@ export type RewriteAccepted =
 export async function acceptProposedRewrite(
   pool: pg.Pool, rw: RewriteDeps, a: { itemId: string; rewriteId: string; userId: string; login?: string; at: Date },
 ): Promise<RewriteAccepted> {
-  const item = (await pool.query<{ external_id: string }>("select external_id from item where id = $1", [a.itemId])).rows[0];
+  const item = (await pool.query<{ external_id: string; source_id: string }>("select external_id, source_id from item where id = $1", [a.itemId])).rows[0];
   if (!item) return { outcome: "refused", status: 404, text: "No such item." };
-  const issueBody = await rw.readBody(item.external_id);
+  const issueBody = await rw.readBody(item.external_id, item.source_id);
   if (issueBody === null) return { outcome: "refused", status: 404, text: "The item's issue isn't on the board." };
   const out = await withTx(pool, async (c) => {
     const r = await acceptRewrite(c, { itemId: a.itemId, rewriteId: a.rewriteId, userId: a.userId, login: a.login, at: a.at, issueBody });
-    if (r.outcome === "accepted" && r.edit) await rw.editBody(item.external_id, r.rewrite.body);
+    if (r.outcome === "accepted" && r.edit) await rw.editBody(item.external_id, r.rewrite.body, item.source_id);
     return r;
   });
   if (out.outcome === "unknown") return { outcome: "refused", status: 404, text: "No such proposed rewrite." };

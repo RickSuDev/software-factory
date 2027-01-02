@@ -2373,7 +2373,7 @@ A task that touches one of them follows this section and does not restate it.
 ```
 package.json, tsconfig.json
 aspire-apphost/apphost.mts         Aspire app host for Phase 0a, with aspire.config.json at the root
-config/sources.yml                 the repos and boards migrate upserts
+config/sources.yml                 the repos and boards migrate upserts; Workspaces are kept in the database instead (#447)
 .factory/config.yml, dod.md, dor.md   this repo's own policy as a target
 features/*.feature, features/steps/*.ts   Gherkin scenarios and step definitions
 .github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push except those to merge-check/ branches, each run titled "CI - #<run number>"
@@ -2393,6 +2393,7 @@ src/adapters/contract.ts           shared contract suite
 src/adapters/fake.ts               in-memory adapter
 src/adapters/github/*.ts           GitHub App auth, backlog, repo host
 src/watcher/webhook.ts, poller.ts
+src/store/workspaces.ts, src/watcher/workspaces.ts, src/adapters/github/repo-backlog.ts   Workspaces: their rows, their poll and one repo's issues as a backlog (#447)
 src/config/repo-config.ts, sop.ts
 src/gate/readiness.ts
 src/policy/policy.ts               load, default, parse and judge policy files (Run contract 11)
@@ -3212,7 +3213,7 @@ Azure comes in Task 19.
   The worker gets `FACTORY_FLOAT_PORTS` as `1` or `0` as well,
   which tells it whether to set up an egress proxy and a cell network of its own (#1597,
   Task 13).
-  A worker that finds no board logs `noBoardLine` from `src/worker/main.ts`:
+  A worker that finds no board and no Workspace (#447) logs `noBoardLine` from `src/worker/main.ts`:
   a test run's says it's a test run that takes no item,
   and a real start's says to add `config/sources.yml` (#1647).
 
@@ -4131,6 +4132,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.data_collection_label`,
     added by `045_item_data_collection_label.sql`,
     holds whether the item's issue carried the `data-collection` label at the last poll that read it (#1733).
+  - `workspace`, `workspace_repo` and `workspace_match`,
+    added by `047_workspace.sql` (#447),
+    hold each Workspace's name and PBI source, its repos, and the issues its source matched at the last poll.
+    `workspace_match.missed` marks an issue that the last read of its board left out.
+    The same migration adds `item.workspace_id`, `item.workspace_label` and `item.workspace_released_at`,
+    which hold the Workspace that claimed the item first, the label it was taken by, and when its issue's close released it.
+    Each repo in a Workspace has a `backlog_source` row of its own, with the adapter `github-repo` and the url `https://github.com/<owner>/<name>/issues`.
   - `ci_wait_overdue`,
     added by `045_ci_wait_overdue.sql` (#893),
     holds one row per item, for its latest CI wait that ended with the item unclaimed:
@@ -4216,6 +4224,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
 - [ ] **Step 1:
   Write failing tests:**
   - **Claim order.**
+    #447: of the items of a `github-repo` source, it picks only those a Workspace owns or has a `workspace_match` row for (`WORKSPACE_CLAIMABLE` in `src/store/workspaces.ts`).
+    `ownAtClaim` then gives an unowned one to the Workspace that matched it first, in the claim's transaction.
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
     With `bugOnly`, it picks nothing else (PBI 562).
     Then it picks an item that counts as Start now,
@@ -5660,6 +5670,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   - The eligibility label is `fieldMap.optInLabel` from `backlog_source.field_map`,
     the field Task 7's adapter lists by,
     or `factory` when it's unset.
+    #447: `PollDeps.takes`, which the Workspaces' poll gives, decides it instead for a repo in a Workspace.
+    `workspaces(deps).poll()` in `src/watcher/workspaces.ts` reads the Workspaces, stores which issues each one matches in `workspace_match`, and runs `pollOnce` over each of their repos.
+    It lists every matched issue on every poll, so a new or changed Workspace takes in older issues too.
+    After each repo's `pollOnce` it sets `workspace_released_at` on each owned item that is Done, Abandoned or Failed and whose issue is closed.
+    The worker runs it on `POLL_INTERVAL_MS` as "polling the Workspaces".
+    `takeIn` in `src/watcher/poller.ts` inserts no item for an issue that the other kind of source, a board of `config/sources.yml` or a Workspace's repo, holds already.
     An Eligible or NotReady item that lost the label or closed moves to Abandoned through `withdrawn` before the gate runs,
     so it's never gated and leaves Floor's Not ready items under "Waiting on you".
     A listed item that's Abandoned,
@@ -10979,10 +10995,21 @@ from spec §6 rows 1 to 7:
   so those steps drive the API.
   The API and the SPA now serve PBI 175's Configuration page too:
   `GET /v1/configuration` lists the runtime and env-backed settings with `canOperate`,
+  and the Workspaces as `workspaces` with `canChangeWorkspaces`, true for an owner only (#447),
   `POST /v1/configuration` takes an operator's `{ setting, value, reason }` by `src/http/configuration.ts`'s rules and logs it as today's page does,
   and `web/src/pages/Configuration.tsx` draws the page at `/configuration`,
   which the header's menu links to (#722),
   so PBI 175's steps and those that share them drive the API.
+  An owner changes the Workspaces there too (#447), through routes that answer 403 with "Only an owner can change Workspaces." to anyone else:
+  `POST /v1/workspaces` takes `{ name, source }` and answers 201 with the new id,
+  `POST /v1/workspaces/{id}/name` takes `{ name }`,
+  `POST /v1/workspaces/{id}/source` takes `{ source }`,
+  and `POST /v1/workspaces/{id}/repos` and `POST /v1/workspaces/{id}/repos/remove` take `{ repo }` as `owner/name`.
+  A `source` is `{ kind, value }`, with the kind `board`, `label` or `all` and a board's address or a label as its value.
+  They answer 400 for a value that can't be used, 404 for an unknown Workspace or a repo that isn't in it, and 409 for a name another Workspace has or a repo already in it.
+  Each change writes an event of kind `workspace`, and `submitWorkspace` in `web/src/forms.ts` sends the forms.
+  The page ends with a Global settings section that says there are none yet.
+  `GET /v1/items/{id}` answers `workspace`, the name of the Workspace that owns the item or null, which Run detail shows as "Workspace: <name>".
   The API and the SPA now take PBI 439's acceptance of a proposed rewrite too.
   `GET /v1/items/{id}` gives the rewrite its `id` and `canAccept`,
   true for the owner only when the API has `rewrites`.
@@ -10994,7 +11021,9 @@ from spec §6 rows 1 to 7:
   and 503 without `rewrites`.
   `acceptProposedRewrite` in `src/control/rewrite-acceptance.ts` does the work for the API and today's dashboard alike,
   reading the issue's body through `rewrites.readBody`.
-  The API's `main()` builds `rewrites` from the first board's adapter and `splitBoard.editBody`,
+  The API's `main()` builds `rewrites` from the `backlogFor` and `editBody` that `githubSources` answers,
+  which go to the item's own source,
+  since two sources can each have an issue of that number (#447),
   with a `recheck` that does nothing,
   since the `rewrite_accepted` event wakes the worker.
   Run detail's Proposed rewrite section has the form labelled "Rewrite acceptance" with the Accept rewrite button,
@@ -11011,7 +11040,8 @@ from spec §6 rows 1 to 7:
   `GET /v1/items/{id}` gives the owner `priority`,
   with the item's `own` priority and the board's `options`,
   and null to anyone else or without `backlogFor`.
-  The options are empty when the board can't be read within ten seconds,
+  The options are empty for an item of a Workspace (#447),
+  and when the board can't be read within ten seconds,
   and Run detail then says it found none.
   Otherwise it shows them as a `<select name="priority">`,
   whose pick `submitPriority` in `web/src/forms.ts` sends.
@@ -11025,8 +11055,11 @@ from spec §6 rows 1 to 7:
   The API reads `GITHUB_APP_ID` and `GITHUB_APP_KEY` or `GITHUB_APP_KEY_FILE`,
   and builds the GitHub App's repo host as the cell API and the worker do,
   so Run detail's Approve of a feature change request commits its files (PBI 365).
-  With no repo configured,
-  a call that needs the repo host fails naming that.
+  `repoHosts` in `src/sources.ts` sends each call to the App's installation on the repo it names, from `repo.installation_id`,
+  or to the one of `config/sources.yml` when the repo's row has none (#447).
+  With neither,
+  the call fails saying the factory knows no installation of its App on that repo.
+  The cell API and the worker use it too.
   The `@local` scenarios of PBI 6 and PBI 89 run against these resources,
   and the owner records their run on the PR.
 - Since step 9a (2026-11-07 design,
@@ -11229,7 +11262,7 @@ from spec §6 rows 1 to 7:
       403 to anyone but an owner,
       409 with a reason for a proposal that was withdrawn or accepted,
       and 503 when the dashboard has no `rewrites`.
-      The control plane's `editBody` is the first board's `splitBoard.editBody`.
+      The control plane's `editBody` writes to the item's own source (#447).
       Its `recheck` does nothing,
       since the `rewrite_accepted` event wakes the worker.
       `onRewriteAccepted` in `src/worker/rechecks.ts` opens a `pg.Client` with the pool's settings,

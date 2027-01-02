@@ -30,6 +30,12 @@ export type GitHubBacklogConfig = {
    * token's budget is the owner's own. Unset, they go unpaced.
    */
   rateLimits?: GitHubRateLimits;
+  /**
+   * #447: the one repo every issue is in, as owner/name, for the issues of a Workspace's repo, which needn't be on a
+   * board, and for those a Workspace's board holds beside other repos' issues of the same number. An issue is then never
+   * looked up on the board to find its repo, and a board write finds this repo's issue alone. Unset, the board tells.
+   */
+  repo?: string;
 };
 
 type Field = { id: string; name: string; options?: { id: string; name: string }[] };
@@ -154,11 +160,11 @@ const CLOSE_REASONS: readonly CloseReason[] = ["completed", "not_planned", "dupl
 /** What readIssue answers for an issue that was deleted: closed, with no labels and no close reason (PBI 579). */
 const deleted = (): IssueStanding => ({ closed: true, labels: [], deleted: true });
 
-type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string;
-  state?: string; state_reason?: string | null; closed_by?: { login?: string } | null; closed_at?: string | null; labels?: (string | { name?: string })[] };
+export type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string;
+  created_at?: string; updated_at?: string; state?: string; state_reason?: string | null; closed_by?: { login?: string } | null; closed_at?: string | null; labels?: (string | { name?: string })[] };
 
 /** Reads the issue over REST, or answers null for one that was deleted. Any other failed read throws. */
-async function issueOrDeleted(gh: GitHubClient, at: { owner: string; repo: string; issue_number: number }): Promise<RestIssue | null> {
+export async function issueOrDeleted(gh: GitHubClient, at: { owner: string; repo: string; issue_number: number }): Promise<RestIssue | null> {
   try {
     return (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}", at)).data as RestIssue;
   } catch (e) {
@@ -275,7 +281,8 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
     } while (after);
     const fresh = new Map<string, Placed>();
-    for (const l of out) if (!fresh.has(l.item.externalId)) fresh.set(l.item.externalId, { itemId: l.itemId, repo: l.item.repo as string });
+    const wanted = (l: Located) => !cfg.repo || (l.item.repo as string).toLowerCase() === cfg.repo.toLowerCase();
+    for (const l of out) if (wanted(l) && !fresh.has(l.item.externalId)) fresh.set(l.item.externalId, { itemId: l.itemId, repo: l.item.repo as string });
     seen = fresh;
     return out;
   };
@@ -286,7 +293,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     return found;
   };
   const issue = async (externalId: string) => {
-    const [owner, repo] = (await locate(externalId)).repo.split("/");
+    const [owner, repo] = (cfg.repo ?? (await locate(externalId)).repo).split("/");
     return { owner, repo, issue_number: Number(externalId) };
   };
 
@@ -559,7 +566,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     },
 
     async setStatus(externalId, status) {
-      await writeItem(externalId, (itemId) => setItemStatus(itemId, status));
+      await writeItem(externalId, (itemId) => setItemStatus(itemId, status), undefined, cfg.repo);
     },
 
     // The options that are a priority, 1 to 5, as the poller reads the field (boardPriority). Any other name is left out.

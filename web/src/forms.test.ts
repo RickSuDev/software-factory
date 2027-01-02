@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFloor, readItem, type Call, type ItemData } from "./api.ts";
-import { buttonsFor, submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitPriority, submitRewriteAcceptance, submitRuleApproval, submitSetting, submitSignOff } from "./forms.ts";
+import { buttonsFor, submitAnswer, submitFeatureChange, submitFloorControls, submitItemControls, submitPriority, submitRewriteAcceptance, submitRuleApproval, submitSetting, submitSignOff, submitWorkspace } from "./forms.ts";
 
 type Sent = { path: string; method: string; body: unknown };
 
@@ -168,4 +168,25 @@ test("a picked priority goes to the item as a number, then the item is read agai
   const refused = stub({ post: [502, { error: "the priority didn't change, because the board didn't take it: Forbidden" }] });
   assert.deepEqual(await submitPriority(refused.call, item, "1"), { outcome: "failed", message: "The priority didn't change, because the board didn't take it: Forbidden." });
   assert.equal(refused.sent.length, 1, "nothing is read again after a refusal");
+});
+
+test("each Workspace change goes to its own route with only its fields, then the settings are read again (#447)", async () => {
+  const source = { kind: "label", value: "w" } as const;
+  for (const [change, path, body] of [
+    [{ change: "create", name: "", source }, "/bff/v1/workspaces", { name: "", source }],
+    [{ change: "rename", workspace: "w-1", name: "N" }, "/bff/v1/workspaces/w-1/name", { name: "N" }],
+    [{ change: "source", workspace: "w-1", source }, "/bff/v1/workspaces/w-1/source", { source }],
+    [{ change: "add-repo", workspace: "w-1", repo: "a/b" }, "/bff/v1/workspaces/w-1/repos", { repo: "a/b" }],
+    [{ change: "remove-repo", workspace: "w-1", repo: "a/b" }, "/bff/v1/workspaces/w-1/repos/remove", { repo: "a/b" }],
+  ] as const) {
+    const { call, sent } = stub({ read: { runtime: [] } });
+    assert.deepEqual(await submitWorkspace(call, change), { outcome: "accepted", data: { runtime: [] } });
+    assert.deepEqual(sent, [{ path, method: "POST", body }, { path: "/bff/v1/configuration", method: "GET", body: undefined }]);
+  }
+});
+
+test("a Workspace change the factory turns down shows its message as written (#447)", async () => {
+  const { call, sent } = stub({ post: [409, { error: "acme/widgets is already in this Workspace." }] });
+  assert.deepEqual(await submitWorkspace(call, { change: "add-repo", workspace: "w-1", repo: "acme/widgets" }), { outcome: "failed", message: "acme/widgets is already in this Workspace." });
+  assert.equal(sent.length, 1);
 });

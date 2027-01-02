@@ -16,6 +16,9 @@ import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
 import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
 import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
+import {
+  addWorkspaceRepo, changeWorkspaceSource, createWorkspace, listWorkspaces, removeWorkspaceRepo, renameWorkspace, type WorkspaceOutcome,
+} from "../store/workspaces.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { changePriority } from "../control/priority.ts";
@@ -24,7 +27,7 @@ import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acce
 import { requireRole, type Role } from "../http/auth.ts";
 import { changeSetting, codingModelShown, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
 import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./reads.ts";
-import { blobReader, githubSources, missing, pacedApps, sop } from "../sources.ts";
+import { blobReader, githubSources, pacedApps, repoHosts, sop } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
 import { setOverride, type OverrideKind } from "../store/overrides.ts";
@@ -289,8 +292,30 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
       env: envSettings(startEnv),
       canOperate: requireRole(c.get("user"), "operator"),
       at: now().toISOString(),
+      workspaces: await listWorkspaces(d.pool),
+      canChangeWorkspaces: requireRole(c.get("user"), "owner"),
     });
   });
+
+  // #447: an owner's changes to the Workspaces. The role is checked before anything else, and the worker's next poll
+  // reads what was changed.
+  const workspaceChange = (path: string, change: (userId: string, id: string, b: Record<string, unknown>) => Promise<WorkspaceOutcome>) =>
+    app.post(path, async (c) => {
+      const user = c.get("user");
+      if (!requireRole(user, "owner")) throw new Refused(403, "Only an owner can change Workspaces.");
+      const id = c.req.param("id") ?? "";
+      const b = await body(c);
+      if (path.includes(":id") && !UUID.test(id)) throw new Refused(404, "No such Workspace.");
+      const outcome = await change(user.id, id, b);
+      if ("message" in outcome) throw new Refused(outcome.status, outcome.message);
+      console.log(`workspace: user ${user.id} sent POST ${path.replace(":id", outcome.id)}`);
+      return c.json(outcome, path === "/v1/workspaces" ? 201 : 200);
+    });
+  workspaceChange("/v1/workspaces", (userId, _id, b) => createWorkspace(d.pool, userId, { name: text(b.name), source: b.source }));
+  workspaceChange("/v1/workspaces/:id/name", (userId, id, b) => renameWorkspace(d.pool, userId, id, text(b.name)));
+  workspaceChange("/v1/workspaces/:id/source", (userId, id, b) => changeWorkspaceSource(d.pool, userId, id, b.source));
+  workspaceChange("/v1/workspaces/:id/repos", (userId, id, b) => addWorkspaceRepo(d.pool, userId, id, text(b.repo)));
+  workspaceChange("/v1/workspaces/:id/repos/remove", (userId, id, b) => removeWorkspaceRepo(d.pool, userId, id, text(b.repo)));
 
   // A change to one runtime setting, `{ setting, value, reason }`, checked and logged by PBI 175's and PBI 176's rules.
   // An env-backed setting's name isn't a runtime key, so it's turned down like any setting the page can't change.
@@ -528,22 +553,20 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     stopSharing = limits.share();
     const appFor = pacedApps(limits, appId, appKey);
     const app = jwtApp(appId, appKey);
-    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
-    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
-    // PBI 439: the owner's accepted rewrite is read from and written over the issue by the factory's App, on the one
-    // Phase 0 board. Its rewrite_accepted event wakes the worker, which checks the item again at once
-    // (src/worker/rechecks.ts), so recheck has nothing more to do here: the API runs no judge.
-    const first = sources[0];
-    const board = first?.file?.board;
-    const rewrites: RewriteDeps | undefined = first && board?.editBody ? {
-      readBody: async (externalId) => (await first.adapter.getItem(externalId))?.body ?? null,
-      editBody: (externalId, text) => board.editBody!(externalId, text),
+    const { installationId, backlogFor, editBody } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
+    const repoHost = repoHosts(pool, (id) => githubRepoHost(appFor(id), id), installationId);
+    // PBI 439: the owner's accepted rewrite is read from and written over the issue by the factory's App, through the
+    // item's own source, since two sources can each have an issue of its number (#447). Its rewrite_accepted event wakes
+    // the worker, which checks the item again at once (src/worker/rechecks.ts), so recheck has nothing more to do here:
+    // the API runs no judge.
+    const rewrites: RewriteDeps = {
+      readBody: async (externalId, sourceId) => (await backlogFor(sourceId).getItem(externalId))?.body ?? null,
+      editBody: (externalId, text, sourceId) => editBody(sourceId, externalId, text),
       recheck: async () => {},
-    } : undefined;
+    };
     // #1137: flaky-test issues for the worker's own CI re-runs are filed through the same paced installation.
     const flakyTracker = installationId === null ? undefined
       : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
-    const backlogFor = (id: string) => sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
     const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, ...(flakyTracker ? { flakyTracker } : {}), backlogFor, rewrites, readBlob: blobReader(blob), env: { ...env }, sop }, port);
     console.log(`The orchestrator API answers on port ${port}.`);
     return {

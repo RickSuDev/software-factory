@@ -379,7 +379,7 @@ export function api(world: object): NonNullable<Ctx["api"]> {
     // PBI 439: the issue's body is the board's, and the edit and the recheck are the scenario's.
     rewrites: c.rewrites && {
       readBody: async (externalId) => (await c.fake?.adapter.getItem(externalId))?.body ?? null,
-      editBody: (externalId, body) => c.rewrites!.editBody(externalId, body),
+      editBody: (externalId, body, sourceId) => c.rewrites!.editBody(externalId, body, sourceId),
       recheck: (itemId) => c.rewrites!.recheck(itemId),
     },
   });

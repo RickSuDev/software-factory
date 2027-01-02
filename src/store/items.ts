@@ -6,6 +6,7 @@ import { settleFinalStage, type FinalStage } from "../control/retro.ts";
 import { inTx, runAfterCommit } from "./db.ts";
 import { appendEvent, type Actor } from "./events.ts";
 import { CONSUMER, writeOutboxRows } from "./outbox.ts";
+import { ownAtClaim, WORKSPACE_CLAIMABLE } from "./workspaces.ts";
 
 export class IllegalTransition extends Error {
   override name = "IllegalTransition";
@@ -320,6 +321,7 @@ const PR_ORDER = orderBy(false);
 // $5 is `noOpenPr` (PBI 735): no item whose run resumes at open-pr, for a slot lent at review capacity.
 // $6 is `noStartNow` (PBI 735): no item marked Start now, for a lent slot, since a Start now item's cell is never told to
 // hand back (PBI 712) and so can't be in a slot whose loan may be recalled.
+// #447: an item of a Workspace's repo that no Workspace owns is claimable only while one matches it.
 // $7 is `startNowFromOnly` (PBI 1080): only an item that counts as Start now through another item marked Start now.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
      where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($1::uuid[])) and (not $2 or ${MAIN_BREAK_BUG})
@@ -327,6 +329,7 @@ const CLAIMABLE = `from item i join claim_key k on k.id = i.id
        and (not $4 or ${COUNTS_START_NOW}) and (not $6 or not ${COUNTS_START_NOW}) and (not $7 or cardinality(k.sn_from) > 0)
        and (not $5 or not exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'open-pr'))
        and (i.state = 'Queued' or ${ANSWERED})
+       and ${WORKSPACE_CLAIMABLE}
      ${ORDER}`;
 
 /**
@@ -684,6 +687,8 @@ export async function claimNext(
      where id = $1 returning lease_generation`,
     [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null, opts.lentBy !== undefined && (opts.lentDuringReview ?? false)],
   );
+  // #447: the first Workspace to claim the item owns it until its issue closes.
+  await ownAtClaim(c, itemId);
   // PBI 735: a lender claimed back into a slot no longer needs the loan it recalled, so its borrower carries on.
   await c.query(
     "update item set loan_recalled = false where lent_by = $1 and loan_recalled and state = 'InProgress' and lent_generation = lease_generation",

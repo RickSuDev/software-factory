@@ -21,6 +21,7 @@ import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
 import { itemPolicies } from "../store/policy-results.ts";
+import { owningWorkspace } from "../store/workspaces.ts";
 import { proposedRewrites } from "../store/rewrites.ts";
 
 type File = { path: string; sha: string; text: string };
@@ -103,6 +104,8 @@ export async function itemDetail(
     : stored;
   return {
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null },
+    // #447: the Workspace that claimed the item first and owns it until its issue closes, or null.
+    workspace: await owningWorkspace(pool, id),
     run, stages, files, policies, question,
     readiness: await readinessChecks(pool, id),
     durations: await itemTime(pool, id, item.state, now),

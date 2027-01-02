@@ -319,3 +319,13 @@ test("Floor counts the Not ready items on hold in one line that links to each, a
   assert.doesNotMatch(render({ notReadyOnHold: [] }), /on hold/);
   assert.doesNotMatch(render({}), /on hold/, "an API older than the line sends no such field");
 });
+
+test("a Workspace's form reads as the change its fields hold (#447)", async () => {
+  const { workspaceChange } = await vite.ssrLoadModule("/src/pages/Configuration.tsx");
+  const read = (kind: string, fields: Record<string, string>) => workspaceChange(kind, (name: string) => fields[name] ?? "");
+  assert.deepEqual(read("create", { name: "N", source: "label", value: "w" }), { change: "create", name: "N", source: { kind: "label", value: "w" } });
+  assert.deepEqual(read("source", { workspace: "1", source: "all", value: "left over" }), { change: "source", workspace: "1", source: { kind: "all" } });
+  assert.deepEqual(read("rename", { workspace: "1", name: "N" }), { change: "rename", workspace: "1", name: "N" });
+  assert.deepEqual(read("remove-repo", { workspace: "1", repo: "a/b" }), { change: "remove-repo", workspace: "1", repo: "a/b" });
+  assert.throws(() => read("drop", {}), /no Workspace form/);
+});

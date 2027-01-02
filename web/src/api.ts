@@ -200,6 +200,8 @@ export type ItemDurations = {
 /** Everything Run detail shows (src/api/shapes.ts's RunDetail), as GET /v1/items/{id} answers it. */
 export type ItemData = {
   item: Named & { state: string; held?: boolean };
+  /** #447: the name of the Workspace that owns the item, or null. */
+  workspace?: string | null;
   run: {
     sop_version: string | null; config_sha: string | null; scenarios_sha: string | null; features_lock_sha: string | null;
     risk_tier: string | null; tier_reasons: string[] | null; next_stage: string | null;
@@ -391,6 +393,8 @@ export type ActivityProps = { data: ActivityData };
 export type ConfigurationProps = {
   data: ConfigurationData; message?: string | null; notice?: string | null;
   onChange?: (setting: string, value: string, reason: string) => void;
+  /** #447: takes an owner's change to a Workspace. */
+  onWorkspace?: (change: WorkspaceChange) => void;
 };
 
 /**

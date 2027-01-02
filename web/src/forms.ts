@@ -141,7 +141,29 @@ export async function submitSetting(call: Call, setting: string, value: string, 
   }
 }
 
-/** #447: sends an owner's change to a Workspace from the Configuration page. Nothing is sent yet. */
-export async function submitWorkspace(_call: Call, _change: WorkspaceChange): Promise<Submitted<ConfigurationData>> {
-  return { outcome: "failed", message: "Workspaces can't be changed yet." };
+const workspacePath = (c: WorkspaceChange): string => {
+  if (c.change === "create") return "/bff/v1/workspaces";
+  const what = { rename: "name", source: "source", "add-repo": "repos", "remove-repo": "repos/remove" }[c.change];
+  return `/bff/v1/workspaces/${encodeURIComponent(c.workspace)}/${what}`;
+};
+
+/**
+ * #447: sends an owner's change to a Workspace from the Configuration page, and reads the page again once it's accepted.
+ * An empty field goes too, since the factory's own message says what it needs. That message is shown as it's written: it
+ * may start with a repo's name, which takes no capital.
+ */
+export async function submitWorkspace(call: Call, change: WorkspaceChange): Promise<Submitted<ConfigurationData>> {
+  const { change: _kind, ...sent } = change;
+  const { workspace: _id, ...body } = sent as typeof sent & { workspace?: string };
+  const r = await call(workspacePath(change), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) {
+    const error = ((await r.json().catch(() => null)) as { error?: unknown } | null)?.error;
+    return { outcome: "failed", message: typeof error === "string" && error ? error : `The factory answered ${r.status}.` };
+  }
+  // The factory has taken it by now, so a failed re-read mustn't say it wasn't sent.
+  try {
+    return { outcome: "accepted", data: await readConfiguration(call) };
+  } catch (e) {
+    return { outcome: "failed", message: `The factory saved the change, but the page couldn't be read again (${e instanceof Error ? e.message : String(e)}). Reload the page.` };
+  }
 }

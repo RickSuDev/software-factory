@@ -100,3 +100,5 @@ The factory polls the board every 5 minutes and takes open issues labelled `fact
 4. You review and merge it. Once CI on `main` is green for the merge, the item moves to Done and the issue closes.
 
 `config/sources.yml` names the board and maps each factory state to its Status column.
+
+An owner can also add Workspaces on the Configuration page, with no restart. Each is a set of repos the factory takes PBIs from by a board, a label, or every issue labelled `factory`. The GitHub App must be installed on each repo.

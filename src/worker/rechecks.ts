@@ -9,7 +9,7 @@ import { markRechecked, REWRITE_ACCEPTED, rechecksOwed } from "../store/rewrites
  * rewrites rechecked whatever the poll's outcome. A poll that fails is logged, and the board's regular poll checks
  * the item again, so a failing board isn't polled on every tick while it fails.
  */
-export async function recheckAccepted(pool: pg.Pool, polls: Map<string, () => Promise<unknown>>, log: Pick<Console, "error"> = console): Promise<void> {
+export async function recheckAccepted(pool: pg.Pool, polls: Pick<Map<string, () => Promise<unknown>>, "get">, log: Pick<Console, "error"> = console): Promise<void> {
   for (const [sourceId, ids] of await rechecksOwed(pool)) {
     const poll = polls.get(sourceId);
     if (!poll) continue;

@@ -1,8 +1,20 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanSummary, summaryOf } from "./pr-body.ts";
+import { cleanSummary, newSummaryFindings, summaryOf } from "./pr-body.ts";
 
 const BODY = "## Problem\n\nOrders over 100 items time out.\n\n## What changes\n\nOrders are saved in batches.";
+
+test("a finding quotes no part of a credential that lies across its cut (#1803)", () => {
+  const across = (max: number) => `${"x".repeat(max - 12)} ghp_${"Q".repeat(36)} end`;
+  for (const r of [cleanSummary(across(80)), summaryOf({ ok: false, text: across(200) })]) {
+    assert.ok("finding" in r);
+    assert.doesNotMatch(r.finding, /ghp_|QQ/);
+    assert.match(r.finding, /x \[removed\]/);
+  }
+  const [starts] = newSummaryFindings(across(80), []);
+  assert.doesNotMatch(starts!, /ghp_|QQ/);
+  assert.match(starts!, /x \[removed\]/);
+});
 
 describe("cleanSummary", () => {
   test("keeps only the contents of one fenced block around the body, with or without a language name", () => {

@@ -2331,6 +2331,18 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, undefined);
   });
 
+  test("a held PR body finding reads the same as its copy in the carry, whatever it holds (#1803)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "open-pr", attempt: 1, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["The body doesn't name the Bearer authentication log line.", "a\u0000b", "half \uDE16 an emoji", "x".repeat(BRIEFED_FINDING_CHARS + 1)];
+    await report("started");
+    assert.equal((await report("failed", { bodyFindings: held, retryCarry: { tried: 0, findings: held } })).status, 200);
+    const { heldBodyFindings, retry } = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(heldBodyFindings[0], "The body doesn't name the Bearer [removed] log line.");
+    assert.deepEqual(heldBodyFindings, retry.findings);
+  });
+
   test("context hands a claim the PR body's findings PR review held when it went back to Open PR (#1075)", async () => {
     const cell = await claimed("open-pr");
     const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
@@ -3433,6 +3445,22 @@ describe("cell API", dbTest, () => {
     }
   });
 
+  test("a stage's message loses its credentials before it's cut, so no half token is stored (#1803)", async () => {
+    const cell = await claimed();
+    await send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt: 1, status: "passed", message: `${"x".repeat(489)} ghp_${"A".repeat(36)} end` });
+    const row = await db.pool.query<{ message: string }>("select message from stage_run where run_id = $1 and attempt = 1", [cell.runId]);
+    assert.equal(row.rows[0].message, `${"x".repeat(489)} [removed] `.slice(0, 500));
+  });
+
+  test("a stage's message loses a header's value after an escaped tab in a JSON finding (#1803)", async () => {
+    const cell = await claimed();
+    const message = (value: string) => JSON.stringify({ finding: `It shows Authorization:\tBasic\t${value} here.` });
+    await send(cell.runId, cell.token, "POST", "/stage", { stageId: "pr-review", attempt: 1, status: "passed", message: message("UVFRUVFRUVE=") });
+    const row = await db.pool.query<{ message: string }>("select message from stage_run where run_id = $1 and attempt = 1", [cell.runId]);
+    assert.equal(row.rows[0].message, message("[removed]"));
+  });
+
   test("a stage's message is kept, cut to 500 characters", async () => {
     const cell = await claimed();
     await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "passed", message: "x".repeat(600) });
@@ -3446,6 +3474,14 @@ describe("cell API", dbTest, () => {
     await send(cell.runId, cell.token, "POST", "/stage", { stageId: "specify", attempt: 2, status: "passed", message: "x".repeat(600) });
     const row = await db.pool.query<{ message: string }>("select message from stage_run where run_id = $1 order by attempt", [cell.runId]);
     assert.deepEqual(row.rows.map((r) => r.message.length), [500, 600]);
+  });
+
+  test("a passed Specify's message, kept whole, loses its credentials too (#1803)", async () => {
+    const cell = await claimed();
+    await send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "specify", attempt: 1, status: "passed", message: `${"x".repeat(600)} ghp_${"A".repeat(36)} end` });
+    const row = await db.pool.query<{ message: string }>("select message from stage_run where run_id = $1", [cell.runId]);
+    assert.equal(row.rows[0].message, `${"x".repeat(600)} [removed] end`);
   });
 
   test("an upload URL records its blob path on the stage's attempt, as the transcript or the report", async () => {

@@ -1,3 +1,5 @@
+import { removeCredentialsFromJson } from "../core/credentials.ts";
+
 /**
  * #1202: the key of the reply file's line that gives the PR addresser's new summary for the PR's description,
  * `{"prSummary":"## Problem\n\n..."}`. The cell checks it as it checks Open PR's summary before it goes on the PR.
@@ -121,7 +123,7 @@ export function newSummaryFindings(summary: string, required: { section: string;
   const findings: string[] = [];
   const text = summary.trim();
   if (!/^## Problem[ \t]*(\n|$)/.test(text)) {
-    const first = text.split("\n", 1)[0]!.slice(0, 80);
+    const first = removeCredentialsFromJson(text.split("\n", 1)[0]!).slice(0, 80);
     findings.push(`The new summary must start with a \`## Problem\` heading, and it ${first ? `starts with ${JSON.stringify(first)}` : "is empty"}.`);
   }
   const open = blocksOf(text.split("\n")).find((b) => b.to === null);
@@ -140,7 +142,7 @@ const ALONE = "Reply with the PR body alone, with nothing before or after it: no
  */
 export function summaryOf(reply: { ok: boolean; text: string }): { body: string } | { finding: string } {
   if (reply.ok) return cleanSummary(reply.text);
-  const said = reply.text.trim().split("\n", 1)[0]!.slice(0, 200);
+  const said = removeCredentialsFromJson(reply.text.trim().split("\n", 1)[0]!).slice(0, 200);
   return { finding: `The open-pr agent call failed${said ? ` (${JSON.stringify(said)})` : ""}, so it wrote no PR body. ${ALONE}` };
 }
 
@@ -162,7 +164,7 @@ export function cleanSummary(reply: string): { body: string } | { finding: strin
   const at = text.search(/^## /m);
   const body = at < 0 ? "" : text.slice(at).trim();
   if (PROBLEM.test(body)) return balanced(body);
-  const first = (body || trimmed).split("\n", 1)[0]!.slice(0, 80);
+  const first = removeCredentialsFromJson((body || trimmed).split("\n", 1)[0]!).slice(0, 80);
   return {
     finding: `The PR body must start with a \`## Problem\` heading, and this reply ${body ? "starts with" : "has no `## ` heading, and starts with"} ${JSON.stringify(first)}. ${ALONE}`,
   };

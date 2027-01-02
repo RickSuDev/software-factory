@@ -1,5 +1,6 @@
 // The backlog and repo host interfaces every adapter implements (plan Task 6). src/adapters/contract.ts checks backlogs.
 
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import type { IssueClose } from "../core/issue-close.ts";
 import type { PrCommit } from "../core/skip-ci.ts";
 
@@ -296,11 +297,12 @@ function cutLogLine(line: string): string {
  * The last FAILED_LOG_LINES lines of `log`, joined by "\n", with a trailing newline and CRLFs dropped. A line longer
  * than FAILED_LOG_LINE_CHARS is cut by `cutLogLine` and ends in "…", and when the tail is still longer than
  * FAILED_LOG_CHARS its oldest characters go, from the start of a line, so a failing test that dumps a large blob can't
- * swell the finding. #1268: half a surrogate pair already in `log` becomes U+FFFD before the cut.
+ * swell the finding. #1268: half a surrogate pair already in `log` becomes U+FFFD before the cut. #1803: the lines'
+ * credentials are removed before any is cut, so no half token reaches a finding.
  */
 export function logTail(log: string): string {
-  const lines = log.toWellFormed().replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").slice(-FAILED_LOG_LINES)
-    .map(cutLogLine);
+  const last = log.toWellFormed().replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").slice(-FAILED_LOG_LINES);
+  const lines = removeCredentialsFromJson(last.join("\n")).split("\n").map(cutLogLine);
   let total = lines.reduce((n, l) => n + l.length + 1, -1);
   while (total > FAILED_LOG_CHARS && lines.length > 1) total -= lines.shift()!.length + 1;
   return lines.join("\n");

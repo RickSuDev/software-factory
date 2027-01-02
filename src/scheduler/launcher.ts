@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import type { JobExecutionTemplate } from "@azure/arm-appcontainers";
 import { cellModelEnv } from "../control/model-gateway.ts";
+import { removeCredentialsFromJson, removeEndedCredentials } from "../core/credentials.ts";
 import { SETUP_CACHE_ENV } from "../cell/setup-cache.ts";
 
 /** How a cell's container ended (PBI 719): its exit code, and what it printed, stdout and stderr together, oldest first. */
@@ -237,12 +238,68 @@ const TAIL_LINE_CHARS = 32_000;
 /** How far into a line its `docker logs --timestamps` prefix may end. Docker's RFC 3339 timestamps run to 35 characters. */
 const STAMP_CHARS = 64;
 
+/** A timestamp as `docker logs --timestamps` prints it, with the space after it. */
+const STAMP = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}(?:Z|[+-]\d\d:\d\d) /g;
+const WHOLE_STAMP = new RegExp(`^${STAMP.source}$`);
+const STAMPS = ["2026-01-01T00:00:00.000000000Z ", "2026-01-01T00:00:00.000000000+00:00 "];
+
+/** How many bytes of a line Docker keeps in one piece. */
+const DOCKER_PIECE_BYTES = 16_384;
+
+/**
+ * #1803: reads one line as it arrives, and gives it back without the timestamps Docker put inside it. Docker keeps a line
+ * over 16 KiB in pieces of that size and prints a timestamp before each one, where it would split a credential in two. So
+ * only a timestamp that follows a full piece is Docker's. Any other is text the cell printed, and stays.
+ */
+function lineWithoutInnerStamps(): (text: string) => string {
+  let begun = false;
+  // The bytes since Docker's last timestamp. A byte that isn't valid UTF-8 arrives as U+FFFD, which counts as three, so
+  // the count can be too high but never too low.
+  let bytes = 0;
+  let inexact = false;
+  const count = (text: string) => {
+    bytes += Buffer.byteLength(text);
+    inexact ||= text.includes("\uFFFD");
+  };
+  return (text) => {
+    let out = "";
+    let from = 0;
+    for (const m of text.matchAll(STAMP)) {
+      const before = text.slice(from, m.index);
+      count(before);
+      out += before;
+      from = m.index + m[0].length;
+      if (!begun && m.index === 0) out += m[0];
+      else if (bytes < DOCKER_PIECE_BYTES) {
+        count(m[0]);
+        out += m[0];
+      } else if (!inexact) bytes = 0;
+      // With an inexact count this one may be the cell's own, with Docker's still to come, so the count isn't started
+      // again and each later timestamp in the line goes too.
+    }
+    count(text.slice(from));
+    begun ||= text !== "";
+    return out + text.slice(from);
+  };
+}
+
+/** How many of the last characters of `line` may be the start of a timestamp whose rest is still to come. */
+function startedStamp(line: string): number {
+  for (let n = Math.min(line.length, STAMPS[1]!.length - 1); n > 0; n--) {
+    const end = line.slice(-n);
+    if (STAMPS.some((s) => n < s.length && WHOLE_STAMP.test(end + s.slice(n)))) return n;
+  }
+  return 0;
+}
+
 /**
  * A line cut to the last TAIL_LINE_CHARS characters of its text, keeping the timestamp prefix before its first space,
- * so mergeLogs still sorts it by its timestamp and keeps all its text's last characters.
+ * so mergeLogs still sorts it by its timestamp and keeps all its text's last characters. #1803: `remove` takes the
+ * credentials out before the cut, so the cut leaves no half token.
  */
-function clipLine(l: string): string {
-  if (l.length <= TAIL_LINE_CHARS) return l;
+function clipLine(line: string, remove: (text: string) => string): string {
+  if (line.length <= TAIL_LINE_CHARS) return line;
+  const l = remove(line);
   const space = l.slice(0, STAMP_CHARS).indexOf(" ");
   if (space < 0) return l.slice(-TAIL_LINE_CHARS);
   return l.slice(0, space + 1) + l.slice(space + 1).slice(-TAIL_LINE_CHARS);
@@ -252,16 +309,24 @@ function clipLine(l: string): string {
 function lineTail() {
   const lines: string[] = [];
   let partial = "";
+  // The start of a timestamp whose rest is still to come, set aside so a credential before it still counts as unfinished.
+  let held = "";
+  let read = lineWithoutInnerStamps();
   return {
     push(chunk: string) {
-      const parts = (partial + chunk).split("\n");
-      partial = clipLine(parts.pop()!);
-      for (const l of parts) {
-        lines.push(clipLine(l));
+      const parts = (held + chunk).split("\n");
+      const rest = parts.pop()!;
+      for (const part of parts) {
+        lines.push(clipLine(partial + read(part), removeCredentialsFromJson));
         if (lines.length > TAIL_LINES) lines.shift();
+        partial = "";
+        read = lineWithoutInnerStamps();
       }
+      const end = rest.length - startedStamp(rest);
+      held = rest.slice(end);
+      partial = clipLine(partial + read(rest.slice(0, end)), removeEndedCredentials);
     },
-    text: () => lines.map((l) => `${l}\n`).join("") + (partial ? `${partial}\n` : ""),
+    text: () => lines.map((l) => `${l}\n`).join("") + (partial + held ? `${partial}${held}\n` : ""),
   };
 }
 

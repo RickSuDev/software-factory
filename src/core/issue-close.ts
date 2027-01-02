@@ -4,7 +4,7 @@
 // (src/watcher/close-detail.ts) and puts withdrawalDetail's answer on the `withdrawn` transition's payload. When that
 // names nobody, as when the issue is still open, the webhook's `closedBy` is the login that closed the PR. A Retro's close
 // record (src/control/retro.ts closeRecord) reads them from there, so the Retro knows who stopped the work and why.
-import { removeCredentials } from "./credentials.ts";
+import { removeCredentialsFromJson } from "./credentials.ts";
 
 /** One comment on an issue: its author's login, its text, and when it was posted, GitHub's ISO `created_at`. */
 export type IssueComment = { login: string; body: string; postedAt: string };
@@ -35,5 +35,5 @@ export function withdrawalDetail(issue: IssueClose | null): { closedBy?: string;
     if (c.login.toLowerCase() !== by || !c.body.trim() || !(at <= closed && at >= closed - CLOSE_COMMENT_MS)) continue;
     if (!last || at >= last.at) last = { at, body: c.body };
   }
-  return { closedBy: issue.closedBy, ...(last ? { closeComment: removeCredentials(last.body.toWellFormed().replaceAll("\0", "\uFFFD")) } : {}) };
+  return { closedBy: issue.closedBy, ...(last ? { closeComment: removeCredentialsFromJson(last.body.toWellFormed().replaceAll("\0", "\uFFFD")) } : {}) };
 }

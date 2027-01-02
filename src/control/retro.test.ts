@@ -713,6 +713,72 @@ describe("the Retro queue", dbTest, () => {
     assert.ok((await by("green attempt 1 transcript")).get("Run 1 green attempt 1 transcript")?.whole);
   });
 
+  test("a token after an escaped line break in a PR review's JSON finding doesn't reach the prompt (#1803)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const finding = { path: "README.md", line: 3, finding: `The example holds a real token:\nghp_${"Q".repeat(36)}\nTake it out.` };
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, message)
+       values ($1, 'pr-review', 1, 'passed', '2026-12-05T08:00:00Z', $2)`, [run, `${JSON.stringify(finding)}\nOPEN: 1`],
+    );
+    const records = await stageRecords(db.pool, id);
+    assert.doesNotMatch(retroPrompt("T", records), /ghp_|QQ/);
+    for (const name of ["pr-review attempt 1 transcript", "pr-review round 1 findings"]) {
+      assert.ok(records.find((r) => r.record === name)?.detail?.includes("real token:\\n[removed]\\nTake it out."), name);
+    }
+  });
+
+  test("an opaque credential after an escaped tab in its header doesn't reach the prompt, from a record or a digest (#1803)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const message = `${JSON.stringify({ path: "README.md", line: 3, finding: "It shows Authorization:\tBasic\tUVFRUVFRUVE= and Bearer\tQQQQQQQQQQQQ here." })}\nOPEN: 1`;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, message, transcript_ref)
+       values ($1, 'pr-review', 1, 'passed', '2026-12-05T08:00:00Z', $2, 't')`, [run, message],
+    );
+    await db.pool.query(
+      `insert into question (item_id, kind, body, asked_at, answer, answered_at)
+       values ($1, 'needs_input', $2, '2026-12-05T09:00:00Z', $2, '2026-12-05T09:30:00Z')`, [id, message],
+    );
+    const content = [{ type: "text", text: message }, { type: "tool_use", name: "Bash", input: { command: `curl -d '${message}'` } }];
+    const records = await stageRecords(db.pool, id, { transcript: async () => JSON.stringify({ type: "assistant", message: { content } }) });
+    assert.doesNotMatch(retroPrompt("T", records), /UVFR|QQ/);
+    for (const name of ["pr-review attempt 1 transcript", "pr-review round 1 findings", "Question 1"]) {
+      assert.ok(records.find((r) => r.record === name)?.detail?.includes("Authorization:\\tBasic\\t[removed] and Bearer\\t[removed] here."), name);
+    }
+  });
+
+  test("no last message, answer or feature change request brings a credential into the Retro's prompt, whole or cut (#1803)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const token = (c: string) => `ghp_${c.repeat(36)}`;
+    // One token stands early, and another lies across the cut at 600 characters, or at 300 for a reason and a decision.
+    const held = (max: number) => `see:\n${token("A")} ${"y".repeat(max - 26)} ${token("B")} end`;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, message)
+       values ($1, 'pr-review', 1, 'passed', '2026-12-05T08:00:00Z', $2)`, [run, held(600)],
+    );
+    await db.pool.query(
+      `insert into question (item_id, kind, body, asked_at, answer, answered_at)
+       values ($1, 'needs_input', $2, '2026-12-05T09:00:00Z', $2, '2026-12-05T09:30:00Z')`, [id, held(600)],
+    );
+    // The line's only change is its token, and it still shows as changed.
+    const file = { path: "features/a.feature", reason: held(300), before: `Given ${token("A")}\n`, after: `Given ${token("B")}\n` };
+    const event = (at: string, kind: string, payload: object) => db.pool.query(
+      "insert into event (actor, actor_id, item_id, kind, payload, at) values ('agent', $2, $1, $3, $4, $5)", [id, run, kind, payload, at],
+    );
+    await event("2026-12-05T10:00:00Z", "transition", { event: "feature_change_requested", featureChange: [file] });
+    await event("2026-12-05T10:30:00Z", "decision", { about: "feature_change", kind: "approve", text: held(300) });
+    const names = ["pr-review attempt 1 transcript", "pr-review round 1 findings", "Question 1", "Feature change request 1"];
+    for (const whole of [undefined, ...names]) {
+      const records = await stageRecords(db.pool, id, {}, whole);
+      const prompt = retroPrompt("T", records);
+      assert.ok(!prompt.includes("ghp_"), prompt.split("\n").find((l) => l.includes("ghp_")) ?? "");
+      for (const name of names) assert.ok(records.find((r) => r.record === name)?.detail?.includes("see:\n[removed]"), name);
+      if (!whole) assert.ok(prompt.includes("    -Given [removed]\n    +Given [removed]\n"), prompt);
+    }
+  });
+
   test("stageRecords lists the commits the branch gained between two attempts, and names each base merge (#1052)", async () => {
     const id = await item("Done", false);
     const run = (await db.pool.query<{ id: string }>("update run set branch = 'factory/pbi-9-r1' where item_id = $1 returning id", [id])).rows[0].id;

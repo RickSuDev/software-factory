@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BRIEFED_FINDING_CHARS, retryCarryOf } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, retryCarryOf } from "./cell-api.ts";
 
 const REFUSED = { message: "retryCarry must be { tried, findings }" };
 
@@ -40,4 +40,22 @@ test("a carried finding is kept whole up to a briefed finding's limit, and a lon
 
 test("a carried finding's NULs and unpaired surrogates are replaced, since Postgres refuses them (#850)", () => {
   assert.deepEqual(retryCarryOf({ tried: 0, findings: ["a\u0000b", "half \uDE16 an emoji", "\u{1F916}"] }).findings, ["a\uFFFDb", "half \uFFFD an emoji", "\u{1F916}"]);
+});
+
+test("a finding too long to keep whole loses its credentials before the cut (#1803)", () => {
+  const long = `${"x".repeat(3988)} ghp_${"Q".repeat(36)} ${"y".repeat(BRIEFED_FINDING_CHARS)}`;
+  assert.deepEqual(retryCarryOf({ tried: 0, findings: [long] }).findings, [`${"x".repeat(3988)} [removed] y`]);
+});
+
+test("a briefed finding loses its credentials, as the same finding in a carry does (#1803)", () => {
+  const finding = `the log shows:\nghp_${"Q".repeat(36)}`;
+  assert.deepEqual(briefedFindingsOf("started", [finding]), ["the log shows:\n[removed]"]);
+  assert.deepEqual(briefedFindingsOf("started", [finding]), retryCarryOf({ tried: 0, findings: [finding] }).findings);
+});
+
+test("a kept finding loses a header's value after an escaped tab in JSON (#1803)", () => {
+  const finding = (value: string) => JSON.stringify({ log: `Bearer\t${value} end` });
+  const held = finding("QQQQQQQQQQQQ");
+  assert.deepEqual(briefedFindingsOf("started", [held]), [finding("[removed]")]);
+  assert.deepEqual(retryCarryOf({ tried: 0, findings: [held] }).findings, [finding("[removed]")]);
 });

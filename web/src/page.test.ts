@@ -319,3 +319,29 @@ test("Floor counts the Not ready items on hold in one line that links to each, a
   assert.doesNotMatch(render({ notReadyOnHold: [] }), /on hold/);
   assert.doesNotMatch(render({}), /on hold/, "an API older than the line sends no such field");
 });
+
+test("Run detail says why a check failed besides its dor.md lines, and that a failed judge call judged nothing (#528)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const at = "2026-11-20T12:00:00Z";
+  const base = {
+    item: { id: "i", external_id: "1", repo: null, title: "t", state: "NotReady" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  };
+  const check = (c: object) => {
+    const html = renderToString(createElement(RunDetail, { data: { ...base, judged: [{ at, ...c }] }, zone: "UTC", now: new Date(at) }));
+    return /<article[^>]*>([\s\S]*?)<\/article>/.exec(html.replace(/<!-- -->/g, ""))?.[1] ?? "";
+  };
+  const record = {
+    verdict: "failed", criteria: [{ line: "Has a Size", result: "passed", reason: "Size is 3" }], acceptanceCriteria: [], openQuestions: [],
+  };
+  const flagged = check({ record: { ...record, otherFailures: ["Flag: needs a real credential", "The item is closed"] } });
+  assert.match(flagged, /Verdict: Failed/);
+  assert.match(flagged, /<p>Failed besides the lines below:<\/p><ul[^>]*><li>Flag: needs a real credential<\/li><li>The item is closed<\/li><\/ul>/);
+  assert.doesNotMatch(check({ record }), /Failed besides/, "a record with no other failure has no such list");
+  const errored = check({ record: null, verdict: { outcome: "error" } });
+  assert.match(errored, /Verdict: The call failed with no verdict/);
+  assert.match(errored, /The judge gave no answer, so nothing was judged\./);
+  assert.doesNotMatch(errored, /wasn&#x27;t recorded/);
+  assert.match(check({ record: null }), /What this check judged wasn&#x27;t recorded\./);
+});

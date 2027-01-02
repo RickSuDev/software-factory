@@ -5,6 +5,8 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { withTx } from "../store/db.ts";
 const system = { actor: "system" as const, actorId: "unit" };
 import { overrideItem, transitionItem } from "../store/items.ts";
+import { recordReadinessCheck } from "../store/readiness-checks.ts";
+import { saveReadinessRecord } from "../store/readiness-records.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import {
   closeRecord, finalOfMove, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
@@ -383,6 +385,25 @@ describe("the Retro queue", dbTest, () => {
         detail: "a question asked by green attempt 1 at 2026-12-05T10:10:00.000Z: Which currency?. It was answered at 2026-12-07T10:10:00.000Z: EUR",
       },
       { stage: "CI", record: "CI re-run of abcdef1", detail: "re-ran ci at 2026-12-05T11:30:00.000Z" },
+    ]);
+  });
+
+  test("stageRecords says why a check failed besides its dor.md lines, and adds nothing to a judge call that failed (#528)", async () => {
+    const id = await item("Done", false);
+    await saveReadinessRecord(db.pool, id, {
+      checkedAt: new Date("2026-12-05T09:00:00Z"), verdict: "failed",
+      criteria: [{ line: "Has a Size", result: "passed", reason: "Size is 3" }],
+      acceptanceCriteria: [{ text: "The total shows", canBeScenario: true, reason: "A test can read it" }],
+      openQuestions: [], otherFailures: ["Flag: needs a real credential", "The item is closed"],
+    });
+    await recordReadinessCheck(db.pool, id, {
+      model: "haiku", effort: "medium", tokensIn: 1, tokensOut: 0, costUsd: 0, ranAt: new Date("2026-12-05T10:00:00Z"), verdict: { outcome: "error" },
+    });
+    assert.deepEqual((await stageRecords(db.pool, id)).filter((r) => r.stage === "Readiness").map((r) => r.detail), [
+      'judged the item at 2026-12-05T09:00:00.000Z: verdict: failed. Failed besides its dor.md lines: 1) "Flag: needs a real credential"; 2) "The item is closed". '
+        + 'Definition of Ready lines judged: 1) "Has a Size": passed, because "Size is 3". '
+        + 'Acceptance criteria judged, with whether each can become a scenario: 1) "The total shows": yes, because "A test can read it". No open questions',
+      "judged the item at 2026-12-05T10:00:00.000Z: error",
     ]);
   });
 

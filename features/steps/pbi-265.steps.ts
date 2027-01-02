@@ -46,7 +46,7 @@ const REPO = "octo/repo";
 export const repoFor = (world: object) => (world as { itemRepo?: string }).itemRepo ?? REPO;
 const KINDS: Record<string, string> = { Hold: "hold", "Start now": "start_now", "Move up": "move_up", "Move down": "move_down" };
 /** The adapter calls that read the board, or only comment on or label an issue (#1548). Anything else could change the board. */
-const READS = new Set(["addLabel", "removeLabel", "labelChanges", "listEligible", "getItem", "openDependencies", "parseWebhook", "comment", "capabilities"]);
+const READS = new Set(["addLabel", "removeLabel", "labelChanges", "listEligible", "getItem", "openDependencies", "blockers", "parseWebhook", "comment", "capabilities"]);
 
 type Ctx = {
   /** Each item's id, external id and board rank, by the feature's name for it. */

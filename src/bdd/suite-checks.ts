@@ -1,21 +1,25 @@
 // #1753: which of the scenarios SUITE_CHECKS lists (src/bdd/suite-checks-list.ts) a run of the suite leaves out. Their
 // only subject is the test suite itself, so they break when the test tooling changes, which most branches don't.
 //
-// src/bdd/share-plugin.ts asks this on each of CI's machines, before it shares the scenarios out. It leaves the listed scenarios out in GitHub Actions, on a branch
-// other than main. It keeps them all when the branch changes the test tooling, and a feature file's when the branch
-// changes that file or a step file of its own. What a branch changes is what differs between its newest commit and its
-// merge base with origin/main. When that can't be read, it keeps them all. A cell's run and a person's aren't in GitHub
-// Actions, so they keep them all and say nothing.
+// src/bdd/share-plugin.ts asks this on each of CI's machines, for the scenarios that machine runs. It leaves the listed
+// scenarios out in GitHub Actions, on a branch other than main. It keeps them all when the branch changes the test
+// tooling, and a feature file's when the branch changes that file or a step file of its own. What a branch changes is
+// what differs between its newest commit and its merge base with origin/main. When that can't be read, it keeps them all.
+// A cell's run and a person's aren't in GitHub Actions, so they keep them all and say nothing.
 //
-// Machines that keep different scenarios share out different sets, and a scenario can then go to none of them. Every
-// machine checks out the same commit, but each fetches origin/main as its own job starts. When the branch lands on main
-// by a merge commit or a fast-forward in between, or before a failed job is run again, the later machine's merge base is
-// HEAD and its diff is empty. So an empty diff keeps every scenario, as the machines before it did if the branch changes
-// the test tooling. Two cases are left, and main runs every scenario after both: a branch that doesn't change the
-// tooling, whose earlier machines left the listed scenarios out, and one of whose commits only the first ones landed.
+// Each machine decides this for itself, so two can keep different listed scenarios: a git command can fail on one of
+// them, and each fetches origin/main as its own job starts, so the merge base can move in between. So the scenarios that
+// aren't on the list are shared out first, in a round that is the same whatever the machine keeps, and the listed ones it
+// keeps go out on top of them. Each scenario that isn't on the list then goes to exactly one machine, and machines that
+// disagree can only run a listed one twice or not at all. main runs them all.
+//
+// One such case keeps even the listed ones whole. When the branch lands on main by a merge commit or a fast-forward
+// before a later machine starts, or before a failed job is run again, that machine's diff is empty. An empty diff keeps
+// every scenario, as the machines before it did if the branch changes the test tooling.
 import type { GherkinDocument, Pickle } from "@cucumber/messages";
 import { spawnSync } from "node:child_process";
 import { posix } from "node:path";
+import { shareOf, type Sharing } from "./shares.ts";
 import { SUITE_CHECKS } from "./suite-checks-list.ts";
 
 /** A scenario of the run, as cucumber-js gives it to a plugin's "pickles:filter". */
@@ -72,6 +76,19 @@ export function withoutSuiteChecks<T extends SuiteScenario>(scenarios: readonly 
     kept: scenarios.filter((s) => !out.has(s)),
     says: `the list left out ${out.size} ${out.size === 1 ? "scenario" : "scenarios"} of the suite, because the branch doesn't change the test tooling`,
   };
+}
+
+/**
+ * What of `scenarios` the machine `sharing` names runs, in their order, and what the run says of those it left out. The
+ * scenarios that aren't on the list go out first, so which machine runs one doesn't depend on which listed ones are kept.
+ */
+export function shareWithoutSuiteChecks<T extends SuiteScenario>(scenarios: readonly T[], run: SuiteRun, sharing: Sharing): Kept<T> {
+  const { kept, says } = withoutSuiteChecks(scenarios, run);
+  const keeps = new Set(kept.map((s) => s.pickle));
+  const listed = new Set(listedAmong(scenarios, run.list ?? SUITE_CHECKS).map((s) => s.pickle));
+  const roundOf = (p: Pickle) => (!listed.has(p) ? 0 : keeps.has(p) ? 1 : undefined);
+  const mine = new Set(shareOf(scenarios.map((s) => s.pickle), sharing, roundOf));
+  return { kept: scenarios.filter((s) => mine.has(s.pickle)), says };
 }
 
 /** Those of `scenarios` that `list` names. An outline's row is known by the outline's name as its feature file writes it. */

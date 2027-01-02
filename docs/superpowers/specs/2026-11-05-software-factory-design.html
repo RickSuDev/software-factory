@@ -5841,6 +5841,8 @@ Feature: Export invoices to CSV
 
     Any other branch's run lacks the listed scenarios below, and the file would lose their times.
 
+    So the script writes nothing when a scenario CI runs, one not tagged <code>@local</code>, ran in none of the reports it's given.
+
     The file also holds what the unit tests cost the first machine, which runs them, so that machine gets that much less of the suite.
 
     The file names the CI run its times came from (#1636).
@@ -5870,6 +5872,10 @@ Feature: Export invoices to CSV
     When CI can't read what the branch changes, it leaves out nothing.
 
     It leaves out nothing either when nothing differs between the branch and that merge base, as when the branch has landed on <code>main</code> since the run began.
+
+    Each machine decides this for itself, so it shares out the scenarios that aren't on the list first, and then the listed ones it keeps.
+
+    A machine that decides otherwise than the others can then only add or miss listed scenarios, and every other scenario still runs on exactly one machine.
 
     Each machine's output says how many scenarios the list left out, or why it left out none.
 

@@ -3,7 +3,7 @@
 //
 // A scenario that checks anything the factory itself does stays off it, even a slow one, so a file may have only some of
 // its scenarios here: #812's that check which worker launches the cell are off, and those that check what a failure of
-// its step says are on. When it isn't clear which a scenario is, it stays off. The @local ones are off too, since CI never runs them.
+// its step says are on. #571's that check how the worker hears of its lost lock are off too. When it isn't clear which a scenario is, it stays off. The @local ones are off too, since CI never runs them.
 //
 // It maps a feature file's path to the names of its listed scenarios, each as the feature file writes it, so an
 // outline's name keeps its <placeholders> and stands for all its rows. This file holds the list and nothing else:
@@ -36,8 +36,6 @@ export const SUITE_CHECKS: Readonly<Record<string, readonly string[]>> = {
   "features/pbi-571-first-keeps-working-holds-in-ci.feature": [
     "The takeover scenario fails on each of 3 runs when the first worker keeps working without the lock",
     "The takeover scenario fails on each of 3 runs under the fault in CI's conditions",
-    "A run that passes because the news got through names the way it came",
-    "Only the run that passed names how the first worker heard",
     "The first-keeps-working scenario is no longer kept out of CI",
     "The faults whose runs #376's steps start ahead include first-keeps-working",
   ],

@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { isStepFileOf, isTestTooling, withoutSuiteChecks, type SuiteScenario } from "./suite-checks.ts";
+import { UNIT_TESTS } from "./shares.ts";
+import { isStepFileOf, isTestTooling, shareWithoutSuiteChecks, withoutSuiteChecks, type SuiteScenario } from "./suite-checks.ts";
 
 const root = mkdtempSync(join(tmpdir(), "suite-checks-test-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -114,6 +115,45 @@ test("a branch whose changes can't be read keeps every scenario, and the line gi
     assert.match(says.slice(unread.length), why);
   }
   assert.match(run(noMain, { ...ci(), PATH: "" }).says ?? "", /couldn't be read: .*git/);
+});
+
+test("machines that keep different listed scenarios still run each scenario that isn't listed exactly once", () => {
+  // Unlisted scenarios with a time and without one, and rows that share a file and a name with a listed scenario.
+  const names = Array.from({ length: 20 }, (_, i) => `Desk ${i}`);
+  const scenarios = [
+    ...scenariosOf(DESK, `Feature: Desk\n${names.map((n) => `  Scenario: ${n}\n    Given a\n`).join("")}`),
+    ...scenariosOf(STEADY, "Feature: Steady\n  Scenario: Is steady\n    Given a\n  Scenario: Slow\n    Given a\n  Scenario Outline: <n>\n    Given <n>\n    Examples:\n      | n |\n      | Is steady |\n      | Is steady |\n"),
+    ...scenariosOf("features/pbi-3-nested.feature", "Feature: Nested\n  Scenario: Ends\n    Given a\n  Scenario: Stops\n    Given a\n"),
+  ];
+  const own = { [STEADY]: ["Is steady", "Slow"], "features/pbi-3-nested.feature": ["Ends", "Stops"] };
+  const unlisted = scenarios.filter(({ pickle: p }) => p.uri === DESK || (p.uri === STEADY && p.astNodeIds.length === 2));
+  assert.equal(unlisted.length, 22);
+  const timesFile = join(root, "times.json");
+  writeFileSync(timesFile, JSON.stringify({
+    [UNIT_TESTS]: 9,
+    [DESK]: Object.fromEntries(names.slice(0, 15).map((n, i) => [n, [(i * 7) % 11]])),
+    [STEADY]: { "Is steady": [40, 2, 3], Slow: [25] },
+    "features/pbi-3-nested.feature": { Ends: [30] },
+  }));
+  const unread = repoWith("src/a.ts");
+  git(unread, "update-ref", "-d", "refs/remotes/origin/main");
+  // What a machine can keep: no listed scenario, one feature file's, or all.
+  const checkouts = [repoWith("src/a.ts"), repoWith(STEADY), unread];
+  const count = (cwds: string[]) => {
+    const ran = cwds.flatMap((cwd, i) => shareWithoutSuiteChecks(scenarios, { cwd, env: ci(), list: own }, { machine: i + 1, machines: cwds.length, timesFile }).kept);
+    return (s: SuiteScenario) => ran.filter((r) => r === s).length;
+  };
+  for (const most of checkouts) {
+    const agreed = count([most, most, most]);
+    const keeps = new Set<SuiteScenario>(withoutSuiteChecks(scenarios, { cwd: most, env: ci(), list: own }).kept);
+    for (const s of scenarios) assert.equal(agreed(s), keeps.has(s) ? 1 : 0, s.pickle.name);
+    for (const odd of checkouts) {
+      for (const at of [0, 1, 2]) {
+        const on = count([most, most, most].map((cwd, i) => (i === at ? odd : cwd)));
+        assert.deepEqual(unlisted.filter((s) => on(s) !== 1).map((s) => s.pickle.name), [], `machine ${at + 1} is the odd one`);
+      }
+    }
+  }
 });
 
 test("the test tooling is the suite's code, its support code, the scripts that run it and its configuration", () => {

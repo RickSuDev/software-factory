@@ -2481,9 +2481,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `shareOf` in `src/bdd/shares.ts` gives the scenarios out from the longest to the shortest, each to the machine with the least time so far,
   so no machine's total is above the even share by more than the longest scenario.
   Each machine works out its own share from the same scenarios and the same times file, so each scenario goes to exactly one.
+  The scenarios on the list of suite checks below go out in a second round, on top of what the first gave each machine (#1753).
   The times file is `features/scenario-times.json`, which `node scripts/scenario-times.ts --unit-tests <seconds> --run <url> <reports>` writes from the `bdd-report-<machine>` artifacts of one CI run.
   That run is one on `main`, or a branch's whose machines each said the list left out no scenario (#1753).
   Any other branch's reports lack the listed scenarios, and the script writes the whole file anew, so their times would be lost.
+  So it writes nothing, and names up to 5 of them, when `notRunIn` in `src/bdd/shares.ts` finds scenarios not tagged `@local` that ran in none of the reports.
   Machine 1 runs `npm test` as well, so the file also holds what those `<seconds>` count as in scenarios' time, and machine 1 starts from it and gets that much less of the suite.
   Even so, no machine's scenarios go above the even share by more than the longest one.
   The file names the CI run its times came from, by the URL the script takes as `--run <url>` (#1636).
@@ -2494,7 +2496,10 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The script can write it again from the reports of such a run.
   A scenario with no time in it counts as the mean of those that have one.
   With no times file, or one that can't be read, the scenarios are dealt out in turn.
-  Before it shares them out, the plugin asks `withoutSuiteChecks` in `src/bdd/suite-checks.ts` which scenarios the run keeps (#1753).
+  The plugin asks `shareWithoutSuiteChecks` in `src/bdd/suite-checks.ts` for the machine's share, and `withoutSuiteChecks` there says which scenarios the run keeps (#1753).
+  Each machine decides that for itself, and one can decide otherwise, as when a git command fails on it alone.
+  The first round holds only the scenarios that aren't on the list, whose shares don't depend on the decision, so each of them still goes to exactly one machine.
+  Such a machine can only add or miss listed scenarios.
   `SUITE_CHECKS` in `src/bdd/suite-checks-list.ts` maps a feature file to the names of its scenarios whose only subject is the test suite itself, an outline's name standing for all its rows.
   With `GITHUB_ACTIONS` set to `true` and `GITHUB_REF` naming a branch other than `main`, the run leaves the listed scenarios out.
   It reads the files the branch changes with `git diff --no-renames` from the merge base of `origin/main` and `HEAD`.

@@ -16,8 +16,7 @@
 // - `the list left out no scenario, because <why>`. When what the branch changes couldn't be read, `: ` and the reason
 //   follow.
 //
-// This repo's own suite is asked of src/bdd/suite-checks.ts's withoutSuiteChecks and src/bdd/shares.ts's shareOf, as each
-// machine asks them, from a git repo that holds a copy of this repo's feature and step files.
+// This repo's own suite is asked of src/bdd/suite-checks.ts's shareWithoutSuiteChecks, as each machine asks it, from a git repo that holds a copy of this repo's feature and step files.
 //
 // The unit tests that check the list are the test files under the copy's src that name SUITE_CHECKS. One of their tests
 // is named "each name on the list matches a scenario of the suite".
@@ -30,9 +29,9 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { runNested } from "../../src/bdd/nested-runs.ts";
-import { shareOf, TIMES_FILE } from "../../src/bdd/shares.ts";
+import { TIMES_FILE } from "../../src/bdd/shares.ts";
 import { SUITE_CHECKS } from "../../src/bdd/suite-checks-list.ts";
-import { withoutSuiteChecks, type SuiteScenario } from "../../src/bdd/suite-checks.ts";
+import { shareWithoutSuiteChecks, withoutSuiteChecks, type SuiteScenario } from "../../src/bdd/suite-checks.ts";
 import { commandEnv } from "../../src/cell/engine.ts";
 import { cleanEnv, run } from "./pbi-390.steps.ts";
 
@@ -529,12 +528,12 @@ When("the scenarios CI selects are shared out for that branch over each number o
     assert.ok(name !== undefined, `${pickle.uri} has no scenario for "${pickle.name}"`);
     (SUITE_CHECKS[pickle.uri]?.includes(name) ? listed : others).add(pickle.id);
   }
-  const { kept } = withoutSuiteChecks(all, { cwd: dir, env: { ...plainEnv(), ...actionsEnv("factory/pbi-9000-r1") } });
-  const pickles = kept.map((s) => s.pickle);
+  const run = { cwd: dir, env: { ...plainEnv(), ...actionsEnv("factory/pbi-9000-r1") } };
+  const { kept } = withoutSuiteChecks(all, run);
   const shares = Array.from({ length: to - from + 1 }, (_, i) => from + i).map((machines) => {
     const count = new Map<string, number>();
     for (let machine = 1; machine <= machines; machine++) {
-      for (const p of shareOf(pickles, { machine, machines, timesFile: join(dir, TIMES_FILE) })) count.set(p.id, (count.get(p.id) ?? 0) + 1);
+      for (const { pickle: p } of shareWithoutSuiteChecks(all, run, { machine, machines, timesFile: join(dir, TIMES_FILE) }).kept) count.set(p.id, (count.get(p.id) ?? 0) + 1);
     }
     return { machines, count };
   });

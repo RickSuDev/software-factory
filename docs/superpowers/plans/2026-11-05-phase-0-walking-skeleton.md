@@ -6558,8 +6558,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The worker prints a line saying so as it starts, from `src/worker/start-lines/528.ts`, as #528's live evidence.
     When an answer on a `dor.md` line has no valid status (`hasInvalidStatus`), `judgement` in `src/gate/readiness.ts` logs the judge's whole reply as written,
     with its credentials taken out by `removeCredentialsFromJson` (#1817), since no record keeps the reply.
-    That function matches the credential shapes against what the reply's JSON escapes stand for,
-    so a credential after an escaped line break or tab is removed too, and the rest of the reply stays as written.
+    That function matches the credential shapes against the reply as written and as it reads after each level of JSON escapes, up to 16,
+    and removes what any of these readings shows as a credential.
+    So a credential after an escaped line break or tab is removed too, and so is one with a literal backslash in it or right before it.
+    The rest of the reply stays as written.
     It does so for an unreadable reply and a proposed split child's check too.
     The worker prints the line in `src/worker/start-lines/1817.ts` as it starts, as #1817's live evidence.
   - **Split check outcomes (#597).**

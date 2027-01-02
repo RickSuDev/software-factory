@@ -58,6 +58,41 @@ test("a credential with a lead or in a URL is removed from JSON up to the next e
   for (const [text, clean] of cases) assert.equal(removeCredentialsFromJson(text), clean);
 });
 
+test("a URL's user or password with a backslash before any letter is removed from JSON at any depth", () => {
+  for (const letter of ["n", "r", "t", "f", "b", "u0041", "a"]) {
+    for (const userinfo of [`CORP\\${letter}ick:Hunter22`, `me:pa\\${letter}word9`]) {
+      let text = `proxy http://${userinfo}@proxy.corp now`;
+      let clean = "proxy http://[removed]@proxy.corp now";
+      // Depth 0 is a reply written as prose, with no JSON around the URL.
+      for (let depth = 0; depth < 4; depth++) {
+        assert.equal(removeCredentialsFromJson(text), clean);
+        // Some writers escape the slash as well.
+        assert.equal(removeCredentialsFromJson(JSON.stringify(text).replaceAll("/", "\\/")), JSON.stringify(clean).replaceAll("/", "\\/"));
+        [text, clean] = [JSON.stringify({ reason: text }), JSON.stringify({ reason: clean })];
+      }
+    }
+  }
+});
+
+test("a token after a backslash or a line break is removed from JSON at any depth", () => {
+  const tokens = [...SECRETS, ...["b", "f"].map((c) => `${c}123456789abcdef`.repeat(4))];
+  for (const token of tokens) {
+    for (const before of ["path C:\\", "line\n", "\\\n", "\n\\"]) {
+      let [text, clean] = [`${before}${token} end`, `${before}[removed] end`];
+      for (let depth = 0; depth < 4; depth++) {
+        assert.equal(removeCredentialsFromJson(text), clean);
+        [text, clean] = [JSON.stringify({ reason: text }), JSON.stringify({ reason: clean })];
+      }
+    }
+  }
+});
+
+test("a long chain of escaped backslashes is read in bounded time", () => {
+  const text = `\\${"u005c".repeat(40_000)}`;
+  const result = runInNewContext("removeCredentialsFromJson(text)", { removeCredentialsFromJson, text }, { timeout: 60_000 });
+  assert.ok(result === text);
+});
+
 test("JSON with no credential comes back unchanged", () => {
   for (const text of ["", '{"reason":"a \\u00e9 \\\\ \\n \\/ \\"b\\" 😀"}', "C:\\new\\", "\\u12"]) assert.equal(removeCredentialsFromJson(text), text);
 });

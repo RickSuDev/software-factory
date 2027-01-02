@@ -5,8 +5,9 @@
 export const REMOVED = "[removed]";
 
 /**
- * The shapes of credential an agent's commands can hold, each with what it becomes. A credential's whole value goes, so
- * the text must be read before it's clipped: a token cut in half no longer matches.
+ * The shapes of credential an agent's commands can hold, each with what it becomes: REMOVED, after the shape's only group
+ * when it has one. A credential's whole value goes, so the text must be read before it's clipped: a token cut in half no
+ * longer matches.
  */
 const SHAPES: [RegExp, string][] = [
   // GitHub's tokens: installation, OAuth, user-to-server, personal and refresh, and fine-grained personal tokens. An
@@ -26,7 +27,7 @@ const SHAPES: [RegExp, string][] = [
   // A password in a URL: scheme://user:password@host. Either part may hold an `@` of its own, since a URL's reader takes
   // the last one before the path as the host's start. Only the scheme's last character is looked at, since matching the
   // whole scheme scans a long run of dotted words to its end again from every word.
-  [/(?<=[a-z0-9+.-]:\/\/)[^\s/:]*:[^\s/]+@/gi, `${REMOVED}@`],
+  [/(?<=[a-z0-9+.-]:\/\/)[^\s/:]*:[^\s/]+(?=@)/gi, REMOVED],
 ];
 
 /** `text` with each credential it holds replaced by REMOVED. */
@@ -34,35 +35,60 @@ export function removeCredentials(text: string): string {
   return SHAPES.reduce((t, [shape, as]) => t.replace(shape, as), text);
 }
 
-/** A JSON escape at any depth of nesting, or a run of backslashes that starts none, or else one UTF-16 unit. */
-const JSON_UNIT = /\\+(?:u[0-9a-fA-F]{4}|["/bfnrt])?|[^]/g;
+const JSON_ESCAPE = /\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g;
 const ESCAPED: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
 
-/** The one character a JSON_UNIT match stands for. */
-function readUnit(unit: string): string {
-  if (unit[0] !== "\\") return unit;
-  const escape = unit.replace(/^\\+/, "");
-  if (escape.length === 5) return String.fromCharCode(parseInt(escape.slice(1), 16));
-  return ESCAPED[escape] ?? (escape || "\\");
+/** The most levels of JSON in JSON that are read. Each doubles a run of backslashes, so no real text comes near it. */
+const MAX_LEVELS = 16;
+
+/** A text read from another, and where each of its characters starts in that other one, with its end as the last entry. */
+type Reading = { text: string; starts: number[] };
+
+/** `reading` with one level of JSON escapes read, or undefined when it holds none. */
+function readLevel({ text, starts }: Reading): Reading | undefined {
+  const parts: string[] = [];
+  const at: number[] = [];
+  let from = 0;
+  const keepTo = (end: number) => {
+    parts.push(text.slice(from, end));
+    for (let i = from; i < end; i++) at.push(starts[i]);
+  };
+  for (const m of text.matchAll(JSON_ESCAPE)) {
+    keepTo(m.index);
+    parts.push(m[1] ? String.fromCharCode(parseInt(m[1], 16)) : ESCAPED[m[2]] ?? m[2]);
+    at.push(starts[m.index]);
+    from = m.index + m[0].length;
+  }
+  if (from === 0) return undefined;
+  keepTo(text.length);
+  at.push(starts[text.length]);
+  return { text: parts.join(""), starts: at };
 }
 
 /**
  * #1817: `text`, which holds JSON as it was written, with each credential replaced by REMOVED and all else kept as is.
- * The shapes are matched against what the escapes stand for: in the raw text, a token after a line break stands against
- * the `n` of `\n`, where no shape's `\b` matches.
+ * The shapes are matched against the text as written and as it reads after each level of escapes, and what any reading
+ * shows as a credential goes. One reading isn't enough: `\\n` may be a line break in nested JSON, which ends a URL and
+ * lets a token start, or a backslash and an `n`, as in the user name `CORP\nick`.
  */
 export function removeCredentialsFromJson(text: string): string {
-  return SHAPES.reduce((t, [shape, as]) => {
-    // Each unit reads as one character, so a match's place in `read` is its place in `units`.
-    const units = t.match(JSON_UNIT) ?? [];
-    const read = units.map(readUnit).join("");
-    const out: string[] = [];
-    let from = 0;
-    for (const m of read.matchAll(shape)) {
-      // A shape's only group is the lead its replacement keeps as `$1`.
-      out.push(units.slice(from, m.index + (m[1]?.length ?? 0)).join(""), as.replace("$1", ""));
-      from = m.index + m[0].length;
+  const spans: [number, number][] = [];
+  let reading: Reading | undefined = { text, starts: Array.from({ length: text.length + 1 }, (_, i) => i) };
+  for (let level = 0; reading && level <= MAX_LEVELS; level++) {
+    for (const [shape] of SHAPES) {
+      for (const m of reading.text.matchAll(shape)) {
+        spans.push([reading.starts[m.index + (m[1]?.length ?? 0)], reading.starts[m.index + m[0].length]]);
+      }
     }
-    return out.length === 0 ? t : out.join("") + units.slice(from).join("");
-  }, text);
+    reading = readLevel(reading);
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let done = 0;
+  for (const [start, end] of spans) {
+    // A span that overlaps the last one is part of the same removal.
+    if (start >= done) out += text.slice(done, start) + REMOVED;
+    done = Math.max(done, end);
+  }
+  return out + text.slice(done);
 }

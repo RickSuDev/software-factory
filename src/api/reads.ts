@@ -201,8 +201,11 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
   const named = <T extends { id: string }>(rows: T[]) => withRepo(rows).map((r) => ({ ...r, pr_number: null, pr_url: null, ...prOf.get(r.id) }));
   const part = (id: string) => parents.get(id) ?? null;
-  // #1733: the items whose own issue carries the "data-collection" label, which Production Line marks.
-  const dataCollection = new Set((await pool.query<{ id: string }>("select id from item where data_collection_label")).rows.map((r) => r.id));
+  // #1733: the In progress and queued items whose own issue carries the "data-collection" label, which Production Line
+  // marks. The label stays on a finished item, so the read names the rows it's for.
+  const dataCollection = new Set((await pool.query<{ id: string }>(
+    "select id from item where id = any($1::uuid[]) and data_collection_label", [[...active, ...queue].map((r) => r.id)],
+  )).rows.map((r) => r.id));
   const waiting: Omit<WaitingOnYouRow, "repo">[] = [
     ...asked.map((r) => ({ ...r, why: r.state === "SignOff" ? "sign-off" as const : "question" as const, partOf: part(r.id) })),
     ...reviews.map((r) => ({ ...r, why: "review" as const, partOf: part(r.id) })),

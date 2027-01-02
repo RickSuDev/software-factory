@@ -1773,7 +1773,9 @@ const routes: Record<string, Route> = {
     // #541: a passed Specify's message is its record of each scenario it saw pass and why each other one fails, so it's
     // kept whole for Run detail. Floor cuts it as it reads it.
     const said = text(body.message);
-    const message = said !== null && stageId === "specify" && status === "passed" ? storable(said) : cut(said);
+    // #1803: credentials go before the cut, since half a token stored here would reach the Retro's prompt unrecognised.
+    const clean = said === null ? null : removeCredentials(said);
+    const message = clean !== null && stageId === "specify" && status === "passed" ? storable(clean) : cut(clean);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, message, restates, ciFailure, retryCarry,
       body.effort, gateRun,

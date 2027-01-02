@@ -3227,6 +3227,14 @@ describe("cell API", dbTest, () => {
     }
   });
 
+  test("a stage's message loses its credentials before it's cut, so no half token is stored (#1803)", async () => {
+    const cell = await claimed();
+    await send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt: 1, status: "passed", message: `${"x".repeat(489)} ghp_${"A".repeat(36)} end` });
+    const row = await db.pool.query<{ message: string }>("select message from stage_run where run_id = $1 and attempt = 1", [cell.runId]);
+    assert.equal(row.rows[0].message, `${"x".repeat(489)} [removed] `.slice(0, 500));
+  });
+
   test("a stage's message is kept, cut to 500 characters", async () => {
     const cell = await claimed();
     await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "passed", message: "x".repeat(600) });

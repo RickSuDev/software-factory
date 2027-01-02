@@ -713,6 +713,37 @@ describe("the Retro queue", dbTest, () => {
     assert.ok((await by("green attempt 1 transcript")).get("Run 1 green attempt 1 transcript")?.whole);
   });
 
+  test("no last message, answer or feature change request brings a credential into the Retro's prompt, whole or cut (#1803)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const token = (c: string) => `ghp_${c.repeat(36)}`;
+    // One token stands early, and another lies across the cut at 600 characters, or at 300 for a reason and a decision.
+    const held = (max: number) => `see:\n${token("A")} ${"y".repeat(max - 26)} ${token("B")} end`;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, message)
+       values ($1, 'pr-review', 1, 'passed', '2026-12-05T08:00:00Z', $2)`, [run, held(600)],
+    );
+    await db.pool.query(
+      `insert into question (item_id, kind, body, asked_at, answer, answered_at)
+       values ($1, 'needs_input', $2, '2026-12-05T09:00:00Z', $2, '2026-12-05T09:30:00Z')`, [id, held(600)],
+    );
+    // The line's only change is its token, and it still shows as changed.
+    const file = { path: "features/a.feature", reason: held(300), before: `Given ${token("A")}\n`, after: `Given ${token("B")}\n` };
+    const event = (at: string, kind: string, payload: object) => db.pool.query(
+      "insert into event (actor, actor_id, item_id, kind, payload, at) values ('agent', $2, $1, $3, $4, $5)", [id, run, kind, payload, at],
+    );
+    await event("2026-12-05T10:00:00Z", "transition", { event: "feature_change_requested", featureChange: [file] });
+    await event("2026-12-05T10:30:00Z", "decision", { about: "feature_change", kind: "approve", text: held(300) });
+    const names = ["pr-review attempt 1 transcript", "pr-review round 1 findings", "Question 1", "Feature change request 1"];
+    for (const whole of [undefined, ...names]) {
+      const records = await stageRecords(db.pool, id, {}, whole);
+      const prompt = retroPrompt("T", records);
+      assert.ok(!prompt.includes("ghp_"), prompt.split("\n").find((l) => l.includes("ghp_")) ?? "");
+      for (const name of names) assert.ok(records.find((r) => r.record === name)?.detail?.includes("see:\n[removed]"), name);
+      if (!whole) assert.ok(prompt.includes("    -Given [removed]\n    +Given [removed]\n"), prompt);
+    }
+  });
+
   test("stageRecords lists the commits the branch gained between two attempts, and names each base merge (#1052)", async () => {
     const id = await item("Done", false);
     const run = (await db.pool.query<{ id: string }>("update run set branch = 'factory/pbi-9-r1' where item_id = $1 returning id", [id])).rows[0].id;

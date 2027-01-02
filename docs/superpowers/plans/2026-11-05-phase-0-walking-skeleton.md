@@ -7544,7 +7544,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `message` is the stage agent's final text for the attempt,
     and Floor shows it as the item's last agent message (Task 15).
     PBI 15b adds the `stage_run.message` column,
-    has `/stage` cut `message` to its first 500 characters before storing it,
+    has `/stage` take the credentials out of `message` with `removeCredentials` (#1803) and then cut it to its first 500 characters before storing it,
     so a long or hostile text is never stored whole,
     except a passed Specify's, which records how each scenario ran before any change, so up to 60,000 characters of it are kept and Floor cuts it to 500 as it reads it (#541),
     and has the engine's closing `/stage` call send it (Task 14).
@@ -12502,6 +12502,10 @@ from spec §6 rows 1 to 7:
   An attempt with no `transcript_ref`, or none in the store, says "No transcript was stored" and otherwise reads as before.
   A stored transcript that can't be read throws, as records that can't be read do, so the Retro sends nothing and its claim running out tries it again.
   `transcriptEntries` takes each credential shape (`removeCredentials` in `src/core/credentials.ts`: GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password) out of each entry before cutting it, and the prompt says never to quote a credential.
+  #1803: each attempt's last message, the review findings taken from it, each question and its answer, and each feature change request's reason, lines and decision go through `removeCredentials` before they're cut, in a record given whole too.
+  The cell API's `/stage` does the same to a last message before it cuts it to store it, so no half token is stored for the Retro to read.
+  A feature change request's lines lose theirs after the diff, so a line whose only change is its token still shows as changed.
+  The worker prints the line in `src/worker/start-lines/1803.ts` once as it starts, as #1803's live evidence.
   The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.
   `sources.branchCommits(itemId, branch)` lists each run's branch commits once, oldest first, on the first-parent line, and the commits made after one attempt's end and no later than the next one's start in the same run go in a record "Commits before <stage> attempt <n>", whose `commits` give each sha, subject and `mergedBase`.
   `gitBranchCommits(dir, branch, base)` in `src/control/retro-commits.ts` reads them from a git repo, and a commit merged the base when one of its other parents is a commit the base holds.

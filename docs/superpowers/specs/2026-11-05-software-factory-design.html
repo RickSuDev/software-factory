@@ -2051,7 +2051,15 @@ stateDiagram-v2
 
     An agent's commands can hold a credential, and the Retro files what it finds in a repo that may be public,
 
-    so each digest entry, and each text of a readiness check (#528), has its credentials replaced with <code>[removed]</code> before it's cut:
+    so each of these texts has its credentials replaced with <code>[removed]</code> before it's cut:
+
+    each digest entry, each text of a readiness check (#528), an attempt's last message and the review findings taken from it,
+
+    a question and its answer, and a feature change request and the owner's decision on it (#1803).
+
+    The cell API takes them out of a last message before it cuts it to store it too, so no half token is stored.
+
+    The credentials taken out are
 
     GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
 

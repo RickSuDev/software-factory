@@ -399,6 +399,11 @@ const clip = (t: string, max = 600) => (t.length > max ? `${t.slice(0, max)}…`
 /** #1346: clip, or for the record given whole, a stand-in that cuts nothing. */
 type Cut = typeof clip;
 const uncut: Cut = (t) => t;
+/**
+ * #1803: a text a record quotes as an agent or a person wrote it, its credentials removed before it's cut, since half a
+ * token no longer matches its shape.
+ */
+const safeCut = (t: string, cut: Cut, max?: number) => cut(removeCredentials(t), max);
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
@@ -423,6 +428,8 @@ const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
  *   on it: approved or turned down and when, or still waiting. It is listed among the stage attempts by its time, after the attempts that started before it.
  * - (#879) Last, for a closed item, its close record: see closeRecord.
  * A record is named by its run when the item has had more than one.
+ * (#1803) Each last message, review finding, question, answer, feature change request and decision on one has its
+ * credentials removed before it's cut, in the record given whole too.
  * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
  * (#1346) `whole` names one record to give in full, marked `whole`: no text in it is cut, and a transcript's digest
  * holds every entry. The other digests then share what it leaves of RETRO_DIGESTS_LIMIT. A name the Retro read while
@@ -512,7 +519,7 @@ export async function stageRecords(
       + (s.wall_ms === null ? "" : `, a wall time of ${count(Math.round(s.wall_ms / 6000) / 10, "minute")}`)
       + (s.test_runs === null ? "" : `, ${count(s.test_runs, "test run")}`);
     const cut = cutFor(`${name} transcript`);
-    const said = s.message ? `. Its last message: ${cut(s.message)}` : "";
+    const said = s.message ? `. Its last message: ${safeCut(s.message, cut)}` : "";
     // #1052: a transcript that can't be read throws, so the Retro sends nothing and is tried again, instead of being told none was stored.
     const stored = s.transcript_ref && sources.transcript ? await sources.transcript(s.transcript_ref) : null;
     const record = recordOf(s.stage_id, `${name} transcript`, () => `${s.status}${time}${spent}${stored === null ? ". No transcript was stored" : ""}${said}`);
@@ -520,7 +527,7 @@ export async function stageRecords(
     if (stored !== null) transcripts.push({ record, entries: transcriptEntries(stored, cut), head: `${s.status}${time}${spent}`, said });
     if (REVIEW_STAGES.has(s.stage_id) && s.message) {
       const message = s.message;
-      out.push(recordOf(s.stage_id, `${prefix(s.run_number)}${s.stage_id} round ${s.attempt} findings`, (cut) => cut(message)));
+      out.push(recordOf(s.stage_id, `${prefix(s.run_number)}${s.stage_id} round ${s.attempt} findings`, (cut) => safeCut(message, cut)));
     }
     const failure = s.ci_failure;
     if (failure) out.push(recordOf(s.stage_id, `${name} CI failure`, (cut) => ciFailureText(failure, cut)));
@@ -554,9 +561,9 @@ export async function stageRecords(
     const by = q.stage_id ? ` by ${prefix(q.run_number)}${q.stage_id} attempt ${q.attempt}` : "";
     out.push(recordOf(stage, `Question ${i + 1}`, (cut) => {
       const answer = q.answer !== null
-        ? `answered at ${iso(q.answered_at)}: ${cut(q.answer)}`
+        ? `answered at ${iso(q.answered_at)}: ${safeCut(q.answer, cut)}`
         : q.closed_at ? `closed unanswered at ${iso(q.closed_at)}` : "never answered";
-      return `${q.kind === "sign_off" ? "a sign-off" : "a question"} asked${by} at ${iso(q.asked_at)}: ${cut(q.body)}. It was ${answer}`;
+      return `${q.kind === "sign_off" ? "a sign-off" : "a question"} asked${by} at ${iso(q.asked_at)}: ${safeCut(q.body, cut)}. It was ${answer}`;
     }));
   });
 
@@ -845,16 +852,17 @@ function splitText(s: SplitCheckOutcome | null, cut: Cut): string {
 }
 
 function featureChangeText(at: Date, files: FeatureChangeFile[], cut: Cut): string {
-  const each = files.map((f) => `${f.path}: ${cut(f.reason, 300)} ${cut === uncut ? `Before: ${f.before} After: ${f.after}` : changedLines(f, cut)}`);
+  const each = files.map((f) => `${f.path}: ${safeCut(f.reason, cut, 300)} ${cut === uncut ? `Before: ${removeCredentials(f.before)} After: ${removeCredentials(f.after)}` : changedLines(f, cut)}`);
   return `requested at ${iso(at)} to change ${files.length === 1 ? "a locked feature file" : `${files.length} locked feature files`}. ${each.join(" ")}`;
 }
 
 /**
  * #938: the lines a feature change request changes in one file, with the lines around them, so the Retro can copy one
  * as a code problem's match wherever in the file it is. Whole lines are listed up to FEATURE_CHANGE_LIMIT characters.
+ * #1803: credentials go from each line after the diff, so a line whose only change is its token still shows as changed.
  */
 function changedLines(f: FeatureChangeFile, cut: Cut): string {
-  const diff = lineDiff(f.before, f.after).map((l) => (l === null ? "@@" : `${l.side === "before" ? "-" : l.side === "after" ? "+" : " "}${cut(l.text)}`));
+  const diff = lineDiff(f.before, f.after).map((l) => (l === null ? "@@" : `${l.side === "before" ? "-" : l.side === "after" ? "+" : " "}${safeCut(l.text, cut)}`));
   if (diff.length === 0) return "It changes no line.";
   let used = 0;
   const shown: string[] = [];
@@ -875,7 +883,7 @@ function changedLines(f: FeatureChangeFile, cut: Cut): string {
 /** PBI 917: what the owner decided on a feature change request, since only an approved one changed the feature files. */
 function decisionText(d: { at: Date; payload: { kind?: string; text?: string } } | undefined, cut: Cut): string {
   if (!d) return "The owner hasn't decided on it, so the locked feature files stayed as they were.";
-  const said = d.payload.text?.trim() ? `: ${cut(d.payload.text, 300)}` : ".";
+  const said = d.payload.text?.trim() ? `: ${safeCut(d.payload.text, cut, 300)}` : ".";
   return d.payload.kind === "approve"
     ? `The owner approved it at ${iso(d.at)}, so the feature files were changed as it asked${said}`
     : `The owner turned it down at ${iso(d.at)}, so the locked feature files stayed as they were${said}`;

@@ -16,6 +16,7 @@
 // The shapes follow src/api/shapes.ts, with each time as an ISO string and each Map as an object.
 // Run detail's address in the SPA is /runs/{id}, Activity's /activity and the Phase 0 report's /phase0. Floor is /.
 // This file is free of React and of the "@/" alias, so the BFF's and the tests' Node code can import its types.
+import type { WaitReason } from "../../src/core/wait-reasons.ts";
 import type { Shell } from "./shell.ts";
 
 export type Call = Shell["call"];
@@ -190,6 +191,18 @@ export type ReadinessCheck = {
   split?: SplitCheckOutcome;
 };
 
+/** #528: one readiness check of the item, with the record of what it judged and why, or null when none was kept. */
+export type JudgedCheck = {
+  at: string; verdict?: CheckVerdict;
+  record: {
+    verdict: "passed" | "failed";
+    criteria: { line: string; result: "passed" | "failed"; reason: string }[];
+    acceptanceCriteria: { text: string; canBeScenario: boolean; reason: string }[];
+    openQuestions: string[];
+    otherFailures?: string[];
+  } | null;
+};
+
 export type ItemDurations = {
   totalMs: number | null;
   queuedMs: number;
@@ -210,6 +223,10 @@ export type ItemData = {
   policies: { file: string; source: string; criterion: string; status: string; reason: string | null }[];
   stages: Stage[];
   readiness: ReadinessCheck[];
+  /** #528: what each of the newest readiness checks of the item judged, oldest first. */
+  judged?: JudgedCheck[];
+  /** #528: how many older readiness checks `judged` leaves out. */
+  judgedOlder?: number;
   /** The open question: kind "sign_off" shows the Sign off form, and "needs_input" the Answer form. */
   question: { kind: string; body: string } | null;
   criteria: { criterion: string; scenarios: { name: string; regression: boolean }[] }[] | null;
@@ -241,6 +258,10 @@ export type ItemData = {
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
   openDependencies?: OpenDependency[];
   durations?: ItemDurations;
+  /** #603: the newest reasons that held the item while it was ready for the stage `before`, oldest first. `to` is null while one still does. */
+  waits?: { before: string; reason: WaitReason; from: string; to: string | null }[];
+  /** #603: for each stage, how many waits are recorded, those `waits` leaves out included, and how long the ended ones lasted. */
+  waitTotals?: { before: string; count: number; endedMs: number }[];
   splitInto?: SplitChild[];
   recheck?: { last: string | null } | null;
   /** PBI 440: a re-queued merged item's feature files that are gone from the branch it waits on, or null. */

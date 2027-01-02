@@ -30,7 +30,7 @@ import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./r
 import { blobReader, githubSources, pacedApps, repoHosts, sop } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
-import { setOverride, type OverrideKind } from "../store/overrides.ts";
+import { setOverride, withdrawRestart, type OverrideKind } from "../store/overrides.ts";
 import { unlockScenarios } from "../control/unlock.ts";
 import { readinessSpend } from "../store/readiness-checks.ts";
 import { approveRuleChange } from "../store/rule-changes.ts";
@@ -438,6 +438,15 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const kind = b.kind as OverrideKind;
     const itemId = typeof b.itemId === "string" && b.itemId ? b.itemId : null;
     const reason = text(b.reason);
+    // #1621: withdraws the one Prepare restart this user posted with the reason `restart`, and lifts nothing else. It has a
+    // kind of its own, not a condition on `resume`, since an older API would ignore the condition and lift everything.
+    if (b.kind === "withdraw_restart" && !itemId) {
+      const posted = text(b.restart);
+      if (!posted || !reason) throw new Refused(400, "a withdrawal needs a reason and the reason its Prepare restart was posted with");
+      if (!(await withdrawRestart(d.pool, { posted, by: user.id, cause: reason }))) throw new Refused(409, "no Prepare restart you posted with that reason is in force");
+      console.log(`override: user ${user.id} withdrew the factory restart ${JSON.stringify(posted)}: ${JSON.stringify(reason)}`);
+      return c.json({ ok: true });
+    }
     const known = itemId ? ITEM_KINDS.includes(kind) : FACTORY_KINDS.includes(kind);
     if (!known || !reason) throw new Refused(400, "an override needs a kind that fits its scope and a reason");
     // PBI 461: an item id that isn't a uuid names no item, so it's answered as an unknown one and never reaches Postgres.

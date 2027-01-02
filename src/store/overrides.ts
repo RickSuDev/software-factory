@@ -47,6 +47,20 @@ export async function setOverride(
   );
 }
 
+/**
+ * Clears the factory's one active Prepare restart that `by` posted with the reason `posted`, recording `cause` as why it
+ * ended, and answers whether there was one. Every other override stays, a second Prepare restart and one set while this
+ * runs included, which a `resume` would clear too. The watch-floor skill withdraws its own request this way (#1621).
+ */
+export async function withdrawRestart(c: pg.Pool | pg.PoolClient, o: { posted: string; by: string; cause: string }): Promise<boolean> {
+  const r = await c.query(
+    `update override set cleared_at = now(), cleared_by = $2, cleared_cause = $3
+     where cleared_at is null and scope = 'factory' and kind = 'restart' and reason = $1 and created_by = $2`,
+    [o.posted, o.by, o.cause],
+  );
+  return r.rowCount! > 0;
+}
+
 /** Every override not cleared and not past its expiry at `now`, oldest first. */
 export async function activeOverrides(c: pg.Pool | pg.PoolClient, now: Date): Promise<Override[]> {
   const r = await c.query(

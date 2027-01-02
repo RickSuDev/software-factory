@@ -34,6 +34,7 @@ import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdr
 import { REPO_SOURCE } from "../store/workspaces.ts";
 import { labelClock, takeInLabels } from "../store/control-labels.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
+import { saveReadinessRecord } from "../store/readiness-records.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
 import { approvedRulesHash, ruleChangesChecked } from "../store/rule-changes.ts";
 import { acceptanceUnfinished, keepRewrite, rewriteAsked, withdrawRewrites } from "../store/rewrites.ts";
@@ -722,6 +723,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
       recordCheck: (_fi, check) => recordReadinessCheck(pool, row.id, check),
+      // What each check judged and why (#528). One that can't be saved throws, so the item stays Eligible and never queues on it.
+      // A check that asked no judge and says the same as the item's newest record adds none: it costs nothing and can repeat every poll.
+      saveRecord: (_fi, record, judged) => saveReadinessRecord(pool, row.id, record, { skipRepeat: !judged }),
       // The split being filed, kept in the database so a restart finishes the filing it started (PBI 144).
       splits: { get: (i) => keptSplit(pool, row.id, itemTextHash(i)), keep: (i, children) => keepSplit(pool, row.id, itemTextHash(i), children) },
       // The rewrite proposed for the item's text, one per version of it, asked for when the check first judges it (PBI 439).

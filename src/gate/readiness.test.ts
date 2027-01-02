@@ -4,6 +4,7 @@ import { fakeBacklog } from "../adapters/fake.ts";
 import type { FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import type { ReadinessCheck } from "../store/readiness-checks.ts";
+import type { ReadinessRecord } from "../store/readiness-records.ts";
 import { loadPolicy, type Policy } from "../policy/policy.ts";
 import { childBody, type SplitBoard } from "./file-split.ts";
 import { gate, type GateContext } from "./readiness.ts";
@@ -18,7 +19,7 @@ async function setup(dorText: string, item: Partial<FactoryItem> = {}) {
   const judged: string[] = [];
   // A proposed child, judged before it's filed (PBI 264), carries a split marker and passes every line.
   const ctx = (judgeReply: string, extra: Partial<GateContext> = {}): GateContext => ({
-    readinessSha: "sha", dor, dodExists: true, configValid: true, repoKnown: true, adapter: fake.adapter,
+    readinessSha: "sha", dor, dodExists: true, configValid: true, repoKnown: true, adapter: fake.adapter, saveRecord: async () => {},
     judge: async (i: FactoryItem, d: Policy) => {
       judged.push(i.externalId);
       return i.body.includes("factory-split-") ? passAll(d.criteria.length) : judgeReply;
@@ -63,11 +64,52 @@ describe("gate", () => {
     assert.deepEqual(out.results.map((r) => r.reason), Array(3).fill("readiness check output unreadable"));
   });
 
+  const NO_LINE = 'dor.md has no "- [ ]" line to judge the item against';
+
   test("an unreadable reply fails even a dor.md with no criteria, so the flag check can't be skipped", async () => {
     const s = await setup("Items must be small.\n* [ ] Has a title\n");
     const out = await gate(s.item, s.ctx("I refuse"));
     assert.equal(out.ready, false);
-    assert.deepEqual(out.results.map((r) => r.reason), ["readiness check output unreadable"]);
+    assert.deepEqual(out.results.map((r) => r.reason), ["readiness check output unreadable", NO_LINE]);
+  });
+
+  test("a dor.md with no criteria fails the item once the judge has passed it, a red main's bug item too (#528)", async () => {
+    for (const filedForRedMain of [false, true]) {
+      const s = await setup("Items must be small.\n* [ ] Has a title\n");
+      const saved: ReadinessRecord[] = [];
+      const out = await gate(s.item, s.ctx(passAll(0), { filedForRedMain, saveRecord: async (_i, r) => { saved.push(r); } }));
+      assert.equal(out.ready, false);
+      assert.deepEqual(out.results.map((r) => r.reason), [NO_LINE]);
+      assert.equal(s.judged.length, filedForRedMain ? 0 : 1);
+      assert.deepEqual(saved.map((r) => [r.verdict, r.criteria, r.otherFailures]), [["failed", [], [NO_LINE]]]);
+    }
+  });
+
+  test("each check saves its record at the time its judge ran, and a save that fails fails the gate (#528)", async () => {
+    const s = await setup("- [ ] Has a title\n");
+    const at = new Date("2026-12-20T09:00:00Z");
+    const ranAt: Date[] = [];
+    const saved: ReadinessRecord[] = [];
+    const ctx = s.ctx(passAll(1), {
+      now: () => at, recordCheck: async (_i, c) => { ranAt.push(c.ranAt); }, saveRecord: async (_i, r) => { saved.push(r); },
+      judge: async (_i, _d, spent) => {
+        spent?.({ model: "m", effort: "medium", tokensIn: 1, tokensOut: 1, costUsd: 0 });
+        return passAll(1);
+      },
+    });
+    assert.equal((await gate(s.item, ctx)).ready, true);
+    assert.deepEqual(saved.map((r) => [r.checkedAt, r.verdict, r.criteria.length]), [[at, "passed", 1]]);
+    assert.deepEqual(ranAt, [at]);
+    await assert.rejects(gate(s.item, { ...ctx, saveRecord: async () => { throw new Error("database unavailable"); } }), /database unavailable/);
+  });
+
+  test("a gate given no way to save the record never passes the item, whether the judge was asked or not (#528)", async () => {
+    for (const filedForRedMain of [false, true]) {
+      const s = await setup("- [ ] Has a title\n");
+      const { saveRecord: _left, ...without } = s.ctx(passAll(1), { filedForRedMain });
+      // @ts-expect-error saveRecord is required, so a caller that leaves it out doesn't compile
+      await assert.rejects(gate(s.item, without), /saveRecord/);
+    }
   });
 
   test("every flags line counts, so an early empty one can't cancel a later flag", async () => {

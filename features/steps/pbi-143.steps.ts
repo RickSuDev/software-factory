@@ -6,6 +6,7 @@ import { judgePrompt, type AgentArgs, type AgentResult } from "../../src/agent/r
 import { gate, type GateResult } from "../../src/gate/readiness.ts";
 import { SPLIT_HEADING, type SplitChild } from "../../src/gate/split.ts";
 import { loadPolicy, type Policy } from "../../src/policy/policy.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 // The judge is scripted as in PBI 13, with an "oversized" key beside "flags" on its last line. The coding model is a
 // scripted agent runner that records every request, so a scenario reads the prompt and model it was asked with. The
@@ -112,7 +113,7 @@ export async function runGate(world: object): Promise<void> {
     const item = await c.fake.adapter.getItem(c.itemId);
     assert.ok(item);
     c.outcome = await gate(item, {
-      readinessSha: c.readinessSha, dor, dodExists: true, configValid: true, repoKnown: true,
+      readinessSha: c.readinessSha, dor, dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord,
       judge: c.judge, adapter: c.fake.adapter, split: { sop: c.sop, agent: agent(c), effort: async () => "medium" },
     });
   } catch (e) {

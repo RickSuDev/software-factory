@@ -660,7 +660,7 @@ export async function openDependencies(c: pg.Pool | pg.PoolClient, itemId: strin
  * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712). With `noOpenPr`, no item
  * whose run resumes at open-pr is claimed, and `lentBy` records the PR item whose slot the claim takes on loan, for
  * this claim's lease generation alone (PBI 735). Claiming a lender withdraws the recall of a loan it made, since the
- * lender holds a slot again and no longer needs that one back.
+ * lender holds a slot again and no longer needs that one back. The claim ends the item's open wait at `now` (#603).
  */
 export async function claimNext(
   c: pg.PoolClient, owner: string, now: Date, opts: ClaimFilter = {},
@@ -681,6 +681,7 @@ export async function claimNext(
   const ciWait = last?.event === "ci_pending" && last.stage_id && last.since ? { stageId: last.stage_id, since: new Date(last.since) }
     : (last?.event === "blocked" || last?.event === "ci_finished") && last.pending_stage ? { stageId: last.pending_stage, since: now } : null;
   await transitionItem(c, itemId, "claimed", system(owner), opts.claimDetail ? await opts.claimDetail(c, itemId) : {});
+  await c.query("update item_wait set to_at = greatest($2, from_at) where item_id = $1 and to_at is null", [itemId, now]);
   const lease = await c.query<{ lease_generation: number }>(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
        lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false, lent_during_review = $5

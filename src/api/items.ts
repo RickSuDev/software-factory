@@ -20,9 +20,11 @@ import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
+import { judgedChecks } from "../store/readiness-records.ts";
 import { itemPolicies } from "../store/policy-results.ts";
 import { owningWorkspace } from "../store/workspaces.ts";
 import { proposedRewrites } from "../store/rewrites.ts";
+import { waitsWithTotals } from "../store/waits.ts";
 
 type File = { path: string; sha: string; text: string };
 
@@ -102,13 +104,20 @@ export async function itemDetail(
     ? [...new Set<string>([...stored.map((f) => f.path), ...(run.locked_files ?? [])])].sort()
       .map((path) => stored.find((f) => f.path === path) ?? { path, text: MISSING })
     : stored;
+  const readiness = await readinessChecks(pool, id);
+  const { waits, totals: waitTotals } = await waitsWithTotals(pool, id);
   return {
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null },
     // #447: the Workspace that claimed the item first and owns it until its issue closes, or null.
     workspace: await owningWorkspace(pool, id),
     run, stages, files, policies, question,
-    readiness: await readinessChecks(pool, id),
+    readiness,
+    // #528: what each of the newest readiness checks of the item judged and why, or null for one from before that was
+    // kept, and how many older checks were left out.
+    ...(await judgedChecks(pool, id, readiness)),
     durations: await itemTime(pool, id, item.state, now),
+    // #603: the newest reasons that held the item before each stage, oldest first, and what all of them add up to.
+    waits, waitTotals,
     canOperate,
     criteria: signing && run?.acceptance_criteria ? criteriaWithScenarios(run.acceptance_criteria, pending) : null,
     scope: signing && run.issue_body?.trim() ? run.issue_body : null,

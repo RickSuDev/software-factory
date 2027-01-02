@@ -23,6 +23,12 @@ const AFTER_SUBJECT = new RegExp([
   String.raw`^(?:(?:has|have|needs?|gets?|sees?) )?no changes?${END}`,
 ].join("|"));
 
+/**
+ * Those of them with no verb of their own. After other words they may tell how the work is done, as in "implements §6 as it
+ * stands", so they speak of the section only where it opens its clause, as in "§5 and §6: unchanged".
+ */
+const BARE = new RegExp(String.raw`^(?:${ADVERB} )*(?:${SAME}|(?:not|never) (?:${ADVERB} )*(?:${CHANGE}|in scope)|no changes?)${END}`);
+
 /** The same after a subject with a "no" in it, as in "no §5 rule changes" or "nothing in §6 is touched". */
 const AFTER_NO_SUBJECT = new RegExp(String.raw`^(?:(?:is|are|will|gets?) )?(?:${ADVERB} )*${CHANGE}${END}`);
 
@@ -47,7 +53,9 @@ const CONDITION = /^(?:when|whenever|if|whether|unless|until|where|once|sure|(?:
 const SPOKEN_WITH = new RegExp(String.raw`^(?:an?|the|any|other|all|both|each|every|own|its|existing|current|no|nothing|none|neither|nor|and|or|in|of|to|from|part|anything|spec|specification|design|plan|phase|sections?|tasks?|factory|rules?|mechanics?|engine|states?|machine|stages?|table|rows?|text|words|wording|behaviou?rs?|steps?|leases?|scenario|locks?|red|proof|approval|counting|path|floors?|policy|files?)(?:'s)?$`);
 
 /** Words before a subject that leave it the clause's first, so that all it lists is what stays as it is. */
-const OPENS = /^(?:that|so|note|means|then|also|here|this|\S+ly)$/;
+const OPENS = /^(?:that|so|note|means|then|this)$/;
+/** Words that leave it so only when what's before them does: "Only §6 is unchanged", but not "implements only §6". */
+const OPENS_TOO = /^(?:also|here|(?!(?:re|mis)?apply$|comply$|supply$|rely$)\S+ly)$/;
 
 /** Words that, right after a break, still speak of what's before it: "§5 and §6: unchanged", "§5, which doesn't change". */
 const STILL = String.raw`(?!\s*(?:unchanged|untouched|unaffected|unmodified|unaltered|out\s+of\s+scope|no\s+changes?\b|not\s|neither\s|(?:which|that)\s+(?:is|are|stays?|remains?|does|do|has|have)(?:n['’]t)?\b))`;
@@ -55,8 +63,8 @@ const STILL = String.raw`(?!\s*(?:unchanged|untouched|unaffected|unmodified|unal
 /** Where one clause ends and the next begins. A comma, "and" or "or" inside a list of sections is no such place. */
 const BREAKS = new RegExp([
   String.raw`[.!?;](?=\s)`,
-  // A label such as "Unchanged:" speaks of what follows it.
-  String.raw`(?<!(?:changed|touched|affected|modified|altered|scope|changes?|changes? to)):(?=\s)${STILL}`,
+  // A label such as "Unchanged:" or "Implements:" speaks of what follows it.
+  String.raw`(?<!(?:changed|touched|affected|modified|altered|scope|changes?|changes? to|implements?|implemented|implementing)):(?=\s)${STILL}`,
   String.raw`\s[–—-](?=\s)${STILL}`, String.raw`—${STILL}`,
   // A comma, but not one between two sections, nor one in a list of a word or two each, as in "no stage, state or §6 rule",
   // nor one before "any", which goes on with what a "no" denies: "doesn't change §5, any other §6 mechanic".
@@ -77,12 +85,12 @@ const mayExclude = (line: string) => MAY_EXCLUDE.test(line);
 /** What stands in brackets and speaks of what's before them, as in "§6 (unchanged)" or "§6 (it doesn't change)". The pronoun is captured. */
 const OF_BEFORE = /^\s*((?:it|this|they|both|these|which)\s+)?(?:unchanged|untouched|unaffected|unmodified|unaltered|out\s+of\s+scope|not|no\s+changes?|is|are|isn|aren|does|do|doesn|don|stays?|remains?)\b/i;
 
-/** `inner` as a clause of its own, or joined to what's before the brackets when it speaks of that. An aside goes. */
+/** `inner` as a clause of its own, or joined with "which" to what's before the brackets when it speaks of that. An aside goes. */
 function bracketed(inner: string): string {
   if (/§|\bsections?\b|\btasks?\b/i.test(inner)) return `; ${inner} ; `;
   if (!mayExclude(inner)) return "";
   const of = OF_BEFORE.exec(inner);
-  return of ? inner.slice(of[1]?.length ?? 0) : `; ${inner} ; `;
+  return of ? ` which ${inner.slice(of[1]?.length ?? 0)}` : `; ${inner} ; `;
 }
 
 /** A word as the patterns read it: in lower case with no marks around it. */
@@ -109,10 +117,16 @@ function withoutExcluded(clause: string): string {
     for (let i = start; i < end; i++) gone.add(i);
   };
   const isBreak = (i: number) => words[i] === "and" || raw[i].endsWith(",");
+  /** True when the run from `i` on is the first thing its clause speaks of. */
+  const opens = (i: number) => {
+    while (i > 0 && OPENS_TOO.test(words[i - 1])) i--;
+    return i === 0 || OPENS.test(words[i - 1]);
+  };
   const count = (text: string) => text.split(" ").filter((w) => /[^.,;:!?]/.test(w)).length;
 
   let start = 0; // where the run of spoken words that ends before `i` begins
   let no = -1; // the first "no" in that run
+  let left = false; // whether a "leaves" came before, as in "leaves the page and §6 unchanged"
   for (let i = 0; i < raw.length && i <= upTo; i++) {
     const text = from(i);
     // The subject: the run right before these words.
@@ -120,17 +134,22 @@ function withoutExcluded(clause: string): string {
     if (i > start) {
       if (no >= 0 && AFTER_NO_SUBJECT.test(said)) drop(no, i);
       else if (AFTER_SUBJECT.test(said)) {
+        const opened = opens(start) || (start === 1 && words[0] === "with");
+        // "Implements §6 as it stands", "implements §6, which doesn't change" and "implements §6 and is unchanged" still implement it.
+        const loose = words[i] === "which" || words[i - 1] === "and" || BARE.test(said);
+        const ofIt = !loose || opened || left;
         // "Implements §6 and §5 is unchanged": only what follows the last "and" is the subject.
         const plural = /^(?:both |all )?(?:are|aren't|do|don't|stay|remain)\b/.test(said);
-        const whole = start === 0 || OPENS.test(words[start - 1]) || (plural && words[start] === "and");
+        const whole = opened || (plural && words[start] === "and");
         let first = start;
         if (!whole) for (let k = start; k < i - 1; k++) if (isBreak(k)) first = k + 1;
-        drop(first, i);
+        if (ofIt) drop(first, i);
       }
     }
     // The object: the run right after these words.
     const before = BEFORE_OBJECT.exec(text) ?? (i === 0 ? BEFORE_OBJECT_AT_START.exec(text) : null);
     const leaves = LEAVES.test(text);
+    left ||= words[i].startsWith("leav");
     if (before || leaves) {
       const first = i + (before ? count(before[0]) : 1);
       let end = first;

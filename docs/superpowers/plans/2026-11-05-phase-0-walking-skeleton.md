@@ -6198,6 +6198,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A section or task that the body only says is unchanged, not changed or not touched doesn't count either, as in "Spec §5 and §6 are unchanged" or "changes no §6 rule".
     `withoutExclusions` in `src/gate/excluded-mentions.ts` leaves out such a mention and nothing else, so "Implements spec §6 and leaves §5 unchanged" still names §6.
     So does "Enforces spec §6's rule that a run never changes a locked feature file", where what stays unchanged is something else.
+    So does "Implements spec §6 as it stands" or "Implements spec §6, which doesn't change":
+    words with no verb of their own, or after "which", leave out only a mention that opens its clause, as in "§5 and §6: unchanged",
+    or one after "leaves" or an opening "with".
     When the wording could mean either, the mention counts, since the readiness judge still reads the item.
     In the gate, `sendBack` runs it on each body the coding model wrote and asks for one correction through `rewritePrompt`,
     whose `by` is then `"check"`, with each fault's reason.

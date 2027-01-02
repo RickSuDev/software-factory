@@ -138,6 +138,18 @@ describe("namesWhatItImplements (#538)", () => {
     "The factory does not implement spec §6's timeout.", "In scope: spec §6. Out of scope: §5."]) {
     test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
   }
+  // #538: words on how the section it implements stands leave the name, in any form.
+  for (const b of ["This implements spec §6 as it stands. No rule changes.", "Implements spec §6 as is.", "Makes the code follow spec §6, which stays the same.",
+    "This implements spec §6, which doesn't change.", "Implements plan task 9 as it is.", "Implements spec §6, unchanged.", "Implements spec §6, no changes.", "Implements spec §6 (unchanged).",
+    "Implements spec §6 (it doesn't change).", "Implements spec §6 (which is unchanged).", "Implements: spec §6 as it stands.", "**Implements:** spec §6, which doesn't change.",
+    "Implements only spec §6 as it stands.", "Apply spec §6 as it stands.", "Implements only spec §6 and §5 is unchanged.", "Keeps the code in line with spec §6 as it stands.",
+    "This implements spec §6 and is otherwise unchanged."]) {
+    test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
+  }
+  for (const b of ["Spec §6 as it stands.", "Only spec §6 is unchanged.", "It changes the page, with §5 and §6 unchanged.", "It leaves the dashboard and §6 unchanged.", "It leaves spec §6 as it stands.",
+    "It means that §5 and §6 are unchanged.", "Spec §6 (which is unchanged).", "It doesn't change spec §6 as it stands."]) {
+    test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));
+  }
   for (const b of ["Note that spec §5 and §6 are unchanged.", "The factory's rules in §5 and §6 stay the same.", "No changes to §5 or §6.", "Nothing in §5 or §6 is touched.", "Spec §5 and §6 need no changes.",
     "Out of scope: spec §5 and §6.", "It makes the page faster, leaving §5 and §6 untouched.", "Spec §6 (it doesn't change)", 'The spec section "Sign in page" is unchanged.', "It fixes the page, not §5 or §6."]) {
     test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));

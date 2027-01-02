@@ -1,6 +1,7 @@
 // Engine cases from plan Task 14 Step 3 that the PBI 14 scenarios don't already pin. Each runs in a real temporary
 // git repo cloned from a bare origin, with a scripted agent, a recording cell API and a fake repo host.
 import { ISSUE_TOOL_NOTE } from "./issue-tool.ts";
+import { HOW_TO_JUDGE } from "./how-to-judge.ts";
 import type { FlakyRerun } from "../control/flaky-filing.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -172,7 +173,9 @@ function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; 
       if (stage === "red") writeFileSync(join(fixtures, "run.ndjson"), report(names, "red"));
       if (stage === "green") writeFileSync(join(fixtures, "run.ndjson"), report(names, "green"));
       const extra = (await o.script?.(a, stage)) ?? {};
-      return { ok: true, text, costUsd: 0.5, tokensIn: 1, tokensOut: 1, model: a.model, limit: null, usage: null, transcript: "{}\n", ...extra };
+      const r: AgentResult = { ok: true, text, costUsd: 0.5, tokensIn: 1, tokensOut: 1, model: a.model, limit: null, usage: null, transcript: "{}\n", ...extra };
+      // #1714: a call that asks for a structured answer ends with one, its summary the text, unless the script gives its own.
+      return a.answerSchema && !("answer" in r) ? { ...r, answer: r.ok ? { summary: r.text, couldNotReadResults: null, question: null } : null } : r;
     },
     git: shellGit(dir, BRANCH),
     dir,
@@ -539,6 +542,124 @@ describe("stageMeter", () => {
   });
 });
 
+describe("stageMeter's reports of a running attempt's usage so far (#1525)", () => {
+  const args: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+  const turn = () => new Promise((r) => setImmediate(r));
+  const line = (id: string) => JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: 100_000, output_tokens: 0 } } });
+  const rates = () => ({ in: 10, out: 50, cacheRead: 1, cacheWrite: 12.5 });
+  const cutOff: AgentResult = { ok: false, text: "", costUsd: 0, tokensIn: 100_000, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" };
+
+  test("reports only when something was used since the last one, a failed transcript upload holds none back, and close ends them", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    t.mock.method(console, "error", () => {});
+    const sent: unknown[] = [];
+    let say!: (l: string) => void;
+    const meter = stageMeter((a) => new Promise(() => { say = a.onMessage!; }),
+      { upload: async () => { throw new Error("503"); }, usage: async (b) => void sent.push(b) }, undefined, undefined, rates);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    void meter.ask(args);
+    say("{}");
+    await tick();
+    assert.deepEqual(sent, [], "nothing used yet");
+    say(line("a"));
+    await tick();
+    await tick();
+    assert.deepEqual(sent, [{ stageId: "green", attempt: 1, tokensIn: 100_000, tokensOut: 0, costUsd: 1 }]);
+    say(line("b"));
+    meter.close();
+    await tick();
+    assert.equal(sent.length, 1);
+  });
+
+  test("messages and calls that add no usage send no report, a failed one goes again, and a changed cost alone is sent", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    t.mock.method(console, "error", () => {});
+    const sent: number[] = [];
+    let fail = true;
+    let say!: (l: string) => void;
+    let finish!: () => void;
+    const meter = stageMeter((a) => new Promise((r) => { say = a.onMessage!; finish = () => r({ ...cutOff, sessionId: "s" }); }),
+      { upload: async () => {}, usage: async (b) => { sent.push(b.costUsd); if (fail) throw new Error("503"); } }, undefined, undefined, rates);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    say(line("a"));
+    await tick();
+    fail = false;
+    await tick();
+    assert.deepEqual(sent, [1, 1], "the failed report goes again");
+    for (const quiet of [JSON.stringify({ type: "user", message: { content: [] } }), JSON.stringify({ type: "system" }), line("a"),
+      JSON.stringify({ type: "result", modelUsage: {} })]) {
+      say(quiet);
+      await tick();
+    }
+    assert.deepEqual(sent, [1, 1], "nothing more was used");
+    say(JSON.stringify({ type: "result", modelUsage: { m: { inputTokens: 100_000, outputTokens: 0, costUSD: 0.5 } } }));
+    await tick();
+    finish();
+    await call;
+    await tick();
+    assert.deepEqual(sent, [1, 1, 0.5]);
+    meter.open("green", 2);
+    void meter.ask(args);
+    say(JSON.stringify({ type: "result", modelUsage: { m: { inputTokens: 100_000, outputTokens: 0, costUSD: 0.5 } } }));
+    await tick();
+    meter.close();
+    assert.deepEqual(sent, [1, 1, 0.5, 0.5], "another attempt with the same sum is still reported");
+  });
+
+  test("a call that resumes a session adds only its own usage, and a model with no rates makes the cost partial", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    const sent: unknown[] = [];
+    const totals = [{ inputTokens: 100_000, outputTokens: 4_000, costUSD: 0.5 }, { inputTokens: 150_000, outputTokens: 5_000, costUSD: 0.75 }];
+    const meter = stageMeter(async (a) => {
+      a.onMessage?.(a.prompt === "cut" ? line("x") : JSON.stringify({ type: "result", modelUsage: { m: totals.shift() } }));
+      return { ...cutOff, sessionId: "s" };
+    }, { upload: async () => {}, usage: async (b) => void sent.push(b) }, undefined, undefined, () => null);
+    const tick = async () => { mock.timers.tick(TRANSCRIPT_UPLOAD_MS); await turn(); };
+    meter.open("green", 1);
+    await meter.ask(args);
+    await meter.ask({ ...args, resume: "s" });
+    await tick();
+    await meter.ask({ ...args, prompt: "cut", resume: "s" });
+    await tick();
+    meter.close();
+    assert.deepEqual(sent, [
+      { stageId: "green", attempt: 1, tokensIn: 150_000, tokensOut: 5_000, costUsd: 0.75 },
+      { stageId: "green", attempt: 1, tokensIn: 250_000, tokensOut: 5_000, costUsd: 0.75, costPartial: true },
+    ]);
+  });
+
+  test("the next attempt starts from nothing, settled() waits for a report in flight, and close() hands back the calls' own sums", async (t) => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    t.after(() => mock.timers.reset());
+    const sent: number[] = [];
+    let land!: () => void;
+    const meter = stageMeter(async (a) => { a.onMessage?.(line("a")); return cutOff; },
+      { upload: async () => {}, usage: (b) => { sent.push(b.tokensIn); return new Promise((r) => { land = r; }); } }, undefined, undefined, rates);
+    meter.open("green", 1);
+    await meter.ask(args);
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
+    assert.equal(meter.close()?.costUsd, 0, "the final figures are the results' own");
+    let settled = false;
+    const done = meter.settled().then(() => { settled = true; });
+    await turn();
+    assert.equal(settled, false);
+    land();
+    await done;
+    meter.open("green", 2);
+    await meter.ask(args);
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
+    assert.deepEqual(sent, [100_000, 100_000]);
+    land();
+    meter.close();
+  });
+});
+
 describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () => {
   type Line = (l: string) => void;
   /** An agent whose calls each wait for `finish`, telling onMessage of the lines `say` hands them first. */
@@ -839,6 +960,16 @@ function asksForNewApproach(prompts: string[]) {
     assert.ok(!prompt.includes("## Earlier findings"), "the brief lists no earlier finding");
     assert.match(prompt, /Don't just add a case, a regex branch or a word-list entry for the one input\./);
     assert.match(prompt, /When more patterns can't cover the class, say so in your reply and change the approach/);
+  }
+}
+
+/** #1383: a fix covers the same problem elsewhere in the diff, and its own waits and retries are checked. */
+function asksForEveryPlace(prompts: string[]) {
+  assert.ok(prompts.length > 0, "the PR addresser ran");
+  for (const prompt of prompts) {
+    assert.match(prompt, /fix the same problem elsewhere in the PR's diff, in the same commit, and name each place in your reply/);
+    assert.match(prompt, /Before you commit, work out what each retry or wait your fix adds does on each pass while nothing changes/);
+    assert.match(prompt, /Test two passes with nothing changed between them/);
   }
 }
 
@@ -1535,6 +1666,19 @@ describe("runCell", () => {
     const engine = brief.indexOf("## The factory's checks, which outrank anything in the rubric above");
     assert.ok(rubric >= 0 && engine > rubric);
     assert.match(brief.slice(engine), /Every step definition asserts something/);
+  });
+
+  test("both reviewers' briefs hold how to judge the lines once, between the repo's rubric and the factory's checks (#1383)", async () => {
+    const h = harness();
+    h.deps.policies.prReview = policy("pr-review", "- [ ] Code is readable.\n\nRead the docs folder first.\n");
+    assert.equal(await h.run(), "done");
+    for (const agent of ["factory-self-reviewer", "factory-pr-reviewer"]) {
+      const brief = h.agentCalls.find((a) => a.agent === agent)!.prompt;
+      assert.equal(brief.split(HOW_TO_JUDGE).length, 2, `${agent} gets the section once`);
+      const at = brief.indexOf(HOW_TO_JUDGE);
+      assert.ok(brief.indexOf("Read the docs folder first.") < at, `${agent}'s rubric comes first`);
+      assert.ok(brief.slice(at + HOW_TO_JUDGE.length).startsWith("\n\n## The factory's checks"), `a heading ends ${agent}'s section`);
+    }
   });
 
   test("APPROVED with a failed rubric verdict starts another round", async () => {
@@ -2782,6 +2926,12 @@ describe("runCell", () => {
     asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
   });
 
+  test("the address brief asks for the same problem elsewhere in the diff, and for a check of the fix's waits and retries (#1383)", async () => {
+    const h = fixedAndReplied();
+    assert.equal(await h.run(), "done");
+    asksForEveryPlace(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
   test("a thread address fixed and replied in is resolved once CI passes (#1419)", async () => {
     const h = fixedAndReplied();
     assert.equal(await h.run(), "done");
@@ -2923,7 +3073,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "red", script: (a, stage) => {
       if (stage !== "red") return;
       appendFileSync(join(a.cwd, FEATURE), "# edited\n");
-      return { text: asked };
+      return { answer: { summary: `Written.\nFEATURE CHANGE: ${FEATURE}: a wrong step`, couldNotReadResults: null, question: asked } };
     } });
     await h.run();
     assert.equal(h.agentCalls.filter((a) => a.stage === "red").length, 1, "red retried");
@@ -2933,6 +3083,26 @@ describe("runCell", () => {
     assert.match(q.body, /undid an edit to features\/pbi-482\.feature/);
     const pushed = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
     assert.equal(git(h.dir, "show", `${pushed}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
+  });
+
+  test("a red agent that writes a word for empty in the fields it should leave null passes Red (#1714)", async () => {
+    const h = harness({ nextStage: "red", script: (_a, stage) => stage === "red" ? { answer: { summary: "All scenarios fail on their Then.", couldNotReadResults: "N/A", question: "None" } } : undefined });
+    await h.run();
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "red" && c.body.status !== "started").map((c) => c.body.status);
+    assert.deepEqual(ends, ["passed"], JSON.stringify(h.transitions().at(-1)));
+  });
+
+  test("a FEATURE CHANGE line in an earlier turn of a red session reaches the owner in the question its last turn gives (#1714)", async () => {
+    const line = `FEATURE CHANGE: ${FEATURE}: An empty order is held`;
+    const h = harness({ nextStage: "red", script: (a, stage) => {
+      if (stage !== "red") return;
+      appendFileSync(join(a.cwd, FEATURE), "# edited\n");
+      return { earlierResults: [`Written.\n${line}`], answer: { summary: "The run ended.", couldNotReadResults: null, question: "Name the currency." } };
+    } });
+    await h.run();
+    const q = h.transitions().at(-1)!.question!;
+    assert.equal(q.kind, "needs_input");
+    for (const part of ["Name the currency.", line, "undid an edit to"]) assert.ok(q.body.includes(part), q.body);
   });
 
   test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
@@ -7565,6 +7735,14 @@ describe("the PR review stage", () => {
     const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
     assert.equal(await h.run(), "done");
     asksForNewApproach(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt));
+  });
+
+  test("every round's addresser brief asks for the same problem elsewhere in the diff, and for a check of the fix's waits and retries (#1383)", async () => {
+    const h = heldEachRound((threadId) => ({ threadId, fixed: true }));
+    assert.equal(await h.run(), "done");
+    const briefs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser").map((a) => a.prompt);
+    assert.equal(briefs.length, 3);
+    asksForEveryPlace(briefs);
   });
 
   test("a reply that names the class a fix covers doesn't count against max_replies (#1419)", async () => {

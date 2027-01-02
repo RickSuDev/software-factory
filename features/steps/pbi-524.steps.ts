@@ -46,6 +46,7 @@ import { stageRecords, type RetroRecord } from "../../src/control/retro.ts";
 import { parseCriteria } from "../../src/policy/policy.ts";
 import { serveCells } from "./pbi-140.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { answers } from "../support/structured-answer.ts";
 
 const REPO = process.cwd();
 const SECRET = "pbi-524-cell-secret";
@@ -264,7 +265,7 @@ async function runRed(c: Ctx, o: { prompt?: boolean; record?: boolean } = {}): P
         repo: "acme/app", base: "main", branch: branchOf(c), configSha: "c0ffee", sopVersion: "0.1.0",
         dodVerdicts: [], dodCheckedSha: null, effort: "medium", trustedComments: [], stageAttempts: {},
       } as never,
-      agent,
+      agent: answers(agent),
       git: shellGit(dir, branchOf(c)),
       dir,
       repoHost: {} as never,

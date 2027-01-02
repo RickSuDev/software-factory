@@ -313,10 +313,8 @@ as revised on this plan's branch with the 14 flow-review fixes.
   and `.github/pull_request_template.md` has a checkbox for it.
   `src/docs-guidance.test.ts`, which `npm test` runs, fails when either file lacks its part, and names the file.
   A heading or a checkbox line inside a code block, an HTML comment or an HTML block counts as missing.
-  `ci.yml` skips `npm test` on a branch that changes only `CLAUDE.md`, so CI doesn't run that test there.
-  The merge check runs it before the merge when the PR is behind main,
-  and otherwise it first runs on such a change in CI's run on main.
-  Taking `CLAUDE.md` off the skip list in `ci.yml` closes that gap, and is left to the owner, since no factory cell may change that file.
+  CI runs that test on a branch that changes only `CLAUDE.md` too, since `CLAUDE.md` isn't on the list of files `ci.yml` may skip its tests for.
+  `src/config/ci-skip-list.test.ts` runs `ci.yml`'s own skip step and fails when a change to `CLAUDE.md` alone would skip the tests (#1719).
 
 ## Review Focus
 

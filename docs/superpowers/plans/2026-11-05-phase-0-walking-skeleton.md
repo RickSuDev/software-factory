@@ -840,7 +840,9 @@ A task that touches one of them follows this section and does not restate it.
    rather than pushing a head GitHub would reject.
    It reads CI on the head instead, as on a commit it pushed:
    CI still running ends the claim with `ciPending` naming the head and `since` now,
-   and a failure is re-run once there and charged on the head.
+   and a failure is re-run once there,
+   unless the failed checks name 3 or more failing tests between them (#907),
+   and charged on the head.
    The attempt gets a note naming both commits.
    Since PBI 809 a claim at address,
    or a claim at any stage that resumes a `ciWait` on a PR,

@@ -16,6 +16,7 @@ import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
 import { BACKGROUND_OUTPUT_TOOL, MAX_READ_CHARS, type BackgroundRead } from "../cell/background-runs.ts";
 import { READ_ISSUE_TOOL, SEARCH_ISSUES_TOOL, type IssueReader } from "../cell/issue-tool.ts";
+import { summaryOf } from "../core/transcript.ts";
 import { pipefailed, quotedBody, SHELL_CALL } from "../core/pipefail.ts";
 
 export type AgentResult = {
@@ -31,6 +32,13 @@ export type AgentResult = {
   deniedTools?: DeniedCall[];
   /** PBI 545: the agent's last text message, which a call that ran out of turns has besides its error. */
   lastMessage?: string;
+  /**
+   * #1714: the structured answer of the session's last turn, as the SDK gave it, for a call with an `answerSchema`. Null
+   * when that turn gave none, as when the agent ran out of turns or tries, or the session broke off after an earlier
+   * turn's answer. `text` is then the answer's `summary`, as each of `earlierResults` is its turn's. Absent for a call
+   * that asked for none.
+   */
+  answer?: unknown;
   /** #756: the exit code of a Claude Code process that exited non-zero before the call got any message. */
   exitCode?: number;
   /**
@@ -64,6 +72,8 @@ export type AgentArgs = {
    */
   effort: Effort;
   maxTurns?: number; mode: "cell" | "judge"; webTools?: ("WebSearch" | "WebFetch")[]; signal: AbortSignal;
+  /** #1714: the JSON Schema the SDK holds the answer of each of the session's turns to. A call given none ends in plain text. */
+  answerSchema?: Record<string, unknown>;
   /** A session to carry on, by the sessionId an earlier call returned, as when the PR reviewer restates (PBI 190). */
   resume?: string;
   /**
@@ -562,7 +572,8 @@ export function agentOptions(a: AgentArgs): Options {
   if (a.signal.aborted) abortController.abort(a.signal.reason);
   else a.signal.addEventListener("abort", () => abortController.abort(a.signal.reason), { once: true });
 
-  const common: Options = { model: a.model, effort: a.effort, cwd: a.cwd, abortController, maxTurns: a.maxTurns, agent: a.agent, ...(a.resume ? { resume: a.resume } : {}) };
+  const common: Options = { model: a.model, effort: a.effort, cwd: a.cwd, abortController, maxTurns: a.maxTurns, agent: a.agent, ...(a.resume ? { resume: a.resume } : {}),
+    ...(a.answerSchema ? { outputFormat: { type: "json_schema", schema: a.answerSchema } } : {}) };
   if (a.mode === "judge") {
     // The judge reads untrusted item text in the control plane, which holds the App key and the database.
     // Nothing on disk loads, no built-in tool exists, no MCP server from any config starts, and every tool is denied.
@@ -615,7 +626,10 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         r.sessionId = m.session_id;
         // A success with is_error carries an API error, such as the one that follows a rejected usage limit.
         r.ok = m.subtype === "success" && !m.is_error;
-        r.text = m.subtype === "success" ? m.result : m.errors.join("\n");
+        r.text = m.subtype === "success" ? summaryOf(m.structured_output) ?? m.result : m.errors.join("\n");
+        // #1714: only the last turn's answer counts, so a turn that gives none drops the one before it.
+        delete r.answer;
+        if (r.ok && m.subtype === "success" && m.structured_output !== undefined) r.answer = m.structured_output;
         // modelUsage is the run's running total, so the last result holds the whole cost.
         const models = Object.values(m.modelUsage);
         r.costUsd = models.reduce((s, u) => s + u.costUSD, 0);
@@ -641,6 +655,7 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   } catch (e) {
     // The CLI exits non-zero after an error result, and the SDK throws then. Keep what was folded so far.
     r.ok = false;
+    delete r.answer;
     if (!r.text) r.text = e instanceof Error ? e.message : String(e);
     // #756: the exit code comes from the SDK's throw, never from an agent's message, which may quote one.
     // Only before the agent said anything: no assistant message and no result.
@@ -941,11 +956,12 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   if (out.cutOff) {
     // The turn was cut off before its result message, so the call didn't finish whatever its last result said.
     r.ok = false;
+    delete r.answer;
     // #843: a result an earlier turn of the call gave is kept, since the text below replaces it.
     if (out.gaveResult) (r.earlierResults ??= []).push(r.text);
     r.text = `the cell interrupted the call, and ended its agent when its turn hadn't ended ${limits.turnMs / 1000} s later`;
   }
-  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model, ...(out.stopped.length ? { stoppedTasks: out.stopped } : {}),
+  return { ...r, ...(a.answerSchema ? { answer: r.answer ?? null } : {}), transcript: `${brief}\n${r.transcript}`, model: a.model, ...(out.stopped.length ? { stoppedTasks: out.stopped } : {}),
     ...(unheard.length ? { backgroundStopped: unheard } : {}) };
 }
 

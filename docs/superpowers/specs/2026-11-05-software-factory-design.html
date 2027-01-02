@@ -1981,6 +1981,8 @@ stateDiagram-v2
 
     each readiness check with when it ran and its whole readiness record, or its verdict when it has none (#528),
 
+    a split check with what came of it in place of a verdict (#597),
+
     each stage attempt's transcript with how it ended,
 
     when it started and ended,
@@ -4825,6 +4827,14 @@ Feature: Export invoices to CSV
 
     and the session's last result is still the stage's message.
 
+    Red's agent writes the line in its answer's summary (#1714).
+
+    When its last answer gives a question or names results it couldn't read,
+
+    that goes to the owner in place of the request,
+
+    and the question holds the line, whichever turn of the session gave it.
+
     The factory still restores the locked files to the lock commit,
 
     pushes the rest of the stage's work,
@@ -5123,53 +5133,49 @@ Feature: Export invoices to CSV
 
     Red also reads how its agent ended.
 
-    An agent whose last message says it couldn't read the run's results,
+    Red's agent ends its session with a structured answer,
 
-    or asks anything, on any line of it,
+    which the Agent SDK holds to a fixed schema.
+
+    The answer has three fields: a summary of what the agent did,
+
+    what it couldn't read of the run's results, or null,
+
+    and the one question it needs the owner to answer, or null.
+
+    An agent that names results it couldn't read, or gives a question,
 
     never passes Red,
 
     even when the report holds a red verdict for every expected scenario.
 
-    Either ending by itself moves the item to Needs input,
+    Either field by itself moves the item to Needs input,
 
-    with the agent's last message whole in the question,
+    with the agent's whole answer in the question,
 
     and pushes the attempt's work first.
 
-    Red's prompt asks an agent that couldn't read the results, or needs an answer, for a line that starts <code>QUESTION:</code>,
+    The factory reads those two fields and never looks for a question in the summary,
 
-    and that line counts whatever the rest of the message says,
+    so a ? there asks nothing.
 
-    unless it is empty, says only that there is no question, such as "none" or "N/A", or sits inside a code block.
+    A session of several turns gives an answer for each turn,
 
-    A message without a line that counts is read for what it says.
+    and only the last one counts.
 
-    A <code>?</code> inside code, a table, quoted text or the name of one of the item's scenarios asks nothing,
+    An attempt whose session ends with no answer the schema accepts fails,
 
-    and nor does a failure in which the product, not the agent, couldn't read something.
-
-    An empty output from the command under test isn't an unread result either.
-
-    A plain request, such as "let me know how you'd like to go on", asks as a question does.
-
-    So does saying the work is stopped until the owner answers, such as "I won't go on without your go-ahead".
-
-    So does leaving a choice to the owner, such as "it's up to you whether I stub the service".
-
-    So does asking the owner to allow a read, or saying the agent needs permission or access.
+    and its finding says so.
 
     An attempt that also edited a locked feature file still moves to Needs input,
 
     with the file restored and the question saying so.
 
-    An agent refused the results couldn't read them,
+    A field with no letter or digit in it, or that holds only a word for empty, such as "None", "N/A" or "No question", counts as null.
 
-    but one that says it then read them another way, or on a later try, did.
+    The question also holds each <code>FEATURE CHANGE</code> line an earlier turn's summary gave,
 
-    An agent that says it hasn't seen the results, or isn't certain the scenarios fail, didn't read them either.
-
-    Saying what the results don't hold, such as "I did not get any results with an undefined step", shows it did.
+    unless the last summary asks to change the same file.
 
     A Red attempt that reaches its real run of <code>bdd.run</code> keeps red evidence on its record:
 
@@ -5181,7 +5187,7 @@ Feature: Export invoices to CSV
 
     One that ends before that run keeps none,
 
-    as when its agent's last message asks something, it edited a locked feature file, or <code>bdd.parse</code> or the dry run fails.
+    as when its agent's answer gives a question or names results it couldn't read, its agent gave no answer the schema accepts, it edited a locked feature file, or <code>bdd.parse</code> or the dry run fails.
 
     The cell never reports Red as passed with no red evidence, or with evidence that holds a crash or not run verdict.
 
@@ -6330,13 +6336,17 @@ Feature: Export invoices to CSV
 
     and never on what the agent says about the run.
 
-    An attempt whose agent ends by saying it couldn't read the run's results,
+    An attempt whose agent's last structured answer names results it couldn't read,
 
-    or by asking how to go on,
+    or gives a question,
 
     never passes Red:
 
-    the stage goes to Needs input with the agent's question.
+    the stage goes to Needs input with the agent's whole answer.
+
+    The answer's summary is never read for either,
+
+    and an attempt that ends with no answer the schema accepts fails (#1714).
 
     The red evidence kept for the Increment names the report it was read from and each expected scenario's verdict.
 
@@ -7539,6 +7549,8 @@ Feature: Export invoices to CSV
     and the earlier children it needs.
 
     The split is valid only when every parent criterion goes to exactly one child and each child names only earlier children as needs.
+
+    A split check's row in the item's readiness record holds, beside its spend, what came of the check: the title of each proposed child, or the reason the proposal was rejected, or that no split was proposed.
 
     A valid split goes on the parent as one comment,
 
@@ -10029,6 +10041,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       names the child.
 
       A split proposal's Verdict cell is empty (PBI 348).
+
+      Its Call cell shows what came of the split check:
+
+      the title of each proposed child,
+
+      the reason the proposal was rejected,
+
+      that no split was proposed,
+
+      or that the coding model gave no answer.
+
+      A call that rewrote a body and a split check recorded before outcomes were kept show none (#597).
 
       Below the table, each readiness check of the item itself shows its readiness record apart from the others (#528):
 
@@ -13693,7 +13717,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       verdict,
 
-      child.
+      child,
+
+      split.
 
       One row per readiness gate AI call,
 
@@ -13715,7 +13741,25 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <code>child</code> is the title of the proposed split child it judged.
 
-      Both are null on a split call and on a check recorded before PBI 348.</td></tr>
+      Both are null on a split call and on a check recorded before PBI 348.
+
+      A split check's <code>split</code> is what came of it,
+
+      as JSON:
+
+      proposed with each child's title,
+
+      rejected with the reason,
+
+      no split,
+
+      or no answer from the coding model.
+
+      It is null on a judge call,
+
+      on a call that rewrote a body,
+
+      and on a split check recorded before #597.</td></tr>
 
       <tr><td>readiness_record</td>
 

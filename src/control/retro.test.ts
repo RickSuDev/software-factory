@@ -407,6 +407,33 @@ describe("the Retro queue", dbTest, () => {
     ]);
   });
 
+  test("a split check's record gives what came of it, and a split call with no outcome isn't a lost verdict (#597)", async () => {
+    const id = await item("Done", false);
+    const long = "x".repeat(1000);
+    const splits = [
+      { outcome: "proposed", children: ["Export orders", 'Email the "export"'] }, { outcome: "rejected", reason: "it must have 2 to 4 children, not 1" },
+      { outcome: "no split" }, { outcome: "no answer" }, null, { outcome: "proposed", children: [long, "B"] },
+    ];
+    for (const [i, split] of splits.entries()) {
+      await db.pool.query(
+        `insert into readiness_check (item_id, kind, model, tokens_in, tokens_out, cost_usd, ran_at, split)
+         values ($1, 'split', 'opus', 1, 1, 0, $2, $3)`, [id, new Date(Date.UTC(2026, 11, 5, 9, i)), split],
+      );
+    }
+    const records = (await stageRecords(db.pool, id)).filter((r) => r.stage === "Readiness");
+    assert.deepEqual(records.slice(0, 5).map((r) => r.detail), [
+      'asked the coding model at 2026-12-05T09:00:00.000Z: a split check that proposed 2 children: "Export orders", "Email the \\"export\\""',
+      "asked the coding model at 2026-12-05T09:01:00.000Z: a split check whose proposal was rejected: it must have 2 to 4 children, not 1",
+      "asked the coding model at 2026-12-05T09:02:00.000Z: a split check that proposed no split",
+      "asked the coding model at 2026-12-05T09:03:00.000Z: a split check that got no answer",
+      "asked the coding model at 2026-12-05T09:04:00.000Z: it rewrote a body, or was a split check from before the factory kept split outcomes (#597)",
+    ]);
+    // A long outcome is clipped, unless it's the record given whole (#1346).
+    assert.ok(!records[5].detail?.includes(long));
+    const whole = (await stageRecords(db.pool, id, {}, "Readiness check 6")).find((r) => r.whole);
+    assert.ok(whole?.detail?.includes(long));
+  });
+
   test("a Red attempt's record gives its wall time and test runs when it has them (#524)", async () => {
     const id = await item("Done", false);
     const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;

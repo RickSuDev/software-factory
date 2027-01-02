@@ -992,6 +992,44 @@ test("#843: a call cut off before any result has no earlier results", async () =
   assert.equal(r.earlierResults, undefined);
 });
 
+describe("a structured answer (#1714)", () => {
+  const schema = { type: "object" };
+  const answered = (summary: string) => result("success", false, {}, { result: JSON.stringify({ summary }), structured_output: { summary } });
+  const call = (o: Partial<Parameters<typeof runAgent>[0]>, ...msgs: object[]) => runAgent({ ...base, mode: "cell", ...o }, (() => stream(...msgs)) as never);
+
+  test("a call asks the SDK for one only when given a schema", () => {
+    assert.deepEqual(agentOptions({ ...base, mode: "cell", answerSchema: schema }).outputFormat, { type: "json_schema", schema });
+    assert.equal("outputFormat" in agentOptions({ ...base, mode: "cell" }), false);
+  });
+
+  test("the last turn's answer is the call's, and each turn's text is its summary", async () => {
+    const r = await call({ answerSchema: schema }, answered("first"), answered("last"));
+    assert.deepEqual(r.answer, { summary: "last" });
+    assert.equal(r.text, "last");
+    assert.deepEqual(r.earlierResults, ["first"]);
+  });
+
+  test("a last turn that gives none leaves no answer, whatever an earlier one gave", async () => {
+    for (const last of [result("success", false, {}, { result: "plain" }), result("error_max_structured_output_retries", true, {}, { errors: ["no valid output"] })])
+      assert.equal((await call({ answerSchema: schema }, answered("first"), last)).answer, null);
+  });
+
+  test("a session that breaks off after an answer leaves none", async () => {
+    const r = await runAgent({ ...base, mode: "cell", answerSchema: schema }, (() => (async function* () { yield answered("first"); throw new Error("exited with code 1"); })()) as never);
+    assert.equal(r.answer, null);
+  });
+
+  test("a call cut off in a later turn leaves none", async () => {
+    const r = await cutOffAfter(answered("first"), said("Working again.", "m2"));
+    assert.equal(r.answer, undefined);
+    assert.deepEqual(r.earlierResults, ["first"]);
+  });
+
+  test("a call that asked for none has no answer", async () => {
+    assert.equal("answer" in await call({}, result("success", false, {})), false);
+  });
+});
+
 const idle = { type: "system", subtype: "session_state_changed", state: "idle", ...ids };
 
 describe("a cell session's input after its first result (#842)", () => {

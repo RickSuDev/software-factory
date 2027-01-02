@@ -45,7 +45,7 @@ import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import { botKey, loginKey } from "../adapters/types.ts";
-import { readinessChecks } from "../store/readiness-checks.ts";
+import { readinessChecks, type SplitCheckOutcome } from "../store/readiness-checks.ts";
 import { judgedItem, readinessEntries, readinessRecords, type ReadinessRecord } from "../store/readiness-records.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
@@ -390,6 +390,7 @@ const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 /**
  * The records of the item's runs a Retro cites, in the order they were kept:
  * - Each readiness check, under Readiness, with when it ran and its whole record (#528), or its verdict when it has none.
+ *   A split check has what came of it in place of a verdict (#597).
  * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
  *   (#1052) When `sources.transcript` finds its stored transcript, the record holds its digest, and when none is
  *   stored the record says so. The digests share RETRO_DIGESTS_LIMIT (digestLimits), each up to TRANSCRIPT_DIGEST_LIMIT.
@@ -423,8 +424,9 @@ export async function stageRecords(
   const recordOf = (stage: string, record: string, detail: (cut: Cut) => string): RetroRecord =>
     ({ stage, record, detail: detail(cutFor(record)), ...(isWhole(record) ? { whole: true as const } : {}) });
   readinessEntries(await readinessChecks(c, itemId), await readinessRecords(c, itemId)).forEach(({ at, call, record }, i) => {
-    const what = call?.kind === "split" ? "a split" : call?.child ? `the split child ${JSON.stringify(call.child)}` : "the item";
+    const what = call?.child ? `the split child ${JSON.stringify(call.child)}` : "the item";
     out.push(recordOf("Readiness", `Readiness check ${i + 1}`, (cut) => {
+      if (call?.kind === "split") return `asked the coding model at ${iso(at)}: ${splitText(call.split ?? null, cut)}`;
       const judged = record ? readinessRecordText(record)
         : `${verdictText(call?.verdict ?? null, cut)}${call && judgedItem(call) && call.verdict?.outcome !== "error" ? ". What this check judged wasn't recorded" : ""}`;
       return `judged ${what} at ${iso(at)}: ${judged}`;
@@ -745,6 +747,17 @@ function readinessRecordText(r: ReadinessRecord): string {
     `Acceptance criteria judged, with whether each can become a scenario: ${list(r.acceptanceCriteria.map((a) => `${reason(a.text)}: ${a.canBeScenario ? "yes" : "no"}, because ${reason(a.reason)}`))}`,
     r.openQuestions.length ? `Open questions: ${list(r.openQuestions.map(reason))}` : "No open questions",
   ].join(". ");
+}
+
+/**
+ * #597: what came of a split check. A row with no outcome is a call that rewrote a body, which has none to keep, or a
+ * split check from before outcomes were kept. The row doesn't say which, so the text names both.
+ */
+function splitText(s: SplitCheckOutcome | null, cut: Cut): string {
+  if (!s) return "it rewrote a body, or was a split check from before the factory kept split outcomes (#597)";
+  if (s.outcome === "proposed") return cut(`a split check that proposed ${s.children.length} children: ${s.children.map((t) => JSON.stringify(t)).join(", ")}`);
+  if (s.outcome === "rejected") return cut(`a split check whose proposal was rejected: ${s.reason}`);
+  return s.outcome === "no split" ? "a split check that proposed no split" : "a split check that got no answer";
 }
 
 function featureChangeText(at: Date, files: FeatureChangeFile[], cut: Cut): string {

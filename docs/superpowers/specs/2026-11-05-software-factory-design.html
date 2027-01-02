@@ -13895,13 +13895,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   the cell uploads the transcript so far,
 
-  every message its agent calls have written,
+  every message its agent calls have written and every entry for a step of the cell's own,
 
   to the attempt's usual path.
 
   It does so at most every 15 seconds,
 
-  and only when new messages have arrived since the last upload that worked.
+  and only when a message or a step's entry is new since the last upload that worked.
 
   Run detail links the transcript from the first upload,
 
@@ -13925,7 +13925,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   The next upload tries again,
 
-  even with no new messages.
+  even with no new message or step entry.
 
   A stage whose cell dies mid-run keeps its last upload,
 
@@ -13956,6 +13956,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
   A command's name is the command that ran,
 
   and a request's is its method and route, such as <code>GET /ci-checks</code>.
+
+  A push to the branch is one step from its first try to its last,
+
+  so its time includes any wait for GitHub's rate limit to reset.
 
   A command passes when it exits 0 within its time limit,
 

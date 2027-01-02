@@ -7,6 +7,7 @@ test("a step's name keeps no token, URL password or authorization header's value
   assert.equal(stepName("npm test"), "npm test");
   assert.equal(stepName(`npm test ghp_${"x".repeat(36)}`), "npm test [removed]");
   assert.equal(stepName("npm test https://me:pw@host/x"), "npm test https://[removed]@host/x");
+  assert.equal(stepName("npm ci --registry https://me@corp.com:hunt@er2@npm.corp.com/"), "npm ci --registry https://[removed]@npm.corp.com/");
   for (const value of ["Bearer abc", "ApiKey abc", "abc"]) {
     assert.equal(stepName(`curl -H "Authorization: ${value}" https://host`), 'curl -H "Authorization: [removed]" https://host');
   }

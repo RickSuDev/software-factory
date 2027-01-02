@@ -1121,8 +1121,9 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * Charges every agent call a cell makes to the stage open at the time (PBI 132). A call made while no stage is open
  * is an error, and the model is never asked, so no call can go unrecorded.
  *
- * PBI 209: with `uploads`, while an attempt is open its transcript so far, every message its agent calls have written,
- * is uploaded on a setInterval of TRANSCRIPT_UPLOAD_MS, when messages have arrived since the last upload that worked.
+ * PBI 209: with `uploads`, while an attempt is open its transcript so far, every message its agent calls have written
+ * and every entry step() has, is uploaded on a setInterval of TRANSCRIPT_UPLOAD_MS, when a message or an entry is new
+ * since the last upload that worked.
  * A failed upload is logged and skipped, and never fails the call. close() stops the uploads, and settled() resolves
  * once none is in flight, so the complete transcript the caller uploads after it lands last.
  *
@@ -2167,10 +2168,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // branch on GitHub points at afterwards, which is HEAD, or the merge of HEAD and the branch's new commits on GitHub.
   // The step is told the last tip the engine knows, so it never puts back a commit someone removed from the branch, and
   // a remote commit it merged in becomes that tip even when its second push fails.
-  const sharedPush = (f: RetryFence) => meter.step("branch-push", `push to ${ctx.branch}`, () => pushBranch({
+  const sharedPush = (f: RetryFence) => pushBranch({
     git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
-  }));
+  });
+  // #1575: a push to the branch is one step, from its first try to its last, with any wait for a rate limit between them.
+  const pushStep = (run: () => Promise<void>) => meter.step("branch-push", `push to ${ctx.branch}`, run);
   // #1132: takes any skip-CI marker, and (#1560) the @ of any tag such as `@ac-1`, out of the messages of the commits a
   // push would add, and returns HEAD, whose SHA then differs from the one before. It runs before every push, and right
   // after each stage's commit, so the SHAs the stage's checks and review record are the ones GitHub gets.
@@ -2247,15 +2250,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
   // #1320: makes a push, and when it's still refused for GitHub's rate limit after its tries, waits for the reset, checks
   // the lease and makes it once more. `onWait` runs as the wait begins, so a caller can tell an error from after the wait
-  // from one before it.
-  const afterReset = (once: () => Promise<void>, onWait?: () => void): Promise<void> => once().catch(async (e: unknown) => {
+  // from one before it. The wait is part of the push's step, so the transcript shows what the time went on (#1575).
+  const afterReset = (once: () => Promise<void>, onWait?: () => void): Promise<void> => pushStep(() => once().catch(async (e: unknown) => {
     if (!(e instanceof RateLimitedCall)) throw e;
     onWait?.();
     await waitForReset(e);
     // A stop the guard finds once the wait is over pushes nothing either: it ends the attempt as a stop during it does.
     await guard().catch((x: unknown) => { throw x instanceof Stop ? new StoppedWaiting(PUSH_WAIT_STOPPED) : x; });
     await once();
-  });
+  }));
   // #1320: waits on the cell's clock until the reset `e` names, or RESET_WAIT_CAP_MS from now if that comes first. Each
   // minute it renews the lease and reports the attempt's progress, so the lease never runs out and the stall check
   // doesn't fail the attempt. It asks for no token meanwhile. A stop ends the wait at once with StoppedWaiting, and a
@@ -3494,7 +3497,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       changed.push(path);
     }
     // Only the feature files are committed: a report bdd.parse left in a repo that doesn't ignore it stays out.
-    if (changed.length) await run("git", ["commit", "-q", "-m", `specify(${tag}): tag each scenario by how it ran on the unchanged code`, "--", ...changed], { cwd: dir });
+    const msg = `specify(${tag}): tag each scenario by how it ran on the unchanged code`;
+    if (changed.length) await meter.step("commit", msg, () => run("git", ["commit", "-q", "-m", msg, "--", ...changed], { cwd: dir }));
     if (current) current.notes = [...(current.notes ?? []), [
       `Specify ran the item's scenarios against the unchanged code${seen.sha ? `, ${seen.sha.slice(0, 7)}` : ""}.${notes.length ? "" : " Each one fails on a Then."}`,
       ...notes.map((n) => `- ${n}`)].join("\n")];
@@ -6017,7 +6021,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let tip: string | null = null;
     const once = () => sharedPush({ signal: fence.signal, beforeRetry: leased }).then((t) => { tip = t; });
     let waited = false;
-    const pushed = await (waits ? afterReset(once, () => { waited = true; }) : once()).then(() => true, (e: unknown) => {
+    const pushed = await (waits ? afterReset(once, () => { waited = true; }) : pushStep(once)).then(() => true, (e: unknown) => {
       if (waited && (e instanceof Stop || e instanceof LeaseLost || e instanceof RateLimitedCall || fence.signal.aborted)) throw e;
       console.error("pushing the work in progress failed:", e);
       return false;

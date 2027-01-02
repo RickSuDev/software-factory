@@ -9525,7 +9525,8 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `src/core/factory-steps.ts` gives the lines' shape: type `factory_step`, the step's `id`, `kind` and `name`, then `startedAt`, or `endedAt`, `durationMs` and `result`.
   It records a step only once one of the attempt's agent calls has ended and while none is running, on the cell's clock `d.now`, and hands back what the step answers or throws unchanged.
   A line written counts as new to the next upload, so a cell that dies in a step leaves the step's start in the stored transcript.
-  `runCell` puts through it its `shell`, which runs every gate, bdd, setup and Definition of Done command, each `git.commitAll`, each shared push and side-ref push, and each cell API request in `REQUEST_STEPS`.
+  `runCell` puts through it its `shell`, which runs every gate, bdd, setup and Definition of Done command, each `git.commitAll` and the commit of Specify's `@regression` tags, each shared push and side-ref push, and each cell API request in `REQUEST_STEPS`.
+  A shared push's one pair of lines spans its retries and its wait for GitHub's rate limit to reset.
   That list leaves out `lease`, `upload` and `stage`, which are the background renewals and uploads, the progress reports and the attempt's own start and end.
   A command passes when it exits 0 and the cell didn't stop it at its limit, and any other step when it doesn't throw.
   `stepName` takes credentials out of a name before it's written: what `removeCredentials` finds, and an authorization header's whole value whatever its scheme.

@@ -9,6 +9,16 @@ test("a password in a URL is removed, and its scheme and host stay", () => {
   assert.equal(removeCredentials("redis://:pw@host"), "redis://[removed]@host");
 });
 
+test("a password in a URL is removed whole when it or the username holds an @", () => {
+  assert.equal(removeCredentials("npm ci --registry https://me@corp.com:hunter2@npm.corp.com/"), "npm ci --registry https://[removed]@npm.corp.com/");
+  assert.equal(removeCredentials("npm ci --registry https://me:hunt@er2@npm.corp.com/"), "npm ci --registry https://[removed]@npm.corp.com/");
+  assert.equal(removeCredentials("https://me@corp.com:hunt@er2@host/a https://you:pw@host/b"), "https://[removed]@host/a https://[removed]@host/b");
+});
+
+test("a URL with no password comes back unchanged, whatever its path holds", () => {
+  for (const url of ["https://host:8080/@scope/pkg", "https://me@host/a:b@c", "ssh://git@host:22/repo"]) assert.equal(removeCredentials(url), url);
+});
+
 test("a password in a URL is removed however long its scheme is", () => {
   const scheme = "x".repeat(40);
   assert.equal(removeCredentials(`${scheme}://me:pw@host`), `${scheme}://[removed]@host`);

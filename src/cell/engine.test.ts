@@ -68,6 +68,17 @@ const policy = (name: PolicyName, text: string): Policy =>
 type Call = { route: string; body: any };
 type Script = (a: AgentArgs, stage: string) => Partial<AgentResult> | undefined | void | Promise<Partial<AgentResult> | undefined | void>;
 
+/** #1575: keeps the transcripts `h`'s cell uploads, and reads the step entries of a stage's last one. Called before the run. */
+function keepSteps(h: { deps: CellDeps }): (stage: string) => Record<string, unknown>[] {
+  const last = new Map<string, string>();
+  const real = h.deps.api.upload;
+  h.deps.api.upload = async (b) => {
+    if (b.kind === "transcript") last.set(b.stageId, String(b.body));
+    return real(b);
+  };
+  return (stage) => (last.get(stage) ?? "").split("\n").filter((l) => l.startsWith('{"type":"factory_step"')).map((l) => JSON.parse(l) as Record<string, unknown>);
+}
+
 /** A signed-off run (or a fresh one) in a real repo, with every dependency recorded. */
 function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; ctx?: Partial<CellContext>; deps?: Partial<CellDeps>;
   lease?: () => Promise<{ stop: boolean; restarting?: boolean }>; failOn?: string; failUpload?: boolean; conflict?: boolean } = {}) {
@@ -4295,6 +4306,7 @@ describe("runCell", () => {
     } });
     const log = fwd(join(s.root, "setup.log"));
     s.deps.config.commands.setup = `pwd >> "${log}"`;
+    const steps = keepSteps(s);
     assert.equal(await s.run(), "waiting");
     const dirs = readFileSync(log, "utf8").trim().split("\n");
     assert.equal(dirs.length, 2, "setup ran in the checkout and in the worktree");
@@ -4302,6 +4314,11 @@ describe("runCell", () => {
     assert.equal(git(s.dir, "status", "--porcelain"), "");
     assert.equal(git(s.dir, "show", `origin/${BRANCH}:${FEATURE}`), TWO().trim());
     assert.match(specifyEnds(s)[0].message, /"Criterion 1 holds" fails on a Then before the change, so its @regression tag was removed/);
+    // #1575: the commit that changes the tag is a step of the cell's own, as the stage's commit before it is.
+    assert.deepEqual(steps("specify").filter((l) => l.kind === "commit").map((l) => [l.event, l.name, l.result]), [
+      ["start", "specify(@pbi-482): scenarios", undefined], ["end", "specify(@pbi-482): scenarios", "passed"],
+      ["start", "specify(@pbi-482): tag each scenario by how it ran on the unchanged code", undefined],
+      ["end", "specify(@pbi-482): tag each scenario by how it ran on the unchanged code", "passed"]]);
   });
 
   test("when the unchanged code can't be set up, specify asks for a word on each scenario and says what failed (#541)", async () => {
@@ -10150,6 +10167,16 @@ describe("a stage's push refused for GitHub's rate limit", () => {
     assert.ok(during.length >= 13, `the lease was renewed ${during.length} times during a 13.5-minute wait`);
     for (let i = 1; i < during.length; i++) assert.ok(during[i] - during[i - 1] <= 60_000);
     assert.ok(x.started() >= 14, `the attempt reported progress ${x.started() - 1} times while it waited`);
+  });
+
+  test("its one pair of step entries spans the wait for the reset (#1575)", async () => {
+    const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z" });
+    const steps = keepSteps(x.h);
+    assert.equal(await x.h.run(), "done");
+    const [start, end, ...more] = steps("green").filter((l) => l.kind === "branch-push");
+    assert.deepEqual([start?.event, start?.startedAt], ["start", "2026-12-25T14:26:30.000Z"]);
+    assert.deepEqual([end?.event, end?.endedAt, end?.durationMs, end?.result], ["end", "2026-12-25T14:40:00.000Z", 810_000, "passed"]);
+    assert.deepEqual(more, []);
   });
 
   test("waits an hour at most when the refusal names a later reset", async () => {

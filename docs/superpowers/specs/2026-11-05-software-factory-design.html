@@ -640,7 +640,9 @@ flowchart LR
 
       <td>Decides whether an item can enter.</td>
       
-      <td>The engine's own checks run first.
+      <td>The engine's own checks run first,
+
+      all but the one that <code>dor.md</code> has a line to judge, which comes after the judge (#528, §6).
 
       Then a cheap model judges the item against the repo's <code>dor.md</code>,
 
@@ -7279,6 +7281,18 @@ Feature: Export invoices to CSV
 
         valid factory config and a <code>dod.md</code>.
 
+        Its repo's <code>dor.md</code> needs at least one <code>- [ ]</code> line,
+
+        since a passed readiness record has to hold what was judged (#528).
+
+        When nothing else has failed the item first,
+
+        this rule applies once the judge has answered,
+
+        so an item too big for one Sprint still gets its split proposed.
+
+        It holds for a red main's bug item too, which no judge reads.
+
         An open dependency doesn't fail it:
 
         the gate queues the item blocked by the issues it waits on,
@@ -11250,6 +11264,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     While the item's body is still the one the factory filed,
 
     the readiness gate passes it without asking the judge,
+
+    unless one of the engine's own rules in §6 fails it,
 
     so the factory can start on the fix by itself.
 

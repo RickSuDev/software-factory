@@ -5857,7 +5857,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and `web_tools: [Bash]` throws `ConfigError("web_tools")`,
     so a typo can't widen what a cell may do.
   - `gate` rule checks run first,
-    and the judge isn't called when any rule fails.
+    all but the `dor.md` line check below,
+    and the judge isn't called when any of them fails.
     Rules:
     - The DoD file is missing:
       "No .factory/dod.md in this repo".

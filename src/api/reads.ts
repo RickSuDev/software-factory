@@ -10,6 +10,7 @@ import type { ItemState } from "../core/states.ts";
 import { FEATURE_CHANGE } from "../control/decisions.ts";
 import { unlockable } from "../control/unlock.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
+import { pauseActive } from "../http/configuration.ts";
 import { PRODUCTION_LINE_ROWS, twoLists, type FailedRow, type ProductionLineRow, type WaitingOnYouRow } from "../http/floor-lists.ts";
 import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
@@ -100,7 +101,12 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
        (select max(at) from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'FeatureChangeRequest') as since
      from item i where i.state = 'FeatureChangeRequest'`,
   )).rows;
-  const capacity = (await pool.query<{ review_capacity: number }>("select review_capacity from wip_policy limit 1")).rows[0]?.review_capacity ?? 3;
+  const now = opts.now ?? new Date();
+  const policy = (await pool.query<{ review_capacity: number; usage_paused_until: Date | null }>("select review_capacity, usage_paused_until from wip_policy limit 1")).rows[0];
+  const capacity = policy?.review_capacity ?? 3;
+  // #421: when the usage pause that keeps the scheduler from starting anything ends. One that has run out is no pause.
+  const pausedUntil = policy?.usage_paused_until?.toISOString() ?? null;
+  const usagePausedUntil = pauseActive(pausedUntil, now) ? pausedUntil : null;
   // An engine rule or a judge flag is stored at index 0 with its explanation in reason, as the gate's comment reads it.
   // A Not ready item waits from its last move to NotReady, or else from the gate's verdict.
   const notReady = (await pool.query<{ id: string; external_id: string; title: string; state: string; failed: string[]; since: Date | null }>(
@@ -170,7 +176,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const queue = await factoryQueue(pool);
   // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
   // claimable, as the scheduler skips them, and their rows say they wait on CI.
-  const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date(), opts.repoHost);
+  const onCi = await waitingOnCi(pool, opts.repoHost, now, opts.repoHost);
   // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
   const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS,
     (await mainIsRed(pool)) ? { bugOnly: true, skip: onCi } : { skip: onCi, ...(prs >= capacity ? { only: work.map((w) => w.id) } : {}) });
@@ -213,7 +219,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   return {
     ...lists, failed: failedList, waitingCount, openPrs: prs, capacity, factory, keys,
     baseFails: withRepo(baseFails), mainBreaks,
-    restart, running, cellImage: await readCellImage(pool),
+    restart, running, usagePausedUntil, cellImage: await readCellImage(pool),
   };
 }
 

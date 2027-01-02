@@ -8934,6 +8934,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       that a restart is needed and the commit it would pick up (PBI 210).
 
+      While a usage pause is active,
+
+      a notice above "Production Line" says no item starts until the pause ends,
+
+      with that time in the viewer's time zone,
+
+      and links to the Configuration page,
+
+      where an operator can clear the pause.
+
+      "Production Line" keeps its items and their order meanwhile,
+
+      and a pause whose time has passed shows no notice (#421).
+
       An item that failed its Definition of Done on <code>main</code> shows "Failed on main" under "Waiting on you",
 
       with when the factory last re-checked it,

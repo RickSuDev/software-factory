@@ -11261,6 +11261,19 @@ from spec §6 rows 1 to 7:
     and `GET /v1/floor` carries the lists as `waitingOnYou`,
     `productionLine` and `productionMore`,
     which the SPA's Floor shows the same way.
+  - **Floor's usage pause notice (#421).**
+    `GET /v1/floor` carries `usagePausedUntil`,
+    the time an active usage pause ends as an ISO time,
+    or null with no pause or one whose time has passed.
+    `floor` in `src/api/reads.ts` decides that with `pauseActive` and the API's clock,
+    as the Configuration page does.
+    While it's set,
+    the SPA's Floor shows a banner above "Production Line" with `usagePauseLine` from `web/src/lines.ts`,
+    "Usage pause: no item starts until 2026-11-27 15:30.",
+    in the viewer's time zone,
+    and a link to the Configuration page,
+    where an operator can clear the pause.
+    The notice leaves the items in "Production Line" and their order as they are.
   - **Floor's Failed list (PBI 337).**
     Below "Production Line" and above the Controls,
     Floor shows a list headed "Failed",

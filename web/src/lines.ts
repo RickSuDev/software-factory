@@ -125,6 +125,11 @@ export function restartLine(r: { running: number; reason?: string }): string {
   return r.reason ? `${text} Reason: ${r.reason}.` : text;
 }
 
+/** #421: Floor's notice while a usage pause holds every start back, with when it ends in the viewer's zone. Null with no pause. */
+export function usagePauseLine(until: string | null | undefined, zone: string): string | null {
+  return until ? `Usage pause: no item starts until ${localTime(new Date(until), zone)}.` : null;
+}
+
 /** The first line of Floor's main-red banner (PBI 255). The factory fixes first only a break an item is charged with. */
 export function mainRedLead(rows: MainBreak[]): string {
   const branches = [...new Set(rows.map((r) => r.branch))].join(" and ");

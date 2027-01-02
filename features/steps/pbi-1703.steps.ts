@@ -33,6 +33,7 @@ import { loadSop, stageAfter } from "../../src/config/sop.ts";
 import { cellApi } from "../../src/control/cell-api.ts";
 import { tick } from "../../src/scheduler/scheduler.ts";
 import { openHeld } from "../../src/testing/held-blobs.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 import { pollOnce } from "../../src/watcher/poller.ts";
 import { commitWork, runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { briefEntries, ctx as pr128, done, newPass, review, REVIEWER, type AgentRecord } from "./pbi-128.steps.ts";
@@ -185,14 +186,12 @@ async function claim(world: object): Promise<HttpCellApi> {
   const m = mine(world);
   let env: Record<string, string> | undefined;
   const launcher = { async start(e: Record<string, string>) { env = e; return "cell-482"; }, async stop() {} };
-  const deadline = Date.now() + 2 * MIN;
-  for (;;) {
+  await waitFor("the scheduler claims item 482", async () => {
     await tick({ pool: pool(), launcher, now: clock(), killFlag: false, repoHost: pr128(world).host, backlogFor: () => m.board.adapter,
       secret: SECRET, controlUrl: m.origin, sopVersion: "0.1.0" });
-    if (env) break;
-    assert.ok(Date.now() < deadline, "the scheduler claimed nothing in 2 minutes");
-    await new Promise((r) => setTimeout(r, 200));
-  }
+    return env !== undefined;
+  });
+  assert.ok(env, "the scheduler started no cell");
   assert.equal(env.ITEM_ID, m.itemId);
   return httpCellApi({ controlUrl: env.CONTROL_URL!, runId: env.RUN_ID!, runToken: env.RUN_TOKEN!, generation: Number(env.GENERATION) });
 }

@@ -12254,6 +12254,8 @@ from spec §6 rows 1 to 7:
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
   `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  #597: a split check's record gives its `split` outcome in place of a verdict: the proposed titles, the rejection's reason, no split or no answer.
+  A split call with no outcome says it rewrote a body or ran before outcomes were kept, since its row doesn't say which.
   Since PBI 917 it also gives each review round's findings and each feature change request.
   #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
   `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.

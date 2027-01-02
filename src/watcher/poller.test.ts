@@ -245,6 +245,41 @@ describe("pollOnce", dbTest, () => {
     }
   });
 
+  test("a data collection PBI that closes between two dependents' reads in one poll frees neither (#1731)", async () => {
+    const pbi = await held("Done");
+    await fake.seed({ externalId: pbi.ext, repo: REPO, labels: ["factory", "data-collection"], body: "## Enough data\n\n20 red attempts" });
+    const dependents = [await held("Queued"), await held("Queued")];
+    for (const d of dependents) fake.setDependencies(d.ext, [pbi.ext]);
+    const blockers = fake.adapter.blockers.bind(fake.adapter);
+    const order: string[] = [];
+    fake.adapter.blockers = async (ext, repo) => {
+      if (order.length === 1) await fake.closeAs(pbi.ext, "completed");
+      order.push(ext);
+      return blockers(ext, repo);
+    };
+    await pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, factory: { repo: REPO, commit: async () => ({ sha: "run" }) } });
+    assert.deepEqual([...order].sort(), dependents.map((d) => d.ext).sort());
+    const read = async (ext: string) => (await db.pool.query("select blocked_by, waits_for_data from item where source_id = $1 and external_id = $2", [sourceId, ext])).rows[0];
+    assert.deepEqual(await read(order[0]), { blocked_by: [pbi.ext], waits_for_data: [] });
+    assert.deepEqual(await read(order[1]), { blocked_by: [], waits_for_data: [{ externalId: pbi.ext, repo: REPO, have: 0, need: 20, what: "red attempts" }] });
+  });
+
+  test("each poll reads from the board whether a Done data collection PBI, listed no more, names an amount (#1731)", async () => {
+    const done = await held("Done");
+    await db.pool.query("update item set data_collection_label = true where id = $1", [done.id]);
+    const first = (await fake.adapter.getItem(done.ext))!;
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const read = async (body: string) => {
+      const fi = { ...first, closed: true, labels: ["factory", "data-collection"], body };
+      fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: [], board: [fi] });
+      await poll();
+      return (await db.pool.query<{ no_data_amount: boolean }>("select no_data_amount from item where id = $1", [done.id])).rows[0].no_data_amount;
+    };
+    assert.equal(await read("No section here."), true);
+    assert.equal(await read("## Enough data\n\n7 days"), false, "its section was added after it was Done");
+    assert.equal(await read("## Enough data\n\nplenty"), true);
+  });
+
   test("an item a board read leaves out, its issue open and labelled, stays put with its PR open, read directly (PBI 520)", async () => {
     const review = await held("InReview", { pr: true });
     const eligible = await held("Eligible");

@@ -157,8 +157,9 @@ export async function startCount(d: CountingDeps, p: { externalId: string; repo:
 
 /**
  * One poll's answer to what each blocker still waits for. However many items a PBI blocks, its count is started and read
- * once, at the time `now` gives then. With no `counting`, no count starts. One that is open again loses a count its
- * earlier close started.
+ * once, at the time `now` gives then. One that closes or reopens while the poll runs is worked out again, so an answer
+ * from while it was open never frees a later item. With no `counting`, no count starts. One that is open again loses a
+ * count its earlier close started.
  */
 export function blockerWaits(pool: pg.Pool, now: () => Date, counting?: CountingDeps): (i: DataIssue) => Promise<DataWait | null> {
   const asked = new Map<string, Promise<DataWait | null>>();
@@ -172,7 +173,7 @@ export function blockerWaits(pool: pg.Pool, now: () => Date, counting?: Counting
   };
   return async (i) => {
     if (!i.open && amountHeldTo(i) === null) return null;
-    const key = `${i.repo.toLowerCase()}#${i.externalId}`;
+    const key = `${i.repo.toLowerCase()}#${i.externalId} ${i.open ? "open" : "closed"}`;
     if (!asked.has(key)) asked.set(key, read(i));
     return asked.get(key)!;
   };

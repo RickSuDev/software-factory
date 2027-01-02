@@ -12577,7 +12577,8 @@ The second draft is filed as written, its data collection PBI included.
   A PBI that isn't Done on any board loses its row once it's open again, so the next close starts a new count.
   `blockerWaits` calls `dropCount` for each open blocker.
   `dropReopened`, before the counts start, does the same for each counted PBI the factory is at work on again or whose issue the board read gives as open.
-  It works out each blocker once per poll, however many items the blocker holds back.
+  `blockerWaits` works out each blocker once per poll, however many items the blocker holds back.
+  One that closes or reopens while the poll runs is worked out once as open and once as closed, so an item read after the close waits for the data.
   `PollDeps.commitMemo`, one map for the worker's life, keeps what `holdsCommit` said for each running commit and merge, and a no is asked again after `COMMIT_REREAD_MS` (an hour).
 - `dataWait` gives how much has come in since the row's `since`, or null when the PBI holds nothing back.
   Attempts are `stage_run` rows of the stage that passed or failed, with a later `ended_at`.
@@ -12589,7 +12590,7 @@ The second draft is filed as written, its data collection PBI included.
 - The count is taken at each poll and kept in `item.waits_for_data`, so the claim, Floor and Run detail go by the same one.
 - `overdue-ci.ts` gives `waitLine` as a reason an item wasn't claimed after its CI wait.
 - The worker prints the line in `src/worker/start-lines/1731.ts` once as it starts, as #1731's live evidence.
-- Tests: `src/core/enough-data.test.ts`, `src/store/data-count.test.ts`, `src/scheduler/overdue-ci.test.ts`, `src/http/floor-lists.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/backlog.test.ts` and `features/pbi-1731-blocked-item-waits-for-enough-data.feature`.
+- Tests: `src/core/enough-data.test.ts`, `src/store/data-count.test.ts`, `src/watcher/poller.test.ts`, `src/api/reads.test.ts`, `src/scheduler/overdue-ci.test.ts`, `src/http/floor-lists.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/backlog.test.ts` and `features/pbi-1731-blocked-item-waits-for-enough-data.feature`.
 
 **A Retro's claims are checked before they're filed (#1346).**
 A claim, one entry under "What can be improved", that no issue covers is checked by an agent before a retro PBI is written for it.

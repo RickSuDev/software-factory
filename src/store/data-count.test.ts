@@ -167,6 +167,15 @@ describe("the count of a data collection PBI", dbTest, () => {
     });
   }
 
+  test("one that closes between two dependents' reads in one poll holds the second to its data", async () => {
+    await item("400", "Done", "m1");
+    const d = deps("run", ["m1"]);
+    const waitOf = blockerWaits(db.pool, d.now, d);
+    assert.equal(await waitOf(closed("400", "20 red attempts", { open: true })), null, "an open one blocks by itself");
+    assert.deepEqual(await waitOf(closed("400", "20 red attempts")), { externalId: "400", repo: REPO, have: 0, need: 20, what: "red attempts" });
+    assert.deepEqual(await since("400"), T0);
+  });
+
   test("one with no item that is reopened loses its count, whatever its amount", async () => {
     await readAs(false, T0);
     await readAs(true, later(1000), "soon");

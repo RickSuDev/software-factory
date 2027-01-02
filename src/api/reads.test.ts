@@ -54,6 +54,19 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
     await db.pool.query("delete from item where source_id = $1", [source]);
   });
 
+  test("an item's standing names what it waits on only while it waits to be claimed (#1731)", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-1731') returning id")).rows[0].id;
+    const wait = { externalId: "400", repo: "acme/factory", have: 3, need: 20, what: "red attempts" };
+    for (const state of ["Queued", "InProgress", "InReview"]) {
+      const id = (await db.pool.query<{ id: string }>(
+        "insert into item (source_id, external_id, title, state, blocked_by, waits_for_data) values ($1, $2, 't', $2, '{401}', $3) returning id",
+        [source, state, JSON.stringify([wait])])).rows[0].id;
+      const { waitsOn, waitsForData } = await itemStanding(db.pool, id, state, false);
+      assert.deepEqual({ waitsOn, waitsForData }, state === "Queued" ? { waitsOn: ["401"], waitsForData: [wait] } : { waitsOn: [], waitsForData: [] }, state);
+    }
+    await db.pool.query("delete from item where source_id = $1", [source]);
+  });
+
   test("cuts a passed Specify's message, which is stored whole, to 500 characters (#541)", async () => {
     const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-541') returning id")).rows[0].id;
     const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '541', 't', 'InProgress') returning id", [source])).rows[0].id;

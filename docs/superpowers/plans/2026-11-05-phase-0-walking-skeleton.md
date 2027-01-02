@@ -8480,6 +8480,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When the Floor showed Prepare restart still on after the withdrawal, a later clearing is somebody else's,
   and ends on the STOP line for a Prepare restart cleared during the drain.
   `waitForCells` in the script holds these rules, and `src/watch-floor.test.ts` covers it on a fake clock.
+  The skill's `watch-floor.mjs --approve <item>` approves a sign-off and nothing else.
+  It posts `about: "sign_off"` to `POST /v1/items/{id}/decisions`,
+  so an item that waits on a feature change request gets a 409 and nothing changes (#411).
   The skill's `watch-floor.mjs --priority <issue> <1 or 2>` sets an issue's Priority on the board.
   It reads the board with a GraphQL query, 100 entries to a page, and stops at the page that holds the issue (#1648).
   It never runs `gh project item-list`, which costs about 1,200 of the 5,000 GraphQL points an hour that the factory shares.
@@ -10881,7 +10884,12 @@ from spec §6 rows 1 to 7:
   and for a priority change its actor and its old and new priority (#755).
   No other field of a payload reaches the response.
   `POST /v1/items/{id}/decisions` takes `{kind, text}` and runs `decide`,
+  or `decideFeatureChange` for an approve or changes on an item in FeatureChangeRequest (#411),
   answering 403 when it's forbidden and 409 when it's ignored.
+  Run detail also sends `askedAt`, when the question or request it showed was asked,
+  and with an approve or changes `about`, `sign_off` or `feature_change`,
+  so a page left open gets a 409 rather than deciding the other one or a newer one.
+  A body without them decides what the item waits on now, and a value the API can't read gets 400.
   `POST /v1/overrides` is for operators and `POST /v1/users` for owners,
   who name a user by an http or https issuer and a subject.
   Every route that names an item,
@@ -11130,7 +11138,8 @@ from spec §6 rows 1 to 7:
   `readPhase0` and `readActivity` in `web/src/api.ts`.
   Their sentences are in `web/src/lines.ts`,
   and their submit handlers in `web/src/forms.ts`:
-  an override goes to `/bff/v1/overrides` and a sign-off or answer to `/bff/v1/items/{id}/decisions`,
+  an override goes to `/bff/v1/overrides`,
+  and a sign-off, an answer or a decision on a feature change request (#411) to `/bff/v1/items/{id}/decisions`,
   a reason or an answer left empty or holding only spaces is refused and nothing is sent,
   an accepted form reads the page again,
   and if that read fails the page says the factory accepted it and asks for a reload before sending it again,
@@ -11257,8 +11266,9 @@ from spec §6 rows 1 to 7:
   so PBI 222's start without `PORT` runs the API.
   The API and the SPA now serve PBI 365's feature-change decision and PBI 395's rule-change approval:
   `GET /v1/items/{id}` carries `ruleChanges`,
-  `canDecideFeatureChange` and `featureChangeDecision`,
-  `POST /v1/items/{id}/rule-approval` and `POST /v1/items/{id}/feature-change` take the decisions,
+  `canDecideFeatureChange`, `featureChangeDecision` and `featureChangeAskedAt` (#411),
+  `POST /v1/items/{id}/rule-approval` and `POST /v1/items/{id}/decisions` take the decisions Run detail sends (#411),
+  `POST /v1/items/{id}/feature-change` still takes a feature-change decision as `{decision, note}`,
   and Run detail in `web/src/pages/RunDetail.tsx` shows the Rule changes section and both forms,
   which `web/src/forms.ts` sends,
   so those steps drive the API.
@@ -11838,7 +11848,7 @@ from spec §6 rows 1 to 7:
       Run detail gives a product owner Approve the change and Ask for changes,
       with a note box,
       after the request's files,
-      posting to `POST /items/:id/feature-change`,
+      posting `{kind, text, about, askedAt}` to `POST /v1/items/{id}/decisions` through the BFF (#411),
       which answers 403 to anyone else.
       Once no request is open,
       the page says who approved or turned down the last one and when.

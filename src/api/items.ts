@@ -17,7 +17,7 @@ import {
   answerDecision, answered, criteriaWithScenarios, featureChangeDecision, fixingCi, itemStanding, itemTime, ruleChangesOf, verdicts,
 } from "./reads.ts";
 import { bodyDiff } from "../gate/propose.ts";
-import { featureChangeRequest } from "../store/feature-change.ts";
+import { featureChangeAskedAt, featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
 import { judgedChecks } from "../store/readiness-records.ts";
@@ -127,6 +127,9 @@ export async function itemDetail(
     handedBack: await handedBack(pool, id),
     answered: await answered(pool, id, item.state),
     decision: await answerDecision(pool, id, item.state),
+    // #411: when the latest request was asked, which a decision sends back. It's read before the request, so one asked
+    // between the two reads is newer than this time, and the API refuses a decision on it.
+    featureChangeAskedAt: await featureChangeAskedAt(pool, id),
     // PBI 366: the request the item waits on in FeatureChangeRequest, or null.
     featureChange: await featureChangeRequest(pool, id),
     // PBI 395: the rule changes the last readiness check read, and the owner's approval of them.

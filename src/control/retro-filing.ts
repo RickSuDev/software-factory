@@ -53,7 +53,7 @@
 // problem names, so a reader can see it on `main`. The diff is read once per Retro, through `mergedDiff`, and a process
 // problem quotes none of it. #938: a problem that names no lines the diff holds may give a match, the text of one line
 // of that file, and the quote is then focused on the line that holds it.
-import { removeCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type pg from "pg";
@@ -553,10 +553,10 @@ const DATA_TITLE_CHARS = 200;
  */
 export function dataCollectionPbi(p: { fact: MissingFact; source: RetroSource; marker: string }): { title: string; body: string } {
   const { fact, where, decision, ready } = p.fact;
-  const title = removeCredentials(`Record ${fact}`);
+  const title = removeCredentialsFromJson(`Record ${fact}`);
   return {
     title: title.length > DATA_TITLE_CHARS ? `${title.slice(0, DATA_TITLE_CHARS - 1)}…` : title,
-    body: removeCredentials([
+    body: removeCredentialsFromJson([
       "No record holds a fact that a decision depends on, so this collects it.",
       "",
       `- What to record: ${fact}`,
@@ -950,14 +950,14 @@ async function fileImprovement(
   const covered = others.filter((i) => covering.has(i.number)).sort((a, b) => b.number - a.number);
   const open = covered.find((i) => i.open);
   if (open) {
-    await d.tracker.comment(repo, open.number, removeCredentials(retroComment({ imp, source, marker, diff })));
+    await d.tracker.comment(repo, open.number, removeCredentialsFromJson(retroComment({ imp, source, marker, diff })));
     return { repo, action: "commented", number: open.number };
   }
   // PBI 1028: the owner closed the newest covering retro issue as not planned, so it gets the comment, stays closed, and
   // nothing is filed. A higher number is a later issue. Closed as completed, or with no recorded reason, files as before.
   const newestClosed = covered.find((i) => !i.open && i.labels.includes(RETRO_LABEL));
   if (newestClosed?.closedAs === "not_planned") {
-    await d.tracker.comment(repo, newestClosed.number, removeCredentials(retroComment({ imp, source, marker, diff })));
+    await d.tracker.comment(repo, newestClosed.number, removeCredentialsFromJson(retroComment({ imp, source, marker, diff })));
     // This line holds the Retro's title and the issue's number, so no PR names it as live evidence: the worker never
     // prints it word for word ahead of time. RETRO_NOT_PLANNED_LINE, printed as main() starts, is the one check.
     console.log(`The Retro on ${JSON.stringify(source.title)} commented on ${repo}#${newestClosed.number}, closed as not planned, and filed nothing.`);
@@ -998,7 +998,7 @@ async function fileImprovement(
   await ensureLabel(d.tracker, repo, RETRO_LABEL_DEF);
   const number = await d.tracker.fileIssue(repo, {
     // #1052: the Retro's records hold agents' commands, so a credential is taken out before a repo that may be public holds it.
-    title: removeCredentials(written.title), body: removeCredentials(retroPbiBody({ written, imp, source, closed, marker, diff, evidence, repo, cover })), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
+    title: removeCredentialsFromJson(written.title), body: removeCredentialsFromJson(retroPbiBody({ written, imp, source, closed, marker, diff, evidence, repo, cover })), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
   });
   if (!board) console.warn(`No backlog board maps ${repo}, so retro PBI ${repo}#${number} is on no board and the factory won't pick it up.`);
   // #1735: blocked before it goes on the board, so the factory never takes it in while its blocker is missing.

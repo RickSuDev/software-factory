@@ -320,6 +320,15 @@ describe("watchCell (PBI 719)", () => {
     }
   });
 
+  test("a long JSON line's cut leaves no header's value after an escaped tab, split anywhere (#1803)", async () => {
+    const { run } = stub(() => "1\n");
+    const line = `2026-12-11T05:00:00.000000001Z ${JSON.stringify({ log: `${"x".repeat(33_000)}\tBearer\tQQQQQQQQQQQQ end` })}`;
+    for (let at = line.indexOf("\\tBearer"); at <= line.length; at++) {
+      const said = (await watchCell("abc123", run, async (_args, onOut) => { onOut(line.slice(0, at)); onOut(`${line.slice(at)}\n`); }))!.output;
+      assert.match(said, /x\\tBearer\\t\[removed\] end"\}$/m, `split at ${at}`);
+    }
+  });
+
   test("a timestamp Docker prints inside a long line is taken out, so it splits no credential (#1803)", async () => {
     const { run } = stub(() => "1\n");
     const token = `ghp_${"Q".repeat(36)}`;

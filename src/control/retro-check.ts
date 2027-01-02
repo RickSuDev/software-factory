@@ -16,7 +16,7 @@
 // dropped, and the filing tries it again.
 import { tmpdir } from "node:os";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
-import { removeCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import { fenced } from "../core/fence.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import type { Effort } from "../store/effort.ts";
@@ -115,7 +115,7 @@ export function parseCheckReply(text: string): CheckReply | null {
   if (!isObject(v)) return null;
   if (v.verdict !== undefined) {
     const verdict = VERDICTS.find((x) => x === v.verdict);
-    const said = typeof v.evidence === "string" ? removeCredentials(v.evidence).replace(/\s+/g, " ").trim() : "";
+    const said = typeof v.evidence === "string" ? removeCredentialsFromJson(v.evidence).replace(/\s+/g, " ").trim() : "";
     if (!verdict || (!said && verdict !== "can't tell")) return null;
     return { verdict, evidence: said.length > EVIDENCE_MAX_CHARS ? `${said.slice(0, EVIDENCE_MAX_CHARS)}…` : said };
   }

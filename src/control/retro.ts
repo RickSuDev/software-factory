@@ -43,7 +43,7 @@
 // body and marked filed, so nothing is filed or commented on, and the item page shows its Retro as none.
 import { stepReader, type Step } from "../core/factory-steps.ts";
 import { timeSpent } from "../http/format.ts";
-import { removeCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import { botKey, loginKey } from "../adapters/types.ts";
@@ -405,7 +405,7 @@ const uncut: Cut = (t) => t;
  * #1803: a text a record quotes as an agent or a person wrote it, its credentials removed before it's cut, since half a
  * token no longer matches its shape.
  */
-const safeCut = (t: string, cut: Cut, max?: number) => cut(removeCredentials(t), max);
+const safeCut = (t: string, cut: Cut, max?: number) => cut(removeCredentialsFromJson(t), max);
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
@@ -636,7 +636,7 @@ export function transcriptDigest(jsonl: string, limit = TRANSCRIPT_DIGEST_LIMIT)
 /**
  * #1052: every entry of a stored transcript's digest, uncut: each agent message's text and each tool call's command, in
  * order, each with its time. A Bash call is its command, and any other tool call its name and input. Each text has its
- * credentials removed (removeCredentials), and is then cut to ENTRY_MAX characters, unless `cut` says otherwise.
+ * credentials removed (removeCredentialsFromJson), and is then cut to ENTRY_MAX characters, unless `cut` says otherwise.
  * #1575: a step the cell ran itself is a `factory step` at its start time, whose text says how long it took and whether
  * it passed or failed, or that it didn't finish, and then its name.
  */
@@ -664,21 +664,21 @@ export function transcriptEntries(jsonl: string, cut: Cut = clip): DigestEntry[]
     const at = typeof m.timestamp === "string" && !Number.isNaN(Date.parse(m.timestamp)) ? new Date(m.timestamp).toISOString() : null;
     for (const b of m.message.content as { type?: unknown; text?: unknown; name?: unknown; input?: unknown }[]) {
       if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
-        all.push({ kind: "agent message", text: cut(removeCredentials(b.text), ENTRY_MAX), at });
+        all.push({ kind: "agent message", text: cut(removeCredentialsFromJson(b.text), ENTRY_MAX), at });
       } else if (b?.type === "tool_use") {
         const input = (b.input ?? {}) as { command?: unknown };
         // Each string of another tool's input loses its credentials before it's turned into JSON, whose escapes could
         // stand inside a credential and split it.
         const text = b.name === "Bash" && typeof input.command === "string"
-          ? removeCredentials(input.command)
-          : `${String(b.name)} ${JSON.stringify(b.input ?? {}, (_k, v) => (typeof v === "string" ? removeCredentials(v) : v))}`;
+          ? removeCredentialsFromJson(input.command)
+          : `${String(b.name)} ${JSON.stringify(b.input ?? {}, (_k, v) => (typeof v === "string" ? removeCredentialsFromJson(v) : v))}`;
         all.push({ kind: "tool call", text: cut(text, ENTRY_MAX), at });
       }
     }
   }
   for (const { entry, step } of steps) {
     const ended = step.durationMs === null ? "didn't finish" : `${step.result} in ${timeSpent(new Date(0), new Date(step.durationMs))}`;
-    entry.text = cut(`${ended}: ${removeCredentials(step.name)}`, ENTRY_MAX);
+    entry.text = cut(`${ended}: ${removeCredentialsFromJson(step.name)}`, ENTRY_MAX);
   }
   return all;
 }
@@ -830,16 +830,16 @@ function readinessOutcome({ call, record }: ReadinessEntry): string {
  * #528: a text a readiness check keeps, quoted for the prompt. An issue or a judge's reason can hold a credential, which
  * goes before the text is quoted or cut, since neither a quoted line break nor half a token matches its shape.
  */
-const quoted = (s: string) => JSON.stringify(removeCredentials(s));
+const quoted = (s: string) => JSON.stringify(removeCredentialsFromJson(s));
 
 type Verdict = { outcome?: string; lines?: { criterion?: string; reason?: string }[]; flags?: unknown[] };
 type CiFailure = { sha?: string; checks?: { name?: string; failingTests?: string[] }[] };
 
 function verdictText(v: Verdict | null, cut: Cut): string {
   if (!v?.outcome) return "its verdict wasn't kept";
-  const lines = (v.lines ?? []).map((l) => `${removeCredentials(l.criterion ?? "?")}: ${removeCredentials(l.reason ?? "")}`);
-  const flags = (v.flags ?? []).map((f) => (typeof f === "string" ? removeCredentials(f)
-    : JSON.stringify(f, (_k, x) => (typeof x === "string" ? removeCredentials(x) : x))));
+  const lines = (v.lines ?? []).map((l) => `${removeCredentialsFromJson(l.criterion ?? "?")}: ${removeCredentialsFromJson(l.reason ?? "")}`);
+  const flags = (v.flags ?? []).map((f) => (typeof f === "string" ? removeCredentialsFromJson(f)
+    : JSON.stringify(f, (_k, x) => (typeof x === "string" ? removeCredentialsFromJson(x) : x))));
   return cut([v.outcome, ...lines, ...(flags.length ? [`flags: ${flags.join("; ")}`] : [])].join(". "));
 }
 
@@ -865,12 +865,12 @@ function readinessRecordText(r: ReadinessRecord): string {
 function splitText(s: SplitCheckOutcome | null, cut: Cut): string {
   if (!s) return "it rewrote a body, or was a split check from before the factory kept split outcomes (#597)";
   if (s.outcome === "proposed") return cut(`a split check that proposed ${s.children.length} children: ${s.children.map(quoted).join(", ")}`);
-  if (s.outcome === "rejected") return cut(`a split check whose proposal was rejected: ${removeCredentials(s.reason)}`);
+  if (s.outcome === "rejected") return cut(`a split check whose proposal was rejected: ${removeCredentialsFromJson(s.reason)}`);
   return s.outcome === "no split" ? "a split check that proposed no split" : "a split check that got no answer";
 }
 
 function featureChangeText(at: Date, files: FeatureChangeFile[], cut: Cut): string {
-  const each = files.map((f) => `${f.path}: ${safeCut(f.reason, cut, 300)} ${cut === uncut ? `Before: ${removeCredentials(f.before)} After: ${removeCredentials(f.after)}` : changedLines(f, cut)}`);
+  const each = files.map((f) => `${f.path}: ${safeCut(f.reason, cut, 300)} ${cut === uncut ? `Before: ${removeCredentialsFromJson(f.before)} After: ${removeCredentialsFromJson(f.after)}` : changedLines(f, cut)}`);
   return `requested at ${iso(at)} to change ${files.length === 1 ? "a locked feature file" : `${files.length} locked feature files`}. ${each.join(" ")}`;
 }
 

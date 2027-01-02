@@ -24,7 +24,7 @@ import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
 import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
 import { FEATURE_CHANGE, featureChangeAsks, sessionReport, type FeatureChangeFile, type MergeRequest } from "../core/feature-change.ts";
-import { removeCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
@@ -641,7 +641,7 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
       const all = `${Buffer.concat(stdout).toString()}${Buffer.concat(stderr).toString()}${extra}`;
       // #1803: `out` can end up in a question the Retro reads, so credentials go before the cut. Only the end is searched,
       // since `all` can be 64 MB, from far enough back that a token cut there isn't in `out`.
-      resolve({ code, out: removeCredentials(all.slice(-20_000)).slice(-2000), all, stopped });
+      resolve({ code, out: removeCredentialsFromJson(all.slice(-20_000)).slice(-2000), all, stopped });
     };
     let ended = false;
     const end = (code: number | null) => {
@@ -861,7 +861,7 @@ export function ciLogs(what: string, failedChecks: FailedCheck[]): string | null
   if (!failedChecks.length) return null;
   // #1803: the finding can become a last message or part of a question, so credentials go before each cut.
   const cap = (raw: string, max: number) => {
-    const text = removeCredentials(raw);
+    const text = removeCredentialsFromJson(raw);
     return text.length > max ? `${text.slice(0, max)}…` : text;
   };
   const idOf = (c: FailedCheck) => ({ name: cap(c.name, 200), url: cap(c.url, 500) });
@@ -884,7 +884,7 @@ export function ciLogs(what: string, failedChecks: FailedCheck[]): string | null
  * low half of a surrogate pair first (#1292).
  */
 export function logTail(raw: string, max: number): string {
-  const log = removeCredentials(raw);
+  const log = removeCredentialsFromJson(raw);
   const tail = log.slice(-max);
   return tail.length < log.length && /^[\uDC00-\uDFFF]/.test(tail) ? tail.slice(1) : tail;
 }
@@ -975,7 +975,7 @@ export function readReview(text: string, threads: ReviewThread[]):
   // jsonLines skips a line that doesn't parse, as prose, which would lose the finding without a trace.
   const broken = text.split(/\r?\n/).find((l) => /^\s*(?:\{.*)?"finding"\s*:/.test(l) && !jsonLines(l).length);
   if (broken !== undefined) {
-    return { unreadable: `a finding's line isn't valid JSON. Put the whole finding on one line, with \\n for each line break, \\" for each double quote and \\\\ for each backslash in its text: ${removeCredentials(broken.trim()).slice(0, 200)}` };
+    return { unreadable: `a finding's line isn't valid JSON. Put the whole finding on one line, with \\n for each line break, \\" for each double quote and \\\\ for each backslash in its text: ${removeCredentialsFromJson(broken.trim()).slice(0, 200)}` };
   }
   for (const x of jsonLines(text)) {
     if ("finding" in x) {
@@ -991,10 +991,10 @@ export function readReview(text: string, threads: ReviewThread[]):
   }
   const last = lastLine(text);
   const open = /^OPEN:\s*(\d+)$/.exec(last);
-  if (last !== "APPROVED" && !open) return { unreadable: `its last line is neither APPROVED nor OPEN: <n>: ${removeCredentials(last).slice(0, 200)}` };
+  if (last !== "APPROVED" && !open) return { unreadable: `its last line is neither APPROVED nor OPEN: <n>: ${removeCredentialsFromJson(last).slice(0, 200)}` };
   const provisional = last === "APPROVED" ? provisionalLine(text, checked) : null;
   if (provisional !== null) {
-    return { unreadable: `it ends with APPROVED but calls the approval provisional for want of a full-suite result, or makes it wait on one: "${removeCredentials(provisional).slice(0, 200)}". An approval doesn't wait on anything: end with APPROVED, and call it nothing else, when your review leaves nothing open, or with OPEN: <n> when it does` };
+    return { unreadable: `it ends with APPROVED but calls the approval provisional for want of a full-suite result, or makes it wait on one: "${removeCredentialsFromJson(provisional).slice(0, 200)}". An approval doesn't wait on anything: end with APPROVED, and call it nothing else, when your review leaves nothing open, or with OPEN: <n> when it does` };
   }
   const held = threads.filter((t) => verdicts.get(t.threadId)?.settled !== true).length;
   if (open && Number(open[1]) > 0 && !findings.length && !held) return { unreadable: `it answered ${last} with no new finding and no thread held` };
@@ -3556,7 +3556,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (!r.ok || missing.length) {
       await end("failed");
       const question = /^QUESTION:\s*(.*)$/m.exec(r.text)?.[1];
-      throw new Blocked(question ?? `Understand didn't cover ${missing.join(", ") || "the item"}: ${removeCredentials(r.text).slice(0, 1000)}`);
+      throw new Blocked(question ?? `Understand didn't cover ${missing.join(", ") || "the item"}: ${removeCredentialsFromJson(r.text).slice(0, 1000)}`);
     }
     if (current) current.understandNotes = r.text;
     await end("passed");
@@ -3651,7 +3651,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await keepPushed();
       await git.commitAll(`specify(${tag}): scenarios`);
       let after = await features(dir);
-      const out: string[] = r.ok ? [] : [`the agent didn't finish: ${removeCredentials(r.text).slice(0, 500)}`];
+      const out: string[] = r.ok ? [] : [`the agent didn't finish: ${removeCredentialsFromJson(r.text).slice(0, 500)}`];
       // Written means different from the base, not changed in this attempt. A retry whose parse check failed for a
       // reason outside the file finds the file an earlier attempt committed, and rightly leaves it alone (PBI 95).
       const written = (await changedFiles(dir, `origin/${ctx.base}...HEAD`)).filter((p) => p.endsWith(".feature") && after.has(p));
@@ -3740,7 +3740,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await push();
         throw new Blocked([asked, ...undone].join("\n\n"));
       }
-      if (!answer) return [`Red's agent gave no answer the factory could read, with its summary, couldNotReadResults and question, so Red can't pass${said.ok ? "" : `: ${removeCredentials(said.text).slice(0, 500)}`}`, ...undone];
+      if (!answer) return [`Red's agent gave no answer the factory could read, with its summary, couldNotReadResults and question, so Red can't pass${said.ok ? "" : `: ${removeCredentialsFromJson(said.text).slice(0, 500)}`}`, ...undone];
       if (undone.length) return undone;
       const parse = await bdd("parse");
       if (parse.code !== 0) return [failedRun("bdd.parse", config.bdd.parse, parse)];
@@ -4260,7 +4260,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const last = lastLine(r.text);
       if (last === "DEADLOCK") {
         const left = await leaveFixes(installedAt);
-        throw new Blocked(`Self-review deadlocked${left && `. ${left}\n\nThe reviewer's last answer`}:\n${removeCredentials(r.text).slice(-2000)}`);
+        throw new Blocked(`Self-review deadlocked${left && `. ${left}\n\nThe reviewer's last answer`}:\n${removeCredentialsFromJson(r.text).slice(-2000)}`);
       }
       // `OPEN: 0` says the same as APPROVED: no finding is open. A reviewer wrote it for five clean rounds on PBI 105.
       if ((last === "APPROVED" || /^OPEN:\s*0$/.test(last)) && verdicts.every((v) => v.status === "passed")) {
@@ -5162,7 +5162,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           r = await say("pr-review", restateBrief(reason), "factory-pr-reviewer", r.sessionId);
           review = readReview(r.text, threads);
         }
-        if (!r.ok || "unreadable" in review) throw new Blocked(`The PR review couldn't read the PR reviewer's answer: ${"unreadable" in review ? review.unreadable : removeCredentials(r.text).slice(0, 500)}`);
+        if (!r.ok || "unreadable" in review) throw new Blocked(`The PR review couldn't read the PR reviewer's answer: ${"unreadable" in review ? review.unreadable : removeCredentialsFromJson(r.text).slice(0, 500)}`);
 
         // One review per round, at the head it reviewed. A finding on a line the PR's diff covers there goes as a line
         // comment, and any other goes in the review's summary, since GitHub turns down the whole review with a 422 for one

@@ -2,7 +2,7 @@ import type pg from "pg";
 import { next, overrideTo, type ItemEvent, type ItemState } from "../core/states.ts";
 import type { CellExit } from "../scheduler/launcher.ts";
 import { transitionLine } from "../control/console-log.ts";
-import { removeCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import { settleFinalStage, type FinalStage } from "../control/retro.ts";
 import { inTx, runAfterCommit } from "./db.ts";
 import { appendEvent, type Actor } from "./events.ts";
@@ -780,7 +780,7 @@ export function cellExitDetail(exit: CellExit): string {
   const lines = exit.output.replace(/\r\n/g, "\n").split("\n");
   if (lines.at(-1) === "") lines.pop();
   const last = lines.slice(-DEAD_CELL_LINES);
-  const text = removeCredentials(last.join("\n"));
+  const text = removeCredentialsFromJson(last.join("\n"));
   const kept = text.length > DEAD_CELL_CHARS ? `…${text.slice(-DEAD_CELL_CHARS)}` : text;
   const said = last.length === 0
     ? "It printed nothing."

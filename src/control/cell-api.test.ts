@@ -3373,6 +3373,14 @@ describe("cell API", dbTest, () => {
     assert.equal(row.rows[0].message, `${"x".repeat(489)} [removed] `.slice(0, 500));
   });
 
+  test("a stage's message loses a header's value after an escaped tab in a JSON finding (#1803)", async () => {
+    const cell = await claimed();
+    const message = (value: string) => JSON.stringify({ finding: `It shows Authorization:\tBasic\t${value} here.` });
+    await send(cell.runId, cell.token, "POST", "/stage", { stageId: "pr-review", attempt: 1, status: "passed", message: message("UVFRUVFRUVE=") });
+    const row = await db.pool.query<{ message: string }>("select message from stage_run where run_id = $1 and attempt = 1", [cell.runId]);
+    assert.equal(row.rows[0].message, message("[removed]"));
+  });
+
   test("a stage's message is kept, cut to 500 characters", async () => {
     const cell = await claimed();
     await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "passed", message: "x".repeat(600) });

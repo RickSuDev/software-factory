@@ -4889,7 +4889,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       Its log is `GET .../actions/jobs/{id}/logs` by the check run's id,
       which for GitHub Actions is its job's id,
       cut to the last 100 lines by `logTail` in `src/adapters/types.ts`.
-      `logTail` takes the credentials out of those lines with `removeCredentials` (#1803), then cuts a line longer than 500 characters (`FAILED_LOG_LINE_CHARS`) to 500 and ends it in "…".
+      `logTail` takes the credentials out of those lines with `removeCredentialsFromJson` (#1803), then cuts a line longer than 500 characters (`FAILED_LOG_LINE_CHARS`) to 500 and ends it in "…".
       An emoji the cut would split is left out whole,
       so the line keeps 499 characters and no half of a surrogate pair,
       which Postgres refuses (#1268).
@@ -7586,7 +7586,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `message` is the stage agent's final text for the attempt,
     and Floor shows it as the item's last agent message (Task 15).
     PBI 15b adds the `stage_run.message` column,
-    has `/stage` take the credentials out of `message` with `removeCredentials` (#1803) and then cut it to its first 500 characters before storing it,
+    has `/stage` take the credentials out of `message` with `removeCredentialsFromJson` (#1803) and then cut it to its first 500 characters before storing it,
     so a long or hostile text is never stored whole,
     except a passed Specify's, which records how each scenario ran before any change, so up to 60,000 characters of it are kept and Floor cuts it to 500 as it reads it (#541),
     and has the engine's closing `/stage` call send it (Task 14).
@@ -7825,7 +7825,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     a note a stage's agent records on its item (#983).
     It appends one `item_note` event with payload `{ runId, stageId, attempt, text }` and its `item_note` outbox row in one transaction,
     so the worker posts a note the cell API took even when the claim ends right after.
-    `removeCredentials` takes any credential out of the text first.
+    `removeCredentialsFromJson` takes any credential out of the text first.
     The same text sent again for the same attempt gets `{ ok: true }` and nothing is written.
     A blank text,
     one over `ITEM_NOTE_CHARS` (60,000) characters once its bare `@name`s are in code spans,
@@ -12592,7 +12592,7 @@ from spec §6 rows 1 to 7:
   The others are in full, newest first, until one doesn't fit.
   That one and each older one give only their time and outcome, up to `RETRO_READINESS_LIST_LIMIT` (20,000) between them, and one record, `EARLIER_CHECKS` ("Earlier readiness checks"), counts the rest by outcome.
   `stageRecords` lists the checks from `recordHeads` and reads whole only the newest `RETRO_READINESS_READ` (400) records and the one given whole, since more never fit the limit.
-  Each text of a readiness check, in its record, its verdict, its split outcome or its child's title, goes through `removeCredentials` before it's quoted or cut.
+  Each text of a readiness check, in its record, its verdict, its split outcome or its child's title, goes through `removeCredentialsFromJson` before it's quoted or cut.
   #597: a split check's record gives its `split` outcome in place of a verdict: the proposed titles, the rejection's reason, no split or no answer.
   A split call with no outcome says it rewrote a body or ran before outcomes were kept, since its row doesn't say which.
   Since PBI 917 it also gives each review round's findings and each feature change request.
@@ -12608,18 +12608,21 @@ from spec §6 rows 1 to 7:
   `trimDigest` first shortens each entry to fit in half its digest's limit, so the first and last entries always fit, and the detail says when it shortened any.
   An attempt with no `transcript_ref`, or none in the store, says "No transcript was stored" and otherwise reads as before.
   A stored transcript that can't be read throws, as records that can't be read do, so the Retro sends nothing and its claim running out tries it again.
-  `transcriptEntries` takes each credential shape (`removeCredentials` in `src/core/credentials.ts`: GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password) out of each entry before cutting it, and the prompt says never to quote a credential.
-  #1803: each attempt's last message, the review findings taken from it, each question and its answer, and each feature change request's reason, lines and decision go through `removeCredentials` before they're cut, in a record given whole too.
+  `transcriptEntries` takes each credential shape (`removeCredentialsFromJson` in `src/core/credentials.ts`: GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password) out of each entry before cutting it, and the prompt says never to quote a credential.
+  #1803: each attempt's last message, the review findings taken from it, each question and its answer, and each feature change request's reason, lines and decision go through `removeCredentialsFromJson` before they're cut, in a record given whole too.
   The cell API's `/stage` does the same to a last message before it cuts it to store it, so no half token is stored for the Retro to read.
   The cell does the same before it cuts a text that can reach a question: an agent's answer, what `readReview` and `src/cell/pr-body.ts` quote of one, the last 2,000 characters of a command's output (`sh`'s `out`) and the last of Claude Code's stderr.
   `sh` and `runAgent` look for credentials in the last 20,000 characters, so a token across the start of the 2,000 they keep is still whole.
   So do the texts the factory cuts before they become a last message or part of a question: a dead cell's output (`clipLine` in `src/scheduler/launcher.ts` and `cellExitDetail`), a failed check's log (both `logTail`s), its name and URL (`ciLogs`), and a finding kept for a retry (`retryCarryOf`).
   `clipLine` cuts a line still being printed too, so there a credential that reaches the line's end so far stays until the rest has come (`removeEndedCredentials`).
   A URL's password may hold an `@`, so when more of one comes after its start was replaced, that part goes too, up to the last `@` before the path.
-  Each shape also matches right after a JSON escape, such as the `\n` before a token at a line's start in a PR reviewer's JSON finding.
+  Any of these texts can hold JSON, such as a PR reviewer's finding, where a line break or a tab reads as `\n` or `\t`.
+  So `removeCredentialsFromJson` matches the shapes against the text as written and as it reads after each level of JSON escapes, up to 16, and removes what any of these readings shows as a credential.
+  A credential with an escape before it, or between its header's words and its value, as in `Bearer\t`, goes too, and the rest of the text stays as written.
+  `removeEndedCredentials` reads a text the same way, and also keeps a credential whose next escape has only begun to arrive.
   A feature change request's lines lose theirs after the diff, so a line whose only change is its token still shows as changed.
   The worker prints the line in `src/worker/start-lines/1803.ts` once as it starts, as #1803's live evidence.
-  The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.
+  The retro PBI's title and body, and a retro comment, go through `removeCredentialsFromJson` again just before the tracker files them.
   `sources.branchCommits(itemId, branch)` lists each run's branch commits once, oldest first, on the first-parent line, and the commits made after one attempt's end and no later than the next one's start in the same run go in a record "Commits before <stage> attempt <n>", whose `commits` give each sha, subject and `mergedBase`.
   `gitBranchCommits(dir, branch, base)` in `src/control/retro-commits.ts` reads them from a git repo, and a commit merged the base when one of its other parents is a commit the base holds.
   The worker's `main` gives `retroSources`: the blob store's reader, and `RepoHost.branchCommits(repo, branch, prNumber)` in the repo of the item's run.
@@ -12696,7 +12699,7 @@ The second draft is filed as written, its data collection PBI included.
   `agentCoveringFact` asks about all of them in one call on the coding model, with 800 characters of each body, and makes no call when there are none.
   The newest open one named is the blocker, and when only closed ones are named, the retro PBI links them and has no blocker.
   When none is named, it files `dataCollectionPbi` with the `data-collection`, `retro` and opt-in labels, and puts it on the repo's board.
-  `dataCollectionPbi` takes credentials out of its title and body with `removeCredentials`, and out of the title before cutting it to 200 characters, so no part of a token is filed (#1052).
+  `dataCollectionPbi` takes credentials out of its title and body with `removeCredentialsFromJson`, and out of the title before cutting it to 200 characters, so no part of a token is filed (#1052).
   `DATA_COLLECTION_LABEL_DEF` is created first when the repo lacks the label.
 - The retro PBI is filed next, with the issue it waits for under "The data it depends on".
   `RetroTracker.addBlockedBy` then adds the blocker, and the retro PBI goes on the board last.

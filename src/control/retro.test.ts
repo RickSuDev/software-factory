@@ -728,6 +728,26 @@ describe("the Retro queue", dbTest, () => {
     }
   });
 
+  test("an opaque credential after an escaped tab in its header doesn't reach the prompt, from a record or a digest (#1803)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const message = `${JSON.stringify({ path: "README.md", line: 3, finding: "It shows Authorization:\tBasic\tUVFRUVFRUVE= and Bearer\tQQQQQQQQQQQQ here." })}\nOPEN: 1`;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, message, transcript_ref)
+       values ($1, 'pr-review', 1, 'passed', '2026-12-05T08:00:00Z', $2, 't')`, [run, message],
+    );
+    await db.pool.query(
+      `insert into question (item_id, kind, body, asked_at, answer, answered_at)
+       values ($1, 'needs_input', $2, '2026-12-05T09:00:00Z', $2, '2026-12-05T09:30:00Z')`, [id, message],
+    );
+    const content = [{ type: "text", text: message }, { type: "tool_use", name: "Bash", input: { command: `curl -d '${message}'` } }];
+    const records = await stageRecords(db.pool, id, { transcript: async () => JSON.stringify({ type: "assistant", message: { content } }) });
+    assert.doesNotMatch(retroPrompt("T", records), /UVFR|QQ/);
+    for (const name of ["pr-review attempt 1 transcript", "pr-review round 1 findings", "Question 1"]) {
+      assert.ok(records.find((r) => r.record === name)?.detail?.includes("Authorization:\\tBasic\\t[removed] and Bearer\\t[removed] here."), name);
+    }
+  });
+
   test("no last message, answer or feature change request brings a credential into the Retro's prompt, whole or cut (#1803)", async () => {
     const id = await item("Done", false);
     const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;

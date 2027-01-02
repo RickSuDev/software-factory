@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import type { JobExecutionTemplate } from "@azure/arm-appcontainers";
 import { cellModelEnv } from "../control/model-gateway.ts";
-import { removeCredentials, removeEndedCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson, removeEndedCredentials } from "../core/credentials.ts";
 import { SETUP_CACHE_ENV } from "../cell/setup-cache.ts";
 
 /** How a cell's container ended (PBI 719): its exit code, and what it printed, stdout and stderr together, oldest first. */
@@ -283,7 +283,7 @@ function lineTail() {
       const end = line.length - startedStamp(line);
       partial = clipLine(line.slice(0, end), removeEndedCredentials) + line.slice(end);
       for (const l of parts) {
-        lines.push(clipLine(oneStamp(l), removeCredentials));
+        lines.push(clipLine(oneStamp(l), removeCredentialsFromJson));
         if (lines.length > TAIL_LINES) lines.shift();
       }
     },

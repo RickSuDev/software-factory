@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { z } from "zod";
 import { judgedFields, type FactoryItem } from "../adapters/types.ts";
-import { removeCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import { exitCodeOf } from "../core/failure-reason.ts";
 import { fenced } from "../core/fence.ts";
 import { GROUPS } from "../core/process-group.ts";
@@ -1031,7 +1031,7 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   const msgs = input ? watched(waited, (m) => { if (done(m)) close(); }, close) : waited;
   const r = await foldMessages(msgs, a.onMessage, a.model).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
-  const stderr = removeCredentials(spawned.stderrTail).slice(-STDERR_TAIL).trim();
+  const stderr = removeCredentialsFromJson(spawned.stderrTail).slice(-STDERR_TAIL).trim();
   if (!r.ok && r.text.startsWith("Claude Code process ") && stderr && !r.text.includes("stderr:")) r.text += `. stderr: ${stderr}`;
   if (out.cutOff) {
     // The turn was cut off before its result message, so the call didn't finish whatever its last result said.

@@ -52,3 +52,10 @@ test("a briefed finding loses its credentials, as the same finding in a carry do
   assert.deepEqual(briefedFindingsOf("started", [finding]), ["the log shows:\n[removed]"]);
   assert.deepEqual(briefedFindingsOf("started", [finding]), retryCarryOf({ tried: 0, findings: [finding] }).findings);
 });
+
+test("a kept finding loses a header's value after an escaped tab in JSON (#1803)", () => {
+  const finding = (value: string) => JSON.stringify({ log: `Bearer\t${value} end` });
+  const held = finding("QQQQQQQQQQQQ");
+  assert.deepEqual(briefedFindingsOf("started", [held]), [finding("[removed]")]);
+  assert.deepEqual(retryCarryOf({ tried: 0, findings: [held] }).findings, [finding("[removed]")]);
+});

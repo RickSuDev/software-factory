@@ -1,6 +1,6 @@
 // The backlog and repo host interfaces every adapter implements (plan Task 6). src/adapters/contract.ts checks backlogs.
 
-import { removeCredentials } from "../core/credentials.ts";
+import { removeCredentialsFromJson } from "../core/credentials.ts";
 import type { IssueClose } from "../core/issue-close.ts";
 import type { PrCommit } from "../core/skip-ci.ts";
 
@@ -302,7 +302,7 @@ function cutLogLine(line: string): string {
  */
 export function logTail(log: string): string {
   const last = log.toWellFormed().replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").slice(-FAILED_LOG_LINES);
-  const lines = removeCredentials(last.join("\n")).split("\n").map(cutLogLine);
+  const lines = removeCredentialsFromJson(last.join("\n")).split("\n").map(cutLogLine);
   let total = lines.reduce((n, l) => n + l.length + 1, -1);
   while (total > FAILED_LOG_CHARS && lines.length > 1) total -= lines.shift()!.length + 1;
   return lines.join("\n");

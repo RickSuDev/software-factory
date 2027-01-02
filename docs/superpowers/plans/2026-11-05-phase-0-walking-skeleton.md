@@ -1348,6 +1348,8 @@ A task that touches one of them follows this section and does not restate it.
       `person` means the line can only be met by a person or after merge,
       such as "deployed to staging".
       It goes to the PR checklist unticked and never counts as a fail.
+      For `dor.md`, an answer whose `scenario` is true or false is about an acceptance criterion of the item,
+      so it never counts for a line, even when it has an `index` (#1817).
       A missing index fails,
       and when an index appears twice,
       a fail wins.
@@ -5964,6 +5966,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     - `parseJudgement` on a reply that omits index 2 marks criterion 2 failed with "not judged",
       even when the model paraphrased the criterion's text elsewhere.
     - A reply with index 1 both passed and failed records a fail.
+    - For `dor.md`, an answer whose `scenario` is true or false is never one on a line, whatever its `index` and `status` (#1817).
+      A line whose answer has no valid status and no such `scenario` still fails.
   - **Command placement.**
     A `dor.md` holding a `run:` line makes `loadPolicy` throw `PolicyError`,
     and the item stays NotReady with "dor.md:
@@ -6124,7 +6128,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Holding the section to a rule named in words beside a policy file's path (#1646) is one as well,
     so #1646 raised `READINESS_VERSION` to 9.
     Failing an item whose `dor.md` has no line to judge (#528) is one too,
-    so `READINESS_VERSION` is 10,
+    so #528 raised `READINESS_VERSION` to 10.
+    Reading an answer with a true or false `scenario` as an acceptance criterion's, never a `dor.md` line's (#1817), is one as well,
+    so `READINESS_VERSION` is 11,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
@@ -6521,6 +6527,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `readinessRecord` in `src/gate/record.ts` builds it from the gate's verdicts, after `ruleVerdicts`, and the judge's reply.
     `criteria` has one `{ line, result, reason }` per `dor.md` line in the file's order,
     and `acceptanceCriteria` one `{ text, canBeScenario, reason }` per acceptance criterion in the item's order.
+    An answer whose `scenario` is true or false is about an acceptance criterion and never about a `dor.md` line (`answersCriterion` in `src/policy/policy.ts`, #1817).
+    Its `criterion` gives the acceptance criterion's number, or its `index` when it has no `criterion` number, since the judge sometimes writes one for the other.
     A line or criterion the judge left out is failed, or not a scenario, with a reason that says it wasn't judged.
     An unreadable reply gives every entry a reason that says so,
     a missing reason becomes "The judge gave no reason.",
@@ -6548,6 +6556,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A check the judge answered always saves its record, since each is a separate answer with its own cost.
     `checkedAt` is the judge call's `ranAt`, which `readinessEntries` uses to list a call and its record as one check.
     The worker prints a line saying so as it starts, from `src/worker/start-lines/528.ts`, as #528's live evidence.
+    When an answer on a `dor.md` line has no valid status (`hasInvalidStatus`), `judgement` in `src/gate/readiness.ts` logs the judge's whole reply as written,
+    with its credentials taken out by `removeCredentials` (#1817), since no record keeps the reply.
+    It does so for an unreadable reply and a proposed split child's check too.
+    The worker prints the line in `src/worker/start-lines/1817.ts` as it starts, as #1817's live evidence.
   - **Split check outcomes (#597).**
     A split check's row also carries `split`,
     a `SplitCheckOutcome` from `src/store/readiness-checks.ts`:

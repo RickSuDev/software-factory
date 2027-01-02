@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { RULES_LINE } from "../gate/readiness.ts";
-import { loadPolicy, parseAnswers, parseCriteria, parseJudgement, PolicyError, readinessSha, type Policy, type ReadinessLogic, type ReadinessTexts } from "./policy.ts";
+import { hasInvalidStatus, loadPolicy, parseAnswers, parseCriteria, parseJudgement, PolicyError, readinessSha, type Policy, type ReadinessLogic, type ReadinessTexts } from "./policy.ts";
 
 const repoFiles = (files: Record<string, string>) => async (path: string) => files[path] ?? null;
 // The loader's own directory, so a cell that points FACTORY_POLICY_DIR at its image's copy compares like with like.
@@ -151,6 +151,37 @@ describe("parseJudgement", () => {
     assert.deepEqual(v[0].answers, [{ status: "passed", reason: "ok" }, { status: "failed", reason: "no title" }]);
     assert.equal(v[0].status, "failed");
     assert.deepEqual(v[1].answers, []);
+  });
+
+  test("an answer whose scenario is true or false is never about a dor.md line, whatever its index and status (#1817)", () => {
+    const p = policy("dor", ["Has a title", "Has a size"]);
+    const v = parseJudgement(reply(
+      { index: 1, status: "passed", reason: "ok" },
+      { index: 1, scenario: true, reason: "testable" }, { index: 1, scenario: false, status: "failed", reason: "vague" }, { index: 2, scenario: true, reason: "testable" },
+    ), p);
+    assert.deepEqual(v.map((r) => [r.status, r.reason]), [["passed", "ok"], ["failed", "not judged"]]);
+  });
+
+  test("an answer with no valid status and no true or false scenario still fails its line (#1817)", () => {
+    const p = policy("dor", ["Has a title"]);
+    const ok = { index: 1, status: "passed", reason: "ok" };
+    assert.equal(parseJudgement(reply(ok, { index: 1, reason: "x" }), p)[0].reason, "invalid status undefined");
+    assert.equal(parseJudgement(reply(ok, { index: 1, scenario: "maybe", reason: "x" }), p)[0].reason, "invalid status undefined");
+  });
+
+  test("only dor.md's judge answers acceptance criteria, so a scenario in a dod.md answer changes nothing (#1817)", () => {
+    assert.equal(parseJudgement(reply({ index: 1, scenario: true, status: "failed", reason: "red" }), policy("dod", ["Tests pass"]))[0].reason, "red");
+  });
+
+  test("hasInvalidStatus finds an answer on a line with a status the factory doesn't know, beside any other answer (#1817)", () => {
+    const p = policy("dor", ["Has a title"]);
+    const failed = { index: 1, status: "failed", reason: "no" };
+    for (const bad of [{ index: 1 }, { index: 1, status: "maybe" }, { index: 1, status: "person" }, { index: 1, status: ["passed"] }]) {
+      assert.equal(hasInvalidStatus(reply(failed, bad), p), true, JSON.stringify(bad));
+    }
+    assert.equal(hasInvalidStatus(reply(failed, { index: 1, scenario: true }, { index: 7 }), p), false);
+    assert.equal(hasInvalidStatus("", p), false, "a line with no answer has no invalid one");
+    assert.equal(hasInvalidStatus(reply({ index: 1, status: "person" }), policy("dod", ["Deployed"])), false);
   });
 });
 

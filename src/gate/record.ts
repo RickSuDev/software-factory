@@ -1,6 +1,6 @@
 // #528: builds the readiness record of one check from what the gate decided and what the judge answered.
 import type { FactoryItem } from "../adapters/types.ts";
-import { jsonLines, type Policy, type Verdict } from "../policy/policy.ts";
+import { answersCriterion, jsonLines, type Policy, type Verdict } from "../policy/policy.ts";
 import type { CriteriaEntry, JudgedAcceptanceCriterion, ReadinessRecord } from "../store/readiness-records.ts";
 
 export const NO_REASON = "The judge gave no reason.";
@@ -16,11 +16,15 @@ export type Basis = { reply: string; readable: boolean } | { passedBecause: stri
 
 const said = (reason: unknown) => (typeof reason === "string" && reason.trim() ? reason : NO_REASON);
 
-/** Each acceptance criterion from the judge's {"criterion":k,"scenario":true|false,"reason":"..."} lines. A no wins over a yes for the same k. */
+/**
+ * Each acceptance criterion from the judge's {"criterion":k,"scenario":true|false,"reason":"..."} lines. An answer with no
+ * `criterion` number is numbered by its `index` (#1817). A no wins over a yes for the same k.
+ */
 function fromReply(criteria: string[], reply: string): JudgedAcceptanceCriterion[] {
-  const answers = jsonLines(reply).filter((o) => typeof o.criterion === "number" && typeof o.scenario === "boolean");
+  const answers = jsonLines(reply).filter(answersCriterion);
+  const numberOf = (o: Record<string, unknown>) => (typeof o.criterion === "number" ? o.criterion : o.index);
   return criteria.map((text, i) => {
-    const mine = answers.filter((a) => a.criterion === i + 1);
+    const mine = answers.filter((a) => numberOf(a) === i + 1);
     const a = mine.find((x) => x.scenario === false) ?? mine[0];
     return a ? { text, canBeScenario: a.scenario === true, reason: said(a.reason) } : { text, canBeScenario: false, reason: NOT_JUDGED };
   });

@@ -14630,6 +14630,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   with that as its reason.
 
+  An answer that says whether something can become a scenario is always about an acceptance criterion,
+
+  even when the judge numbers it as it numbers a <code>dor.md</code> line (#1817).
+
+  A <code>dor.md</code> line whose answer has no valid status still fails,
+
+  and the worker's log then holds the judge's whole reply with its credentials removed.
+
   When the judge's answer doesn't say whether it had doubts, or can't be read,
 
   the open questions say so instead of being empty.

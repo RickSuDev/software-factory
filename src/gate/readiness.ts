@@ -3,7 +3,8 @@ import type { BacklogAdapter, FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult, JudgeSpend } from "../agent/run.ts";
 import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind, SplitCheckOutcome } from "../store/readiness-checks.ts";
 import type { ReadinessRecord } from "../store/readiness-records.ts";
-import { jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
+import { hasInvalidStatus, jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
+import { removeCredentials } from "../core/credentials.ts";
 import { mentionsIn, safeMentions } from "../core/mentions.ts";
 import { tmpdir } from "node:os";
 import { authoringFaults, RULES_LINE, rulesOnMain, type RulesFile } from "./authoring.ts";
@@ -56,7 +57,10 @@ export type GateContext = {
    * rewrites, and the readiness comment says what the owner has to do.
    */
   missingPermissions?: string[];
-  /** Where a readiness check that couldn't be recorded is reported. Defaults to console.error. */
+  /**
+   * The worker's log, which hears of a check that couldn't be recorded, a rewrite that isn't used and a judge's reply with
+   * an invalid status (#1817). Defaults to console.error.
+   */
   log?: (line: string) => void;
   /**
    * Reads a file of the factory's own repo on `main`, or null when it isn't there (PBI 395), so each rule an item's
@@ -232,12 +236,18 @@ function readJudgement(reply: string, dor: Policy): Judgement {
  * The judge's verdicts on `subject` against `dor`, with its reading of the subject's size. The call is recorded as a
  * `judge` check against `owner`, the item whose row pays for it: the subject itself, or the parent of a proposed child,
  * whose check then names the child (PBI 348). The reply and the time it was asked for go into the item's record (#528).
+ * #1817: a reply that answers a dor.md line with no valid status is logged as written, with its credentials removed, since
+ * nothing else keeps it.
  */
 async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: JudgedRule[]; outside: boolean; readable: boolean; reply: string; ranAt: Date }> {
   const ranAt = nowOf(ctx);
   let reply = "";
   const { results, oversized, rules, outside, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(reply = await ctx.judge(subject, dor, spent), dor),
     { verdict: (j) => j.verdict, child: subject === owner ? undefined : subject.title, ranAt });
+  if (hasInvalidStatus(reply, dor)) {
+    const of = subject === owner ? `item ${owner.externalId}` : `a proposed child of item ${owner.externalId}`;
+    (ctx.log ?? console.error)(`readiness: the judge answered a dor.md line of ${of} with no valid status. Its reply:\n${removeCredentials(reply)}`);
+  }
   return { results, oversized, rules, outside, readable: verdict.outcome !== "unreadable", reply, ranAt };
 }
 

@@ -64,6 +64,27 @@ describe("gate", () => {
     assert.deepEqual(out.results.map((r) => r.reason), Array(3).fill("readiness check output unreadable"));
   });
 
+  test("a reply with an invalid status on a dor.md line is logged whole with its credentials removed, readable or not (#1817)", async () => {
+    const token = `ghp${"_"}${"a1B2c3D4".repeat(4)}`;
+    for (const last of ['{"flags":[]}', "no last line"]) {
+      const s = await setup("- [ ] Has a title\n");
+      const logs: string[] = [];
+      await gate(s.item, s.ctx(`{"index":1,"reason":"quotes ${token}"}\n${last}`, { log: (l) => logs.push(l) }));
+      assert.equal(logs.length, 1);
+      assert.ok(logs[0].includes(`item ${s.id}`));
+      assert.ok(logs[0].endsWith(`\n{"index":1,"reason":"quotes [removed]"}\n${last}`), logs[0]);
+    }
+  });
+
+  test("a reply whose answers all have a valid status isn't logged, nor is one that leaves a line out (#1817)", async () => {
+    for (const reply of [passAll(1), '{"index":1,"status":"failed","reason":"no"}\n{"index":1,"scenario":true}\n{"flags":[]}', '{"flags":[]}']) {
+      const s = await setup("- [ ] Has a title\n");
+      const logs: string[] = [];
+      await gate(s.item, s.ctx(reply, { log: (l) => logs.push(l) }));
+      assert.deepEqual(logs, []);
+    }
+  });
+
   const NO_LINE = 'dor.md has no "- [ ]" line to judge the item against';
 
   test("an unreadable reply fails even a dor.md with no criteria, so the flag check can't be skipped", async () => {

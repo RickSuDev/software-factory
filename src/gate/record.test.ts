@@ -37,6 +37,15 @@ describe("readinessRecord (#528)", () => {
     assert.deepEqual(r.acceptanceCriteria.map((a) => [a.canBeScenario, a.reason]), [[false, "vague"], [false, NOT_JUDGED]]);
   });
 
+  test("an acceptance criterion numbered with index keeps the judge's answer, and criterion wins when both are given (#1817)", () => {
+    const of = (...lines: object[]) => readinessRecord(item, dor, passed, { readable: true, reply: reply(...lines, { flags: [] }) }, at)
+      .acceptanceCriteria.map((a) => [a.canBeScenario, a.reason]);
+    const want = [[true, "listed"], [false, "vague"]];
+    assert.deepEqual(of({ index: 1, scenario: true, reason: "listed" }, { index: 2, scenario: false, reason: "vague" }), want);
+    assert.deepEqual(of({ criterion: 1, index: 2, scenario: true, reason: "listed" }, { criterion: 2, index: 1, scenario: false, reason: "vague" }), want);
+    assert.deepEqual(of({ index: 1, status: "passed", reason: "a dor.md line" }), [[false, NOT_JUDGED], [false, NOT_JUDGED]]);
+  });
+
   test("an unreadable reply gives every entry that reason, and its open questions say so too", () => {
     const r = readinessRecord(item, dor, [line(1, "failed", "x"), line(2, "failed", "x")], { readable: false, reply: "I refuse" }, at);
     assert.deepEqual([...r.criteria, ...r.acceptanceCriteria].map((e) => e.reason), Array(4).fill(UNREADABLE));

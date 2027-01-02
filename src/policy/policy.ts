@@ -101,17 +101,34 @@ export function parseJudgement(reply: string, policy: Policy): Verdict[] {
   return parseAnswers(reply, policy).map(({ answers: _, ...v }) => v);
 }
 
+/**
+ * True for an answer on one of the item's acceptance criteria: its `scenario` is true or false. The readiness judge
+ * sometimes numbers one with `index`, as a dor.md line's answer is numbered (#1817).
+ */
+export const answersCriterion = (o: Record<string, unknown>) => typeof o.scenario === "boolean";
+
+/** The reply's answers on `policy`'s lines. Only dor.md's judge is asked about acceptance criteria too, so only there is such an answer left out. */
+const lineAnswers = (reply: string, policy: Policy) =>
+  jsonLines(reply).filter((o) => typeof o.index === "number" && !(policy.name === "dor" && answersCriterion(o)));
+
+/** Whether `s` is a status that passes a line of `policy`, or leaves it to a person. */
+const passes = (s: unknown, policy: Policy) => s === "passed" || (s === "person" && policy.name === "dod");
+
+/** True when the reply answers one of `policy`'s lines with a status the factory doesn't know, or with none (#1817). */
+export function hasInvalidStatus(reply: string, policy: Policy): boolean {
+  return lineAnswers(reply, policy).some((a) => policy.criteria.some((c) => c.index === a.index) && a.status !== "failed" && !passes(a.status, policy));
+}
+
 /** parseJudgement's verdicts, each with every answer the reply gave for its line. */
 export function parseAnswers(reply: string, policy: Policy): Judged[] {
-  const answers = jsonLines(reply).filter((o) => typeof o.index === "number");
+  const answers = lineAnswers(reply, policy);
   return policy.criteria.map((c): Judged => {
     const mine = answers.filter((a) => a.index === c.index);
     const reasonOf = (a: Record<string, unknown>) => (typeof a.reason === "string" ? a.reason : "");
     const given = mine.map((a) => ({ status: String(a.status), reason: reasonOf(a) }));
-    const valid = (s: unknown) => s === "passed" || (s === "person" && policy.name === "dod");
     const v = (status: Verdict["status"], reason: string): Judged => ({ index: c.index, criterion: c.text, status, reason, answers: given });
     if (mine.length === 0) return v("failed", "not judged");
-    const bad = mine.find((a) => !valid(a.status));
+    const bad = mine.find((a) => !passes(a.status, policy));
     if (bad) return v("failed", bad.status === "failed" ? reasonOf(bad) : `invalid status ${String(bad.status)}`);
     const person = mine.find((a) => a.status === "person");
     return v(person ? "person" : "passed", reasonOf(person ?? mine[0]));
@@ -137,7 +154,8 @@ export type ReadinessLogic = { judgePrompt: string; version: number; splitPrompt
 // 8 (PBI 1581): a rules section that covers a policy file also covers it named without its folder, such as pr-review.md.
 // 9 (PBI 1646): a rule the judge names in words beside a policy file's full path needs cover of its own.
 // 10 (PBI 528): a dor.md with no line to judge an item against fails the gate.
-export const READINESS_VERSION = 10;
+// 11 (PBI 1817): an answer with a true or false scenario is about an acceptance criterion, never a dor.md line.
+export const READINESS_VERSION = 11;
 
 /**
  * SHA-256 over every file the readiness check reads, in a fixed order (Run contract 11). Each text goes in as its

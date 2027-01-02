@@ -6489,6 +6489,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A skip reports no spend, so it records no check.
     A newest row with no sha, as for a check that failed, threw or ran before #526, has the judge asked.
     So does a sha or a row that can't be worked out or read, which is logged.
+    When only the read failed, a pass that follows is kept with its sha as usual.
     A pass that can't be kept is logged and changes nothing else.
     Migration `047_readiness_check_judged.sql` adds the nullable `judged_sha text` and `reply text` columns,
     and lets `factory_app` update those two alone.

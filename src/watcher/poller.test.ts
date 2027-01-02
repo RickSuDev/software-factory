@@ -562,12 +562,68 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual(checks, [{ model: "claude-haiku-4-5", effort: "xhigh", tokens_in: 900, tokens_out: 0, cost: 0.0012 }]);
   });
 
+  const spent = { model: "claude-haiku-4-5", effort: "low" as const, tokensIn: 1, tokensOut: 1, costUsd: 0.001 };
+  /** #526: `judge`, reporting what each call spent as the real one does, so the gate records each check. */
+  const metered = async (item: FactoryItem, dor: Policy, report?: (s: typeof spent) => void) => {
+    report?.(spent);
+    return judge(item, dor);
+  };
+
+  /** Polls once with item `ext` back at the gate, while each query whose text matches `broken` fails. Gives what was logged as an error. */
+  async function gateAgain(ext: string, broken?: RegExp): Promise<string[]> {
+    await db.pool.query("update item set state = 'Eligible' where external_id = $1", [ext]);
+    const logged: string[] = [];
+    const error = console.error;
+    const query = db.pool.query;
+    console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+    if (broken) {
+      db.pool.query = ((...args: unknown[]) =>
+        typeof args[0] === "string" && broken.test(args[0]) ? Promise.reject(new Error("connection lost")) : Reflect.apply(query, db.pool, args)) as typeof query;
+    }
+    try {
+      await pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: metered, sourceId });
+    } finally {
+      db.pool.query = query;
+      console.error = error;
+    }
+    return logged;
+  }
+
+  test("a judged field's change asks the judge again, and one that only orders the claims doesn't (#526)", async () => {
+    const ext = await seed({ fields: { Size: "3", Priority: "2" }, orderOnly: ["Priority"] });
+    const set = async (fields: Record<string, string>) => fake.seed({ ...(await fake.adapter.getItem(ext))!, fields });
+    await gateAgain(ext);
+    await gateAgain(ext);
+    assert.equal(judged.length, 1, "nothing changed");
+    await set({ Size: "3", Priority: "1" });
+    await gateAgain(ext);
+    assert.equal(judged.length, 1, "Priority isn't judged");
+    await set({ Size: "5", Priority: "1" });
+    await gateAgain(ext);
+    assert.equal(judged.length, 2, "Size is judged");
+  });
+
+  test("a pass that follows a failed read of the stored one is kept, so the next check is skipped (#526)", async () => {
+    const ext = await seed();
+    await gateAgain(ext);
+    const logged = await gateAgain(ext, /from readiness_check/);
+    assert.equal(judged.length, 2, "the judge is asked when the stored pass can't be read");
+    assert.ok(logged.some((l) => l.includes(`couldn't tell whether item ${ext} changed`) && l.includes("connection lost")), logged.join("\n"));
+    await gateAgain(ext);
+    assert.equal(judged.length, 2, "nothing changed since the pass that followed the failed read");
+    assert.equal((await row(ext)).state, "Queued");
+  });
+
+  test("a pass that can't be kept is logged, and the item still goes on to Queued (#526)", async () => {
+    const ext = await seed();
+    const logged = await gateAgain(ext, /^update readiness_check/);
+    assert.equal((await row(ext)).state, "Queued");
+    assert.ok(logged.some((l) => l.includes(`couldn't keep what item ${ext}'s passing check judged`) && l.includes("connection lost")), logged.join("\n"));
+    await gateAgain(ext);
+    assert.equal(judged.length, 2, "the next check asks the judge");
+  });
+
   test("an item back at the gate with everything the judge reads unchanged keeps its pass, and a change to any of it asks again (#526)", async () => {
-    const spent = { model: "claude-haiku-4-5", effort: "low" as const, tokensIn: 1, tokensOut: 1, costUsd: 0.001 };
-    const metered = async (item: FactoryItem, dor: Policy, report?: (s: typeof spent) => void) => {
-      report?.(spent);
-      return judge(item, dor);
-    };
     const logic = { judgePrompt: "Judge it.", version: 1, splitPrompt: "Split it." };
     const ext = await seed();
     const again = async (l = logic) => {

@@ -157,12 +157,13 @@ function oncePerPass(pool: pg.Pool, itemId: string, judge: GateContext["judge"],
       asked = null;
       try {
         const sha = judgedSha(fi, dor, logic);
+        // Set before the read, so a pass that follows a failed read is kept too.
+        asked = { sha };
         const passed = await lastPassedCheck(pool, itemId);
         if (passed?.judgedSha === sha) {
           console.log(`readiness: skipped the readiness check of item ${fi.externalId}: nothing it reads has changed since its last passing check`);
           return passed.reply;
         }
-        asked = { sha };
       } catch (e) {
         console.error(`readiness: couldn't tell whether item ${fi.externalId} changed since its last passing check, so the judge is asked:`, e);
       }

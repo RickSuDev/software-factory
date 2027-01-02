@@ -1876,7 +1876,9 @@ A task that touches one of them follows this section and does not restate it.
       and the split prompt,
       which is `splitPrompt`'s words around an empty item with one empty criterion and `TEMPLATE_DOR`,
       the same stand-in `dor.md` with no text and one empty criterion (PBI 159,
-      PBI 202).
+      PBI 202),
+      and `TEMPLATE_RULES`,
+      a stand-in file of the factory's rules with no text (#538).
       Raise that version by one with any change to the engine rules (PBI 149).
       When the sha changes,
       because a team fixed any of those files,
@@ -6009,13 +6011,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `gate` returns `oversized` and `split`.
     With `ctx.split` set and the item oversized,
     `proposeSplit` in `src/gate/split.ts` runs the SOP's `models.coding` in judge mode,
-    with `maxTurns: 1` and a 2-minute timeout.
+    with `maxTurns: 1` and a 2-minute timeout,
+    or `WITH_RULES_TIMEOUT_MS`, 10 minutes, when the request carries the factory's rules (#538).
     It asks for one JSON line `{"children":[{"title","body","criteria":[...],"needs":[...]}]}`.
     The gate passes `ctx.dor`,
     the `dor.md` the judge was given (the repo's own or the factory default),
     to `proposeSplit`,
-    and `splitPrompt(item, dor)` carries its text and each criterion as a JSON line,
+    and `splitPrompt(item, dor, rules)` carries its text and each criterion as a JSON line,
     as `judgePrompt` does,
+    with the factory's rules as `main` holds them when `rules` is given (#538),
     and asks for each child's body to meet every criterion.
     It also asks each child's body to name the parent and cite every spec section or plan task that child itself implements or changes,
     even when the parent's body doesn't cite it (PBI 202).
@@ -6032,7 +6036,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     under `dedupeKey = "split:" + splitKey(item, split)`,
     which is `itemTextHash(item)`,
     a colon and the SHA-256 of the prompt the coding model gets for the item,
-    rendered with `TEMPLATE_DOR` in place of the team's `dor.md` (PBI 202),
+    rendered with `TEMPLATE_DOR` in place of the team's `dor.md` (PBI 202) and `TEMPLATE_RULES` in place of the factory's rules (#538),
     so a policy change,
     `dor.md` included,
     or a board write posts no second proposal,
@@ -6053,7 +6057,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     An invalid split,
     an unreadable reply or a failed run posts none,
     and a not-ready item's readiness comment says "a split couldn't be proposed because" and the reason.
-    For a failed or thrown run the reason is "the coding model gave no answer".
+    For a failed or thrown run the reason is "the coding model gave no answer",
+    and the log gives the run's own reason, such as a request that is too long (#538).
     `splitUnanswered(split)` is true for that outcome.
     Its readiness comment goes under `dedupeKey = "readiness:split-unanswered:" + itemTextHash(item) + ":" + ctx.readinessSha`,
     not the `updatedAt` key,
@@ -6213,21 +6218,50 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     then `statusFor.NotReady`,
     and returns nothing when neither is set.
     `main.ts` passes each source's filing deps as `split.file`.
+  - **Checking what the factory writes before Readiness (#538).**
+    `src/gate/authoring.ts` serves the three places the factory writes an item itself: a retro PBI, a split's child and a rewrite.
+    `rulesPart` is the part of each writing request about the factory's rules:
+    the changes that are rule changes, #426 as the worked example, §7 and §8 as the ones that aren't, how to write an entry,
+    and each file of the rules in a `<factory-rules path="...">` block.
+    `rulesOnMain` reads those files, the spec and each of `FACTORY_POLICY_FILES`.
+    The gate gives them, through `ctx.factoryRules`, only when the `dor.md` the writer is given has a line `RULES_LINE` matches,
+    so another repo's split doesn't carry the factory's spec.
+    The spec is some 400,000 characters, so such a call gets `WITH_RULES_TIMEOUT_MS`, 10 minutes, in place of 2.
+    `authoringFaults(body, dor, read)` runs `checkRuleChanges` over the body's rules section,
+    and, when `dor.md` has a line on the plan task or spec section an item implements, `namesWhatItImplements` over the body.
+    That wants a section or a task by its number or its name, before or after the word, quoted, emphasised or plain, so an issue or a feature file alone isn't enough,
+    and it reads past the text a rule change quotes.
+    A section or task that the body only says is unchanged, not changed or not touched doesn't count either, as in "Spec §5 and §6 are unchanged" or "changes no §6 rule".
+    `withoutExclusions` in `src/gate/excluded-mentions.ts` leaves out such a mention and nothing else, so "Implements spec §6 and leaves §5 unchanged" still names §6.
+    So does "Enforces spec §6's rule that a run never changes a locked feature file", where what stays unchanged is something else.
+    So does "Implements spec §6 as it stands" or "Implements spec §6, which doesn't change":
+    words with no verb of their own, or after "which", leave out only a mention that opens its clause, as in "§5 and §6: unchanged",
+    or one after "leaves" or an opening "with".
+    When the wording could mean either, the mention counts, since the readiness judge still reads the item.
+    In the gate, `sendBack` runs it on each body the coding model wrote and asks for one correction through `rewritePrompt`,
+    whose `by` is then `"check"`, with each fault's reason.
+    The judge isn't asked meanwhile, so no readiness round is recorded.
+    What still fails then stops the split, leaves a filed child's issue unedited, or keeps no proposal.
+    The split's comment gives the reasons, and the log does for the other two, as it does for a rewrite whose reply holds no body.
+    The worker prints the line in `src/worker/start-lines/538.ts` as it starts, as #538's live evidence.
   - **Gating split children (PBI 264).**
     With `ctx.split.file` set,
     a split that isn't kept yet goes through `checkChildren` in `src/gate/readiness.ts` before it's kept or filed.
-    Each child is judged with `ctx.judge` and the parent's `ctx.dor` as the issue it would be filed as:
+    Each child goes through `sendBack` first (#538), and one that still fails isn't judged.
+    Any other is judged with `ctx.judge` and the parent's `ctx.dor` as the issue it would be filed as:
     external id `<parent>/split-<n>`,
     the `childBody` it would be filed with and its criteria from the parent.
     A child whose failures are all `dor.md` lines gets one rewrite.
-    `rewritePrompt(child, dor, failed)` in `src/gate/repair.ts` opens with `REWRITE_HEADING` and carries the `dor.md` text and criteria word for word,
-    the child as fenced JSON and each failed line with the judge's reason,
+    `rewritePrompt(child, dor, failed, "child", rules, by)` in `src/gate/repair.ts` opens with `REWRITE_HEADING` and carries the `dor.md` text and criteria word for word,
+    the child as fenced JSON,
+    each failed line with the judge's reason, or the check's when `by` is `"check"`,
+    and the factory's rules as `main` holds them when `rules` is given (#538),
     and `readRewrite` reads the one `{"body":"..."}` line back.
     The run is the SOP's `models.coding` in judge mode,
     `maxTurns: 1`,
-    a 2-minute timeout,
+    a 2-minute timeout, or `WITH_RULES_TIMEOUT_MS`, 10 minutes, when the request carries the factory's rules (#538),
     and it is recorded as a `split` readiness check against the parent.
-    A run that fails or throws throws,
+    A run that fails or throws throws, with the run's own reason in the error (#538),
     so the item stays Eligible.
     The rewritten child is judged once more.
     When any child still fails,
@@ -6277,7 +6311,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     or one that is the body of a rewrite the owner accepted,
     asks nothing,
     and a standing proposal for it still adds `PROPOSED_NOTE` to the readiness comment.
-    Otherwise `rewritePrompt(item, dor, failed, "item")` opens with `REWRITE_ITEM_HEADING`,
+    Otherwise `rewritePrompt(item, dor, failed, "item", rules, by)` opens with `REWRITE_ITEM_HEADING`,
     carries the body without its criteria section,
     and asks the coding model to keep the body's other sections,
     run as for a split's child.
@@ -6296,6 +6330,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     as `ruleVerdicts` does for the item's own section,
     and a proposal with any entry that has a problem is dropped,
     logging `readiness: the rewrite proposed for item <id> quotes a rule that doesn't hold against main, so it isn't kept`,
+    or, when `sendBack` still found a fault after the rewrite went back (#538), that it still fails, with each reason,
     and the worker prints `readiness: a proposed rewrite is kept only when its rules section holds against main (#880)` (`RULES_HOLD_LINE`) as it starts, beside the other live evidence lines, so no module prints on import.
     `ctx.rewrites.keep` inserts it into `item_rewrite`,
     with a null body when the reply carried none or the proposal was dropped,
@@ -12193,8 +12228,10 @@ from spec §6 rows 1 to 7:
   The line `fileImprovement` prints for each such comment holds the Retro's title and the issue's number, so a PR names it as no check.
   Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria", "missingFact"}`.
   For the factory's repo, `writerPrompt` also carries `readFactoryRules` (PBI 752): the spec at `SPEC_PATH` as `specForWriter` gives it, each section's heading and its text as `specSections` in `src/gate/rule-changes.ts` reads it for the readiness check, then each of `FACTORY_POLICY_FILES` that `main` holds, each file in a `<factory-rules path="...">` block.
-  The prompt tells the writer how to say a rule change under "## Changes the factory's rules", with a Before quoted from those blocks.
-  A spec that `readFile` can't read throws an error naming `SPEC_PATH`, and a written PBI that `holdsPlaceholder` finds "To be filled in" in throws, so neither is filed and the improvement is tried again.
+  The prompt tells the writer which changes are rule changes and how to say one under "## Changes the factory's rules", with a Before quoted from those blocks (`rulesPart` in `src/gate/authoring.ts`).
+  `fileImprovement` runs `authoringFaults` on the draft (#538), and one with a fault goes back to the writer once, as `writerPrompt`'s `back`, with each reason as a JSON line and the draft as fenced JSON.
+  The second draft is filed as written, whatever still fails.
+  A spec that `readFile` can't read throws an error naming `SPEC_PATH`, and a draft, the first or the second, that `holdsPlaceholder` finds "To be filled in" in throws, so neither is filed and the improvement is tried again.
   `retroPbiBody` adds the criteria under "Acceptance criteria", then the problem, the link back (`issueUrl`), each closed covering issue and `filingMarker`.
   The `retro` label is created with `RETRO_LABEL_DEF` just before filing when the repo lacks it.
 - Each improvement handled writes a `retro_filing` row.
@@ -12202,12 +12239,13 @@ from spec §6 rows 1 to 7:
   After `MAX_TRIES` (8) sweeps that left some improvement unhandled, as when a repo has issues turned off, the filing is given up:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
-- Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`, `features/pbi-752-retro-writer-gets-current-rules.feature` and `features/pbi-1028-retro-comments-on-closed-not-planned-issue.feature`.
+- Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`, `features/pbi-752-retro-writer-gets-current-rules.feature`, `features/pbi-538-retro-pbi-rules-section-checked-before-filing.feature` and `features/pbi-1028-retro-comments-on-closed-not-planned-issue.feature`.
 
 **A fix that depends on a fact no record holds waits for a data collection PBI (#1735).**
 The writer's reply gives `missingFact`, `{"fact", "where", "decision"}`, or null when the fix depends on none.
 `parseWrittenPbi` reads a fact that lacks any of the three as no PBI, so that improvement is tried again.
 - `coverFact` in `src/control/retro-filing.ts` runs after the writer and before the retro PBI is filed.
+  When the check before filing sent a draft back (#538), it reads `missingFact` from the second draft, the one that is filed.
   It weighs every issue `RetroTracker.issuesWithLabel` gives for `data-collection`, open and closed, and the ones this filing of the Retro made, through `RetroFilingDeps.coveringFact`.
   `agentCoveringFact` asks about all of them in one call on the coding model, with 800 characters of each body, and makes no call when there are none.
   The newest open one named is the blocker, and when only closed ones are named, the retro PBI links them and has no blocker.

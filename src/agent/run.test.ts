@@ -490,6 +490,8 @@ test("the readiness logic holds the split prompt's own words, with no item in it
   const { splitPrompt } = readinessLogic();
   assert.match(splitPrompt, /Propose splitting it into 2 to 4 smaller child items\./);
   assert.ok(splitPrompt.includes('{"index":1,"criterion":""}'), "the per-criterion line's template is in the logic");
+  assert.match(splitPrompt, /The factory's own rules are the state machine in spec §5/, "the rule list is in the logic (#538)");
+  assert.match(splitPrompt, /For example, #426 asked/, "the worked example is in the logic (#538)");
   assert.ok(!splitPrompt.includes(item.title));
 });
 

@@ -84,6 +84,8 @@ type Ctx = {
   signedIn: string | null;
   page: Answer | null;
   sent: Answer | null;
+  /** Each POST the SPA made from the item page, in order, by the path it called and its JSON body (PBI 411). */
+  posts: { path: string; body: unknown; status: number }[];
   /** The button a press looked for and didn't find, so the Thens can say so. */
   missing: string | null;
   cellApi?: { server: Server; origin: string };
@@ -123,7 +125,7 @@ export async function begin(world: object): Promise<void> {
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
   (world as { pbi365?: Ctx }).pbi365 = {
     stage: "green", greenPushed: null, built: false, signOff: "", askedHead: "", files: [], itemId: "", sourceId: "", runId: "",
-    board: fakeBacklog(), comments: [], signedIn: null, page: null, sent: null, missing: null, ran: false, notRun: null, beforeAsk: [],
+    board: fakeBacklog(), comments: [], signedIn: null, page: null, sent: null, posts: [], missing: null, ran: false, notRun: null, beforeAsk: [],
   };
   await person(world, OWNER, "viewer", true);
 }
@@ -515,7 +517,7 @@ function cellApiOrigin(world: object, x: Ctx): Promise<string> | string {
  * What the run's next claim gets: the item claimed from Queued, as the scheduler claims it, and GET context read as the
  * new cell reads it. The item is put back as it was after, so the Thens that follow see it as the decision left it.
  */
-async function nextClaim(world: object): Promise<Record<string, any> | { notResumed: string }> {
+export async function nextClaim(world: object): Promise<Record<string, any> | { notResumed: string }> {
   const x = await built(world);
   if (x.context) return x.context;
   const now = await state(x);
@@ -534,7 +536,7 @@ async function nextClaim(world: object): Promise<Record<string, any> | { notResu
   return x.context;
 }
 
-function resumed(c: Record<string, any> | { notResumed: string }): Record<string, any> {
+export function resumed(c: Record<string, any> | { notResumed: string }): Record<string, any> {
   assert.ok(!("notResumed" in c), (c as { notResumed: string }).notResumed);
   return c;
 }
@@ -672,7 +674,7 @@ Then("the owner is asked no question about a locked feature file", long, async f
 
 // ---- the item page ----
 
-async function api(world: object): Promise<NonNullable<Ctx["api"]>> {
+export async function api(world: object): Promise<NonNullable<Ctx["api"]>> {
   const x = await built(world);
   x.api ??= apiApp({
     pool: pool(), issuer: TEST_ISSUER, audience: TEST_AUDIENCE, webhookSecret: "pbi-365", readBlob: async () => null, env: {}, verify: testBearer,
@@ -787,6 +789,7 @@ async function callAs(world: object, login: string): Promise<Call> {
     const r = await app.request(path.slice("/bff".length), { ...init, headers });
     if (init?.method === "POST") {
       mine(world).sent = { status: r.status, html: await r.clone().text() };
+      mine(world).posts.push({ path, body: JSON.parse(String(init.body)), status: r.status });
       mine(world).context = undefined;
     }
     return r;

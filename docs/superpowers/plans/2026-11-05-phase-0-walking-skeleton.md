@@ -9565,6 +9565,11 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and no call goes out.
   Every agent call goes through `stageMeter(agent)`,
   which charges it to the stage attempt that `begin` opened and hands the sums and transcript back when `end` closes it.
+  A result's cost and tokens are its session's running totals, which `foldMessages` marks with `sessionTotals`,
+  and a resumed session's go on from the totals its earlier calls left.
+  So the meter keeps each session's total and charges a call that resumes one only for what its result adds,
+  when the result's cost and tokens are all at least that total.
+  A result below it, or a call that ended before any result, is charged whole (#1217).
   A call made while no stage is open throws "An AI call was made while no stage was open" and never reaches the model,
   so no call goes unrecorded (PBI 132).
   `runCell` builds the meter as `stageMeter(agent, api)`.

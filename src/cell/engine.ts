@@ -1073,6 +1073,9 @@ export async function loadInputs(read: (path: string) => Promise<string | null>,
   }
 }
 
+/** #1217: a cost, and the tokens it paid for. */
+type Spend = { costUsd: number; tokensIn: number; tokensOut: number };
+
 /** What a stage attempt's agent calls cost, handed back when the stage closes. */
 export type MeteredStage = {
   stageId: string; attempt: number; costUsd: number; tokensIn: number; tokensOut: number; transcript: string;
@@ -1144,6 +1147,11 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * agent's turn has ended, and each time is reported as progress when one is due, so an agent that ended its turn to wait
  * for a build isn't failed as stalled. `now`, the cell's clock, spaces those reports; every other report is spaced by
  * Date.now(), so a CI wait on a fast clock doesn't report on each poll.
+ *
+ * #1217: a result's cost and tokens are its session's running totals, so a call that resumes a session can give again
+ * what the session's earlier calls were charged for, whether those gave a result or were cut off. The meter keeps each
+ * session's total and charges a resumed call's result only for what it adds. A result below that total carried nothing
+ * over, so it is charged whole. So is a call that ended before its result, whose figures are its own responses' alone.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
   now: () => number = () => Date.now()): {
@@ -1171,6 +1179,25 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   // the attempt reports at most once a minute while a call waits.
   let sentAtCell: number | null = null;
   let openedAtCell = 0;
+  // #1217: what each session's running total stood at when its last call ended, by session id.
+  const totals = new Map<string, Spend>();
+  /** What a call adds to its attempt: all it reported, less what its session's earlier calls were already charged for. */
+  const charge = (resumed: string | undefined, r: AgentResult): Spend => {
+    const own: Spend = { costUsd: r.costUsd, tokensIn: r.tokensIn, tokensOut: r.tokensOut };
+    const before = (resumed === undefined ? undefined : totals.get(resumed)) ?? { costUsd: 0, tokensIn: 0, tokensOut: 0 };
+    // The costs are sums of fractions, so a total carried over unchanged may differ in its last digits.
+    const carried = !!r.sessionTotals && r.costUsd >= before.costUsd - 1e-9 && r.tokensIn >= before.tokensIn && r.tokensOut >= before.tokensOut;
+    const session = r.sessionId ?? resumed;
+    // A result that failed to start may hold zeros, and says nothing of the session's total.
+    const silent = r.tokensIn + r.tokensOut === 0 && r.costUsd === 0;
+    if (session !== undefined && !silent) {
+      totals.set(session, r.sessionTotals ? own
+        : { costUsd: before.costUsd + own.costUsd, tokensIn: before.tokensIn + own.tokensIn, tokensOut: before.tokensOut + own.tokensOut });
+    }
+    return carried
+      ? { costUsd: Math.max(0, own.costUsd - before.costUsd), tokensIn: own.tokensIn - before.tokensIn, tokensOut: own.tokensOut - before.tokensOut }
+      : own;
+  };
   const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
   const send = (stage: MeteredStage) => {
     reportedAt = Date.now();
@@ -1255,9 +1282,10 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
         clearInterval(t);
         calls.delete(lines);
       });
-      stage.costUsd += r.costUsd;
-      stage.tokensIn += r.tokensIn;
-      stage.tokensOut += r.tokensOut;
+      const spent = charge(a.resume, r);
+      stage.costUsd += spent.costUsd;
+      stage.tokensIn += spent.tokensIn;
+      stage.tokensOut += spent.tokensOut;
       stage.transcript += r.transcript;
       if (r.usage) stage.usage = r.usage;
       return r;

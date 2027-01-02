@@ -14161,6 +14161,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   A call that gives its final result is charged the cost in that result.
 
+  A call that resumes a session can give a result that includes what the session's earlier calls spent,
+
+  so it is charged only for what its result adds to what those calls were charged, tokens and cost alike,
+
+  whether they gave a result or were cut off.
+
+  A result below that earlier total carried nothing over, so it is charged whole (#1217).
+
   A call that ends before one, because its time limit passed, its process died, the cell cut it off or the factory stopped it,
 
   is charged for the tokens its responses reported, at the prices of the model that wrote each response,

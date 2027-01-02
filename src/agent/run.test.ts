@@ -196,9 +196,11 @@ test("a call that ends before its result costs what its responses' tokens cost a
   const r = await foldMessages(dying() as never);
   assert.equal(r.ok, false);
   assert.ok(Math.abs(r.costUsd - (0.2 + 0.02 + 0.001 + 0.001)) < 1e-9, String(r.costUsd));
+  assert.equal(r.sessionTotals, undefined, "these are the call's own responses' figures, not its session's total");
   // A result's cost replaces it.
   const done = await fold(msg("m1", "claude-opus-5-5", 50_000, 1000), result("success", false, { "claude-opus-5-5": usage(0.42, 50_000, 1000) }));
   assert.equal(done.costUsd, 0.42);
+  assert.equal(done.sessionTotals, true);
 });
 
 /** #1217: a response as the pinned CLI streams it: the assistant messages carry the placeholder count of message_start. */

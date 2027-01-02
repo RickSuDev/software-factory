@@ -531,6 +531,42 @@ describe("stageMeter", () => {
     assert.equal(meter.close(), null);
   });
 
+  describe("a call that resumes a session is charged only for what it adds (#1217)", () => {
+    type Call = { resume?: string; sessionId?: string; costUsd: number; tokensIn: number; tokensOut: number; sessionTotals?: true };
+    const charged = async (...calls: Call[]) => {
+      const left = [...calls];
+      const meter = stageMeter(async () => ({ ...result(0), sessionId: "s-1", ...left.shift()! }));
+      meter.open("address", 2);
+      for (const c of calls) await meter.ask({ ...args("go"), ...(c.resume ? { resume: c.resume } : {}) });
+      const { costUsd, tokensIn, tokensOut } = meter.close()!;
+      return { costUsd: Number(costUsd.toFixed(6)), tokensIn, tokensOut };
+    };
+    const cutOff: Call = { costUsd: 0.22002, tokensIn: 100_000, tokensOut: 10_001 };
+    const total = (costUsd: number, tokensIn: number, tokensOut: number, resume?: string): Call => ({ costUsd, tokensIn, tokensOut, sessionTotals: true, ...(resume ? { resume } : {}) });
+
+    test("after a cut-off call, a result that includes that call's spend counts it once", async () => {
+      assert.deepEqual(await charged(cutOff, total(0.43004, 150_000, 20_002, "s-1")), { costUsd: 0.43004, tokensIn: 150_000, tokensOut: 20_002 });
+    });
+    test("after calls that gave their results, the last running total is the whole charge", async () => {
+      assert.deepEqual(await charged(total(0.1, 100, 10), total(0.3, 300, 30, "s-1"), total(0.6, 600, 60, "s-1")), { costUsd: 0.6, tokensIn: 600, tokensOut: 60 });
+    });
+    test("a resumed call that is cut off too is charged whole, and the next result counts both once", async () => {
+      const again = { ...cutOff, resume: "s-1" };
+      assert.deepEqual(await charged(cutOff, again), { costUsd: 0.44004, tokensIn: 200_000, tokensOut: 20_002 });
+      assert.deepEqual(await charged(cutOff, again, total(0.65, 250_000, 30_000, "s-1")), { costUsd: 0.65, tokensIn: 250_000, tokensOut: 30_000 });
+    });
+    test("a result below the session's total carried nothing over, so it is charged whole and the next goes on from it", async () => {
+      assert.deepEqual(await charged(cutOff, total(0.1, 12_000, 300, "s-1")), { costUsd: 0.32002, tokensIn: 112_000, tokensOut: 10_301 });
+      assert.deepEqual(await charged(cutOff, total(0.1, 12_000, 300, "s-1"), total(0.15, 20_000, 500, "s-1")), { costUsd: 0.37002, tokensIn: 120_000, tokensOut: 10_501 });
+    });
+    test("a result of zeros leaves the session's total as it was", async () => {
+      assert.deepEqual(await charged(cutOff, total(0, 0, 0, "s-1"), total(0.43004, 150_000, 20_002, "s-1")), { costUsd: 0.43004, tokensIn: 150_000, tokensOut: 20_002 });
+    });
+    test("a call in a session of its own is charged whole", async () => {
+      assert.deepEqual(await charged(cutOff, { ...total(0.43004, 150_000, 20_002), sessionId: "s-2" }), { costUsd: 0.65006, tokensIn: 250_000, tokensOut: 30_003 });
+    });
+  });
+
   test("a call while no stage is open throws, and the model is never asked", async () => {
     const asked: string[] = [];
     const meter = stageMeter(async (a) => { asked.push(a.prompt); return result(0.1); });

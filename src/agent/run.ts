@@ -29,6 +29,12 @@ export type AgentResult = {
   transcript: string;
   /** The session the call ran in, which a later call can resume (PBI 190). */
   sessionId?: string;
+  /**
+   * #1217: the cost and tokens are those of the session's last result message, so for a call that resumed a session they
+   * can include what its earlier calls spent, which `stageMeter` charges once. Absent for a call that ended before any
+   * result, whose figures are its own responses' alone.
+   */
+  sessionTotals?: true;
   /** PBI 545: each tool call the agent was denied, as the result message lists them in `permission_denials`. */
   deniedTools?: DeniedCall[];
   /** PBI 545: the agent's last text message, which a call that ran out of turns has besides its error. */
@@ -680,7 +686,9 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         // #1714: only the last turn's answer counts, so a turn that gives none drops the one before it.
         delete r.answer;
         if (r.ok && m.subtype === "success" && m.structured_output !== undefined) r.answer = m.structured_output;
-        // modelUsage is the run's running total, so the last result holds the whole cost.
+        // modelUsage is the run's running total, so the last result holds the whole cost. A resumed session's goes on from
+        // the total its earlier calls left (#1217).
+        r.sessionTotals = true;
         const models = Object.values(m.modelUsage);
         r.costUsd = models.reduce((s, u) => s + u.costUSD, 0);
         r.tokensIn = models.reduce((s, u) => s + u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens, 0);

@@ -6,7 +6,7 @@
 // Runs on main can overlap, and GitHub can't open an issue only if none is open. So a run that opened one looks again,
 // and closes its own when an older one is open: of the issues opened at once, the one with the lowest number stays.
 // It loads the GitHub client only to open the issue, so without npm ci it still prints its warnings and exits 0.
-import { readFileSync } from "node:fs";
+import { linesOf } from "./lines-of.ts";
 
 /** The most the suite's scenarios may take together: the sum of their own times, however many ran at once. */
 export const SUITE_LIMIT_MS = 100 * 60_000;
@@ -25,15 +25,18 @@ export type ScenarioTime = { name: string; uri: string; line?: number; ms: numbe
 
 type Timestamp = { seconds: number; nanos: number };
 
-/** How long each scenario in a Cucumber Messages report took, all its attempts together. Throws on one it can't use. */
-export function readReport(ndjson: string): ScenarioTime[] {
+/** How long each scenario in a Cucumber Messages report took, all its attempts together. Throws on one it can't use.
+ * It takes the report's lines one at a time, since a large suite's joined report is longer than a string can be. */
+export function readReport(lines: Iterable<string>): ScenarioTime[] {
   const pickles = new Map<string, { name: string; uri: string; location?: { line: number } }>();
   const cases = new Map<string, string>(); // testCase id -> pickle id
   const started = new Map<string, { testCaseId: string; timestamp: Timestamp }>();
   const times = new Map<string, ScenarioTime>(); // by testCase id
   let runs = 0;
   let ended = 0;
-  for (const [i, line] of ndjson.split("\n").entries()) {
+  let at = 0;
+  for (const line of lines) {
+    at++;
     if (!line.trim()) continue;
     let m: Record<string, any> | null;
     try {
@@ -41,21 +44,21 @@ export function readReport(ndjson: string): ScenarioTime[] {
     } catch {
       m = null;
     }
-    if (m === null || typeof m !== "object") throw new Error(`line ${i + 1} isn't a Cucumber message`);
+    if (m === null || typeof m !== "object") throw new Error(`line ${at} isn't a Cucumber message`);
     if (m.testRunStarted) runs++;
     else if (m.testRunFinished) ended++;
-    else if (m.pickle) pickles.set(m.pickle.id, m.pickle);
+    else if (m.pickle) pickles.set(m.pickle.id, { name: m.pickle.name, uri: m.pickle.uri, location: m.pickle.location });
     else if (m.testCase) cases.set(m.testCase.id, m.testCase.pickleId);
     else if (m.testCaseStarted) started.set(m.testCaseStarted.id, m.testCaseStarted);
     else if (m.testCaseFinished) {
       const start = started.get(m.testCaseFinished.testCaseStartedId);
       const pickle = pickles.get(cases.get(start?.testCaseId ?? "") ?? "");
-      if (!start || !pickle) throw new Error(`line ${i + 1} ends a scenario the report doesn't hold`);
+      if (!start || !pickle) throw new Error(`line ${at} ends a scenario the report doesn't hold`);
       const from = start.timestamp;
       const to: Timestamp | undefined = m.testCaseFinished.timestamp;
       // Each part on its own, since a whole timestamp in milliseconds is too large to keep its nanoseconds.
       const ms = Math.round((Number(to?.seconds) - Number(from?.seconds)) * 1000 + (Number(to?.nanos) - Number(from?.nanos)) / 1e6);
-      if (Number.isNaN(ms)) throw new Error(`line ${i + 1} ends a scenario with no time`);
+      if (Number.isNaN(ms)) throw new Error(`line ${at} ends a scenario with no time`);
       const time = times.get(start.testCaseId);
       if (time) time.ms += ms;
       else times.set(start.testCaseId, { name: pickle.name, uri: pickle.uri, line: pickle.location?.line, ms });
@@ -169,7 +172,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: Deps = 
   let scenarios: ScenarioTime[];
   try {
     if (!file) throw Object.assign(new Error("no path given"), { code: "ENOENT" });
-    scenarios = readReport(readFileSync(file, "utf8"));
+    scenarios = readReport(linesOf(file));
   } catch (e) {
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
     print(warning(missing

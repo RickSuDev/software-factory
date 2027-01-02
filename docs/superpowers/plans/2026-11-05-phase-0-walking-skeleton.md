@@ -2869,6 +2869,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so the factory can later judge a commit's scenarios from CI's run.
   `scripts/suite-time.ts <report>` reads such a report, one machine's or several joined (#1099).
   `main` in `src/bdd/time-check.ts` holds its work, and `SUITE_LIMIT_MS`, 100 minutes, and `SCENARIO_LIMIT_MS`, 30 seconds, are its limits.
+  It reads the report a line at a time, with `linesOf` from `src/bdd/lines-of.ts`, since a large suite's joined report is longer than the longest string Node can make.
   It sums each scenario's time from its `testCaseStarted` to its `testCaseFinished`, prints a `::warning::` line for the suite and for each scenario over its limit, and always exits 0.
   When `GITHUB_REF_NAME` is `main`, and no tag, and the suite is over its limit, it opens one issue labelled `factory` through GitHub's REST API with `GH_TOKEN`, which needs `issues: write`,
   and opens none while an open issue holds `ISSUE_MARK`.

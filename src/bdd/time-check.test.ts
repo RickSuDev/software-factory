@@ -1,5 +1,6 @@
 // #1099: the time check's arithmetic, its wording and its calls to GitHub. features/pbi-1099 runs the script itself.
 import assert from "node:assert/strict";
+import { constants } from "node:buffer";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ function report(scenarios: { name: string; attempts: number[] }[], prefix = "a")
 
 describe("reading a report", () => {
   test("a scenario's time is the sum of its attempts, and machines' reports joined into one all count", () => {
-    const times = readReport(report([{ name: "one", attempts: [1_250, 300] }]) + report([{ name: "two", attempts: [30_000] }], "b"));
+    const times = readReport((report([{ name: "one", attempts: [1_250, 300] }]) + report([{ name: "two", attempts: [30_000] }], "b")).split("\n"));
     assert.deepEqual(times, [
       { name: "one", uri: "features/x.feature", line: 1, ms: 1_550 },
       { name: "two", uri: "features/x.feature", line: 1, ms: 30_000 },
@@ -35,14 +36,29 @@ describe("reading a report", () => {
 
   test("a report cut short between two lines, or whose last machine's is, can't be read", () => {
     const cut = report([{ name: "one", attempts: [1] }]).trimEnd().split("\n").slice(0, -1).join("\n");
-    assert.throws(() => readReport(cut), /end of run/);
-    assert.throws(() => readReport(report([{ name: "two", attempts: [1] }], "b") + cut), /end of run/);
+    assert.throws(() => readReport(cut.split("\n")), /end of run/);
+    assert.throws(() => readReport((report([{ name: "two", attempts: [1] }], "b") + cut).split("\n")), /end of run/);
   });
 
   test("JSON that isn't Cucumber's, or a message without its time, can't be read", () => {
-    assert.throws(() => readReport("null\n"), /line 1/);
-    assert.throws(() => readReport("{}\n"), /no test run/);
-    assert.throws(() => readReport(report([{ name: "one", attempts: [1] }]).replace(/"seconds":5/, '"second":5')), /no time/);
+    assert.throws(() => readReport(["null"]), /line 1/);
+    assert.throws(() => readReport(["{}"]), /no test run/);
+    assert.throws(() => readReport(report([{ name: "one", attempts: [1] }]).replace(/"seconds":5/, '"second":5').split("\n")), /no time/);
+    assert.throws(() => readReport(["", '{"testRunStarted":{}}', "", "{"]), /line 4/);
+  });
+
+  test("the lines are taken one at a time, so a report longer than a string can be is still measured", () => {
+    const text = report([{ name: "one", attempts: [1_250] }]).trimEnd().split("\n");
+    const filler = JSON.stringify({ attachment: { body: "x".repeat(1 << 20) } });
+    let length = 0;
+    function* lines() {
+      for (const [i, line] of text.entries()) {
+        if (i === 1) for (; length <= constants.MAX_STRING_LENGTH; length += filler.length) yield filler;
+        yield line;
+      }
+    }
+    assert.deepEqual(readReport(lines()).map((s) => s.ms), [1_250]);
+    assert.ok(length > constants.MAX_STRING_LENGTH);
   });
 });
 

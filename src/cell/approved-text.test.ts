@@ -60,6 +60,19 @@ test("the missing-text block names each text, asks the reviewer for a finding an
   assert.doesNotMatch(missingTextBlock([{ label: "Spec §10", text: "Twice." }], "addresser"), /finding/);
 });
 
+test("#1713: the missing-text block says to leave out the sentences main removed, and only those of a text it names", () => {
+  const missing = [{ label: "Spec §10", text: "It is *tried* twice. The owner is told." }];
+  const change = (label: string, approved: string, current: string | null) => ({ label, place: { kind: "spec" as const, section: label.slice(5) }, sentences: [{ approved, current }] });
+  const changed = [change("Spec §10", "The owner is told.", null), change("Spec §10", "It is tried twice.", "It is tried thrice."), change("Spec §10", "Only the Before says this.", null), change("Spec §6", "The owner is told.", null)];
+  for (const who of ["reviewer", "addresser"] as const) {
+    const b = missingTextBlock(missing, who, changed);
+    assert.match(b, /The branch leaves each one below out[^\n]*\n\n> The owner is told\.\n\n### Spec §10/);
+    assert.equal(missingTextBlock(missing, who, changed.slice(1)), missingTextBlock(missing, who));
+  }
+  assert.match(missingTextBlock(missing, "reviewer", changed), /Give no finding on a text that lacks only such a sentence/);
+  assert.match(missingTextBlock(missing, "addresser", changed), /A text that lacks only such a sentence needs no change/);
+});
+
 test("an After of several lines reaches the block with its lines as written, and is missing from a file that runs them together", async () => {
   const after = "- [ ] The item fits one Sprint.\n- [ ] The item names its owner.";
   const b = ["## Changes the factory's rules", "", "### .factory/dor.md", "", "**Before**", "", "> - [ ] The item fits one Sprint.", "", "**After**", "", after.replace(/^/gm, "> "), ""].join("\n");

@@ -501,7 +501,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const afterReview = await item("S", "Queued", 2, 5);
     await inLoop(afterReview, "open-pr", [...back, "self-review"]);
     const afterOpenPr = await item("O", "Queued", 3, 5);
-    await inLoop(afterOpenPr, "open-pr", [...back, "self-review", "open-pr"]);
+    await inLoop(afterOpenPr, "pr-review", [...back, "self-review", "open-pr"]);
     await item("B", "Queued", 4, 1);
     const keys = await claimKeys(db.pool);
     for (const id of [afterGreen, afterReview, afterOpenPr]) assert.equal(keys.get(id)?.finalStage, true);
@@ -519,7 +519,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
   test("PBI 494: a first claim's run with its PR open, back at green or past open-pr, isn't final-stage", async () => {
     const first = ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr"];
     const ended = await item("F", "Queued", 2, 5);
-    await inLoop(ended, "open-pr", first);
+    await inLoop(ended, "pr-review", first);
     const reviewing = await item("P", "Queued", 5, 5);
     await inLoop(reviewing, "pr-review", [...first, "pr-review"]);
     const backQueued = await item("Q", "Queued", 3, 5);

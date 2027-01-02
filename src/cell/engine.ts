@@ -72,6 +72,12 @@ export type CellContext = {
   lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   /**
+   * #1577: each Definition of Done line's newest verdict in the run, across every earlier claim's checks, whichever check
+   * gave it: its number, its text as it was judged, and `checkedSha`, the commit it was given at. `dodVerdicts` holds the
+   * last check's alone. Absent or empty when no check in the run has given a verdict.
+   */
+  newestDodVerdicts?: (Verdict & { checkedSha: string })[];
+  /**
    * PBI 319: the effort setting as the control plane read it when the cell asked for its context, as it starts. The
    * cell passes it on every agent call it makes, for every stage, until it ends.
    */

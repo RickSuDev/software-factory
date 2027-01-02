@@ -6582,8 +6582,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     When `lastPassedCheck`, which reads the item's newest `judge` row with no `child`, gives the same sha,
     it returns the kept reply and logs "skipped the readiness check of item N: nothing it reads has changed since its last passing check".
     The gate then runs as usual on that reply, so the engine rules, the rule changes' Before, the owner's approval and an unanswered split still apply.
-    A skip reports no spend, so it records no check.
+    A skip reports no spend, so it records no judge call.
     Its readiness record is saved only when it differs from the item's newest one, as once the owner has approved.
+    Such a record has no `call` in its `ReadinessEntry`, as one from a check that an engine rule failed first has none,
+    so the Retro says the item was checked "with no judge call on record" and not judged,
+    and `judgedChecks` gives it `noJudgeCall`, which the item page shows.
+    A check that an engine rule failed first writes no `judge` row, so the pass before it still counts.
     A newest row with no sha, as for a check that failed, threw or ran before #526, has the judge asked.
     So does a sha or a row that can't be worked out or read, which is logged.
     When only the read failed, a pass that follows is kept with its sha as usual.
@@ -11969,6 +11973,7 @@ from spec §6 rows 1 to 7:
       a table of the `dor.md` lines, a table of the acceptance criteria, and the open questions or "No open questions".
       A check with no record shows its judge call's verdict and says that what it judged wasn't recorded,
       or that nothing was judged when the call failed.
+      A check whose record has no judge call (`noJudgeCall`) says "No judge call is on record for this check." (#526).
       `GET /v1/items/{id}` answers the newest 50 (`JUDGED_SHOWN`), calls without a record included, as `judged`, and the number of older ones as `judgedOlder`, both from `judgedChecks`.
       It lists the checks from `recordHeads`, which holds only each record's id, time and verdict, and reads whole only the records it answers.
       When there are older ones, a line above the records says how many aren't shown;
@@ -12578,7 +12583,7 @@ from spec §6 rows 1 to 7:
 - The board mirror's `mirroredStatus` shows a closed item's final stage where the field map names a status for it, and its state's otherwise.
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
-  `stageRecords` gives each readiness check with its whole readiness record, or its verdict and that what it judged wasn't recorded, within the limits below (#528), each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
+  `stageRecords` gives each readiness check with its whole readiness record, or its verdict and that what it judged wasn't recorded, within the limits below (#528), and "checked the item ... with no judge call on record" in place of "judged the item" for a record with no judge call, such as a skipped check's (#526), each stage attempt's transcript with its status, start and end time, tokens, cost and last message, a Red attempt's wall time in minutes and number of test runs (#524), each CI failure an attempt fixed, each question with its answer, and each CI re-run.
   #528: `readinessInputs` bounds what the readiness checks take in the prompt, since an item can be checked on every poll.
   The check given whole and the newest one with a readiness record are always in full, and their sizes come out of `RETRO_READINESS_LIMIT` (60,000 characters) first.
   The others are in full, newest first, until one doesn't fit.

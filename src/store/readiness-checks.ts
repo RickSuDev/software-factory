@@ -69,9 +69,10 @@ export async function keepPassedCheck(c: pg.Pool | pg.PoolClient, checkId: strin
 }
 
 /**
- * What the item's last readiness check judged, when that check passed (#526). Null when the item has no check, when its
- * last one failed or didn't finish, and when it passed before the factory kept what was judged. A split check, and a
- * check of a proposed split child, isn't the item's own.
+ * What the last check that asked the judge about the item judged, when that check passed (#526). Null when no check
+ * asked it, when the last one that did failed or didn't finish, and when it passed before the factory kept what was
+ * judged. A later check that an engine rule failed first asked no judge, so it changes nothing here. A split check, and
+ * a check of a proposed split child, isn't the item's own.
  */
 export async function lastPassedCheck(c: pg.Pool | pg.PoolClient, itemId: string): Promise<PassedCheck | null> {
   const last = (await c.query<{ judgedSha: string | null; reply: string | null }>(

@@ -406,6 +406,7 @@ const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 /**
  * The records of the item's runs a Retro cites, in the order they were kept:
  * - Each readiness check, under Readiness, with when it ran and its whole record (#528), or its verdict when it has none.
+ *   One with no judge call on record, such as a skipped one (#526), says so.
  *   A split check has what came of it in place of a verdict (#597). What they take between them is bounded: see readinessInputs.
  * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
  *   (#1052) When `sources.transcript` finds its stored transcript, the record holds its digest, and when none is
@@ -786,19 +787,26 @@ function readinessInputs(
       + [...counts].map(([what, n]) => `${n} x ${what}`).join("; ")), ...listed];
 }
 
+/**
+ * What a check that wrote a record with no judge call is said to be (#526): one skipped because nothing it reads had
+ * changed, or one an engine rule failed first. It asked no judge, so it never reads as the item judged once more.
+ */
+const NO_JUDGE_CALL = "with no judge call on record";
+
 /** #528: one readiness check in full: when it ran and its whole record, or its verdict when it has none. */
 function readinessText({ at, call }: ReadinessEntry, record: ReadinessRecord | undefined, cut: Cut): string {
   if (call?.kind === "split") return `asked the coding model at ${iso(at)}: ${splitText(call.split ?? null, cut)}`;
   const what = call?.child ? `the split child ${quoted(call.child)}` : "the item";
   const judged = record ? readinessRecordText(record)
     : `${verdictText(call?.verdict ?? null, cut)}${call && judgedItem(call) && call.verdict?.outcome !== "error" ? ". What this check judged wasn't recorded" : ""}`;
-  return `judged ${what} at ${iso(at)}: ${judged}`;
+  return call ? `judged ${what} at ${iso(at)}: ${judged}` : `checked ${what} at ${iso(at)} ${NO_JUDGE_CALL}: ${judged}`;
 }
 
 /** #528: a readiness check's outcome in a few words, with none of the judge's or the item's text. */
 function readinessOutcome({ call, record }: ReadinessEntry): string {
   if (call?.kind === "split") return `a split check, ${call.split?.outcome ?? "its outcome wasn't kept"}`;
-  return `judged ${call?.child ? "a split child" : "the item"}, ${record?.verdict ?? call?.verdict?.outcome ?? "its verdict wasn't kept"}`;
+  if (!call) return `checked the item ${NO_JUDGE_CALL}, ${record?.verdict ?? "its verdict wasn't kept"}`;
+  return `judged ${call.child ? "a split child" : "the item"}, ${record?.verdict ?? call.verdict?.outcome ?? "its verdict wasn't kept"}`;
 }
 
 /**

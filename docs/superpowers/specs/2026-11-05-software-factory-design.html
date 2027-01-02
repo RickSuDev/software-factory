@@ -1987,6 +1987,8 @@ stateDiagram-v2
 
     each readiness check with when it ran and its whole readiness record, or its verdict when it has none, within the limit below (#528),
 
+    and that no judge call is on record for a check that has none, as one skipped because nothing had changed (#526),
+
     a split check with what came of it in place of a verdict (#597),
 
     each stage attempt's transcript with how it ended,
@@ -9310,7 +9312,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <li><b>Repeat readiness checks.</b>
 
-    The factory doesn't send an item to the readiness judge again while nothing the judge reads has changed since the item's last check passed (#526).
+    The factory doesn't send an item to the readiness judge again while nothing the judge reads has changed since it last passed the item (#526).
 
     When a check passes, the poller keeps the judge's reply on that check's record, with a fingerprint of what the judge read:
 
@@ -9328,13 +9330,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the worker's log names the item and says nothing has changed since its last passing check.
 
-    A skipped check costs nothing and adds no check to the item's record.
+    A skipped check costs nothing and adds no judge call to the item's record.
 
     Its readiness record is saved only when it differs from the item's newest one (#528),
 
     as when the owner has approved the rule changes since, so an item is still queued only on a passed record.
 
-    The judge is asked when the fingerprint differs, when the item's last check failed or didn't finish,
+    The item page and the Retro show a record it saves as a check with no judge call on record.
+
+    The judge is asked when the fingerprint differs, when the last check that asked it about the item failed or didn't finish,
 
     when the item has no passing check that says what was judged, and when the factory can't tell whether anything changed.
 
@@ -10211,6 +10215,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and the open questions, or that there are none.
 
       A check from before records were kept says that what it judged wasn't recorded.
+
+      A check with no judge call on record, as one skipped because nothing had changed (#526) or one an engine rule failed first, says so.
 
       An item can be checked on every poll, so only the newest 50 checks show this way,
 

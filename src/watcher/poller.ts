@@ -146,11 +146,11 @@ export function judgedSha(fi: FactoryItem, dor: Policy, logic: ReadinessLogic): 
 }
 
 /**
- * #526: the gate's judge and record of checks for the item `itemId`. While what the judge would read is what the item's
- * last check passed on, the judge isn't asked: the gate gets the reply that check got, so the engine's own rules, the
- * owner's approval and a split still owed apply as after any check. That costs nothing, so no check is recorded, and its
- * readiness record is saved only when it says something new, such as that the owner has approved. When the last check
- * can't be read or compared, the judge is asked.
+ * #526: the gate's judge and record of checks for the item `itemId`. While what the judge would read is what it passed
+ * the item on when it was last asked, it isn't asked: the gate gets the reply that check got, so the engine's own rules, the
+ * owner's approval and a split still owed apply as after any check. That costs nothing, so no judge call is recorded, and
+ * its readiness record is saved only when it says something new, such as that the owner has approved. When the last
+ * judge call can't be read or compared, the judge is asked.
  */
 function oncePerPass(pool: pg.Pool, itemId: string, judge: GateContext["judge"], logic: ReadinessLogic): Required<Pick<GateContext, "judge" | "recordCheck" | "keepPass" | "saveRecord">> {
   let asked: { sha: string; checkId?: string } | null = null;

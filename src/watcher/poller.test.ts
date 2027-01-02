@@ -15,8 +15,10 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts";
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
+import { stageRecords } from "../control/retro.ts";
+import { readinessChecks } from "../store/readiness-checks.ts";
 import { RULE_CHANGE_APPROVED } from "../store/rule-changes.ts";
-import { readinessRecords } from "../store/readiness-records.ts";
+import { judgedChecks, readinessRecords } from "../store/readiness-records.ts";
 import { criteriaHash, pollOnce, readinessFingerprint, REQUEUED_FOR_ADDRESS, REQUEUED_FOR_GREEN } from "./poller.ts";
 
 const REPO = "octo/repo";
@@ -656,6 +658,50 @@ describe("pollOnce", dbTest, () => {
     await gateAgain(ext);
     assert.deepEqual(await records(), saved);
     assert.equal(judged.length, 1);
+  });
+
+  /** What the Retro and the item page say of each of the item's checks: how it was checked, its verdict, and whether no judge call is on record. */
+  async function checksShown(id: string): Promise<{ retro: string[]; page: [string | undefined, boolean][] }> {
+    const retro = (await stageRecords(db.pool, id)).filter((r) => r.stage === "Readiness")
+      .map((r) => r.detail!.replace(/ at \S+Z/, "").split(". ")[0]);
+    const { judged: shown } = await judgedChecks(db.pool, id, await readinessChecks(db.pool, id));
+    return { retro, page: shown.map((c) => [c.record?.verdict, c.noJudgeCall ?? false]) };
+  }
+
+  test("a check skipped after the owner's approval isn't shown as one more judged check (#526)", async () => {
+    const text = "A lease lasts ten minutes.";
+    const ext = await seed({
+      body: `Shorter leases.\n\n## Changes the factory's rules\n\n### Spec §6\n\n**Before**\n> ${text}\n\n**After**\n> A lease lasts five minutes.\n`,
+      acceptanceCriteria: ["A lease lasts five minutes"],
+    });
+    const spec = `<html><body><section id="s06"><h2><span class="n">06</span>S</h2><p>${text}</p></section></body></html>`;
+    const factoryRepo = { readFile: async (_ref: string, path: string) => (path.endsWith(".html") ? spec : null) };
+    const poll = () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge: metered, sourceId, factoryRepo });
+    await poll();
+    const { id } = await row(ext);
+    const changes = (await db.pool.query("select rule_changes from item where id = $1", [id])).rows[0].rule_changes;
+    await db.pool.query("insert into event (item_id, actor, actor_id, kind, payload) values ($1, 'system', 'x', $2, $3)",
+      [id, RULE_CHANGE_APPROVED, JSON.stringify({ rulesHash: ruleChangesHash(changes) })]);
+    await db.pool.query("update item set state = 'Eligible' where id = $1", [id]);
+    await poll();
+    assert.equal(judged.length, 1);
+    assert.deepEqual(await checksShown(id), {
+      retro: ["judged the item: verdict: failed", "checked the item with no judge call on record: verdict: passed"],
+      page: [["failed", false], ["passed", true]],
+    });
+  });
+
+  test("a check that an engine rule failed asked no judge, so the pass before it still counts (#526)", async () => {
+    const ext = await seed();
+    await gateAgain(ext);
+    commit("c2", { ...files, ".factory/config.yml": "bdd: none\n" });
+    await gateAgain(ext);
+    assert.equal((await row(ext)).state, "NotReady");
+    commit("c3", files);
+    await gateAgain(ext);
+    assert.equal((await row(ext)).state, "Queued");
+    assert.equal(judged.length, 1);
+    assert.deepEqual((await checksShown((await row(ext)).id)).page, [["passed", false], ["failed", true], ["passed", true]]);
   });
 
   test("an oversized item whose split got no answer stays Eligible, and the next poll asks again and posts it", async () => {

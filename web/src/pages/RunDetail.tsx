@@ -99,6 +99,7 @@ function Judged({ c, zone }: { c: JudgedCheck; zone: string }) {
   return (
     <article className="mt-4 border-t pt-2">
       <p className="font-medium"><Time at={c.at} zone={zone} /> {`Verdict: ${verdict}`}</p>
+      {c.noJudgeCall && <p className="text-muted-foreground">No judge call is on record for this check.</p>}
       {!r ? (
         <p className="text-muted-foreground">{c.verdict?.outcome === "error" ? "The judge gave no answer, so nothing was judged." : "What this check judged wasn't recorded."}</p>
       ) : (

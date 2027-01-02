@@ -194,6 +194,8 @@ export type ReadinessCheck = {
 /** #528: one readiness check of the item, with the record of what it judged and why, or null when none was kept. */
 export type JudgedCheck = {
   at: string; verdict?: CheckVerdict;
+  /** #526: set when no judge call is on record for the check, such as one skipped because nothing had changed. */
+  noJudgeCall?: true;
   record: {
     verdict: "passed" | "failed";
     criteria: { line: string; result: "passed" | "failed"; reason: string }[];

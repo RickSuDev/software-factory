@@ -85,6 +85,14 @@ describe("readiness records (#528)", dbTest, () => {
       { judged: [{ at: at(1), record: null, verdict: { outcome: "passed" } }], judgedOlder: 0 });
   });
 
+  test("a check with no judge call on record says so, and one the judge answered doesn't (#526)", async () => {
+    const id = await item();
+    for (const h of [1, 2]) await saveReadinessRecord(db.pool, id, record(h));
+    assert.deepEqual((await judgedChecks(db.pool, id, [call(1)])).judged, [
+      { at: at(1), record: record(1), verdict: { outcome: "passed" } }, { at: at(2), record: record(2), noJudgeCall: true },
+    ]);
+  });
+
   test("an item with more checks than the page shows gives the newest ones, oldest first, and counts the rest", async () => {
     const id = await item();
     for (let h = 1; h <= JUDGED_SHOWN; h++) await saveReadinessRecord(db.pool, id, record(h));

@@ -344,6 +344,9 @@ test("Run detail says why a check failed besides its dor.md lines, and that a fa
   assert.match(errored, /The judge gave no answer, so nothing was judged\./);
   assert.doesNotMatch(errored, /wasn&#x27;t recorded/);
   assert.match(check({ record: null }), /What this check judged wasn&#x27;t recorded\./);
+  // #526: a skipped check's record doesn't read as one more judged check.
+  assert.match(check({ record, noJudgeCall: true }), /No judge call is on record for this check\./);
+  assert.doesNotMatch(check({ record }), /No judge call/);
 });
 
 test("Run detail says how many older readiness checks it leaves out, and nothing when it shows them all (#528)", async () => {

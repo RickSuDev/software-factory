@@ -76,8 +76,11 @@ export interface BacklogAdapter {
   readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<IssueStanding>;
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
-  /** #1731: every issue that blocks the item, the closed ones included. `repo` is as in `openDependencies`. */
-  blockers?(externalId: string, repo?: string | null): Promise<Blocker[]>;
+  /**
+   * #1731: every issue that blocks the item, the closed ones included, and `openDependencies` is the open ones of them.
+   * The poll reads only this one. `repo` is as in `openDependencies`.
+   */
+  blockers(externalId: string, repo?: string | null): Promise<Blocker[]>;
   claim(externalId: string): Promise<void>;
   /** Clears the in-progress marker. Given the issue's `repo`, it goes straight to the issue, as `comment` does (PBI 583). */
   release(externalId: string, repo?: string | null): Promise<void>;

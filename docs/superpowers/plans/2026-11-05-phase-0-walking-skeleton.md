@@ -4518,7 +4518,7 @@ export interface BacklogAdapter {
   getItem(externalId: string): Promise<FactoryItem | null>;
   readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true; closedBy?: string; closedAt?: string; comments?: { login: string; body: string; postedAt: string }[] }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), whether it was deleted (PBI 579), and who closed it and when, with the comments around the close when closeComments asks (#879)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
-  blockers?(externalId: string, repo?: string | null): Promise<{ externalId: string; repo: string | null; open: boolean; closedAs?: "completed" | "not_planned" | "duplicate"; labels: string[]; body: string }[]>; // every issue that blocks the item, the closed ones included (#1731)
+  blockers(externalId: string, repo?: string | null): Promise<{ externalId: string; repo: string | null; open: boolean; closedAs?: "completed" | "not_planned" | "duplicate"; labels: string[]; body: string }[]>; // every issue that blocks the item, the closed ones included, and openDependencies is the open ones of them (#1731)
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null, mentions?: string[]): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583); mentions: the logins the text mentions on purpose (#1560)
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>; removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>; // one already on, or already off, changes nothing (#1548)
@@ -4601,8 +4601,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   so `fake.test.ts` passes it straight to `backlogContract`.
   Its cursor is a change counter,
   so a `listEligible` from the returned cursor sees only items changed since.
-  Its `openDependencies` returns what `setDependencies(externalId, open)` last set for that item,
-  and an empty list before that.
+  Its `blockers` gives the issues `setDependencies(externalId, blockers)` last set for that item,
+  each open until it's closed on the fake board, and an empty list before that,
+  and its `openDependencies` gives the open ones of them (#1731).
   It also exports `fakeRepoHost()`,
   an in-memory `RepoHost` holding PRs,
   checks,
@@ -5034,7 +5035,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and when the backlog hands back its `board`,
     each later step looks its items up there,
     not through `getItem`,
-    and passes `openDependencies` the item's repo from it.
+    and passes `blockers` the item's repo from it.
     An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
     An item missing from that read isn't withdrawn on that alone (PBI 520):
     step 3 reads its issue through `readIssue`,
@@ -5118,12 +5119,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so it stays under Waiting on you with a fresh 5-day limit.
     Any other move out of NeedsInput or Abandoned, or to a state other than Queued, InProgress, InReview or NeedsInput, clears both columns.
     A Split parent's child therefore closes only on its own issue's word;
-  - writes `openDependencies` into `item.blocked_by` for every Queued,
+  - reads `blockers` and writes the open ones into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,
     so `claimNext` skips an item while any dependency is open,
     a reopened one included (Task 5).
-    An adapter with `blockers` is read through that instead, so the closed ones are seen too,
-    and each that `dataWait` finds short of its data goes into `item.waits_for_data` (#1731, below);
+    Each closed one that `dataWait` finds short of its data goes into `item.waits_for_data` (#1731, below).
+    Every adapter has `blockers`, so none can leave that wait out;
   - runs `gate` on every Eligible item;
   - moves each Split parent whose filed children are all Done to Done (PBI 226),
     counting a child whose issue was closed as completed as Done, whatever state the factory holds it in (PBI 426),
@@ -5142,13 +5143,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so a second `pollOnce` with no changes upserts nothing.
   - A paused `backlog_source` is skipped.
   - **Dependencies.**
-    A Queued item whose `openDependencies` returns `["12"]` gets `blocked_by = {12}`,
+    A Queued item whose `blockers` gives the open issue 12 gets `blocked_by = {12}`,
     and the next poll,
     with the list empty,
     clears it.
   - **Gate.**
     An Eligible item that passes `gate` moves to Queued through `ready`,
-    with `item.blocked_by` set to its `openDependencies`, and `item.waits_for_data` to the data it waits for (#1731), in the same write,
+    with `item.blocked_by` set to its open blockers, and `item.waits_for_data` to the data it waits for (#1731), in the same write,
     so a blocked item is never claimable before the next poll reads them (PBI 237).
     One that fails moves to NotReady through `readiness_failed` with a reasons comment.
     The gate's `configValid` comes from `parseRepoConfig` on the repo's `.factory/config.yml` at the default branch.
@@ -12569,6 +12570,7 @@ The second draft is filed as written, its data collection PBI included.
 - `pollOnce` takes `PollDeps.factory`, the worker's `runningFactory`, and starts no count without it.
   Before it checks the items it holds, it calls `startCount` in `src/store/data-count.ts` for each Done item with the label and no `data_count` row.
   The row is written once `holdsCommit` says the running commit holds every merge of the item in the factory's own repo, a split item's children's included.
+  Its `since` is the clock's time as the row is written, not as the poll began, so what ended before the PBI was Done, its own move to Done included, never counts.
   `startCount` looks the item up by repo and number on every board, so a PBI another board holds is held to the same rules.
   With the factory's repo unknown, a PBI with any merge gets no row.
   `blockerWaits` also calls `startCount` for each blocker closed as completed, so one a person finished by hand, with no item or an Abandoned or Failed one, is counted from then, or from when the running commit holds any merge it has.

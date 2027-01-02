@@ -112,11 +112,12 @@ async function realPoll(k: Ctx, c: Ctx144): Promise<void> {
   assert.equal(c.repo, REPO, `the scenario's repo is ${c.repo}`);
   const adapter: BacklogAdapter = {
     ...c.fake.adapter,
-    // A child's open blockers, as GitHub's blocked-by relation reads them.
-    async openDependencies(id: string) {
-      const open: string[] = [];
-      for (const b of c.blocks.get(id) ?? []) if (!(await c.fake.adapter.getItem(b))?.closed) open.push(b);
-      return open;
+    // A child's blockers, as GitHub's blocked-by relation reads them.
+    async blockers(id: string) {
+      return Promise.all([...(c.blocks.get(id) ?? [])].map(async (b) => {
+        const fi = await c.fake.adapter.getItem(b);
+        return { externalId: b, repo: fi?.repo ?? null, open: !fi?.closed, labels: fi?.labels ?? [], body: fi?.body ?? "" };
+      }));
     },
     async comment(id: string, body: string, key: string) {
       if (id === c.parentId && !body.startsWith(SPLIT_HEADING)) refuse(c, "comment", "parent");

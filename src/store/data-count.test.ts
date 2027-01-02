@@ -53,7 +53,7 @@ describe("the count of a data collection PBI", dbTest, () => {
   }
   /** A factory running `sha`, or nothing it can tell, over the commits `holds` lists. */
   const deps = (sha: string | null, holds: string[] = [], now = T0): CountingDeps => ({
-    pool: db.pool, sourceId: source, now, factory: { repo: "Acme/Factory", commit: async () => (sha ? { sha } : null) },
+    pool: db.pool, sourceId: source, now: () => now, factory: { repo: "Acme/Factory", commit: async () => (sha ? { sha } : null) },
     repoHost: { holdsCommit: async (_r, _s, ancestor) => holds.includes(ancestor) },
   });
   const since = async (ext: string) =>
@@ -128,7 +128,7 @@ describe("the count of a data collection PBI", dbTest, () => {
   /** One poll's read of issue 400 as a blocker of an item. */
   const readAs = (open: boolean, now: Date, line = "7 days") => {
     const d = deps("run", ["m1"], now);
-    return blockerWaits(db.pool, now, d)(closed("400", line, { open }));
+    return blockerWaits(db.pool, d.now, d)(closed("400", line, { open }));
   };
 
   test("one closed by mistake and reopened starts a new count once it's closed again", async () => {
@@ -144,6 +144,28 @@ describe("the count of a data collection PBI", dbTest, () => {
     assert.equal((await readAs(false, later(30 * DAY)))?.have, 0);
     assert.equal((await readAs(false, later(31 * DAY)))?.have, 1, "a later poll keeps the count");
   });
+
+  for (const [line, what] of [["1 finished items", "its own move to Done"], ["1 red attempts", "an attempt that ended before it was Done"], ["1 days", "a day that passed before it was Done"]]) {
+    test(`one that reaches Done while the poll runs starts its count then, without ${what}`, async () => {
+      const id = await item("400", "Accepted", "m1");
+      const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+      let now = T0;
+      const d = { ...deps("run", ["m1"]), now: () => now };
+      const waitOf = blockerWaits(db.pool, d.now, d);
+      const doneAt = later(2 * DAY);
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at) values ($1, 'red', 1, 'passed', $2, $3)", [run, T0, later(DAY)]);
+      await db.pool.query("update item set state = 'Done' where id = $1", [id]);
+      await db.pool.query(
+        "insert into event (item_id, actor, actor_id, kind, payload, at) values ($1, 'system', 'unit', 'transition', $2, $3)", [id, JSON.stringify({ from: "Accepted", to: "Done" }), doneAt]);
+      now = later(2 * DAY + 1);
+      assert.equal((await waitOf(closed("400", line)))?.have, 0);
+      assert.deepEqual(await since("400"), now);
+      const started = now;
+      now = later(2 * DAY + 1000);
+      assert.equal((await blockerWaits(db.pool, d.now, d)(closed("400", line)))?.have, 0, "the next poll finds the same");
+      assert.deepEqual(await since("400"), started);
+    });
+  }
 
   test("one with no item that is reopened loses its count, whatever its amount", async () => {
     await readAs(false, T0);

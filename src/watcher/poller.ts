@@ -609,7 +609,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // 2b. #1731: the count of each data collection PBI that is Done starts once the factory runs its merge, whether or not an
   //     item waits for it yet. None with a merge to look for starts when what the factory runs isn't known.
   //     First the count of each one that was closed before it was finished, and is open again, goes.
-  const now = deps.clock?.now() ?? new Date();
+  //     The time is read as each count starts, since the items move on while the poll's reads and judge calls run.
+  const now = () => deps.clock?.now() ?? new Date();
   await each([sourceId], () => "dropping the counts of reopened data collection items", () => dropReopened(pool, (p) => {
     const fi = onBoard?.get(p.externalId);
     return fi !== undefined && !fi.closed && fi.repo?.toLowerCase() === p.repo;
@@ -625,7 +626,6 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   const waitOf = blockerWaits(pool, now, counting);
   // What blocks an item: its open dependencies, and the closed data collection PBIs whose data isn't all in (#1731).
   const blocking = async (fi: FactoryItem): Promise<{ open: string[]; waits: DataWait[] }> => {
-    if (!adapter.blockers) return { open: await adapter.openDependencies(fi.externalId, fi.repo), waits: [] };
     const blockers = await adapter.blockers(fi.externalId, fi.repo);
     const waits: DataWait[] = [];
     for (const b of blockers) {

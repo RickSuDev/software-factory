@@ -361,7 +361,7 @@ async function realPoll(world: object, real: Real, c: Ctx144): Promise<void> {
   for (const i of c.filed) real.before.set(i.externalId, (await c.fake.comments(i.externalId)).length);
   const adapter: BacklogAdapter = {
     ...c.fake.adapter,
-    async openDependencies() {
+    async blockers() {
       return [];
     },
   };

@@ -7303,6 +7303,8 @@ Feature: Export invoices to CSV
 
         Counting starts at the first poll that finds the PBI Done and the factory running a commit that holds its merge, since attempts by older code record nothing new.
 
+        It starts at the moment that poll finds it, not when the poll began, so nothing that ended before the PBI was Done counts.
+
         A PBI whose merge is in another repo than the factory's own is held to no commit, as that code never runs in the factory.
 
         When the factory can't tell which repo is its own, no PBI with a merge starts counting.

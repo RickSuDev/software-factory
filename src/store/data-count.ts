@@ -63,13 +63,14 @@ export type RunningCode = { repo: string | null; commit(): Promise<{ sha: string
 export type CommitMemo = Map<string, { holds: boolean; at: number }>;
 export const COMMIT_REREAD_MS = 60 * 60_000;
 
-export type CountingDeps = { pool: pg.Pool; sourceId: string; repoHost: Pick<RepoHost, "holdsCommit">; factory: RunningCode; now: Date; memo?: CommitMemo };
+/** `now` is asked as each count starts, never once for a whole poll: a PBI can reach Done while the poll runs. */
+export type CountingDeps = { pool: pg.Pool; sourceId: string; repoHost: Pick<RepoHost, "holdsCommit">; factory: RunningCode; now: () => Date; memo?: CommitMemo };
 
 /** Whether the running commit `sha` holds `merge`, asking GitHub only when the memo can't say. */
 async function runs(d: CountingDeps, repo: string, sha: string, merge: string): Promise<boolean> {
   if (sha === merge) return true;
   const key = `${repo.toLowerCase()} ${sha} ${merge}`;
-  const at = d.now.getTime();
+  const at = d.now().getTime();
   const kept = d.memo?.get(key);
   if (kept && (kept.holds || at - kept.at < COMMIT_REREAD_MS)) return kept.holds;
   const holds = (await d.repoHost.holdsCommit?.(repo, sha, merge)) ?? false;
@@ -117,8 +118,9 @@ export async function dropReopened(pool: pg.Pool, isOpen: (p: { externalId: stri
 const GIVEN_UP = ["Abandoned", "Failed"];
 
 /**
- * Starts the count of a data collection PBI at `now`, unless it has started or can't yet. An item the factory holds, on
- * any board, must be Done, and the running commit must hold each of its merges in the factory's own repo, those of a
+ * Starts the count of a data collection PBI, unless it has started or can't yet. It starts at the time it is once all
+ * of this is found, so nothing that ended before then counts, the PBI's own move to Done included. An item the factory
+ * holds, on any board, must be Done, and the running commit must hold each of its merges in the factory's own repo, those of a
  * split item's children included. Code merged into another repo never runs in the factory, so it's held to no commit.
  * With the factory's repo unknown, no merge can be told to be another repo's, so a PBI with one doesn't start. `closed`
  * says its issue is closed as completed: one the factory doesn't hold, or that is Abandoned or Failed, was finished by
@@ -149,15 +151,16 @@ export async function startCount(d: CountingDeps, p: { externalId: string; repo:
   }
   await d.pool.query(
     "insert into data_count (source_id, repo, external_id, since) values ($1, lower($2), $3, $4) on conflict do nothing",
-    [d.sourceId, p.repo, p.externalId, d.now],
+    [d.sourceId, p.repo, p.externalId, d.now()],
   );
 }
 
 /**
  * One poll's answer to what each blocker still waits for. However many items a PBI blocks, its count is started and read
- * once. With no `counting`, no count starts. One that is open again loses a count its earlier close started.
+ * once, at the time `now` gives then. With no `counting`, no count starts. One that is open again loses a count its
+ * earlier close started.
  */
-export function blockerWaits(pool: pg.Pool, now: Date, counting?: CountingDeps): (i: DataIssue) => Promise<DataWait | null> {
+export function blockerWaits(pool: pg.Pool, now: () => Date, counting?: CountingDeps): (i: DataIssue) => Promise<DataWait | null> {
   const asked = new Map<string, Promise<DataWait | null>>();
   const read = async (i: DataIssue) => {
     if (i.open) {
@@ -165,7 +168,7 @@ export function blockerWaits(pool: pg.Pool, now: Date, counting?: CountingDeps):
       return null;
     }
     if (counting) await startCount(counting, i, true);
-    return dataWait(pool, i, now);
+    return dataWait(pool, i, now());
   };
   return async (i) => {
     if (!i.open && amountHeldTo(i) === null) return null;

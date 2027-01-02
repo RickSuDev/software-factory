@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { BacklogAdapter, FactoryItem } from "./types.ts";
 
-/** What a contract case gets from `make`: the adapter, a way to add an item, and a way to read an item's comments. */
+/** What a contract case gets from `make`: the adapter, a way to add an item, to read an item's comments, and to block one item by another. */
 export type ContractTarget = {
   adapter: BacklogAdapter;
   seed(item: Partial<FactoryItem>): Promise<string>;
   comments(externalId: string): Promise<string[]>;
+  /** Records on the backlog that the item is blocked by `blocker`, both seeded. */
+  block(externalId: string, blocker: string): Promise<void>;
 };
 
 export const OPT_IN_LABEL = "factory";
@@ -64,6 +66,22 @@ export function backlogContract(name: string, make: () => Promise<ContractTarget
         assert.deepEqual(t.adapter.parseWebhook({ "x-github-event": "nonsense" }, body), { kind: "ignored" });
       }
       assert.deepEqual(t.adapter.parseWebhook({}, undefined), { kind: "ignored" });
+    });
+
+    test("blockers gives an item's open and closed blockers, and openDependencies only the open ones (#1731)", async () => {
+      const t = await make();
+      const [id, open, done] = [await t.seed({ labels: [OPT_IN_LABEL] }), await t.seed({ labels: [OPT_IN_LABEL] }), await t.seed({ labels: [OPT_IN_LABEL], body: "## Enough data\n\n7 days" })];
+      assert.deepEqual(await t.adapter.blockers(id), []);
+      await t.block(id, open);
+      await t.block(id, done);
+      await t.adapter.close(done);
+      const found = new Map((await t.adapter.blockers(id)).map((b) => [b.externalId, b]));
+      assert.deepEqual([...found.keys()].sort(), [open, done].sort());
+      assert.equal(found.get(open)!.open, true);
+      const { open: stillOpen, closedAs, body, labels } = found.get(done)!;
+      assert.deepEqual({ stillOpen, closedAs, body }, { stillOpen: false, closedAs: "completed", body: "## Enough data\n\n7 days" });
+      assert.ok(labels.includes(OPT_IN_LABEL));
+      assert.deepEqual(await t.adapter.openDependencies(id), [open]);
     });
 
     test("close shows closed through getItem", async () => {

@@ -343,7 +343,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     ];
     const client = { async request() { return { data }; }, async graphql() { return {}; } };
     const board = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client } as never, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1, fieldMap });
-    assert.deepEqual(await board.blockers!("5", "acme/shop"), [
+    assert.deepEqual(await board.blockers("5", "acme/shop"), [
       { externalId: "90", repo: "acme/other", open: false, closedAs: "completed", labels: ["data-collection", "factory"], body: "## Enough data" },
       { externalId: "91", repo: "acme/shop", open: false, labels: [], body: "" },
       { externalId: "92", repo: "acme/shop", open: true, labels: [], body: "" },

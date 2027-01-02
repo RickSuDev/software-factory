@@ -9126,6 +9126,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     as "Claim order" above says (#1734).</li>
 
+    <li><b>Why an item waits.</b>
+
+    When a tick ends with an item ready for its next stage and still unclaimed, the item's record keeps the reason (#603).
+
+    An item is ready when it's Queued, or in SignOff or NeedsInput with its question answered.
+
+    A reason is recorded when it starts and when it changes, not on every tick.
+
+    It lasts from the first tick that finds it until the tick that finds another one, or until the item is claimed or stops being ready.
+
+    The item's own hold comes first, then its open blocker, whether or not a slot is free.
+
+    Then comes what stops every claim: the kill switch, a restart, a drain, a pause, GitHub's rate limit or a usage pause, which a run waiting for its usage reset counts as.
+
+    Then comes what makes the scheduler pass over that item alone: CI still running on its commit, GitHub's rate limit on its stage, or a PR that merged or closed.
+
+    Then comes a red <code>main</code>, for every item but the break's bug item, and then the WIP limit, when the tick found every slot taken.
+
+    When a slot was free, the reason is a cell that failed to start, the review capacity, or else the items ahead in the claim order.
+
+    With every slot taken and no Start now item to claim, the scheduler reads no CI and no PR, so an item that also waits on CI is recorded as waiting on the WIP limit.
+
+    Recording a reason changes neither when an item is claimed nor in what order.</li>
+
   </ul>
 
   <p><b>Formula first.</b>
@@ -9961,6 +9985,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       the time Queued for a WIP slot,
 
       kept apart from waiting on a person.
+
+      After that, a "Waits between stages" section shows how long the item waited before each stage while it was ready for it,
+
+      and each reason that held it, with when it started and ended and how long it lasted (#603).
+
+      A wait that still goes on has no end, and its time and its stage's total count up to now and end in "so far".
+
+      With none recorded, the section says so.
 
       Every spell of a loop counts,
 
@@ -13712,6 +13744,22 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       A claim with a row is never checked again, and one whose verdict isn't <code>holds</code> is never filed or commented on.
 
       A check that failed writes no row.</td></tr>
+
+      <tr><td>item_wait</td>
+
+      <td>item_id,
+
+      stage_id,
+
+      reason,
+
+      from_at,
+
+      to_at.
+
+      One row per reason that kept an item ready for the stage <code>stage_id</code> from being claimed, over one unbroken stretch of ticks (#603, migration 046).
+
+      <code>to_at</code> is null while the reason still holds the item, so an item has one open row at most.</td></tr>
 
       <tr><td>item_split</td>
 

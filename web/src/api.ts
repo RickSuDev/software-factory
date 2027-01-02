@@ -16,6 +16,7 @@
 // The shapes follow src/api/shapes.ts, with each time as an ISO string and each Map as an object.
 // Run detail's address in the SPA is /runs/{id}, Activity's /activity and the Phase 0 report's /phase0. Floor is /.
 // This file is free of React and of the "@/" alias, so the BFF's and the tests' Node code can import its types.
+import type { WaitReason } from "../../src/core/wait-reasons.ts";
 import type { Shell } from "./shell.ts";
 
 export type Call = Shell["call"];
@@ -228,6 +229,8 @@ export type ItemData = {
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
   openDependencies?: OpenDependency[];
   durations?: ItemDurations;
+  /** #603: each reason that held the item while it was ready for the stage `before`, oldest first. `to` is null while it still does. */
+  waits?: { before: string; reason: WaitReason; from: string; to: string | null }[];
   splitInto?: SplitChild[];
   recheck?: { last: string | null } | null;
   /** PBI 440: a re-queued merged item's feature files that are gone from the branch it waits on, or null. */

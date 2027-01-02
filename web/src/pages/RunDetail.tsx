@@ -12,6 +12,7 @@ import { formatDuration } from "../../../src/core/durations.ts";
 import { featuresMissingLine, timeSpent, tokens } from "../../../src/http/format.ts";
 import { withEffort } from "../../../src/store/effort.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-change.ts";
+import { WAIT_REASONS } from "../../../src/core/wait-reasons.ts";
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
   runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type OpenDependency, type ReadinessCheck,
@@ -127,6 +128,39 @@ function TimeSection({ t }: { t: ItemDurations }) {
           </TableBody>
         </Table>
       ) : <Empty>No stage has run yet.</Empty>}
+    </>
+  );
+}
+
+/**
+ * #603: how long the item waited before each stage while it was ready for it, and each reason that held it with its time.
+ * The stages come in the order the item first waited for them. A wait that still goes on counts up to now.
+ */
+function WaitsSection({ waits, zone, now }: { waits: NonNullable<ItemData["waits"]>; zone: string; now: Date }) {
+  const lasted = (ws: typeof waits) => {
+    const ms = ws.reduce((sum, w) => sum + Math.max(0, (w.to ? new Date(w.to) : now).getTime() - new Date(w.from).getTime()), 0);
+    return `${formatDuration(ms)}${ws.some((w) => !w.to) ? " so far" : ""}`;
+  };
+  return (
+    <>
+      <H2>Waits between stages</H2>
+      {waits.length ? [...new Set(waits.map((w) => w.before))].map((stage) => ({ stage, ws: waits.filter((w) => w.before === stage) })).map(({ stage, ws }) => (
+        <section key={stage}>
+          <h3 className="mt-3 font-semibold">{`Before ${stage}`}</h3>
+          <p>{`Waited ${lasted(ws)}`}</p>
+          <Table>
+            <Head columns={["Waited on", "From", "To", "Time"]} />
+            <TableBody>
+              {ws.map((w, i) => (
+                <TableRow key={i}>
+                  <TableCell>{WAIT_REASONS[w.reason] ?? w.reason}</TableCell><TableCell><Time at={w.from} zone={zone} /></TableCell>
+                  <TableCell>{w.to ? <Time at={w.to} zone={zone} /> : "still held"}</TableCell><TableCell>{lasted([w])}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </section>
+      )) : <Empty>No wait between stages is recorded.</Empty>}
     </>
   );
 }
@@ -462,6 +496,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
         </>
       )}
       {d.durations && <TimeSection t={d.durations} />}
+      {d.waits && <WaitsSection waits={d.waits} zone={zone} now={now} />}
       {d.retro && <RetroSection r={d.retro} />}
       <H2>Policy results</H2>
       {d.policies.length ? (

@@ -11,6 +11,7 @@ import { appendEvent } from "../store/events.ts";
 import { expireLeases, transitionItem } from "../store/items.ts";
 import { clearNoCreditWaits, clearRestartOnStart, clearSubscriptionWaits, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { itemWaits } from "../store/waits.ts";
 import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { fakeLauncher } from "./launcher.ts";
 import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
@@ -80,6 +81,94 @@ describe("scheduler", dbTest, () => {
     await openRun(id, `next_stage = '${stage}', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${number}`);
     return id;
   };
+
+  // #603: the reasons no scenario in features/pbi-603-record-why-an-item-waits.feature covers.
+  describe("why a ready item is left unclaimed (#603)", () => {
+    const reasons = async (id: string) => (await itemWaits(db.pool, id)).map((w) => [w.before, w.reason, w.to === null]);
+    const prItem = async (externalId: string, st: string) => {
+      const id = await item(externalId, st);
+      const { number } = await repoHost.openOrUpdatePr({ repo: REPO, branch: `b${externalId}`, base: "main", title: "t", body: "" });
+      await openRun(id, `next_stage = 'pr-review', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${number}`);
+      return id;
+    };
+
+    test("the kill switch and a pause", async () => {
+      const id = await item("1", "Queued");
+      await run(NOW, true);
+      assert.deepEqual(await reasons(id), [["understand", "kill", true]]);
+      await override("pause");
+      await run(new Date(NOW.getTime() + 15_000));
+      assert.deepEqual(await reasons(id), [["understand", "kill", false], ["understand", "pause", true]]);
+    });
+
+    test("GitHub's rate limit on the whole tick", async () => {
+      const id = await item("1", "Queued");
+      await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: () => ({ until: NOW }), hold: () => ({ until: NOW }) }, installation: "acme" } as never });
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(id), [["understand", "rate_limit", true]]);
+    });
+
+    test("CI on its commit, and its merged PR", async () => {
+      const id = await atAddress("Queued", { open: true, merged: false });
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "abc1234" });
+      repoHost.ciChecks.set(`${REPO}@abc1234`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(300_000),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "abc1234", since: ago(300_000).toISOString(), capMinutes: 90 } }));
+      await run();
+      assert.deepEqual(await reasons(id), [["address", "ci", true]]);
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { open: false, merged: true });
+      await run(new Date(NOW.getTime() + 15_000));
+      assert.deepEqual((await reasons(id)).at(-1), ["address", "pr_gone", true]);
+    });
+
+    test("a red main, for every item but the break's bug item", async () => {
+      const [bug, other, charged] = [await item("1", "Queued"), await item("2", "Queued"), await item("3", "Failed")];
+      await db.pool.query(
+        "insert into main_break (repo_id, branch, merge_sha, item_id, bug_item_id) values ($1, 'main', 'bad', $2, $3)", [repoId, charged, bug]);
+      launcher.start = async () => { throw new Error("no cell"); };
+      await run();
+      assert.deepEqual(await reasons(bug), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "red_main", true]]);
+    });
+
+    test("review capacity, when a slot stays free", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      await prItem("1", "InReview");
+      const a = await item("2", "Queued");
+      const b = await item("3", "Queued");
+      await openRun(b, `next_stage = 'open-pr', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      await run();
+      // The InReview item lends its slot to the first of them; the other slot takes no work at review capacity.
+      assert.equal((await state(a)).state, "InProgress");
+      assert.deepEqual(await reasons(b), [["open-pr", "review_capacity", true]]);
+    });
+
+    test("a cell that fails to start holds its own item and the ones behind it", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2");
+      const [a, b] = [await item("1", "Queued", "issue_created_at = '2026-01-01'"), await item("2", "Queued", "issue_created_at = '2026-01-02'")];
+      launcher.start = async () => { throw new Error("no cell"); };
+      await run();
+      assert.deepEqual(await reasons(a), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(b), [["understand", "failed_start", true]]);
+    });
+
+    test("a claim ends the wait in its own transaction, and a record that can't be written stops no tick", async (t) => {
+      const id = await item("1", "Queued");
+      await override("pause");
+      await run();
+      await db.pool.query("update override set cleared_at = now()");
+      await db.pool.query("alter table item_wait rename column stage_id to gone");
+      t.mock.method(console, "error", () => {});
+      try {
+        await run(new Date(NOW.getTime() + 60_000));
+      } finally {
+        await db.pool.query("alter table item_wait rename column gone to stage_id");
+      }
+      assert.equal(started.length, 1);
+      assert.deepEqual(await itemWaits(db.pool, id), [{ before: "understand", reason: "pause", from: NOW, to: new Date(NOW.getTime() + 60_000) }]);
+    });
+  });
 
   test("an answered NeedsInput item at address whose PR merged starts no cell (#596)", async () => {
     const id = await atAddress("NeedsInput", { open: false, merged: true });

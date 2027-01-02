@@ -319,3 +319,22 @@ test("Floor counts the Not ready items on hold in one line that links to each, a
   assert.doesNotMatch(render({ notReadyOnHold: [] }), /on hold/);
   assert.doesNotMatch(render({}), /on hold/, "an API older than the line sends no such field");
 });
+
+test("Run detail sums the waits before each stage, and lists each reason with its time (#603)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const base = {
+    item: { id: "i", external_id: "1", repo: null, title: "t", state: "Queued" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  };
+  const render = (d: object) => renderToString(createElement(RunDetail, { data: { ...base, ...d }, zone: "UTC", now: new Date("2026-12-07T12:00:00Z") }));
+  const at = (t: string) => `2026-12-07T${t}:00.000Z`;
+  const html = render({ waits: [
+    { before: "green", reason: "wip_limit", from: at("08:00"), to: at("08:30") },
+    { before: "open-pr", reason: "ci", from: at("09:00"), to: at("10:00") },
+    { before: "green", reason: "hold", from: at("11:00"), to: null },
+  ] });
+  assert.match(html, />Before green<\/h3><p>Waited 1h 30m so far<\/p>[\s\S]*the WIP limit[\s\S]*>0h 30m<[\s\S]*a hold[\s\S]*still held[\s\S]*>1h 0m so far<[\s\S]*>Before open-pr<\/h3><p>Waited 1h 0m<\/p>[\s\S]*CI on its commit/);
+  assert.match(render({ waits: [] }), /No wait between stages is recorded/);
+  assert.doesNotMatch(render({}), /Waits between stages/, "an answer without waits shows no section");
+});

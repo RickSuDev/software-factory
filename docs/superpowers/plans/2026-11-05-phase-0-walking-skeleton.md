@@ -4129,6 +4129,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `item.data_collection_label`,
     added by `045_item_data_collection_label.sql`,
     holds whether the item's issue carried the `data-collection` label at the last poll that read it (#1733).
+  - `item_wait(item_id, stage_id, reason, from_at, to_at)`,
+    added by `046_item_wait.sql` (#603),
+    holds one row per reason that kept a ready item from being claimed, over one unbroken stretch of ticks.
+    `stage_id` is the stage the item waited for, `understand` for one that has never run.
+    `to_at` is null while the reason still holds the item, and a unique index allows an item one such row.
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -8802,6 +8807,19 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A read that fails passes over nothing, so the item is claimed as before.
     A pin failure or a start that throws ends that tick's starts,
     so an item sent back to Queued isn't claimed again in the same tick.
+  - **Why an item waits (#603).**
+    `tick` ends by calling `recordWaits` in `src/store/waits.ts`, on every path, the kill switch's included.
+    It gives each item still Queued, or answered in SignOff or NeedsInput, the reason the tick left it unclaimed, which `whyLeft` in `src/scheduler/scheduler.ts` works out from what the tick noted.
+    An item's own hold comes first, then its blocker, then what the tick passed it over for (`ci`, `rate_limit` or `pr_gone`) or its own failed start (`failed_start`).
+    Then comes what held every other item: `kill`, `restart`, `drain`, `pause`, `rate_limit`, `usage_pause`, `red_main` or `wip_limit`.
+    With a slot free as the tick began, it's what halted the claims (`rate_limit` or `failed_start`), then `review_capacity`, and otherwise `claim_order`.
+    `WAIT_REASONS` in `src/core/wait-reasons.ts` holds the words for each.
+    A wait with the same reason before the same stage is left as it is, so ten ticks write one row and a restarted scheduler carries it on.
+    Any other open wait ends at the tick's time, and `claimNext` ends the open wait of the item it claims in the claim's own transaction.
+    A record that can't be written is logged and doesn't stop the tick.
+    `itemDetail` answers `itemWaits` as `waits` on `GET /v1/items/{id}`, each `{ before, reason, from, to }`, oldest first, with `to` null while it goes on.
+    The SPA's `WaitsSection` in `web/src/pages/RunDetail.tsx` draws them under "Waits between stages", grouped by stage with each stage's total.
+    The worker prints the line in `src/worker/start-lines/603.ts` as it starts.
   - **Review Focus 5.**
     A second `tick` from a new process,
     with the same DB and a live lease,

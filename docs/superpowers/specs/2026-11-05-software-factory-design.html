@@ -997,13 +997,13 @@ stateDiagram-v2
 
     It forgets the exits of cells no InProgress item's open run names.
 
-    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves only the lease message.
+    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves no exit code or output in the message.
 
-    A cell still running when its lease runs out leaves only the lease message,
+    A cell still running when its lease runs out leaves no exit code or output in the message either,
 
     and a cell that ends its claim and exits 0 changes no attempt's message.
 
-    The Container Apps launcher reads no exit yet, so a cell in Azure leaves only the lease message.
+    The Container Apps launcher reads no exit yet, so a cell in Azure leaves neither.
 
     After a failed attempt with retries left,
 

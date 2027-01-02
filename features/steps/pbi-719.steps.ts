@@ -193,8 +193,7 @@ async function running(world: object, name: string, cell: string, stage: string,
     `insert into run (item_id, next_stage, execution_name, branch, repo_id, config_sha, sop_version)
      values ($1, $2, $3, $4, (select id from repo where url = $5), 'c0ffee0', '0.1.0') returning id`,
     [id, stage, cell, `factory/pbi-${name}-r1`, `https://github.com/${REPO}`])).rows[0].id;
-  // The cell has reported usage so far, so the factory's message on closing the attempt doesn't say none was (#1525).
-  await pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at, tokens_in_so_far, tokens_out_so_far, cost_usd_so_far) values ($1, $2, $3, 'started', $4, 1000, 100, 0.01)",
+  await pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, $2, $3, 'started', $4)",
     [run, stage, n, minutesFrom(c.clock, -10)]);
   // PBI 16's "item {string} is in state {string}" reads its own context's items and wants a cell API up.
   const w = world as { pbi16?: { items: Map<string, string>; server?: Server } };
@@ -290,6 +289,14 @@ Given("cell {string} prints {int} numbered lines, {string} to {string}, and exit
     assert.equal(lines.at(-1), last);
     await runCell(this, cell, { lines: lines.map((text) => ({ text })), code });
   });
+
+// #1525: without this, the message on the closed attempt also says that no usage was reported.
+Given("cell {string} has reported its usage for {word}'s attempt {int}, with a cost for all of it", long, async function (cell: string, stage: string, n: number) {
+  const set = await need().pool.query(
+    `update stage_run s set tokens_in_so_far = 1000, tokens_out_so_far = 100, cost_usd_so_far = 0.01
+     from run r where r.id = s.run_id and r.execution_name = $1 and s.stage_id = $2 and s.attempt = $3`, [cell, stage, n]);
+  assert.equal(set.rowCount, 1, `${cell} has no ${stage} attempt ${n}`);
+});
 
 Given("cell {string} has printed {string} and is still running", long, async function (cell: string, text: string) {
   await runCell(this, cell, { lines: [{ text }], code: "running" });

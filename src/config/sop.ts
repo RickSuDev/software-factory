@@ -63,14 +63,16 @@ export function timeoutMinutes(stage: SopStage): number | null {
 }
 
 /**
- * Where a run resumes after `stageId` passes (Run contract 1, issue #97): the next stage the SOP lists. Pr-review and
- * address hand the item back through pr_opened, open-pr hands the run to pr-review in the same cell, and the merge pass
- * isn't an SOP stage, so those, and any stage the SOP doesn't list, give null and leave the resume pointer where it
- * was. A claim cut short during pr-review resumes at open-pr, which runs pr-review again.
+ * Where a run resumes after `stageId` passes (Run contract 1, issue #97): the next stage the SOP lists. #1763: open-pr
+ * gives pr-review, so a claim that ends once it passed, or during the pr-review after it, resumes at pr-review. In an SOP
+ * that lists no pr-review after it, open-pr gives null. Pr-review and address hand the item back through pr_opened, and
+ * the merge pass isn't an SOP stage, so those, and any stage the SOP doesn't list, give null and leave the resume pointer
+ * where it was.
  */
 export function stageAfter(sop: Sop, stageId: string): string | null {
-  if (stageId === "open-pr" || stageId === "pr-review" || stageId === "address") return null;
+  if (stageId === "pr-review" || stageId === "address") return null;
   const ids: string[] = sop.stages.map((s) => s.id);
   const i = ids.indexOf(stageId);
-  return i < 0 ? null : ids[i + 1] ?? null;
+  const next = i < 0 ? null : ids[i + 1] ?? null;
+  return stageId === "open-pr" && next !== "pr-review" ? null : next;
 }

@@ -1,17 +1,20 @@
 // PBI 326: a stage attempt's transcript as a conversation, in the order it happened (web/src/transcript.ts reads it):
 // each call's brief, then each assistant turn's thinking, text and tool calls, each call followed by its result, the
-// subagent tasks' starts and finishes, and each call's final result. A long text shows its first lines in a <details>
+// subagent tasks' starts and finishes, each call's final result, and each step the factory's cell ran itself after a
+// call (#1575), marked as the factory's. A long text shows its first lines in a <details>
 // that opens to the rest, so a large transcript reads as a page of short turns. Everything from the transcript is
 // drawn as React text, never as HTML, and no Markdown is turned into links. A running attempt shows what the cell has
 // uploaded so far (PBI 209), and the raw JSON Lines file is one click away.
 //
 // The page's structure, which the feature's steps read: an element with data-entry per step of the conversation
-// ("brief", "turn", "subagent-start", "subagent-finish", "result", "unreadable"), and inside a turn an element with
+// ("brief", "turn", "subagent-start", "subagent-finish", "result", "factory-step", "unreadable"), and inside a turn an element with
 // data-part per part ("thinking", "text", "tool-call", "tool-result"). A tool call names its tool in data-slot="tool-name".
+// A factory step holds its name in data-slot="step-name", its duration in "step-duration", left out while it has none,
+// and its result in "step-result".
 import type { ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { cost, tokens } from "../../../src/http/format.ts";
+import { cost, timeSpent, tokens } from "../../../src/http/format.ts";
 import type { TranscriptProps } from "../api.ts";
 import { clip, readConversation, type Entry, type Part, type ToolResult } from "../transcript.ts";
 import { A, ItemName } from "./parts.tsx";
@@ -114,6 +117,20 @@ function EntryView({ e }: { e: Entry }) {
           {e.message && <LongText text={e.message} />}
         </Card>
       );
+    case "factory-step": {
+      const { name, startedAt, durationMs, result } = e.step;
+      return (
+        <Card entry="factory-step" className={`border-dashed bg-muted/30 ${result === "failed" ? "border-destructive" : ""}`}>
+          <Label>Factory step</Label>
+          <p><code data-slot="step-name" className="whitespace-pre-wrap break-words text-sm">{name}</code></p>
+          <p className="text-sm text-muted-foreground">
+            Started <time dateTime={startedAt}>{startedAt}</time>
+            {durationMs !== null && <>, took <span data-slot="step-duration">{timeSpent(new Date(0), new Date(durationMs))}</span></>}
+            {": "}<span data-slot="step-result">{result ?? "not finished"}</span>
+          </p>
+        </Card>
+      );
+    }
     case "unreadable":
       return <Card entry="unreadable"><Label>A line the page can't read</Label><LongText text={e.line} /></Card>;
   }

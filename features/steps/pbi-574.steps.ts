@@ -78,14 +78,14 @@ function shareRun(world: object, runId: string): void {
   w.pbi239!.runId = runId;
 }
 
-Before({ tags: "(@pbi-574 or @pbi-1525) and @db", ...long }, async function () {
+Before({ tags: "(@pbi-574 or @pbi-1525 or @pbi-1792) and @db", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
   await d.pool.query("update wip_policy set mode = 'fixed', current_wip = 2, review_capacity = 3, usage_paused_until = null");
 });
 
-After({ tags: "@pbi-574 or @pbi-1525", ...long }, async function () {
+After({ tags: "@pbi-574 or @pbi-1525 or @pbi-1792", ...long }, async function () {
   const s = ctx(this).cellServer;
   if (!s) return;
   s.closeAllConnections();

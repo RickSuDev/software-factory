@@ -58,53 +58,104 @@ export function addedTo(earlier: SessionSpent | undefined, total: Spent, heardIn
   return { tokensIn: total.tokensIn - saved.tokensIn, tokensOut: Math.max(0, total.tokensOut - saved.tokensOut), costUsd: Math.max(0, total.costUsd - saved.costUsd) };
 }
 
+/** What `usageTally` reads of a message: an Agent SDK message fits it, and so does a parsed transcript line. */
+type HeardMessage = {
+  type?: unknown;
+  /** On an assistant message and a stream event: the tool call whose subagent wrote it, or null for the call's own agent. */
+  parent_tool_use_id?: unknown;
+  message?: unknown;
+  modelUsage?: unknown;
+  event?: { type?: unknown; message?: unknown; usage?: TokenUsage | null } | null;
+};
+type HeardResponse = { id?: unknown; model?: unknown; usage?: TokenUsage | null } | null | undefined;
+
+const GROWING = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] as const;
+
 /**
- * Counts one call to `model`. `hear` takes each transcript line. One reply comes as a message per content block, each
- * with the same id and the reply's usage so far, so each id counts once, at its latest. A result message's modelUsage
- * is the running total with its real cost, so it takes the place of everything before it, unless it's zeroed, as after
- * a crash.
+ * Counts one call to `model`: the running total of its last result, and the tokens each response since used, with their
+ * cost at the `rates` of its own model, or of the call's when its own has none. So a call still in progress, or one that
+ * ends before its result or in a turn after one, is charged for that too. Both the usage reported while an attempt runs
+ * (#1525) and the usage a call ends with (#1217) come from here, so they can't differ (#1792).
+ *
+ * `take` is given each message of the call, its stream events included. `hear` does the same from a transcript line.
+ *
+ * Claude Code sends a response's assistant messages, one per content block, with the usage the response began with,
+ * whose output count is only a placeholder. The count comes at the response's end, in the stream's `message_delta`,
+ * which names no response, so it goes to the one its conversation began last. Each count only grows as a response
+ * streams, so the largest one reported is kept, whichever message brings it. Claude Code sends no stream events for a
+ * subagent's responses, so their output, like that of a response cut off midway, counts only as their messages gave it.
+ *
+ * A result message's modelUsage is the running total with its real cost, so it takes the place of everything before it,
+ * unless it's zeroed, as after a crash.
  *
  * `earlier` is the totals of the session the call resumes. A resumed session's results go on from the totals it saved,
  * so `addedTo` takes those off, or they'd count again with each call. `session` gives the totals for the next call that
- * resumes it.
+ * resumes it, and `lastResult` the last result's total as it came, with the tokens in of the call's responses before it.
  */
-export function usageTally(model: string, rates: (model: string) => ApiRates | null, earlier?: SessionSpent):
-  { hear(line: string): void; spent(): Spent; session(): SessionSpent } {
+export function usageTally(model: string, rates: (model: string) => ApiRates | null, earlier?: SessionSpent): {
+  take(m: HeardMessage | null): void; hear(line: string): void;
+  spent(): Spent; session(): SessionSpent; lastResult(): { total: Spent; heardIn: number } | undefined;
+} {
   let settled = NOTHING;
   let reported = earlier?.reported ?? NOTHING;
   let used = earlier?.used ?? NOTHING;
-  const replies = new Map<string, Spent>();
-  // The tokens in of every reply of the call, those before its last result too.
+  let last: { total: Spent; heardIn: number } | undefined;
+  // Each response since the last result, by its id.
+  const responses = new Map<string, { model?: string; usage: TokenUsage }>();
+  // The response each conversation began last, by the tool call that started the conversation.
+  const streaming = new Map<unknown, string>();
+  // The tokens in of every response of the call, those before its last result too.
   const heard = new Map<string, number>();
+
+  const report = (id: string, by: unknown, u: TokenUsage) => {
+    const was = responses.get(id);
+    const usage: TokenUsage = { cache_creation: u.cache_creation ?? was?.usage.cache_creation };
+    for (const k of GROWING) usage[k] = Math.max(count(was?.usage[k]), count(u[k]));
+    responses.set(id, { model: typeof by === "string" ? by : was?.model, usage });
+  };
+  const sinceResult = () => [...responses.values()].map((r) => spentOn(r.usage, rates(r.model ?? "") ?? rates(model)));
+
+  const take = (m: HeardMessage | null) => {
+    if (m?.type === "result" && m.modelUsage && typeof m.modelUsage === "object") {
+      const total = sum(Object.values(m.modelUsage as Record<string, Record<string, unknown>>).map((u) => ({
+        tokensIn: count(u.inputTokens) + count(u.cacheReadInputTokens) + count(u.cacheCreationInputTokens),
+        tokensOut: count(u.outputTokens), costUsd: count(u.costUSD),
+      })));
+      // A result after a crash may give zeros, which say nothing of what the call or its session used, so what was
+      // counted before it stands.
+      if (total.tokensIn + total.tokensOut + total.costUsd === 0) return;
+      last = { total, heardIn: [...heard.values()].reduce((a, b) => a + b, 0) };
+      settled = addedTo(earlier, total, last.heardIn);
+      responses.clear();
+      reported = used = total;
+    } else if (m?.type === "assistant") {
+      const said = m.message as HeardResponse;
+      if (!said?.usage || typeof said.id !== "string") return;
+      report(said.id, said.model, said.usage);
+      heard.set(said.id, spentOn(said.usage, null).tokensIn);
+    } else if (m?.type === "stream_event" && m.event?.type === "message_start") {
+      const begun = m.event.message as HeardResponse;
+      if (typeof begun?.id !== "string") return;
+      streaming.set(m.parent_tool_use_id, begun.id);
+      report(begun.id, begun.model, begun.usage ?? {});
+    } else if (m?.type === "stream_event" && m.event?.type === "message_delta") {
+      const id = streaming.get(m.parent_tool_use_id);
+      if (id !== undefined) report(id, undefined, m.event.usage ?? {});
+    }
+  };
   return {
+    take,
     hear(line) {
-      let m: { type?: unknown; message?: { id?: unknown; model?: unknown; usage?: TokenUsage | null } | null; modelUsage?: Record<string, Record<string, unknown>> | null } | null;
+      let m: HeardMessage | null;
       try {
         m = JSON.parse(line);
       } catch {
         return;
       }
-      if (m?.type === "result" && m.modelUsage && typeof m.modelUsage === "object") {
-        const total = sum(Object.values(m.modelUsage).map((u) => ({
-          tokensIn: count(u.inputTokens) + count(u.cacheReadInputTokens) + count(u.cacheCreationInputTokens),
-          tokensOut: count(u.outputTokens), costUsd: count(u.costUSD),
-        })));
-        // A result after a crash may give zeros, which say nothing of what the call or its session used, so what was
-        // counted before it stands.
-        if (total.tokensIn === 0) return;
-        settled = addedTo(earlier, total, [...heard.values()].reduce((a, b) => a + b, 0));
-        replies.clear();
-        reported = used = total;
-      } else if (m?.type === "assistant" && m.message?.usage && typeof m.message.id === "string") {
-        // A subagent may run on another model than the call, so each reply is charged at its own model's rates,
-        // or at the call's when its own model has none.
-        const own = typeof m.message.model === "string" ? rates(m.message.model) : null;
-        const reply = spentOn(m.message.usage, own ?? rates(model));
-        replies.set(m.message.id, reply);
-        heard.set(m.message.id, reply.tokensIn);
-      }
+      take(m);
     },
-    spent: () => sum([settled, ...replies.values()]),
-    session: () => ({ reported, used: sum([used, ...replies.values()]) }),
+    spent: () => sum([settled, ...sinceResult()]),
+    session: () => ({ reported, used: sum([used, ...sinceResult()]) }),
+    lastResult: () => last,
   };
 }

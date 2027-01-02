@@ -10,7 +10,7 @@ import { BRIEF_TYPE } from "../agent/brief.ts";
 import { removeCredentials, REMOVED } from "../core/credentials.ts";
 import { gitBranchCommits } from "./retro-commits.ts";
 import {
-  digestLimits, digestSize, retroPrompt, transcriptDigest, transcriptEntries, trimDigest, RETRO_DIGESTS_LIMIT, TRANSCRIPT_DIGEST_LIMIT,
+  digestLimits, digestSize, FACTORY_STEP_NOTES, retroPrompt, transcriptDigest, transcriptEntries, trimDigest, RETRO_DIGESTS_LIMIT, TRANSCRIPT_DIGEST_LIMIT,
 } from "./retro.ts";
 
 const assistant = (content: object[], timestamp?: string) => JSON.stringify({ type: "assistant", ...(timestamp ? { timestamp } : {}), message: { id: "m", content } });
@@ -77,6 +77,19 @@ describe("transcriptDigest", () => {
     });
   });
 
+  test("a step the cell ran itself is a factory step with its result, duration and name, or says it didn't finish (#1575)", () => {
+    const step = (id: string, name: string) => ({ type: "factory_step", id, kind: "command", name });
+    const jsonl = [
+      { ...step("step-1", "npm test"), event: "start", startedAt: "2027-01-02T08:19:20.000Z" },
+      { ...step("step-1", "npm test"), event: "end", endedAt: "2027-01-02T08:26:20.000Z", durationMs: 420_000, result: "passed" },
+      { ...step("step-2", "npm run lint https://me:pw@host"), event: "start", startedAt: "2027-01-02T08:26:20.000Z" },
+    ].map((l) => JSON.stringify(l)).join("\n");
+    assert.deepEqual(transcriptDigest(jsonl).entries, [
+      { kind: "factory step", text: "passed in 7m 0s: npm test", at: "2027-01-02T08:19:20.000Z" },
+      { kind: "factory step", text: `didn't finish: npm run lint https://${REMOVED}@host`, at: "2027-01-02T08:26:20.000Z" },
+    ]);
+  });
+
   test("a long transcript is cut to the limit and keeps its first and last entries, in order", () => {
     const lines = Array.from({ length: 1000 }, (_, i) => assistant([{ type: "text", text: `${i === 0 ? "FIRST" : i === 999 ? "LAST" : "mid"} ${"x".repeat(500)}` }]));
     const d = transcriptDigest(lines.join("\n"));
@@ -126,6 +139,19 @@ describe("retroPrompt with a digest", () => {
     const p = retroPrompt("Checkout", [{ stage: "green", record: "green attempt 1 transcript", detail: "passed", digest: [{ kind: "tool call", text: "npm test", at: "2026-12-20T10:00:05.000Z" }] }]);
     assert.ok(p.includes('2026-12-20T10:00:05.000Z, tool call: "npm test"'), p);
     assert.ok(p.split("\n").some((l) => /finding/.test(l) && /agree/.test(l) && /transcript digest/.test(l)), p);
+  });
+
+  test("says that a failed step may stand in a passed attempt, and which runs are meant to fail (#1575)", () => {
+    const head = { type: "factory_step", id: "step-1", kind: "command", name: 'npm run bdd -- --tags "@pbi-482"' };
+    const digest = transcriptEntries([
+      { ...head, event: "start", startedAt: "2027-01-02T08:30:10.000Z" },
+      { ...head, event: "end", endedAt: "2027-01-02T08:37:09.000Z", durationMs: 419_000, result: "failed" },
+    ].map((l) => JSON.stringify(l)).join("\n"));
+    const p = retroPrompt("Checkout", [{ stage: "red", record: "red attempt 1 transcript", detail: "passed", digest }]);
+    assert.ok(p.includes("factory step: \"failed in 6m 59s"), p);
+    for (const note of FACTORY_STEP_NOTES) assert.ok(p.split("\n").includes(note), note);
+    const said = FACTORY_STEP_NOTES.join(" ");
+    for (const s of ["the attempt may still have passed", "Red's run of the item's scenarios", "Specify's run of them on the unchanged code", "meant to fail", "isn't a problem by itself"]) assert.ok(said.includes(s), s);
   });
 });
 

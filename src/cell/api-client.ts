@@ -229,9 +229,11 @@ export type TransitionBody = {
    * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
    * #701: `sessionAgain` marks a question open-pr asked before its summary was done, so that claim runs its session,
    * and `results` is as in `ciPending`.
+   * #1763: `pr` is what the PR's body was written from, as in `ciPending`, so that claim judges the body and hands the PR
+   * over from it.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } }; scenariosSha?: string; lockedFiles?: string[];
   /** #1620: on `usage_limited`, that an API key with no credit left set the wait `resumeAt` ends. */
   noCredit?: true;
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];

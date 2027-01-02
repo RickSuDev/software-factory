@@ -11,6 +11,7 @@ import { rulesPart, TEMPLATE_RULES, type RulesFile } from "./authoring.ts";
 import type { FileSplitDeps } from "./file-split.ts";
 import { jsonLines } from "../policy/policy.ts";
 import type { Effort } from "../store/effort.ts";
+import type { SplitCheckOutcome } from "../store/readiness-checks.ts";
 
 /** One proposed child. `criteria` holds 1-based indices of the parent's acceptance criteria, `needs` 1-based child numbers. */
 export type SplitChild = { title: string; body: string; criteria: number[]; needs: number[] };
@@ -18,9 +19,10 @@ export type SplitChild = { title: string; body: string; criteria: number[]; need
 /**
  * The coding model's reply carries one JSON line {"children":[{"title","body","criteria":[...],"needs":[...]}, ...]}.
  * A split is posted only when it's valid: 2 to 4 children, each with a title and a needs list naming earlier
- * children only, and every parent criterion given to exactly one child.
+ * children only, and every parent criterion given to exactly one child. `noSplit` marks a reply that proposed no split,
+ * so the check's record doesn't call it a rejected proposal (#597). The gate acts on both the same way.
  */
-export type SplitOutcome = { proposed: true; children: SplitChild[] } | { proposed: false; reason: string };
+export type SplitOutcome = { proposed: true; children: SplitChild[] } | { proposed: false; reason: string; noSplit?: true };
 
 /** The dor.md a split is written against: the one the readiness judge reads for the item (PBI 202). */
 export type SplitDor = { text: string; criteria: { index: number; text: string }[] };
@@ -116,10 +118,12 @@ const isIndexList = (v: unknown): v is number[] => Array.isArray(v) && v.every((
 
 /** Reads and checks the coding model's reply against the parent's criterion count. */
 export function checkSplit(reply: string, criterionCount: number): SplitOutcome {
-  const no = (reason: string): SplitOutcome => ({ proposed: false, reason });
+  const no = (reason: string, noSplit = false): SplitOutcome => ({ proposed: false, reason, ...(noSplit ? { noSplit } : {}) });
   const line = jsonLines(reply).filter((o) => Array.isArray(o.children)).at(-1);
-  if (!line) return no("the coding model's reply couldn't be read");
+  // A reply that names "children" but can't be read, such as one cut short, tried to propose a split (#597).
+  if (!line) return no("the coding model's reply couldn't be read", !reply.includes('"children"'));
   const raw = line.children as unknown[];
+  if (raw.length === 0) return no("it must have 2 to 4 children, not 0", true);
   if (raw.length < 2 || raw.length > 4) return no(`it must have 2 to 4 children, not ${raw.length}`);
   const children: SplitChild[] = [];
   for (const [i, r] of raw.entries()) {
@@ -176,6 +180,13 @@ export const SPLIT_NO_ANSWER = "the coding model gave no answer";
 /** True when the coding model gave no answer, so the split is still due and the item must be gated again. */
 export function splitUnanswered(out: SplitOutcome | null | undefined): boolean {
   return !!out && !out.proposed && out.reason === SPLIT_NO_ANSWER;
+}
+
+/** What came of a split check, as its row in the readiness record holds it (#597). */
+export function splitCheckOutcome(out: SplitOutcome): SplitCheckOutcome {
+  if (out.proposed) return { outcome: "proposed", children: out.children.map((ch) => ch.title) };
+  if (splitUnanswered(out)) return { outcome: "no answer" };
+  return out.noSplit ? { outcome: "no split" } : { outcome: "rejected", reason: out.reason };
 }
 
 async function askForSplit(item: FactoryItem, deps: SplitDeps, dor: SplitDor | undefined, rules: RulesFile[] | undefined, log: (line: string) => void): Promise<SplitOutcome> {

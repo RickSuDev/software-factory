@@ -173,10 +173,19 @@ export type CheckVerdict =
   | { outcome: "unreadable" }
   | { outcome: "error" };
 
+/** What came of a split check (#597). */
+export type SplitCheckOutcome =
+  | { outcome: "proposed"; children: string[] }
+  | { outcome: "rejected"; reason: string }
+  | { outcome: "no split" }
+  | { outcome: "no answer" };
+
 export type ReadinessCheck = {
   kind?: "judge" | "split"; model: string;
   /** The effort the call ran at, null on a check from before PBI 319, which ran at medium. */
   effort?: string | null; tokensIn: number; tokensOut: number; costUsd: number; ranAt: string; verdict?: CheckVerdict; child?: string;
+  /** None on a judge call, a call that rewrote a body, and a split check from before #597. */
+  split?: SplitCheckOutcome;
 };
 
 export type ItemDurations = {

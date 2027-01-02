@@ -6424,6 +6424,25 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Migration `016_readiness_check_verdict.sql` adds the nullable `verdict jsonb` and `child text` columns,
     and `readinessChecks` leaves a null one off the check it returns,
     so a check recorded before the migration has no verdict.
+  - **Split check outcomes (#597).**
+    A split check's row also carries `split`,
+    a `SplitCheckOutcome` from `src/store/readiness-checks.ts`:
+    `{ outcome: "proposed", children }` with each child's title in the split's order,
+    `{ outcome: "rejected", reason }` with `checkSplit`'s reason,
+    `{ outcome: "no split" }`,
+    or `{ outcome: "no answer" }` when the run failed, threw or timed out.
+    `splitCheckOutcome` in `src/gate/split.ts` reads it from the `SplitOutcome`,
+    and `recordedSplit` passes it to `recorded`.
+    `checkSplit` marks a reply `noSplit` when its list of children is empty,
+    or when it has no readable split and doesn't name `"children"` at all.
+    A reply that names them but can't be read, such as one cut short, is a rejected proposal.
+    The gate acts on both the same way, and the readiness comment gives the same reason as before.
+    The row holds the proposed titles even when a child then fails `dor.md` and nothing is filed.
+    A rewrite's call, also of kind `split`, records no outcome.
+    Migration `046_readiness_check_split.sql` adds the nullable `split jsonb` column,
+    each NUL or unpaired surrogate in a title is stored as U+FFFD,
+    and `readinessChecks` leaves a null one off the check it returns.
+    The worker prints the line in `src/worker/start-lines/597.ts` as it starts, as #597's live evidence.
   - **Validate everything at readiness.**
     The caller also runs `loadPolicy` on `scenarios`,
     `pr-review` and `risk`.
@@ -11635,7 +11654,13 @@ from spec §6 rows 1 to 7:
       "The call failed with no verdict";
       or "No verdict was recorded" for a check with none.
       A call on a split child starts "On the proposed child “title”:".
-      A split proposal's cell is empty (PBI 348);
+      A split proposal's cell is empty (PBI 348).
+      Its Call cell shows the check's outcome under "Split proposal":
+      "Proposed children:" over a list of their titles,
+      "Proposal rejected:" with the reason,
+      "No split was proposed",
+      or "The coding model gave no answer",
+      and nothing for a check with no outcome (#597);
     - **Readable numbers and local times (PBI 189).**
       Both tables show tokens as is under 1,000,
       else in thousands or millions to 1 decimal place,

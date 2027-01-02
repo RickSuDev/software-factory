@@ -7428,6 +7428,8 @@ Feature: Export invoices to CSV
 
     The split is valid only when every parent criterion goes to exactly one child and each child names only earlier children as needs.
 
+    A split check's row in the item's readiness record holds, beside its spend, what came of the check: the title of each proposed child, or the reason the proposal was rejected, or that no split was proposed.
+
     A valid split goes on the parent as one comment,
 
     listing each child's title,
@@ -9911,6 +9913,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       names the child.
 
       A split proposal's Verdict cell is empty (PBI 348).
+
+      Its Call cell shows what came of the split check:
+
+      the title of each proposed child,
+
+      the reason the proposal was rejected,
+
+      that no split was proposed,
+
+      or that the coding model gave no answer.
+
+      A call that rewrote a body and a split check recorded before outcomes were kept show none (#597).
 
       Tokens show in thousands or millions to 1 decimal place,
 
@@ -13559,7 +13573,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       verdict,
 
-      child.
+      child,
+
+      split.
 
       One row per readiness gate AI call,
 
@@ -13581,7 +13597,25 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       <code>child</code> is the title of the proposed split child it judged.
 
-      Both are null on a split call and on a check recorded before PBI 348.</td></tr>
+      Both are null on a split call and on a check recorded before PBI 348.
+
+      A split check's <code>split</code> is what came of it,
+
+      as JSON:
+
+      proposed with each child's title,
+
+      rejected with the reason,
+
+      no split,
+
+      or no answer from the coding model.
+
+      It is null on a judge call,
+
+      on a call that rewrote a body,
+
+      and on a split check recorded before #597.</td></tr>
 
       <tr><td>retro</td>
 

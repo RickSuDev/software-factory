@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import type { SplitOutcome } from "./split.ts";
-import { checkSplit, itemTextHash, proposeSplit, SPLIT_HEADING, splitComment, splitKey, splitPrompt } from "./split.ts";
+import { checkSplit, itemTextHash, proposeSplit, SPLIT_HEADING, SPLIT_NO_ANSWER, splitCheckOutcome, splitComment, splitKey, splitPrompt } from "./split.ts";
 
 const item: FactoryItem = {
   externalId: "1", sourceId: "fake", title: "Checkout redesign", body: "See spec section §7.2.",
@@ -43,6 +43,17 @@ test("each broken split says why", () => {
     [reply([valid[0], { ...valid[1], criteria: [2, 3] }]), "criterion 3 goes to more than one child"],
   ];
   for (const [r, why] of cases) assert.ok(reason(r).includes(why), `${why}: got ${reason(r)}`);
+});
+
+test("a split check's outcome names the proposed children, the rejection's reason, no split or no answer (#597)", () => {
+  const of = (r: string) => splitCheckOutcome(checkSplit(r, 3));
+  assert.deepEqual(of(reply(valid)), { outcome: "proposed", children: ["A", "B"] });
+  assert.deepEqual(of(reply([valid[0]])), { outcome: "rejected", reason: "it must have 2 to 4 children, not 1" });
+  for (const none of ["I can't split this item.", "", reply([])]) assert.deepEqual(of(none), { outcome: "no split" }, none);
+  // A split was proposed here, though the gate can't read it, so it doesn't say that none was.
+  const unreadable = { outcome: "rejected", reason: "the coding model's reply couldn't be read" };
+  for (const r of [reply(valid).slice(0, -4), JSON.stringify(JSON.parse(reply(valid)), null, 2)]) assert.deepEqual(of(r), unreadable, r);
+  assert.deepEqual(splitCheckOutcome({ proposed: false, reason: SPLIT_NO_ANSWER }), { outcome: "no answer" });
 });
 
 test("the split is asked of the SOP's coding model, with no tool, and a failed run is no answer", async () => {

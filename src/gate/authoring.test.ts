@@ -127,6 +127,21 @@ describe("namesWhatItImplements (#538)", () => {
     'This implements spec `docs/spec.html` §6, "BDD rules", the rule "Running the suite in parallel", which exists "so CI is fast". It changes how long the suite takes, not what any stage, state or the red proof does, so no §5 or §6 rule changes.']) {
     test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
   }
+  // #538: a "no" or an "unchanged" about something else leaves the name, whatever the verb, and so does wording that could mean either.
+  for (const b of ["Enforces spec §6's rule that a run never changes a locked feature file.", "This item makes plan task 9 work without changing the API.",
+    "It touches only spec §8, not §5 or §6.", "Implements spec §6's rule that a run never changes a locked feature file.",
+    "Fixes the gap in spec §6 where a failed push leaves the branch unchanged.", "Spec §6: a run never changes a locked feature file.", "Plan task 9, with no change to the API.",
+    "Makes sure no run breaks spec §6's scenario lock.", "Checks that spec §6 is unchanged when a push fails.", "A run never changes spec §6's locked files.",
+    "Spec §6's rules never change a file the owner signed.", "It not only changes §6 but tests it.", "A split parent no longer changes the state in §5.", "Nothing in spec §6 says how a lease ends.",
+    "Does spec §6 (the stage table is unchanged).", "Does spec §6 and the rules in §5 are unchanged.", "Does spec §6, and §5 and §7 are unchanged.", "It doesn't change §5 and task 9 adds the row.",
+    "Spec §6's lock should not be changed by a push, so this stops it.", "Spec §6, files that are not changed are skipped.", "Spec §6 (no API changes).",
+    "The factory does not implement spec §6's timeout.", "In scope: spec §6. Out of scope: §5."]) {
+    test(`${JSON.stringify(b)} names one`, () => assert.equal(namesWhatItImplements(b), true));
+  }
+  for (const b of ["Note that spec §5 and §6 are unchanged.", "The factory's rules in §5 and §6 stay the same.", "No changes to §5 or §6.", "Nothing in §5 or §6 is touched.", "Spec §5 and §6 need no changes.",
+    "Out of scope: spec §5 and §6.", "It makes the page faster, leaving §5 and §6 untouched.", "Spec §6 (it doesn't change)", 'The spec section "Sign in page" is unchanged.', "It fixes the page, not §5 or §6."]) {
+    test(`${JSON.stringify(b)} names none`, () => assert.equal(namesWhatItImplements(b), false));
+  }
   // #538: lines of up to a million characters and more that a pattern could start over on. A reader that does takes
   // time in line with the square of the length, far past the wait, so the child process never gets to the end. One that takes time in
   // line with the length is done in moments, so the long wait only ends a run that hangs, and no time is compared.

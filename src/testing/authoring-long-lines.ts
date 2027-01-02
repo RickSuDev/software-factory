@@ -18,6 +18,7 @@ const LINES = {
   "a word after a no": `§6 no ${"a".repeat(60 * K)}`, "leaves": `§6 not ${"leaves ".repeat(8 * K)}`, "quotes in an unchanged line": `§6 unchanged ${'"'.repeat(60 * K)}`,
   "brackets in an unchanged line": `§6 unchanged ${"(".repeat(60 * K)}`, "changes before a no": `§6 ${"changes ".repeat(7 * K)}no`, "spaces in an unchanged line": `§6${" ".repeat(60 * K)}unchanged`,
   "spaces after a comma": `§6 unchanged,${" ".repeat(60 * K)}x`, "ands": `§6 unchanged${" and".repeat(15 * K)}`,
+  "sections and a no": `no ${"§6 and ".repeat(15 * K)}x`, "sections left alone": "leaves §6 alone and §5 ".repeat(4 * K), "nots": `§6 ${"not ".repeat(20 * K)}`, "signs after a no": `§6 no x${",".repeat(60 * K)}x`,
   "spaces in an entry's heading": `### a${" ".repeat(60 * K)}x`, "marks in an entry's heading": `### a${"#".repeat(60 * K)}x`, "signs in an entry's path": `### a${".".repeat(60 * K)}x`,
   "spaces after a label": `### Spec §6\n\n**After**${" ".repeat(60 * K)}\rx`, "spaces that open a heading": `###${" ".repeat(60 * K)}\rx`,
   "spaces in an After": `### Spec §6\n\n**After**\n> a${" ".repeat(60 * K)}x`,

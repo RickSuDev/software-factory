@@ -258,6 +258,15 @@ describe("shellGit", () => {
     assert.equal(await shellGit(work, "feature").fetchBase("main"), b1);
   });
 
+  test("fetchRef returns the base's commit on origin and leaves origin/<base> where it was (#1577)", async () => {
+    const { pusher, work } = repos();
+    const before = git(work, "rev-parse", "origin/main");
+    const b1 = commit(pusher, "b.txt", "base\n");
+    git(pusher, "push", "-q", "origin", "main");
+    assert.equal(await shellGit(work, "feature").fetchRef("refs/heads/main"), b1);
+    assert.equal(git(work, "rev-parse", "origin/main"), before);
+  });
+
   test("mergeAt merges the commit it's given without fetching, so a base that moved since isn't merged", async () => {
     const { pusher, work } = repos();
     const b1 = commit(pusher, "b.txt", "base\n");

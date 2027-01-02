@@ -5761,6 +5761,37 @@ describe("runCell", () => {
     assert.equal(h.prs.length, 0);
   });
 
+  test("a merge of a newer base that open-pr's push takes in from GitHub shows the judge none of the base's changes (#1577)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    h.deps.policies.dod = policy("dod", "- [ ] The docs say so.\n");
+    commitWork(h.dir, "work.txt", "the item's work\n");
+    const checked = duringDod(h, (n) => {
+      if (n !== 1) return;
+      const other = join(h.root, "updater");
+      git(h.root, "clone", "-q", h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+      commitWork(other, "other.txt", "another item's work\n");
+      git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
+      git(other, "checkout", "-q", "-B", "landing", `origin/${BRANCH}`);
+      git(other, "merge", "-q", "--no-ff", "-m", "Update branch", "main");
+      git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+    });
+    const stored: { sha: string; reason: string }[] = [];
+    const store = h.deps.api.policyResults;
+    h.deps.api.policyResults = async (b) => {
+      if (b.file === "dod") stored.push({ sha: b.checkedSha, reason: b.verdicts[0]!.reason });
+      await store(b);
+    };
+    assert.equal(await h.run(), "done");
+    assert.equal(checked.length, 2);
+    git(h.origin, "cat-file", "-e", `${checked[1]}:other.txt`);
+    const asks = h.agentCalls.filter((a) => a.prompt.startsWith("# Definition of Done"));
+    assert.equal(asks.length, 1, "the judge was asked again after a clean merge of the base");
+    assert.match(asks[0]!.prompt, /the item's work/);
+    assert.match(stored[1]!.reason, new RegExp(`passed at commit ${checked[0]!.slice(0, 7)}`));
+  });
+
   test("a claim that starts at Green never reuses an earlier review (#713)", async () => {
     const h = harness({ nextStage: "green" });
     keptReview(h);

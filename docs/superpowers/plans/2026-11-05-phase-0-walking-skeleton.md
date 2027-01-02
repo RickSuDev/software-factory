@@ -1347,14 +1347,19 @@ A task that touches one of them follows this section and does not restate it.
       `checkDod` puts the changes to judge in the judge's prompt, as `src/cell/dod-since.ts` works them out.
       A line with no pass to rest on gets the whole branch diff, from `wholeBranch`:
       what changed between the newest base commit the branch holds and the head.
+      To find that base commit, the check first fetches the commit the base is at on GitHub, once, with `fetchRef`,
+      since a push may have taken in a merge of a newer base made there.
+      That fetch leaves `origin/<base>` where the claim's merge fetched it,
+      and a network fault past its retries ends the check, as a failed push does.
       When `passedAt` finds the line's newest verdict in the run is a pass on the same text,
       `changedSince` compares the head with what git alone makes of merging that base commit into the commit the line passed at.
       So changes that came only from the base are left out, and a conflict's resolution shows.
       With no difference, the line passes with no judge call, and `unchangedReason` names the commit.
       Otherwise the prompt names the commit, says the work up to it already passed, and holds only that difference.
       When the commit isn't in the head's history, git can't compare the two,
-      or a conflict was settled with no difference to show, such as one over a file one side deleted,
-      the line gets the whole branch diff.
+      or a conflict may have been settled with no difference to show,
+      the line gets the whole branch diff, whatever else changed since.
+      `allMarked` finds the conflicts git leaves no markers for, such as one over a file one side deleted.
       Lines that rest on passes at different commits are asked about in prompts of their own.
       The second ask about a failed line always gets the whole branch diff.
       A line with a `ci:` check, or one `aboutBody` names, never rests on an earlier verdict,

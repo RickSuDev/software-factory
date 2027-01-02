@@ -45,7 +45,8 @@ export type Git = {
   pushRef(sha: string, ref: string, fence?: RetryFence): Promise<void>;
   /**
    * #713: fetches `ref` from origin, retrying a network fault, and returns the commit it points at. It moves no branch
-   * and no remote-tracking ref, so the engine's record of the branch on GitHub stays as it was.
+   * and no remote-tracking ref, so the engine's record of the branch on GitHub stays as it was, and so does
+   * `origin/<base>` when the ref is the base's (#1577).
    */
   fetchRef(ref: string, fence?: RetryFence): Promise<string>;
   head(): Promise<string>;
@@ -236,7 +237,8 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       await remote(fence, ...pushRefArgs(sha, ref));
     },
     async fetchRef(ref, fence = {}) {
-      await remote(fence, "fetch", "-q", "origin", ref);
+      // An empty refmap: without it, git also moves the remote-tracking ref of a ref under refs/heads.
+      await remote(fence, "fetch", "-q", "--refmap=", "origin", ref);
       return git("rev-parse", "FETCH_HEAD^{commit}");
     },
     head,

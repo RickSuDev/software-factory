@@ -42,14 +42,46 @@ describe("changedSince", () => {
     assert.throws(() => git("merge", "-q", "origin/main"));
     git("add", "-A");
     git("commit", "-q", "-m", "keep the base's file");
-    assert.equal(await changedSince(dir, "main", passed, git("rev-parse", "HEAD")), null);
+    assert.equal(await changedSince(dir, "origin/main", passed, git("rev-parse", "HEAD")), null);
+  });
+
+  test("a delete conflict settled as git left it gives null when something else changed since too", async () => {
+    const { dir, git, commit, onBase } = repo();
+    const passed = commit("shared.txt", null);
+    onBase("shared.txt", "the base's edit\n");
+    assert.throws(() => git("merge", "-q", "origin/main"));
+    git("add", "-A");
+    git("commit", "-q", "-m", "keep the base's file");
+    assert.equal(await changedSince(dir, "origin/main", passed, commit("limit.txt", "limit\n")), null);
+  });
+
+  test("a delete conflict beside a text conflict gives null, though the text conflict's settlement shows", async () => {
+    const { dir, git, commit, onBase } = repo();
+    commit("both.txt", "the item's\n");
+    const passed = commit("shared.txt", null);
+    onBase("both.txt", "the base's\n");
+    onBase("shared.txt", "the base's edit\n");
+    assert.throws(() => git("merge", "-q", "origin/main"));
+    assert.equal(await changedSince(dir, "origin/main", passed, commit("both.txt", "settled\n")), null);
+  });
+
+  test("a text conflict's settlement shows beside another change", async () => {
+    const { dir, git, commit, onBase } = repo();
+    const passed = commit("shared.txt", "the item's\n");
+    onBase("shared.txt", "the base's\n");
+    assert.throws(() => git("merge", "-q", "origin/main"));
+    commit("shared.txt", "settled\n");
+    const since = await changedSince(dir, "origin/main", passed, commit("limit.txt", "limit\n"));
+    assert.equal(since!.conflicted, true);
+    assert.match(since!.changes!.diff!, /^\+settled$/m);
+    assert.match(since!.changes!.diff!, /^\+limit$/m);
   });
 
   test("a base commit the branch doesn't hold yet changes nothing", async () => {
     const { dir, commit, onBase } = repo();
     const passed = commit("a.txt", "first\n");
     onBase("other.txt", "another item's\n");
-    assert.deepEqual(await changedSince(dir, "main", passed, passed), { sha: passed, changes: null, conflicted: false });
+    assert.deepEqual(await changedSince(dir, "origin/main", passed, passed), { sha: passed, changes: null, conflicted: false });
   });
 
   test("an item's edit that undoes what the base brought in is the item's change", async () => {
@@ -57,7 +89,7 @@ describe("changedSince", () => {
     const passed = commit("a.txt", "first\n");
     onBase("other.txt", "another item's\n");
     git("merge", "-q", "--no-edit", "origin/main");
-    const since = await changedSince(dir, "main", passed, commit("other.txt", null));
+    const since = await changedSince(dir, "origin/main", passed, commit("other.txt", null));
     assert.match(since!.changes!.diff!, /^-another item's$/m);
   });
 });
@@ -66,8 +98,8 @@ test("a diff too long for a prompt is named by the command that gives it", async
   const { dir, git, commit } = repo();
   const passed = commit("a.txt", "first\n");
   const head = commit("big.txt", "x".repeat(MAX_PROMPT_DIFF));
-  const since = await changedSince(dir, "main", passed, head);
-  for (const [note, changes] of [[sinceNote({ ...since!, changes: since!.changes! }), since!.changes!], [wholeNote(await wholeBranch(dir, "main", head)), await wholeBranch(dir, "main", head)]] as const) {
+  const since = await changedSince(dir, "origin/main", passed, head);
+  for (const [note, changes] of [[sinceNote({ ...since!, changes: since!.changes! }), since!.changes!], [wholeNote(await wholeBranch(dir, "origin/main", head)), await wholeBranch(dir, "origin/main", head)]] as const) {
     assert.equal(changes.diff, null);
     assert.ok(note.length < 2000 && note.includes(changes.command), note.slice(0, 2000));
     assert.match(git(...changes.command.split(" ").slice(1)), /big\.txt/);

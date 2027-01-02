@@ -2830,16 +2830,23 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ? async (sha: string) => { const checks = await api.ciChecks!(sha); if (checks) dodChecks = { sha, checks }; return checks; } : null;
     const prBody = stageId === "green" ? undefined : prSummary ?? opened?.summary ?? undefined;
     const head = await git.head();
+    // #1577: the commit the base is at on GitHub, fetched once for the check, when a diff is first worked out. The head
+    // can hold a newer base than `origin/<base>`, as when a push took in a merge made on GitHub, and that base's changes
+    // would count as the item's. `origin/<base>` itself stays where the claim's merge fetched it, as onBase needs.
+    let baseTip: Promise<string> | null = null;
+    const baseNow = () => (baseTip ??= git.fetchRef(`refs/heads/${ctx.base}`, { signal: fence.signal }));
     // One ask to the judge, about `judged`. With `since`, its prompt holds only what changed since the lines passed.
     // Without, it holds the whole branch diff, unless every line is about the PR body, which is judged on the body.
     const askJudge = async (judged: Criterion[], since: Since | null, earlier?: Answer[]): Promise<Judged[]> => {
       const rule = stageId === "open-pr" ? await itemStartLine() : null;
-      const toJudge = since?.changes ? sinceNote({ ...since, changes: since.changes })
-        : judged.every(aboutBody) ? ""
-        : await wholeBranch(dir, ctx.base, head).then(wholeNote, (e: unknown) => {
+      const whole = async () => {
+        const base = await baseNow();
+        return wholeBranch(dir, base, head).then(wholeNote, (e: unknown) => {
           console.error(`reading the whole branch diff failed, so the Definition of Done's judge reads it itself:`, e);
-          return `Judge everything the item's branch changed since it left the base. Read it with \`git diff origin/${ctx.base}...${head}\`.`;
+          return `Judge everything the item's branch changed since it left the base. Read it with \`git diff ${base}...${head}\`.`;
         });
+      };
+      const toJudge = since?.changes ? sinceNote({ ...since, changes: since.changes }) : judged.every(aboutBody) ? "" : await whole();
       const r = await ask(stageId, brief(
         "# Definition of Done",
         "Judge whether this branch meets each line of the team's Definition of Done, which follows whole.",
@@ -2879,7 +2886,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const sinces = new Map<string, Since | null>();
         for (const c of judged) {
           let sha = c.ci || aboutBody(c) ? null : passedAt(c, newestDod);
-          if (sha !== null && !sinces.has(sha)) sinces.set(sha, await changedSince(dir, ctx.base, sha, head));
+          if (sha !== null && !sinces.has(sha)) sinces.set(sha, await changedSince(dir, await baseNow(), sha, head));
           if (sha !== null && !sinces.get(sha)) sha = null;
           groups.set(sha, [...(groups.get(sha) ?? []), c]);
         }

@@ -23,20 +23,56 @@ export type Since = { sha: string; changes: Changes | null; conflicted: boolean 
 
 const git = async (dir: string, ...args: string[]) => (await run("git", args, { cwd: dir, maxBuffer: MAX_OUTPUT })).stdout;
 
+/** One side's version of a path a merge left in conflict: stage 1 is the merge base's, 2 is ours and 3 is theirs. */
+type Staged = { path: string; stage: number; blob: string };
+
 /**
- * The tree git alone makes of merging `theirs` into `ours`, without touching the checkout, and whether the two conflict.
- * A conflicted tree holds git's conflict markers.
+ * The tree git alone makes of merging `theirs` into `ours`, without touching the checkout, whether the two conflict, and
+ * the versions of each path in conflict. A conflict over a file's text leaves git's conflict markers in the tree. Any
+ * other, such as one over a file one side deleted, leaves one side's file there as it was.
  */
-export async function mergedTree(dir: string, ours: string, theirs: string): Promise<{ tree: string; conflicted: boolean }> {
+export async function mergedTree(dir: string, ours: string, theirs: string): Promise<{ tree: string; conflicted: boolean; staged: Staged[] }> {
   let conflicted = false;
-  const out = await git(dir, "merge-tree", "--write-tree", "--no-messages", ours, theirs)
+  const out = await git(dir, "merge-tree", "--write-tree", "--no-messages", "-z", ours, theirs)
     // Exit code 1 is a conflict, whose tree is printed all the same.
     .catch((e: { code?: unknown; stdout?: string }) => {
       if (e.code !== 1 || !e.stdout) throw e;
       conflicted = true;
       return e.stdout;
     });
-  return { tree: out.split("\n")[0]!.trim(), conflicted };
+  const [tree, ...entries] = out.split("\0").filter(Boolean);
+  const staged = entries.map((e) => {
+    const tab = e.indexOf("\t");
+    const [, blob, stage] = e.slice(0, tab).split(" ");
+    return { path: e.slice(tab + 1), stage: Number(stage), blob: blob! };
+  });
+  return { tree: tree!, conflicted, staged };
+}
+
+/** The blob each of `paths` holds in `tree`. A path the tree lacks is left out. */
+async function blobsAt(dir: string, tree: string, paths: string[]): Promise<Map<string, string>> {
+  const out = await git(dir, "ls-tree", "-z", "--full-tree", tree, "--", ...paths);
+  return new Map(out.split("\0").filter(Boolean).map((e) => {
+    const tab = e.indexOf("\t");
+    return [e.slice(tab + 1), e.slice(0, tab).split(" ")[2]!];
+  }));
+}
+
+/**
+ * Whether git left conflict markers for every conflict in `tree`, its own merge, so a diff from there shows how each was
+ * settled. It did for a path that both sides hold and whose file in the tree is neither side's. A conflict that names no
+ * path, or leaves one side's file as it was, can be settled unseen.
+ */
+async function allMarked(dir: string, tree: string, staged: Staged[]): Promise<boolean> {
+  const paths = [...new Set(staged.map((s) => s.path))];
+  if (!paths.length) return false;
+  const merged = await blobsAt(dir, tree, paths);
+  return paths.every((path) => {
+    const sides = staged.filter((s) => s.path === path);
+    const blob = merged.get(path);
+    return blob !== undefined && [2, 3].every((stage) => sides.some((s) => s.stage === stage))
+      && sides.every((s) => s.blob !== blob);
+  });
 }
 
 /** The diff from `from` to `head`, in git's own format whatever the repo's or the user's git config asks for. */
@@ -46,8 +82,11 @@ async function changes(dir: string, from: string, head: string): Promise<Changes
   return { diff: diff.length > MAX_PROMPT_DIFF ? null : diff, command: `git ${args.join(" ")}` };
 }
 
-/** The newest commit of the base that `head` holds. */
-const heldBase = async (dir: string, base: string, head: string) => (await git(dir, "merge-base", head, `origin/${base}`)).trim();
+/**
+ * The newest commit of the base that `head` holds. `base` is the commit the base is at on GitHub. An older one, such as
+ * `origin/<base>` before a push took in a merge of a newer base, would count the base's own changes as the item's.
+ */
+const heldBase = async (dir: string, base: string, head: string) => (await git(dir, "merge-base", head, base)).trim();
 
 /** The whole branch diff: everything the item's branch changed since it left the base, without what the base brought in. */
 export const wholeBranch = async (dir: string, base: string, head: string): Promise<Changes> =>
@@ -55,7 +94,7 @@ export const wholeBranch = async (dir: string, base: string, head: string): Prom
 
 /**
  * What the item's branch changed between `sha` and `head`, or null when the pass at `sha` can't be rested on: the commit
- * is no longer in the history of `head`, or git can't tell what changed.
+ * is no longer in the history of `head`, git can't tell what changed, or a conflict may have been settled unseen.
  *
  * `head` is compared with what git alone makes of the work at `sha` and the newest base commit `head` holds. So a clean
  * merge of the base shows nothing, and a conflict shows how it was settled.
@@ -63,10 +102,12 @@ export const wholeBranch = async (dir: string, base: string, head: string): Prom
 export async function changedSince(dir: string, base: string, sha: string, head: string): Promise<Since | null> {
   try {
     await git(dir, "merge-base", "--is-ancestor", sha, head);
-    const { tree, conflicted } = await mergedTree(dir, sha, await heldBase(dir, base, head));
-    if (tree !== (await git(dir, "rev-parse", `${head}^{tree}`)).trim()) return { sha, changes: await changes(dir, tree, head), conflicted };
+    const { tree, conflicted, staged } = await mergedTree(dir, sha, await heldBase(dir, base, head));
     // A conflict with no markers, such as a file one side deleted, can be settled as git left it. What that changed of
-    // the item's work doesn't show, so the line is judged whole.
+    // the item's work doesn't show, whatever else changed, so the line is judged whole.
+    if (conflicted && !(await allMarked(dir, tree, staged))) return null;
+    if (tree !== (await git(dir, "rev-parse", `${head}^{tree}`)).trim()) return { sha, changes: await changes(dir, tree, head), conflicted };
+    // A head that holds git's markers as they are settled nothing, so nothing shows here either.
     return conflicted ? null : { sha, changes: null, conflicted };
   } catch {
     return null;

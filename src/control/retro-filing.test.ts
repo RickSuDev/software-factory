@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import { PLACEHOLDER, specForWriter } from "../gate/authoring.ts";
 import { RULES_HEADING, SPEC_PATH } from "../gate/rule-changes.ts";
 import type { Policy } from "../policy/policy.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
@@ -10,7 +11,7 @@ import type { CheckVerdict } from "./retro-check.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  agentCovering, coveringPrompt, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, matchLine, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, coveringPrompt, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, matchLine, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -809,6 +810,44 @@ describe("filing a Retro", dbTest, () => {
     const id = await recorded([{ ...imp, about: "process" }]);
     const t = fake();
     await fileDueRetros(deps(t, [], at, {}, `${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> ${PLACEHOLDER}`));
+    assert.equal(t.issues.length, 0);
+    const { rows } = await db.pool.query<{ filing_tries: number }>("select filing_tries from retro where item_id = $1", [id]);
+    assert.equal(rows[0].filing_tries, 1);
+  });
+
+  test("a draft that fails the check goes back once with its reasons, and the second is filed as written (#538)", async () => {
+    await recorded([{ ...imp, about: "process" }]);
+    const t = fake();
+    const body = `Why\n\n${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> A lease lasts two minutes.\n\n**After**\n\n> A lease lasts one.`;
+    const d = deps(t, [], at, {}, body);
+    await fileDueRetros(d);
+    assert.equal(d.writes.length, 2);
+    assert.ok(!d.writes[0].prompt.includes("failed it"));
+    assert.ok(d.writes[1].prompt.includes('"reason":"The Before quoted for spec section §6 doesn\'t match main word for word."'), d.writes[1].prompt);
+    assert.ok(d.writes[1].prompt.includes(JSON.stringify(body)), "the failed draft goes back with its reasons");
+    assert.equal(t.issues.length, 1);
+    assert.ok(t.issues[0].body.startsWith(body));
+  });
+
+  test("a retro PBI for another repo is held to the factory's rules on the factory's main, not that repo's (#538)", async () => {
+    await recorded([imp]);
+    const t = fake();
+    t.files.set(`acme/shop:${SPEC_PATH}`, specHtml("A lease lasts two minutes."));
+    const body = `Why\n\n${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> A lease lasts ten minutes.\n\n**After**\n\n> A lease lasts one.`;
+    const d = deps(t, [], at, {}, body);
+    await fileDueRetros(d);
+    assert.equal(d.writes.length, 1, "a section that holds on the factory's main went back");
+    assert.deepEqual(t.issues.map((i) => i.repo), ["acme/shop"]);
+  });
+
+  test("a second draft that holds the placeholder isn't filed either, and the filing is tried again (#538)", async () => {
+    const id = await recorded([{ ...imp, about: "process" }]);
+    const t = fake();
+    const body = (before: string) => `Why\n\n${RULES_HEADING}\n\n### Spec §6\n\n**Before**\n\n> ${before}\n\n**After**\n\n> A lease lasts one.`;
+    const first = deps(t, [], at, {}, body("A lease lasts two minutes."));
+    const second = deps(t, [], at, {}, body(PLACEHOLDER));
+    await fileDueRetros({ ...first, writer: (a, repo) => (first.writes.length === 0 ? first : second).writer(a, repo) });
+    assert.deepEqual([first.writes.length, second.writes.length], [1, 1], "the first draft goes back once");
     assert.equal(t.issues.length, 0);
     const { rows } = await db.pool.query<{ filing_tries: number }>("select filing_tries from retro where item_id = $1", [id]);
     assert.equal(rows[0].filing_tries, 1);

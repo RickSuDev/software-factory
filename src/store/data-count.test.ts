@@ -1,9 +1,11 @@
 // #1731: when a data collection PBI's count starts, and what it counts.
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { amountHeldTo, dataWait, startCount, uncounted, type CountingDeps, type DataIssue } from "./data-count.ts";
+import { headWaits } from "./ci-wait.ts";
+import { amountHeldTo, blockerWaits, COMMIT_REREAD_MS, dataWait, startCount, uncounted, type CountingDeps, type DataIssue } from "./data-count.ts";
 import { withTx } from "./db.ts";
 import { claimNext, factoryQueue, prWork } from "./items.ts";
+import { prWaits } from "./pr-gone.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const REPO = "acme/factory";
@@ -100,6 +102,61 @@ describe("the count of a data collection PBI", dbTest, () => {
     }
   });
 
+  test("one held on another board starts by that board's item, not as one finished by hand", async () => {
+    const other = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'other') returning id")).rows[0].id;
+    const id = await item("400", "Accepted", "m1");
+    const from = (d: CountingDeps) => start({ ...d, sourceId: other }, "400", true);
+    await from(deps("run", ["m1"]));
+    assert.equal(await since("400"), undefined, "it isn't Done on its own board");
+    await db.pool.query("update item set state = 'Done' where id = $1", [id]);
+    await from(deps("old"));
+    assert.equal(await since("400"), undefined, "the running commit doesn't hold the merge");
+    await from(deps("run", ["m1"]));
+    assert.deepEqual(await since("400"), T0);
+  });
+
+  test("a Failed one starts once its issue is closed as completed and the running commit holds its merge", async () => {
+    await item("400", "Failed", "m1");
+    await start(deps("run", ["m1"]), "400");
+    await start(deps("old"), "400", true);
+    assert.equal(await since("400"), undefined);
+    await start(deps("run", ["m1"]), "400", true);
+    assert.deepEqual(await since("400"), T0);
+  });
+
+  test("one with a merge doesn't start while the factory's repo is unknown", async () => {
+    await item("400", "Done", "m1");
+    await start({ ...deps("m1"), factory: { repo: null, commit: async () => ({ sha: "m1" }) } }, "400", true);
+    assert.equal(await since("400"), undefined);
+  });
+
+  test("a poll works out each blocker once, and GitHub is asked about a commit and a merge once an hour until it says yes", async () => {
+    await item("400", "Done", "m1");
+    const memo: CountingDeps["memo"] = new Map();
+    let asked = 0;
+    let holds = false;
+    const poll = async (ms: number) => {
+      const d: CountingDeps = { ...deps("run", [], later(ms)), memo, repoHost: { holdsCommit: async () => { asked++; return holds; } } };
+      let commits = 0;
+      d.factory = { repo: REPO, commit: async () => { commits++; return { sha: "run" }; } };
+      const waitOf = blockerWaits(db.pool, d.now, d);
+      const waits = [await waitOf(closed("400", "7 days")), await waitOf(closed("400", "7 days", { repo: "Acme/Factory" }))];
+      assert.deepEqual(waits.map((w) => w?.have), [0, 0]);
+      assert.equal(commits, 1, "the second dependent reuses the first one's answer");
+    };
+    await poll(0);
+    await poll(COMMIT_REREAD_MS - 1);
+    assert.equal(asked, 1);
+    assert.equal(await since("400"), undefined);
+    holds = true;
+    await poll(COMMIT_REREAD_MS);
+    assert.equal(asked, 2);
+    assert.deepEqual(await since("400"), later(COMMIT_REREAD_MS));
+    await db.pool.query("delete from data_count");
+    await poll(3 * COMMIT_REREAD_MS);
+    assert.equal(asked, 2, "a yes is never asked again");
+  });
+
   test("counts nothing before it starts, then attempts, finished items and days after it", async () => {
     const id = await item("400", "Done", "m1");
     const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
@@ -137,9 +194,11 @@ describe("the count of a data collection PBI", dbTest, () => {
     const claim = () => withTx(db.pool, (c) => claimNext(c, "scheduler", T0));
     assert.deepEqual((await factoryQueue(db.pool)).map((r) => r.waits_for_data), [[wait]]);
     assert.equal((await prWork(db.pool))[0].keeps, false);
+    assert.deepEqual([await prWaits(db.pool), await headWaits(db.pool)], [[], []], "its PR and CI aren't read");
     assert.equal(await claim(), null);
     await db.pool.query("update item set waits_for_data = '[]' where id = $1", [id]);
     assert.equal((await prWork(db.pool))[0].keeps, true);
+    assert.deepEqual([(await prWaits(db.pool)).map((w) => w.itemId), (await headWaits(db.pool)).map((w) => w.itemId)], [[id], [id]]);
     assert.equal((await claim())?.itemId, id);
   });
 });

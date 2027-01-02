@@ -24,7 +24,7 @@ import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
 import { askAgain, heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
-import { amountHeldTo, dataWait, startCount, uncounted, type CountingDeps, type RunningCode } from "../store/data-count.ts";
+import { blockerWaits, startCount, uncounted, type CommitMemo, type CountingDeps, type RunningCode } from "../store/data-count.ts";
 import { appendEvent } from "../store/events.ts";
 import { answeredOnHead, rerunNotShown, unfinishedOnHead, type AnsweredCi } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
@@ -92,6 +92,8 @@ export type PollDeps = {
    * Unset, no counting starts in the poll.
    */
   factory?: RunningCode;
+  /** #1731: whether that commit holds each merge, kept across polls so GitHub isn't asked on every one. Unset, each poll asks afresh. */
+  commitMemo?: CommitMemo;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */
@@ -605,9 +607,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   });
 
   // 2b. #1731: the count of each data collection PBI that is Done starts once the factory runs its merge, whether or not an
-  //     item waits for it yet. Nothing starts when what the factory runs isn't known.
+  //     item waits for it yet. None with a merge to look for starts when what the factory runs isn't known.
   const now = deps.clock?.now() ?? new Date();
-  const counting: CountingDeps | undefined = deps.factory && { pool, sourceId, repoHost, factory: deps.factory, now };
+  const counting: CountingDeps | undefined = deps.factory && { pool, sourceId, repoHost, factory: deps.factory, now, memo: deps.commitMemo ?? new Map() };
   if (counting) {
     w.step("starting the counts of collected data");
     await each(await uncounted(pool, sourceId), (p) => `starting the count of data collection item ${p.externalId}`, (p) => startCount(counting, p));
@@ -615,16 +617,14 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // #1731: a Done one is listed no more, so its own section is read here from the board, for its Run detail.
   const collected = (await pool.query<{ external_id: string }>("select external_id from item where source_id = $1 and state = 'Done' and data_collection_label", [sourceId])).rows;
   for (const { external_id } of collected) if (onBoard?.has(external_id)) await itemOf(external_id);
+  const waitOf = blockerWaits(pool, now, counting);
   // What blocks an item: its open dependencies, and the closed data collection PBIs whose data isn't all in (#1731).
   const blocking = async (fi: FactoryItem): Promise<{ open: string[]; waits: DataWait[] }> => {
     if (!adapter.blockers) return { open: await adapter.openDependencies(fi.externalId, fi.repo), waits: [] };
     const blockers = await adapter.blockers(fi.externalId, fi.repo);
     const waits: DataWait[] = [];
     for (const b of blockers) {
-      const issue = { ...b, repo: b.repo ?? fi.repo ?? "" };
-      if (amountHeldTo(issue) === null) continue;
-      if (counting) await startCount(counting, issue, true);
-      const wait = await dataWait(pool, issue, now);
+      const wait = await waitOf({ ...b, repo: b.repo ?? fi.repo ?? "" });
       if (wait) waits.push(wait);
     }
     return { open: blockers.filter((b) => b.open).map((b) => b.externalId), waits };

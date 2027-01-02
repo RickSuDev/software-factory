@@ -14,10 +14,12 @@
   - When an item you file depends on a fact no record holds, also file an item labelled `data-collection` and `factory` that collects it.
   - When a decision depends on a fact no record holds, do the same, and decide once the data is in.
   - The data collection item says what to record, where, and which decision needs it.
+  - It also holds a `## Enough data` section with one line that says how much data is enough, in one of three forms: `20 red attempts`, where the word before "attempts" is any stage that runs attempts, `10 finished items` or `7 days`. With no such line, it holds nothing back once it closes.
   - File the item that needs the fact as blocked by the data collection item, and name that item in its body.
   - Check every issue with the `data-collection` label, open or closed, whoever filed it, before you file one.
   - An open one that covers the fact blocks the item that needs it, and you file no second one.
-  - A closed one that covers the fact is linked from the item and blocks nothing.
+  - A closed one that covers the fact is linked from the item and blocks it until the amount of data it asks for is in.
+  - A closed one that covers the fact is linked and blocks nothing when that data is already in, when it names no amount, or when it was closed as not planned.
 - Item priority: judge an item by what waits on it, even when nothing is formally blocked. Set board Priority 1 when merged items can't reach Done without it, or when it leaves rows under Waiting on you that the owner can't act on. Use Start now, the Floor's override for an item that is queued or whose question is answered, when it blocks other items or the factory loses time each hour it waits. Finished code still counts, since its PR and first review each need a free slot. After a red main's bug item, the factory claims Start now items, then items with the `bug` label, then items with the `data-collection` label, then those back from review, then by priority (`orderBy` in `src/store/items.ts`). So a Priority 1 item without `bug` waits behind every bug, and behind every data collection item unless it has the `data-collection` label. Comment the reason on the issue with each priority change or Start now.
 - Startup lines: a line the worker prints as it starts, as live evidence, gets its own file in `src/worker/start-lines/`, named after its issue. The comment at the top of `src/worker/start-lines.ts` says how to add one.
 

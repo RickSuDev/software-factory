@@ -7293,7 +7293,11 @@ Feature: Export invoices to CSV
 
         A PBI whose merge is in another repo than the factory's own is held to no commit, as that code never runs in the factory.
 
-        A PBI that a person finished by hand, closed as completed while the factory holds no item for it or has withdrawn it, starts counting at the first poll that reads it as a blocker.
+        When the factory can't tell which repo is its own, no PBI with a merge starts counting.
+
+        A PBI held on another board than the item it blocks follows the same rules.
+
+        A PBI that a person finished by hand, closed as completed while the factory holds no item for it or its item is Abandoned or Failed, starts counting at the first poll that reads it as a blocker and finds the factory running any merge it has.
 
         Attempts count when they end after that, whichever item they were on and whether they passed or failed,
 

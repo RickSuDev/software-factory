@@ -53,7 +53,26 @@ export async function dataWait(pool: pg.Pool, i: DataIssue, now: Date): Promise<
 /** The code the factory runs: its repo, null when unknown, and the commit, null when that can't be told. */
 export type RunningCode = { repo: string | null; commit(): Promise<{ sha: string } | null> };
 
-export type CountingDeps = { pool: pg.Pool; sourceId: string; repoHost: Pick<RepoHost, "holdsCommit">; factory: RunningCode; now: Date };
+/**
+ * Whether a running commit holds a merge, as GitHub last said, by repo and the two commits, kept for the worker's life.
+ * A yes never changes. A no is asked again after COMMIT_REREAD_MS, in case GitHub hadn't the running commit yet.
+ */
+export type CommitMemo = Map<string, { holds: boolean; at: number }>;
+export const COMMIT_REREAD_MS = 60 * 60_000;
+
+export type CountingDeps = { pool: pg.Pool; sourceId: string; repoHost: Pick<RepoHost, "holdsCommit">; factory: RunningCode; now: Date; memo?: CommitMemo };
+
+/** Whether the running commit `sha` holds `merge`, asking GitHub only when the memo can't say. */
+async function runs(d: CountingDeps, repo: string, sha: string, merge: string): Promise<boolean> {
+  if (sha === merge) return true;
+  const key = `${repo.toLowerCase()} ${sha} ${merge}`;
+  const at = d.now.getTime();
+  const kept = d.memo?.get(key);
+  if (kept && (kept.holds || at - kept.at < COMMIT_REREAD_MS)) return kept.holds;
+  const holds = (await d.repoHost.holdsCommit?.(repo, sha, merge)) ?? false;
+  d.memo?.set(key, { holds, at });
+  return holds;
+}
 
 /** The data collection items of the source that are Done and whose count hasn't started. */
 export async function uncounted(pool: pg.Pool, sourceId: string): Promise<{ externalId: string; repo: string }[]> {
@@ -64,38 +83,60 @@ export async function uncounted(pool: pg.Pool, sourceId: string): Promise<{ exte
   )).rows;
 }
 
+/** The states a PBI rests in when the factory didn't finish it, so one whose issue is then closed as completed was finished by hand. */
+const GIVEN_UP = ["Abandoned", "Failed"];
+
 /**
- * Starts the count of a data collection PBI at `now`, unless it has started or can't yet. An item the factory holds must
- * be Done, and the running commit must hold each of its merges in the factory's own repo, those of a split item's
- * children included. Code merged into another repo never runs in the factory, so it's held to no commit. `closed` says
- * its issue is closed as completed: one the factory doesn't hold, or that it withdrew when a person closed the issue,
- * was finished by hand, so its count starts too, rather than never.
+ * Starts the count of a data collection PBI at `now`, unless it has started or can't yet. An item the factory holds, on
+ * any board, must be Done, and the running commit must hold each of its merges in the factory's own repo, those of a
+ * split item's children included. Code merged into another repo never runs in the factory, so it's held to no commit.
+ * With the factory's repo unknown, no merge can be told to be another repo's, so a PBI with one doesn't start. `closed`
+ * says its issue is closed as completed: one the factory doesn't hold, or that is Abandoned or Failed, was finished by
+ * hand, so its count starts too, rather than never, once the running commit holds any merge it has.
  */
 export async function startCount(d: CountingDeps, p: { externalId: string; repo: string }, closed = false): Promise<void> {
   const held = (await d.pool.query<{ id: string; state: string }>(
-    "select id, state from item where source_id = $1 and external_id = $2 and lower(repo) = lower($3)", [d.sourceId, p.externalId, p.repo],
-  )).rows[0];
-  if (held ? held.state !== "Done" && !(closed && held.state === "Abandoned") : !closed) return;
-  const merges = held ? (await d.pool.query<{ sha: string; url: string }>(
+    "select id, state from item where external_id = $1 and lower(repo) = lower($2)", [p.externalId, p.repo],
+  )).rows;
+  if (!held.some((h) => h.state === "Done") && !(closed && held.every((h) => GIVEN_UP.includes(h.state)))) return;
+  const merges = held.length ? (await d.pool.query<{ sha: string; url: string }>(
     `with recursive part (id) as (
-       select $1::uuid
+       select unnest($1::uuid[])
        union
        select c.id from part x join split_child s on s.parent_id = x.id join item p on p.id = x.id
          join item c on c.source_id = p.source_id and c.external_id = s.external_id
      )
      select distinct r.merge_sha as sha, repo.url from part x join run r on r.item_id = x.id join repo on repo.id = r.repo_id where r.merge_sha is not null`,
-    [held.id],
+    [held.map((h) => h.id)],
   )).rows : [];
-  const own = merges.filter((m) => repoName(m.url).toLowerCase() === d.factory.repo?.toLowerCase());
-  if (own.length > 0) {
+  const repo = d.factory.repo;
+  if (merges.length > 0 && !repo) return;
+  const own = merges.filter((m) => repoName(m.url).toLowerCase() === repo?.toLowerCase());
+  if (repo && own.length > 0) {
     const running = await d.factory.commit();
     if (!running) return;
-    for (const m of own) {
-      if (m.sha !== running.sha && !(await d.repoHost.holdsCommit?.(d.factory.repo!, running.sha, m.sha))) return;
-    }
+    for (const m of own) if (!(await runs(d, repo, running.sha, m.sha))) return;
   }
   await d.pool.query(
     "insert into data_count (source_id, repo, external_id, since) values ($1, lower($2), $3, $4) on conflict do nothing",
     [d.sourceId, p.repo, p.externalId, d.now],
   );
+}
+
+/**
+ * One poll's answer to what each blocker still waits for. However many items a PBI blocks, its count is started and read
+ * once. With no `counting`, no count starts.
+ */
+export function blockerWaits(pool: pg.Pool, now: Date, counting?: CountingDeps): (i: DataIssue) => Promise<DataWait | null> {
+  const asked = new Map<string, Promise<DataWait | null>>();
+  const read = async (i: DataIssue) => {
+    if (counting) await startCount(counting, i, true);
+    return dataWait(pool, i, now);
+  };
+  return async (i) => {
+    if (amountHeldTo(i) === null) return null;
+    const key = `${i.repo.toLowerCase()}#${i.externalId}`;
+    if (!asked.has(key)) asked.set(key, read(i));
+    return asked.get(key)!;
+  };
 }

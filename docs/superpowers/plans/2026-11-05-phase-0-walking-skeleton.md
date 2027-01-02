@@ -12439,7 +12439,7 @@ The second draft is filed as written, its data collection PBI included.
   A try that finds its own retro PBI reads the blocker from `blockerMarker` with `blockerIn`, and adds it when `RetroTracker.blockedBy` doesn't list it.
   `blockerIn` counts only a marker right after the PBI's own `filingMarker`, so one in the writer's text, a quoted diff or another issue's title adds no blocker.
 - `coveringPrompt` marks each `data-collection` issue and says one that only collects data about a problem doesn't cover it.
-- `CLAUDE.md` tells every session to do the same for an item it files or a decision it makes, apart from the amount of data, which it doesn't mention (#1731).
+- `CLAUDE.md` tells every session to do the same for an item it files or a decision it makes, the `## Enough data` section and the closed one that blocks until its data is in included (#1731).
 - The worker prints the line in `src/worker/start-lines/1735.ts` once as it starts, as #1735's live evidence.
 - Tests: `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-1735-retro-files-data-collection-pbi.feature`.
 
@@ -12449,7 +12449,11 @@ The second draft is filed as written, its data collection PBI included.
 - `pollOnce` takes `PollDeps.factory`, the worker's `runningFactory`, and starts no count without it.
   Before it checks the items it holds, it calls `startCount` in `src/store/data-count.ts` for each Done item with the label and no `data_count` row.
   The row is written once `holdsCommit` says the running commit holds every merge of the item in the factory's own repo, a split item's children's included.
-  It also calls `startCount` for each blocker closed as completed, so one a person finished by hand, with no item or an Abandoned one, is counted from then.
+  `startCount` looks the item up by repo and number on every board, so a PBI another board holds is held to the same rules.
+  With the factory's repo unknown, a PBI with any merge gets no row.
+  `blockerWaits` also calls `startCount` for each blocker closed as completed, so one a person finished by hand, with no item or an Abandoned or Failed one, is counted from then, or from when the running commit holds any merge it has.
+  It works out each blocker once per poll, however many items the blocker holds back.
+  `PollDeps.commitMemo`, one map for the worker's life, keeps what `holdsCommit` said for each running commit and merge, and a no is asked again after `COMMIT_REREAD_MS` (an hour).
 - `dataWait` gives how much has come in since the row's `since`, or null when the PBI holds nothing back.
   Attempts are `stage_run` rows of the stage with a later `ended_at`.
   Finished items are the items with a later `event` that moved them to Done.
@@ -12459,7 +12463,7 @@ The second draft is filed as written, its data collection PBI included.
 - The count is taken at each poll and kept in `item.waits_for_data`, so the claim, Floor and Run detail go by the same one.
 - `overdue-ci.ts` gives `waitLine` as a reason an item wasn't claimed after its CI wait.
 - The worker prints the line in `src/worker/start-lines/1731.ts` once as it starts, as #1731's live evidence.
-- Tests: `src/core/enough-data.test.ts`, `src/store/data-count.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/backlog.test.ts` and `features/pbi-1731-blocked-item-waits-for-enough-data.feature`.
+- Tests: `src/core/enough-data.test.ts`, `src/store/data-count.test.ts`, `src/scheduler/overdue-ci.test.ts`, `src/http/floor-lists.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/backlog.test.ts` and `features/pbi-1731-blocked-item-waits-for-enough-data.feature`.
 
 **A Retro's claims are checked before they're filed (#1346).**
 A claim, one entry under "What can be improved", that no issue covers is checked by an agent before a retro PBI is written for it.

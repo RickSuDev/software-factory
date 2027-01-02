@@ -491,7 +491,11 @@ describe("backing up and restoring", dbTest, () => {
     let code = "EBUSY";
     const waits: number[] = [];
     const real = fsp.rename;
-    const m = t.mock.method(fsp, "rename", (async () => { throw Object.assign(new Error(`${code}: no`), { code }); }) as never);
+    let onRename = () => {};
+    const m = t.mock.method(fsp, "rename", (async () => {
+      onRename();
+      throw Object.assign(new Error(`${code}: no`), { code });
+    }) as never);
     syncBuiltinESMExports();
     try {
       await backUp(T0, { wait: async (ms) => void waits.push(ms) });
@@ -504,10 +508,14 @@ describe("backing up and restoring", dbTest, () => {
       assert.equal(waits.length, 59);
       code = "EBUSY";
       const stopping = new AbortController();
-      setTimeout(() => stopping.abort(new Error("The factory stopped.")), 1500).unref();
-      const from = Date.now();
+      let renames = 0;
+      // The stop comes once the real wait after the first try has begun. A wait it didn't end would lead to a second try.
+      onRename = () => {
+        renames++;
+        setImmediate(() => stopping.abort(new Error("The factory stopped.")));
+      };
       await backUp(later(2), { signal: stopping.signal });
-      assert.ok(Date.now() - from < 30_000);
+      assert.equal(renames, 1);
     } finally {
       m.mock.restore();
       syncBuiltinESMExports();

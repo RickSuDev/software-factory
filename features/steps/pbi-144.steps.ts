@@ -12,6 +12,7 @@ import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../src/gate/file-
 import { gate, type GateContext } from "../../src/gate/readiness.ts";
 import { itemTextHash, SPLIT_HEADING, type SplitChild, type SplitOutcome } from "../../src/gate/split.ts";
 import { loadPolicy, type Policy } from "../../src/policy/policy.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 const HEADING = "Acceptance criteria";
 const DOR = "- [ ] Has a title\n";
@@ -243,7 +244,7 @@ export async function poll(c: Ctx): Promise<void> {
       const openDeps: string[] = [];
       for (const b of c.blocks.get(fi.externalId) ?? []) if (!(await c.fake.adapter.getItem(b))?.closed) openDeps.push(b);
       const out = await gate(fi, {
-        readinessSha: "policy-1", dor, dodExists: true, configValid: true, repoKnown: true,
+        readinessSha: "policy-1", dor, dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord,
         judge: c.judgeOverride ?? judge(c), adapter,
         split: { sop: { models: { coding: "coding-model" } }, agent: c.agentOverride ?? agent(c), seen: c.seen, file, effort: async () => "medium" },
         ...(c.kept ? { splits: keptStore(c.kept) } : {}),

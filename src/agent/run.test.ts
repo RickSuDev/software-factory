@@ -571,6 +571,13 @@ test("the judge prompt flags a credential, CI change or outside access only when
   assert.doesNotMatch(p, /flag for each thing the item asks for/);
 });
 
+test("the judge prompt asks for a line per acceptance criterion and for the doubts left, in the shape the record reads (#528)", () => {
+  const p = judgePrompt(item, dor);
+  assert.match(p, /one JSON line per acceptance criterion of the item, \{"criterion":<k>,"scenario":true\|false,"reason":"<why>"\}, in the item's order with <k> counting from 1\./);
+  assert.match(p, /Set "scenario" to true when the criterion can become a Given\/When\/Then scenario that a test can check, or false when it can't/);
+  assert.match(p, /Add "doubts":\[\.\.\.\] to that last line too, with one short question for each doubt about the item you still have, or \[\] when you have none\./);
+});
+
 test("the judge prompt says a rule change still needing the owner's approval is never a flag, since the engine asks for it (PBI 444)", () => {
   const p = judgePrompt(item, dor);
   assert.match(p, /A change to the factory's rules that still needs the owner's approval is never a flag, since the engine asks the owner for that approval itself\./);

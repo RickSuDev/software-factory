@@ -10,7 +10,7 @@
 //   on the repo host. The run passed every stage up to pr-review, then address, then, on the pass back to Green that a
 //   CI failure on address's commit sent it on, green and the stages up to <stage>, each a new attempt. Its next_stage
 //   is the stage after <stage>, as stageAfter (src/config/sop.ts) leaves it: self-review after green, open-pr after
-//   self-review, and open-pr still after open-pr.
+//   self-review, and pr-review after open-pr (#1763).
 // - An item at <stage> before its PR first opened has an open run with no PR, which passed the stages before <stage>,
 //   with next_stage at <stage>. Queued, it holds no lease. InProgress, it holds the scheduler's lease and has a started
 //   attempt at <stage>.
@@ -69,8 +69,8 @@ function before(stage: Build): string[] {
   return SO_FAR.slice(0, SO_FAR.indexOf(stage));
 }
 
-/** The run's next_stage once `stage` passed on the pass back to Green: stageAfter's, and open-pr still after open-pr. */
-const after = (stage: string) => (stage === "green" ? "self-review" : "open-pr");
+/** The run's next_stage once `stage` passed on the pass back to Green: as stageAfter gives it. */
+const after = (stage: string) => (stage === "green" ? "self-review" : stage === "self-review" ? "open-pr" : "pr-review");
 
 async function firstOnBoard(world: object, name: string): Promise<void> {
   const items = p265(world).items;

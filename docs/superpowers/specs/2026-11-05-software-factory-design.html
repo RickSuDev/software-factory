@@ -1765,7 +1765,9 @@ stateDiagram-v2
 
     A cell that reaches Open PR,
 
-    or starts an address run,
+    starts an address run,
+
+    or starts at PR review with no CI wait to resume,
 
     on a branch whose PR has already merged opens nothing,
 
@@ -1773,9 +1775,9 @@ stateDiagram-v2
 
     naming the merged PR.
 
-    Address asks before it merges the base,
+    Address, and a claim that starts at PR review, ask before they merge the base,
 
-    so a squash-merged branch never conflicts its way into a question.
+    so a squash-merged branch never conflicts its way into a question (#1763).
 
     A stage that waits for CI on its push,
 
@@ -3618,7 +3620,10 @@ stateDiagram-v2
       When that wait was on a re-run of the commit's failed checks, the question names the re-run too,
       so the claim after the answer reads the re-run without asking for a second one, and what the factory said about it goes with its question or failure (#974).
 
-      It reads CI on that commit instead of merging the base and waiting on a new CI run:
+      The question also carries what the PR body was written from, as a wait on CI does,
+      so a PR review that goes on after the answer still checks the body and hands the PR over with its tier (#1763).
+
+      That claim reads CI on that commit instead of merging the base and waiting on a new CI run:
 
       a failure goes back to stage 5 with that commit's failed checks,
 
@@ -3669,6 +3674,20 @@ stateDiagram-v2
       The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
 
       and records that tier without classifying the change again.
+
+      A claim that starts at PR review because Open PR passed in an earlier one takes them from what the factory last wrote the PR's description from, and hands the PR over the same way (#1763).
+
+      When an earlier claim's PR review sent the item back to Green and that claim ended before Green passed, the next claim never reviews the head that failed:
+
+      it goes back to Green on the failed checks or on Green's own carried findings,
+
+      and it reads CI and checks the Definition of Done before the PR review at any head where the last check failed or never ran (#1763).
+
+      When the run's last Open PR attempt didn't pass, whether a stop, a usage limit, a refused write or a commit with no CI ended it,
+
+      the next claim runs Open PR before the PR review, after address when it starts there,
+
+      so the PR is never handed over with the body that attempt was to replace (#1763).
 
       A claim that ends this way at open-pr having written no PR body carries the self-review rounds and each scenario's results alone, on its wait or its pending-CI question, and the next claim lists them in the body it writes (#701).
 
@@ -5011,7 +5030,7 @@ Feature: Export invoices to CSV
 
     on the dashboard and in the SPA.
 
-    Pr-review runs while the run stays at open-pr or address,
+    Pr-review runs while the run is at pr-review, or still at address after an address,
 
     so a request its addresser raised resumes the run there,
 

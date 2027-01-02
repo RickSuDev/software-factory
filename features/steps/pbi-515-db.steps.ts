@@ -332,6 +332,9 @@ Given(re(`the check "([^"]+)" is still running on "([^"]+)" and on "([^"]+)"`), 
 });
 
 Given(re(`CI has passed on "([^"]+)"`), function (sha: string) {
+  // #1763's claims read a CI of their own, not this fake repo host's.
+  const own = (this as { ciHasPassed?: (sha: string) => void }).ciHasPassed;
+  if (own) return own(sha);
   ciPassed(this, sha);
 });
 

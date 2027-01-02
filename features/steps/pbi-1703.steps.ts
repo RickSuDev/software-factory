@@ -74,7 +74,7 @@ type Mine = {
 };
 type World = {
   pbi1703?: Mine; pbi18?: CellCtx; pbi1703spec?: string[]; pbi1703lines?: string[];
-  workerStart?: () => Promise<void>; itemIs?: (state: string) => Promise<void>; addresserRuns?: () => number;
+  workerStart?: () => Promise<void>; nextClaimRuns?: () => Promise<void>; itemIs?: (state: string) => Promise<void>; addresserRuns?: () => number;
 };
 
 const clock = () => new Date(Date.now() - CLOCK_BEHIND);
@@ -347,7 +347,10 @@ Given("the PR reviewer finds the thread {string} fixed on its first review, with
 
 // ---- When ----
 
+// #1763's scenarios run their own chain of claims, through the `nextClaimRuns` their hook sets.
 When("the item's next claim runs", LONG, async function () {
+  const other = (this as World).nextClaimRuns;
+  if (other) return other();
   const m = mine(this);
   const c = cell(this);
   await queuedAtPrReview(this);

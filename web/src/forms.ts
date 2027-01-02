@@ -9,7 +9,7 @@ import {
   readFloor, readItem, type Call, type DecisionSent, type FeatureChangeSent, type FloorData, type ItemData, type OverrideSent, type PrioritySent, type RewriteAcceptanceSent, type RuleApprovalSent,
   type Submitted,
 } from "./api.ts";
-import { readConfiguration, type ConfigurationData, type SettingSent } from "./api.ts";
+import { readConfiguration, type ConfigurationData, type SettingSent, type WorkspaceChange } from "./api.ts";
 import { sentence } from "./lines.ts";
 
 /** Floor's override buttons and the factory-wide kind each sends. */
@@ -139,4 +139,9 @@ export async function submitSetting(call: Call, setting: string, value: string, 
   } catch (e) {
     return { outcome: "failed", message: `The factory saved the change, but the page couldn't be read again (${e instanceof Error ? e.message : String(e)}). Reload the page.` };
   }
+}
+
+/** #447: sends an owner's change to a Workspace from the Configuration page. Nothing is sent yet. */
+export async function submitWorkspace(_call: Call, _change: WorkspaceChange): Promise<Submitted<ConfigurationData>> {
+  return { outcome: "failed", message: "Workspaces can't be changed yet." };
 }

@@ -325,7 +325,22 @@ export type ConfigurationData = {
   canOperate: boolean;
   /** The API's time when it read the settings, against which a usage pause counts as active. */
   at?: string;
+  /** #447: every Workspace, by name. */
+  workspaces?: WorkspaceShown[];
+  /** #447: whether the caller is an owner, who alone can create and change Workspaces. */
+  canChangeWorkspaces?: boolean;
 };
+
+/** #447: where a Workspace takes its PBIs from. `value` is a board's address or a label, and absent for "all". */
+export type WorkspaceSource = { kind: "board" | "label" | "all"; value?: string };
+export type WorkspaceShown = { id: string; name: string; source: WorkspaceSource; repos: string[] };
+/** #447: one change an owner makes to a Workspace on the Configuration page. `workspace` is the Workspace's id. */
+export type WorkspaceChange =
+  | { change: "create"; name: string; source: WorkspaceSource }
+  | { change: "rename"; workspace: string; name: string }
+  | { change: "source"; workspace: string; source: WorkspaceSource }
+  | { change: "add-repo"; workspace: string; repo: string }
+  | { change: "remove-repo"; workspace: string; repo: string };
 
 /** What POST /bff/v1/configuration takes: a runtime setting's key, its new value, empty to clear it, and why. */
 export type SettingSent = { setting: string; value: string; reason: string };

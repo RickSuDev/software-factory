@@ -39,6 +39,7 @@ import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearNoCreditWaits, clearRestartOnStart, clearSubscriptionWaits } from "../store/overrides.ts";
 import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
+import type { Workspaces } from "../watcher/workspaces.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { printStartLines } from "./start-lines.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
@@ -143,6 +144,8 @@ export type WorkerDeps = {
    * each cell of a repo with a filled cache starts with it mounted read-only. Without it, no cell has a cache mount.
    */
   setupCache?: SetupCacheKeeper;
+  /** #447: the Workspaces' PBI sources, polled on each board poll's interval. Nothing polls them yet. */
+  workspaces?: Workspaces;
 };
 
 export type Worker = {

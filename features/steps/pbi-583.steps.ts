@@ -173,6 +173,9 @@ Given("GitHub answers every board read from now on with every item except {strin
 });
 
 When("a person closes issue {string}", function (text: string) {
+  // #447's fake GitHub holds issues of several repos, each named as owner/name#n, and closes its own.
+  const own = (this as { closeIssue?: (text: string) => void }).closeIssue;
+  if (own) return own(text);
   edit(boardOf(this), named(text).ext, (i) => { i.closed = true; });
 });
 

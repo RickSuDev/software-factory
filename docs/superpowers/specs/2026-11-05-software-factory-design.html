@@ -13483,11 +13483,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Sign-off and answers work in Run detail,
 
-      behind a local dev sign-in.
+      behind a local dev sign-in,
+
+      and as comments on the item.
 
       With no webhooks,
 
-      the poller does all intake.
+      the poller does all intake,
+
+      those comments included (#371).
 
       The readiness gate,
 
@@ -13555,11 +13559,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       Then the same factory deploys to Azure as described in §11,
 
-      and webhooks,
+      and webhooks and sign-in for Google and Microsoft accounts turn on.
 
-      sign-in for Google and Microsoft accounts,
-
-      and sign-off by item comment turn on.</td>
+      Webhooks bring sign-off and answers by item comment sooner than the next poll does.</td>
       
       <td>10 factory PRs merged across 0a and 0b,
 

@@ -48,7 +48,7 @@ Clear the clipboard and its history after pasting a token.
 
 ## Back up the factory, and restore a backup
 
-On the Configuration page, set the backup folder to the full path of a folder that OneDrive uploads, on the machine the factory runs on. The folder must be there already. Once a day the factory then writes one file there, such as `factory-backup-20270302T030000Z.gz`, with its database and the files in its blob storage. It keeps the newest 7 and deletes only files it wrote. Floor shows when the last good backup finished and its size, and warns when one failed or the last good one is more than 2 days old.
+On the Configuration page, set the backup folder to the full path of a folder that OneDrive uploads, on the machine the factory runs on. The folder must be there already. Once a day the factory then writes one file there, such as `factory-backup-20270302T030000Z.gz`, with its database and the files in its blob storage. It keeps the newest 7 and deletes only files it wrote. After a restore, newer backups than the restored one stay there too, until you [delete them by hand](#which-backup-files-the-factory-deletes-after-a-restore). Floor shows when the last good backup finished and its size, and warns when one failed or the last good one is more than 2 days old.
 
 The factory can't tell whether OneDrive has uploaded a backup. It reports only that the file was written, so look at OneDrive's own status now and then.
 
@@ -85,6 +85,13 @@ The command fills an empty database and empty blob storage. It stops with an err
 8. Sign in, and set the backup folder on the Configuration page again if its path is another one on this machine.
 
 An item that was running when the backup was taken starts its stage again once its old claim has run out.
+
+#### Which backup files the factory deletes after a restore
+
+The restore command prints two lists when they apply:
+
+- **Backups the factory takes over.** When the folder the backups were written to is gone, such as on a new machine, the factory counts the ones it knows of in `--folder` as its own. It deletes each once it's past the newest 7, even if `--folder` is an archive of yours. Copy any you want to keep to another folder. While the old folder is still there, the factory takes nothing over.
+- **Backup files the factory has no record of.** These include every backup made after the one you restored, and may include copies of your own. The factory never deletes them, so they stay beside the newest 7. Delete the ones you don't need by hand.
 
 ## Users
 

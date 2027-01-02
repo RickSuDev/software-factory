@@ -16,6 +16,8 @@ export const VERSION = 1;
 export const backupName = (at: Date): string => `factory-backup-${at.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "")}.gz`;
 /** What the file is called until the backup is complete. */
 export const partialName = (file: string): string => `${file}.partial`;
+/** The names above: a finished backup's, or a partial one's. The owner's own copy may have one too. */
+export const BACKUP_FILE = /^factory-backup-\d{8}T\d{6}Z\.gz(\.partial)?$/;
 
 export type Header = { format: string; version: number; takenAt: string; try: string; migrations: string[] };
 export type End = { end: true; at: string; rows: number; blobs: number };

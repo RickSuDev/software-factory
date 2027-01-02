@@ -1,7 +1,7 @@
 // #1732: what the scenarios don't show of the daily backup and the restore: odd values, leftovers, and the order of events.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -178,21 +178,71 @@ describe("backing up and restoring", dbTest, () => {
     assert.deepEqual(readdirSync(dir).sort(), [...days(1, 7), "my own copy.gz"]);
   });
 
-  test("a restore from another folder takes over its files only when the recorded folder no longer holds them", async () => {
-    await backUp(T0);
+  /** Restores from `folder` into a new factory, and gives its database and what the restore printed. */
+  async function restoredFrom(folder: string, name = NAME): Promise<{ pool: pg.Pool; log: string[] }> {
+    const pool = await emptyDb();
+    const to = await blobAccount();
+    extra.push(() => to.close());
+    const log: string[] = [];
+    await restore(pool, to, log, { folder, name });
+    return { pool, log };
+  }
+  function otherFolder(): string {
     const other = mkdtempSync(join(tmpdir(), "backup-other-"));
     extra.push(async () => rmSync(other, { recursive: true, force: true }));
-    copyFileSync(join(dir, NAME), join(other, NAME));
-    const folderAfter = async () => {
-      const pool = await emptyDb();
-      const to = await blobAccount();
-      extra.push(() => to.close());
-      await restore(pool, to, [], { folder: other });
-      return (await pool.query("select folder, file from backup_try")).rows;
-    };
-    assert.deepEqual(await folderAfter(), [{ folder: dir, file: NAME }], "the owner's second copy isn't the factory's");
-    rmSync(join(dir, NAME));
-    assert.deepEqual(await folderAfter(), [{ folder: other, file: NAME }], "the backups have moved");
+    return other;
+  }
+
+  test("a restore from the owner's archived copy of a deleted backup never deletes that copy", async () => {
+    const archive = otherFolder();
+    await backUp(T0);
+    copyFileSync(join(dir, NAME), join(archive, NAME));
+    await daily(7, 1);
+    assert.equal(existsSync(join(dir, NAME)), false, "the factory deleted its own");
+    const { pool, log } = await restoredFrom(archive);
+    assert.deepEqual((await pool.query("select folder, file from backup_try")).rows, [{ folder: dir, file: NAME }]);
+    assert.doesNotMatch(log.join("\n"), /as its own/);
+    await daily(8, 8, pool);
+    assert.deepEqual(readdirSync(archive), [NAME]);
+  });
+
+  test("a restore takes over the backups whose recorded folder is gone, names them, and deletes them in turn", async () => {
+    const moved = otherFolder();
+    await daily(2);
+    for (const f of days(0, 1)) copyFileSync(join(dir, f), join(moved, f));
+    rmSync(dir, { recursive: true });
+    const { pool, log } = await restoredFrom(moved, nameOn(1));
+    assert.equal(log.length, 3);
+    assert.match(log[0]!, /is gone, so the factory now counts the ones in .* as its own/);
+    assert.deepEqual(log.slice(1), days(0, 1).map((f) => `  ${f}`));
+    await pool.query("update wip_policy set backup_folder = $1", [moved]);
+    await daily(7, 2, pool);
+    assert.deepEqual(readdirSync(moved).sort(), days(2, 8));
+  });
+
+  test("a restore names the backup files the restored database has no record of, and the factory leaves them", async () => {
+    await daily(3);
+    const half = partialName(nameOn(3));
+    writeFileSync(join(dir, half), "cut off");
+    writeFileSync(join(dir, "notes.txt"), "mine");
+    const { pool, log } = await restoredFrom(dir);
+    assert.match(log[0]!, /has no record of these backup files, so it never deletes them/);
+    assert.deepEqual(log.slice(1), [...days(1, 2), half].map((f) => `  ${join(realpathSync(dir), f)}`));
+    await daily(8, 4, pool);
+    assert.deepEqual(readdirSync(dir).sort(), [...days(1, 2), half, ...days(5, 11), "notes.txt"].sort());
+  });
+
+  test("a restore from the only backup, in its own folder, has nothing to say of other files", async () => {
+    await backUp(T0);
+    assert.deepEqual((await restoredFrom(`${dir}/`)).log, []);
+  });
+
+  test("a restore from an archive names the newer files in the backup folder too", async () => {
+    const archive = otherFolder();
+    await daily(2);
+    copyFileSync(join(dir, NAME), join(archive, NAME));
+    const { log } = await restoredFrom(archive);
+    assert.deepEqual(log.slice(1), [join(realpathSync(archive), NAME), join(realpathSync(dir), nameOn(1))].map((f) => `  ${f}`));
   });
 
   test("a backup from a newer factory is refused, and nothing is changed", async () => {

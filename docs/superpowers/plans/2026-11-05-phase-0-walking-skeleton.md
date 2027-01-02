@@ -8748,7 +8748,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and commits last.
   The restored backup keeps the name the factory gave it in `backup_try`,
   so a renamed copy it was restored from stays the owner's.
-  A good backup that isn't in its recorded folder any more is recorded as in the `--folder` one when it's there.
+  A good backup whose recorded folder is gone is recorded as in the `--folder` one when it's there,
+  and the restore prints each file it takes over this way.
+  While the recorded folder exists, nothing is taken over,
+  since a file missing from it may be one the factory deleted, and the one in `--folder` the owner's copy.
+  The restore also lists the files named as backups (`BACKUP_FILE` in `format.ts`) that `backup_try` has no record of,
+  in the `--folder` one and in the recorded folders,
+  such as those made after the restored backup.
+  The factory never deletes them, so the owner does by hand.
   It deletes the blobs it stored when it stops partway.
   The next start's `migrate` applies any later migration.
 

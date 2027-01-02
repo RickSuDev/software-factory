@@ -11936,6 +11936,19 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and it stays the owner's:
     the factory never deletes it.
 
+    So does a copy under the factory's own name in another folder,
+    as long as the folder the backup was written to is still there.
+
+    When that folder is gone, such as on a new machine,
+    the factory takes over the backups it knows of that are in the <code>--folder</code> one,
+    and deletes each once it's past the newest 7.
+    The restore prints which files those are.
+
+    It also lists the backup files that the restored database has no record of,
+    such as those made after the restored backup.
+    The factory can't tell them from the owner's copies, so it never deletes them,
+    and the owner deletes by hand the ones no longer needed.
+
     The restored factory holds what the factory held when the backup was taken,
     and everyone signs in again.
 
@@ -12252,6 +12265,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The folder keeps the newest 7 good backups,
     and the factory deletes only files that <code>backup_try</code> says it wrote.
+
+    After a restore, <code>backup_try</code> has no record of the backups made after the restored one,
+    so they stay beside the newest 7 until the owner deletes them by hand (§10).
 
     Each check deletes what is past the newest 7, whether or not a backup is due.
 

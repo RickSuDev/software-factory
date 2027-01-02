@@ -3,12 +3,12 @@
 // container it made. So a restore that stops changes nothing.
 import { BlobServiceClient, type ContainerClient } from "@azure/storage-blob";
 import { existsSync } from "node:fs";
-import { stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import type pg from "pg";
 import { applyMigrations, PROBE_RUNS_TABLE } from "../store/db.ts";
-import { NotWhole, readBackup, type Header } from "./format.ts";
+import { BACKUP_FILE, NotWhole, partialName, readBackup, type Header } from "./format.ts";
 
 export type RestoreDeps = {
   pool: pg.Pool;
@@ -39,6 +39,8 @@ export async function restoreBackup(d: RestoreDeps): Promise<Restored> {
   const blobs = blobWriter(d.blob);
   if (await blobs.holdsFiles()) throw new Error("The blob storage already holds files, so nothing was restored. A backup is restored only into empty blob storage.");
   const c = await d.pool.connect();
+  let restored: Restored;
+  let notes: string[];
   try {
     // A service that still runs holds its tables only for moments, so a longer wait means something else uses them.
     await c.query("set lock_timeout = '30s'");
@@ -48,9 +50,9 @@ export async function restoreBackup(d: RestoreDeps): Promise<Restored> {
     const db = databaseWriter(c, d.log);
     const { header } = await readBackup(path, { ...db.reader, blob: blobs.write }, db.begin);
     await db.finish();
-    await recordRestored(c, d, header, end.at, file.size);
+    notes = [...(await recordRestored(c, d, header, end.at, file.size)), ...(await untracked(c, d.folder))];
     await c.query("commit");
-    return { takenAt: header.takenAt, rows: end.rows, blobs: end.blobs };
+    restored = { takenAt: header.takenAt, rows: end.rows, blobs: end.blobs };
   } catch (e) {
     await c.query("rollback").catch(() => {});
     await blobs.undo(d.log);
@@ -58,6 +60,9 @@ export async function restoreBackup(d: RestoreDeps): Promise<Restored> {
   } finally {
     c.release(true);
   }
+  // Only once it's committed, since a restore that stopped took nothing over.
+  for (const line of notes) d.log(line);
+  return restored;
 }
 
 /** Clears a database that holds no item, such as a new install's, of its tables. One that holds items is refused. */
@@ -132,17 +137,51 @@ function databaseWriter(c: pg.PoolClient, log: (line: string) => void) {
 
 /**
  * The backup holds its own try as one still under way, since it was. Records it as the good backup it became, under the
- * name the factory gave it: the file restored from may be the owner's own copy, which the factory must never delete. A good
- * backup that's no longer in its recorded folder, such as on a new machine, is recorded as in this one when it's here, so
- * the next backups still delete the older ones.
+ * name the factory gave it: the file restored from may be the owner's own copy, which the factory must never delete.
+ *
+ * When a good backup's recorded folder is gone, such as on a new machine, the backup is recorded as in this one if it's
+ * here, so the next backups still delete the older ones. While the recorded folder is there, a file missing from it may be
+ * one the factory deleted after this backup was taken, so the one here may be the owner's copy and isn't taken over.
+ * Returns what to tell the owner of the files taken over.
  */
-async function recordRestored(c: pg.PoolClient, d: RestoreDeps, h: Header, at: string, size: number): Promise<void> {
+async function recordRestored(c: pg.PoolClient, d: RestoreDeps, h: Header, at: string, size: number): Promise<string[]> {
   await c.query("update backup_try set outcome = 'good', finished_at = $2, size = $3 where id = $1", [h.try, at, size]);
-  const good = (await c.query<{ id: string; folder: string; file: string }>("select id, folder, file from backup_try where outcome = 'good' and removed_at is null")).rows;
+  const good = (await c.query<{ id: string; folder: string; file: string }>(
+    "select id, folder, file from backup_try where outcome = 'good' and removed_at is null order by file")).rows;
+  const taken: string[] = [];
   for (const t of good) {
-    if (existsSync(join(t.folder, t.file)) || !existsSync(join(d.folder, t.file))) continue;
+    if (existsSync(t.folder) || !existsSync(join(d.folder, t.file))) continue;
     await c.query("update backup_try set folder = $2 where id = $1", [t.id, d.folder]);
+    taken.push(t.file);
   }
+  if (!taken.length) return [];
+  return [
+    `The folder these backups were written to is gone, so the factory now counts the ones in ${d.folder} as its own, and deletes each once it's past the newest 7. Copy any you want to keep to another folder:`,
+    ...taken.map((f) => `  ${f}`),
+  ];
+}
+
+/**
+ * What to tell the owner of the backup files that the restored database has no record of, such as those written after the
+ * restored backup was taken. Their names alone don't show that the factory wrote them, so it never deletes them. Looks in
+ * `folder` and in each folder the restored database says holds a backup.
+ */
+async function untracked(c: pg.PoolClient, folder: string): Promise<string[]> {
+  const tracked = (await c.query<{ folder: string; file: string }>("select folder, file from backup_try where removed_at is null")).rows;
+  // One folder may be written in two ways, such as with a slash at its end.
+  const real = (path: string) => realpath(path).catch(() => resolve(path));
+  const known = new Map<string, Set<string>>([[await real(folder), new Set()]]);
+  for (const t of tracked) {
+    const at = await real(t.folder);
+    known.set(at, (known.get(at) ?? new Set()).add(t.file).add(partialName(t.file)));
+  }
+  const left: string[] = [];
+  for (const [at, files] of known) {
+    // A folder that can't be read has nothing to list, and is no reason to stop the restore.
+    const names = await readdir(at).catch(() => []);
+    left.push(...names.filter((n) => BACKUP_FILE.test(n) && !files.has(n)).sort().map((n) => `  ${join(at, n)}`));
+  }
+  return left.length ? ["The restored factory has no record of these backup files, so it never deletes them. Delete the ones you don't need by hand:", ...left] : [];
 }
 
 function blobWriter(connection: string) {

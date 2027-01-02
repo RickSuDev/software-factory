@@ -1,12 +1,14 @@
 @pbi-719
 Feature: A cell that dies without reporting its attempt leaves its exit code and last output on the attempt
   A cell that dies mid-stage never reports its attempt. When its lease runs out, the factory closes the attempt as
-  stopped with a message saying only that the cell's lease ran out (#239). Docker removes a cell's container once
+  stopped with a message saying that the cell's lease ran out (#239). Docker removes a cell's container once
   it exits, so by then nothing tells the owner why the cell died.
   With this item, when the sweep closes the attempt of a cell whose container has already exited, the attempt's
   message still says the lease ran out, and it also gives the cell's exit code and holds the last 100 lines the cell
-  printed. If the cell's container is still running when its lease runs out, the message says only that the lease
-  ran out, as today. A cell that ends its claim and exits 0 changes no attempt's message.
+  printed. If the cell's container is still running when its lease runs out, the message gives no exit code and holds
+  no output. It says only that the lease ran out, as today, when the cell had reported the attempt's usage, with a cost
+  for all of it. Since #1525 the message also says when no usage was reported or when its cost is partial, whether or
+  not the cell had exited. A cell that ends its claim and exits 0 changes no attempt's message.
   The scenarios use a fake cell launcher in place of Docker: it starts a cell that prints lines and exits with a
   given code. Scenarios tagged @db need Postgres, which each test starts for itself, so cells and CI both run them.
   Scenarios tagged @regression check behaviour the factory already has, so they pass before this item is built.
@@ -86,11 +88,12 @@ Feature: A cell that dies without reporting its attempt leaves its exit code and
       And green's attempt 1's message shows exit code 1
       And green's attempt 1's message shows "boom"
 
-  Rule: A cell whose container is still running when its lease runs out leaves only the lease message, as today
+  Rule: A cell that had reported its attempt's usage, with a cost for all of it, and whose container is still running when its lease runs out, leaves only the lease message, as today
 
     @ac-2 @db @regression
-    Scenario: A cell still running when its lease runs out leaves only the lease message on its attempt
+    Scenario: A cell that had reported its usage, with a cost for all of it, and is still running when its lease runs out leaves only the lease message on its attempt
       Given item "A" is running in cell "cell-a", at green attempt 1
+      And cell "cell-a" has reported its usage for green's attempt 1, with a cost for all of it
       And cell "cell-a" has printed "still working" and is still running
       When cell "cell-a"'s lease runs out and the sweep runs
       Then item "A"'s green attempt 1 is recorded as stopped

@@ -67,6 +67,18 @@ test("files an issue with its labels and answers its number, and comments", asyn
   ]);
 });
 
+test("reads an issue's blockers with their repos, and adds one by its id (#1735)", async () => {
+  const { tracker, calls } = stub((route) => (route.endsWith("/dependencies/blocked_by")
+    ? [{ number: 7, repository_url: "https://api.github.com/repos/acme/other" }, { number: 8 }]
+    : { id: 9001 }));
+  assert.deepEqual(await tracker.blockedBy("acme/shop", 5), [{ repo: "acme/other", number: 7 }, { repo: "acme/shop", number: 8 }]);
+  await tracker.addBlockedBy("acme/shop", 5, 400);
+  assert.deepEqual(calls.slice(1), [
+    { route: "GET /repos/{owner}/{repo}/issues/{issue_number}", params: { owner: "acme", repo: "shop", issue_number: 400 } },
+    { route: "POST /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by", params: { owner: "acme", repo: "shop", issue_number: 5, issue_id: 9001 } },
+  ]);
+});
+
 test("a missing label or file reads as null, and a label made meanwhile isn't an error", async () => {
   const { tracker } = stub((route) => {
     throw failing(route.startsWith("POST") ? 422 : 404);

@@ -34,6 +34,7 @@ import { runCell, type CellDeps } from "../../src/cell/engine.ts";
 import { shellGit } from "../../src/cell/git.ts";
 import { loadSop } from "../../src/config/sop.ts";
 import { parseCriteria } from "../../src/policy/policy.ts";
+import { answers } from "../support/structured-answer.ts";
 
 const repo = process.cwd();
 // A cell run makes a few git clones and a runner process for each command, which a busy machine runs slowly.
@@ -247,7 +248,7 @@ async function claim(c: Ctx, nextStage: "specify" | "red", lockSha: string | nul
   const policy = (name: string, text: string) => ({ name, source: "repo", sha: name, text, criteria: name === "scenarios" || name === "risk" ? [] : parseCriteria(text) });
   const runner = `node "${fwd(join(c.root!, "fake", "bdd.mjs"))}"`;
   const deps = {
-    api, agent, dir, git: shellGit(dir, branchOf(c)),
+    api, agent: answers(agent), dir, git: shellGit(dir, branchOf(c)),
     ctx: {
       externalId: String(c.item), title: `Item ${c.item}`, acceptanceCriteria: ["Totals are right"], nextStage,
       decision: nextStage === "red" ? { kind: "approve", text: "" } : c.unlocked ? { kind: "unlocked", text: "the scenarios left out old totals" } : null,

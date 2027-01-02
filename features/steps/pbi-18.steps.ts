@@ -15,6 +15,7 @@ import { parseCriteria, type Policy, type PolicyName } from "../../src/policy/po
 import { loadSop, stageAfter } from "../../src/config/sop.ts";
 import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import { branchesOf, recordStartingRepoBuild } from "../support/starting-repo.ts";
+import { answers } from "../support/structured-answer.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -419,7 +420,7 @@ export async function runTheCell(world: object): Promise<void> {
         ...(isPbi319(world) ? {} : { effort: "medium" }),
         ...c.context,
       },
-      agent: ((base) => c.agent ? (a: any) => c.agent!(a, base) : base)(c.wrapAgent ? c.wrapAgent(agent(c)) : agent(c)),
+      agent: answers(((base) => c.agent ? (a: any) => c.agent!(a, base) : base)(c.wrapAgent ? c.wrapAgent(agent(c)) : agent(c))),
       git: shellGit(c.dir, c.branch ?? BRANCH, c.gitDeps),
       dir: c.dir,
       repoHost: c.repoHost ?? {

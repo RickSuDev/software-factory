@@ -15,11 +15,11 @@ import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-chang
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
   runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type OpenDependency, type ReadinessCheck,
-  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type Stage,
+  type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type SplitCheckOutcome, type Stage,
 } from "../api.ts";
 import { transcriptPath } from "../routes.ts";
 import { buttonsFor } from "../forms.ts";
-import { claimLines, dependencyNext, recheckLine } from "../lines.ts";
+import { claimLines, dataCollectionLine, dependencyNext, recheckLine } from "../lines.ts";
 import { CheckLink } from "./Floor.tsx";
 import { A, Banner, CostCell, DataCollectionBadge, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
 
@@ -75,6 +75,17 @@ function Verdict({ c }: { c: ReadinessCheck }) {
       {lines.length > 0 && <ul className="ml-6 list-disc">{lines.map((l, i) => <li key={i}>{l}</li>)}</ul>}
     </>
   );
+}
+
+/** #597: what came of a split check, under its call's name. It isn't a judge's verdict, so the Verdict cell stays empty. */
+function SplitOutcome({ s }: { s: SplitCheckOutcome }) {
+  if (s.outcome === "proposed") {
+    return <div>Proposed children:<ul className="ml-6 list-disc">{s.children.map((title, i) => <li key={i}>{title}</li>)}</ul></div>;
+  }
+  const said = s.outcome === "rejected" ? `Proposal rejected: ${s.reason}`
+    : s.outcome === "no split" ? "No split was proposed"
+    : "The coding model gave no answer";
+  return <div>{said}</div>;
 }
 
 /** PBI 1080: an item marked Start now names each open dependency, down the chain, with whether it starts now or what it waits for. */
@@ -367,8 +378,8 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.recheck && <p>{recheckLine(d.recheck.last, zone, true)}</p>}
       {d.featuresMissing && <p>{featuresMissingLine(d.featuresMissing.branch, d.featuresMissing.files)}</p>}
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
-      {d.dataCollection && <p><DataCollectionBadge /> Its issue carries the data-collection label.</p>}
-      {d.claim && <p>{claimLines(d.claim)}</p>}
+      {d.dataCollection && <p><DataCollectionBadge /> {dataCollectionLine(d.claim)}</p>}
+      {d.claim && <p>{claimLines(d.claim, d.dataCollection === true)}</p>}
       {d.priority && <PriorityPicker p={d.priority} onSubmit={onSubmit} />}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}
       {d.startNow && d.openDependencies?.length ? <OpenDependencies deps={d.openDependencies} /> : null}
@@ -488,7 +499,10 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
             {d.readiness.map((k, i) => (
               <TableRow key={i}>
                 <TableCell><Time at={k.ranAt} zone={zone} /></TableCell>
-                <TableCell>{k.kind === "split" ? "Split proposal" : "Judge"}</TableCell>
+                <TableCell className="whitespace-normal">
+                  {k.kind === "split" ? "Split proposal" : "Judge"}
+                  {k.split && <SplitOutcome s={k.split} />}
+                </TableCell>
                 <TableCell>{withEffort(k.model, k.effort)}</TableCell>
                 <TokensCell tokensIn={k.tokensIn} tokensOut={k.tokensOut} />
                 <CostCell usd={k.costUsd} />

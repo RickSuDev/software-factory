@@ -28,7 +28,8 @@ export type ReadyItem = { id: string; before: string; held: boolean; blocked: bo
 /**
  * Records why each ready item is still unclaimed as the tick at `now` ends, with `why` giving each one's reason. A wait
  * that goes on with the same reason before the same stage is left as it is, so a tick that changes nothing writes
- * nothing. Any other open wait ends at `now`, that of an item no longer ready included.
+ * nothing. Any other open wait ends at `now`, that of an item no longer ready included. An item whose row another
+ * session holds locked is left for a later tick, since a new row's reference to it would wait for that lock.
  */
 export async function recordWaits(pool: pg.Pool, now: Date, why: (i: ReadyItem) => WaitReason): Promise<void> {
   await withTx(pool, async (c) => {
@@ -38,17 +39,22 @@ export async function recordWaits(pool: pg.Pool, now: Date, why: (i: ReadyItem) 
        from item i where i.state = 'Queued' or ${ANSWERED}`,
     )).rows;
     const found = [ready.map((i) => i.id), ready.map((i) => i.before), ready.map(why)];
-    await c.query(
-      `update item_wait w set to_at = greatest($4, w.from_at) where w.to_at is null and not exists (
-         select from unnest($1::uuid[], $2::text[], $3::text[]) as f (item_id, stage_id, reason)
-         where f.item_id = w.item_id and f.stage_id = w.stage_id and f.reason = w.reason)`,
-      [...found, now],
-    );
+    // Only the items whose record changes are locked, so a claim seldom finds one locked and passes it over.
+    const changed = (await c.query<{ id: string }>(
+      `with f as (select * from unnest($1::uuid[], $2::text[], $3::text[]) as f (item_id, stage_id, reason)),
+         o as (select item_id, stage_id, reason from item_wait where to_at is null)
+       select i.id from item i where i.id in (select item_id from ((table f except table o) union all (table o except table f)) as d)
+       order by i.id for key share of i skip locked`,
+      found,
+    )).rows.map((r) => r.id);
+    if (changed.length === 0) return;
+    await c.query("update item_wait set to_at = greatest($2, from_at) where to_at is null and item_id = any($1::uuid[])", [changed, now]);
     await c.query(
       `insert into item_wait (item_id, stage_id, reason, from_at)
        select f.item_id, f.stage_id, f.reason, $4 from unnest($1::uuid[], $2::text[], $3::text[]) as f (item_id, stage_id, reason)
+       where f.item_id = any($5::uuid[])
        on conflict (item_id) where to_at is null do nothing`,
-      [...found, now],
+      [...found, now, changed],
     );
   });
 }

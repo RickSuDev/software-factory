@@ -153,6 +153,33 @@ describe("scheduler", dbTest, () => {
       assert.deepEqual(await reasons(b), [["understand", "failed_start", true]]);
     });
 
+    test("an item whose row another session holds locked is left for a later tick, and the tick neither waits nor misses the rest", { timeout: 120_000 }, async () => {
+      const [a, b] = [await item("1", "Queued"), await item("2", "Queued")];
+      const at = (s: number) => new Date(NOW.getTime() + s * 1000);
+      const locked = async (now: Date) => {
+        const c = await db.pool.connect();
+        try {
+          await c.query("begin");
+          await c.query("select from item where id = $1 for update", [a]);
+          await run(now);
+        } finally {
+          await c.query("rollback");
+          c.release();
+        }
+      };
+      await override("pause");
+      await locked(at(0));
+      assert.deepEqual(await reasons(a), []);
+      assert.deepEqual(await reasons(b), [["understand", "pause", true]]);
+      await run(at(15));
+      await override("drain");
+      await locked(at(30));
+      // The open wait of the locked item is left as it is, and the next tick records the change.
+      assert.deepEqual(await reasons(a), [["understand", "pause", true]]);
+      await run(at(45));
+      assert.deepEqual((await itemWaits(db.pool, a)).map((w) => [w.reason, w.from, w.to]), [["pause", at(15), at(45)], ["drain", at(45), null]]);
+    });
+
     test("a claim ends the wait in its own transaction, and a record that can't be written stops no tick", async (t) => {
       const id = await item("1", "Queued");
       await override("pause");

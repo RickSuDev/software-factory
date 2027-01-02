@@ -8816,6 +8816,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `WAIT_REASONS` in `src/core/wait-reasons.ts` holds the words for each.
     A wait with the same reason before the same stage is left as it is, so ten ticks write one row and a restarted scheduler carries it on.
     Any other open wait ends at the tick's time, and `claimNext` ends the open wait of the item it claims in the claim's own transaction.
+    An item whose row another session holds locked is left for a later tick, so recording never waits on a row lock.
+    The recorder locks only the items whose record changes, `for key share skip locked`.
     A record that can't be written is logged and doesn't stop the tick.
     `itemDetail` answers `itemWaits` as `waits` on `GET /v1/items/{id}`, each `{ before, reason, from, to }`, oldest first, with `to` null while it goes on.
     The SPA's `WaitsSection` in `web/src/pages/RunDetail.tsx` draws them under "Waits between stages", grouped by stage with each stage's total.

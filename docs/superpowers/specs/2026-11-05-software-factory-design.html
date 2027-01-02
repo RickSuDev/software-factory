@@ -9148,6 +9148,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     With every slot taken and no Start now item to claim, the scheduler reads no CI and no PR, so an item that also waits on CI is recorded as waiting on the WIP limit.
 
+    Recording never waits for a locked item: a later tick records the reason of an item whose row another session holds locked.
+
     Recording a reason changes neither when an item is claimed nor in what order.</li>
 
   </ul>

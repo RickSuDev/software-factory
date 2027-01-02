@@ -59,16 +59,17 @@ export const NESTED_HEAP_CAP_MIB = 1536;
 
 /**
  * How many nested copies of the suite may run at once on a machine whose memory limit is `limitBytes`: 1 up to 6 GiB,
- * 2 above it (features/support/nested-runs.ts's NESTED_SLOTS). The owner's run of the full suite in a cell limited
+ * 4 above it (features/support/nested-runs.ts's NESTED_SLOTS). The owner's run of the full suite in a cell limited
  * to 2 CPUs and 4 GiB was killed for memory with 2: two of #990's scenarios each ran a nested suite at once, about
  * 1 GiB each, beside a test process of about 1.6 GiB, and the peak reached 3786.5 MiB. With one at a time the test
  * process's own peak, about 2 GiB, and one nested run fit under the budget. The factory's cells get exactly 6 GiB
  * (src/scheduler/launcher.ts) and are held to the same budget, with the same 2 workers, so they get 1 too: the 4 GiB
  * runs, which peaked at 3436.4 and 3341.7 MiB with one slot, left too little for a second nested run, and no full run
- * in a 6 GiB cell with 2 has been shown to stay under the budget. CI's runners have more than 6 GiB, so they keep 2.
+ * in a 6 GiB cell with 2 has been shown to stay under the budget. CI's runners have more than 6 GiB, and get one for each of
+ * the suite's DEFAULT_WORKERS workers, so no worker there waits for another's nested run (#1379).
  */
 export function nestedSlotsFor(limitBytes: number): number {
-  return limitBytes <= 6 * 1024 * MIB ? 1 : 2;
+  return limitBytes <= 6 * 1024 * MIB ? 1 : 4;
 }
 
 /**
@@ -141,6 +142,10 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
   "The takeover scenario passes on each of 3 runs back to back",
   "The second worker scenario passes on each of 3 runs back to back",
   "The takeover scenario fails on every run when the standby never takes over",
+  // #392: `npm run bdd:repeat` under #376's "first-notices-late" fault.
+  "The takeover scenario passes on each of 3 runs under the first-notices-late fault",
+  "The takeover scenario times out on each of 3 runs under the fault when the hold on the copy is taken out",
+  "Only the run without the hold on the copy times out, and the script names that run",
   // #435: `npm run bdd:repeat` on #435's scenarios.
   "The takeover passes on each of 3 runs back to back when the first worker hears of its lost lock late",
   // #571: `npm run bdd:repeat`, and a dry run of the suite.
@@ -165,23 +170,26 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
  * The sample list (#1285): the names of at most four of NESTED_RUN_SCENARIOS that CI's practice run of nested-run
  * scenarios runs together, in #1285's @ac-3. #661's @ac-1 runs every one of NESTED_RUN_SCENARIOS together, which took one
  * of CI's test jobs over 10 minutes, so it's tagged @local and the owner runs it. The sample is the four with the highest
- * memory peaks: each scenario on NESTED_RUN_SCENARIOS ran alone, at commit ad07756, as `BDD_WORKERS=1 node scripts/bdd.ts
+ * memory peaks: each scenario on NESTED_RUN_SCENARIOS ran alone, at commit 9635f20, as `BDD_WORKERS=1 node scripts/bdd.ts
  * --name "^<name>$" --tags "not @local"` on Linux (WSL2, 18 CPUs, 23 GiB), and the peak is `peakBytes` from its
- * reports/bdd-memory.json:
- * - #829's "beside the rest of the suite", 1636.3 MiB;
- * - #829's "another process takes each port a BFF frees", 1614.5 MiB;
- * - #798's "lock was still held shows that reason", 1278.9 MiB;
- * - #376's "standby never takes over", 1272.2 MiB.
- * The next ones are within a few MiB of the fourth: #376's "takeover scenario passes", 1272.1 MiB, and #798's "standby
- * takeover", 1271.4 MiB. Four more peaked between 1256 and 1270 MiB, and the other 39 stayed under 1240 MiB. Measure
- * them again when NESTED_RUN_SCENARIOS changes. src/bdd/memory.test.ts checks that each name is a scenario of the suite and on
- * NESTED_RUN_SCENARIOS, and that there are four at most.
+ * reports/bdd-memory.json. All 52 ran once, and the 15 that peaked above 1360 MiB ran again, ten of them three times in
+ * all and five twice, since one scenario's peak moves by up to about 56 MiB from run to run. By their median peaks, the
+ * four are:
+ * - #829's "beside the rest of the suite", 1730.1 MiB (2 runs);
+ * - #829's "another process takes each port a BFF frees", 1714.5 MiB (2 runs);
+ * - #392's "Only the run without the hold", 1415.4 MiB (3 runs);
+ * - #571's "names the way it came", 1410.3 MiB (3 runs), whose name covers an outline's three rows.
+ * The next ones are within a few MiB of the fourth: #376's "standby never takes over", 1408.7 MiB, #376's "second worker
+ * scenario passes", 1406.8 MiB, and #798's "standby takeover", 1406.4 MiB. The other eight of the 15 had medians between
+ * 1366 and 1402 MiB. Of the 37 that ran once, #581's three peaked between 1299 and 1327 MiB and the other 34 stayed under
+ * 1140 MiB. Measure them again when NESTED_RUN_SCENARIOS changes. src/bdd/memory.test.ts checks that each name is a
+ * scenario of the suite and on NESTED_RUN_SCENARIOS, and that there are four at most.
  */
 export const NESTED_RUN_SAMPLE: readonly string[] = [
   "The scenario passes on each of 3 runs in a row beside the rest of the suite, as CI runs it",
   "The scenario passes on each of 3 runs in a row while another process takes each port a BFF frees",
-  "A repeated run that fails because the lock was still held shows that reason in the script's report",
-  "The takeover scenario fails on every run when the standby never takes over",
+  "Only the run without the hold on the copy times out, and the script names that run",
+  "A run that passes because the news got through names the way it came",
 ];
 
 /** Where `npm run bdd` writes the run's memory record, from the directory it runs in. */

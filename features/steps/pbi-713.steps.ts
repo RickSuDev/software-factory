@@ -82,6 +82,8 @@ type Mine = {
   findingRounds: number | null;
   /** The scenario note the approving round writes. */
   note: string | null;
+  /** #1699's scripted agent, which runs in place of this file's. */
+  agent: CellCtx["agent"] | null;
   fixCommits: string[];
   integrate: boolean | undefined;
   timeline: Entry[];
@@ -98,7 +100,7 @@ function mine(world: object): Mine {
   const w = world as { pbi713?: Mine };
   if (!w.pbi713) {
     w.pbi713 = { branch: "", labels: new Map(), fix: null, fixFails: false, duringReview: [], beforeSecondPush: null, findingRounds: null,
-      note: null, fixCommits: [], integrate: undefined, timeline: [], pushError: null, pushed: false, claim: 1,
+      note: null, agent: null, fixCommits: [], integrate: undefined, timeline: [], pushError: null, pushed: false, claim: 1,
       firstClaim: null, guardRoot: null, guard: null };
   }
   return w.pbi713;
@@ -322,7 +324,8 @@ async function claimSelfReview(world: object, attempts: Record<string, number>, 
   const m = mine(world);
   c.nextStage = "self-review";
   c.context = { ...c.context, stageAttempts: attempts, ...carry };
-  script(world);
+  if (m.agent) c.agent = m.agent;
+  else script(world);
   c.gitDeps = { exec: recorder(c, m), sleep: async () => {} };
   drainAfterSelfReview(c);
   c.deps = {
@@ -353,11 +356,12 @@ function hostHeadIsStill(world: object, label: string): void {
   assert.equal(short(hostHead(c, m)), short(sha(m, label)), `the branch head on the repo host isn't ${label}`);
 }
 
-/** #713's hooks into PBI 741's steps, which share some of this feature's words. */
+/** #713's hooks into PBI 741's steps and #1699's, which share some of this feature's words. */
 export const pbi713 = {
   active: (world: object) => (world as { pbi713?: Mine }).pbi713 !== undefined,
   runSelfReview,
   hostHeadIsStill,
+  mine, claimSelfReview, land, hostHead, freshClone, pushRuns,
 };
 
 // ---- Background ----
@@ -369,7 +373,11 @@ Given("the run's branch is {string}", function (name: string) {
 // ---- Given: the branch, the fix pass and the commits that land meanwhile ----
 
 Given("the run's branch on the repo host is at {string}", function (label: string) {
-  branchAt(cell(this), mine(this), label, `Add src/a.ts and src/b.ts (${label})`);
+  const c = cell(this);
+  const m = mine(this);
+  // #1699's scenarios name no branch, so the run keeps the harness's own.
+  if (!m.branch) moveBranch(c, m, git(c.dir, "rev-parse", "--abbrev-ref", "HEAD"));
+  branchAt(c, m, label, `Add src/a.ts and src/b.ts (${label})`);
 });
 
 Given("the fix pass adds commit {string} that changes {string}", function (label: string, file: string) {

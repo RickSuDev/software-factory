@@ -57,6 +57,22 @@ describe("additive schema", dbTest, () => {
     await assert.rejects(as("factory_app", (c) => c.query("select * from session")), { code: "42501" });
   });
 
+  test("factory_app can read every table but session and the migration record", async () => {
+    const unread = (await db.pool.query<{ name: string }>(
+      `select relname as name from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p')
+         and not has_table_privilege('factory_app', oid, 'select') order by 1`)).rows.map((r) => r.name);
+    assert.deepEqual(unread, ["schema_migrations", "session"]);
+  });
+
+  test("factory_app can write the tables a tick keeps its CI waits and main's breaks in (#893)", async () => {
+    const needs = { ci_wait_overdue: ["insert", "update"], head_wait: ["insert", "update"], main_break: ["insert", "update"], main_rerun: ["insert", "update", "delete"] };
+    for (const [table, privileges] of Object.entries(needs)) {
+      for (const p of privileges) {
+        assert.equal((await db.pool.query("select has_table_privilege('factory_app', $1, $2) as ok", [table, p])).rows[0].ok, true, `${p} on ${table}`);
+      }
+    }
+  });
+
   test("a run keeps its acceptance criteria", async () => {
     const s = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'schema-test') returning id")).rows[0].id;
     const i = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [s])).rows[0].id;

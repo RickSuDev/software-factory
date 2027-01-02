@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 
 const BASE = new URL(process.env.FLOOR_URL ?? "http://localhost:7400").origin;
 const POLL_MS = 30_000;
-// Two minutes leaves room for the board's listing, which gh reads page by page. 0 would mean no limit, so it's unset too.
+// Two minutes leaves room for a slow answer from GitHub. 0 would mean no limit, so it's unset too.
 const GH_TIMEOUT_MS = Number(process.env.GH_TIMEOUT_MS) || 120_000;
 
 /** The digest's view of the Floor's JSON, FloorData in web/src/api.ts, and of the Configuration's, ConfigurationData. */
@@ -156,19 +156,17 @@ async function approve(item) {
 }
 
 const REPO = "RickSuDev/software-factory";
-const BOARD = ["4", "--owner", "ricksu978", "--format", "json"];
 
-/** The board entry that holds the repo's issue, or undefined. A pull request or another repo's issue is no match. */
-export function boardEntry(items, issue) {
-  return items.find((i) => i.content?.type === "Issue" && i.content.number === issue && i.content.repository === REPO);
+/** The entry, of a page of the board's, that holds the repo's issue, or undefined. A pull request or another repo's issue is no match. */
+export function boardEntry(nodes, issue) {
+  return nodes.find((n) => n?.content?.__typename === "Issue" && n.content.number === issue && n.content.repository.nameWithOwner === REPO);
 }
 
 /** Runs gh and answers the JSON it prints. An error holds what gh said, or that it ran out of time, not the whole call. */
 function gh(...args) {
   try {
-    // The board's listing holds every issue's body, more than execFileSync's 1 MB default.
     return JSON.parse(execFileSync("gh", args, {
-      encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: GH_TIMEOUT_MS, killSignal: "SIGKILL",
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: GH_TIMEOUT_MS, killSignal: "SIGKILL",
     }));
   } catch (e) {
     if (e.code === "ETIMEDOUT") throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: no answer within ${GH_TIMEOUT_MS} ms`);
@@ -176,9 +174,36 @@ function gh(...args) {
   }
 }
 
+// 100 entries is the most GitHub gives to a page. The project's ID and its Priority field, which an edit needs, come with
+// each page at no more points. `gh project field-list` would cost about 100, since it reads 100 entries with all their
+// field values as well.
+const PAGE_QUERY = `query($after: String) { user(login: "ricksu978") { projectV2(number: 4) {
+  id field(name: "Priority") { ... on ProjectV2SingleSelectField { id options { id name } } }
+  items(first: 100, after: $after) {
+    nodes { id content { __typename ... on Issue { number repository { nameWithOwner } } } }
+    pageInfo { hasNextPage endCursor } } } } }`;
+
+/**
+ * The board entry that holds the repo's issue, with the project's ID and its Priority field, or undefined once every page
+ * is read. It reads a page at a time and stops at the one that holds the issue. gh's own listing of a board costs about 1,200 of the 5,000 GraphQL points an hour that
+ * the whole account shares, and this query a few (#1648).
+ */
+function findEntry(issue) {
+  let after;
+  for (;;) {
+    const page = gh("api", "graphql", "-f", `query=${PAGE_QUERY}`, ...(after ? ["-f", `after=${after}`] : []));
+    const { id: projectId, field, items: { nodes, pageInfo } } = page.data.user.projectV2;
+    const entry = boardEntry(nodes, issue);
+    if (entry) return { entry, projectId, field };
+    if (!pageInfo.hasNextPage) return undefined;
+    if (!pageInfo.endCursor) throw new Error(`GitHub gave no cursor for the board's next page, so issue #${issue} wasn't edited`);
+    after = pageInfo.endCursor;
+  }
+}
+
 /**
  * Sets an issue's Priority on the board and reads it back. gh can't find a board entry by its issue's URL, so the entry
- * comes from the board's listing (#1566). It takes only 1 and 2, the priorities the skill moves items up to. Any failure,
+ * comes from the board's pages (#1566). It takes only 1 and 2, the priorities the skill moves items up to. Any failure,
  * another priority read back included, throws.
  */
 function setPriority(issueArg, priority) {
@@ -186,16 +211,14 @@ function setPriority(issueArg, priority) {
     throw new Error("--priority takes an issue's number and a priority of 1 or 2, as in --priority 7 1");
   }
   const issue = Number(issueArg);
-  const { items } = gh("project", "item-list", ...BOARD, "-L", "2000");
-  const entry = boardEntry(items, issue);
-  if (!entry) throw new Error(`the board doesn't hold issue #${issue}, so nothing was edited`);
-  const project = gh("project", "view", ...BOARD);
-  const field = gh("project", "field-list", ...BOARD, "-L", "100").fields.find((f) => f.name === "Priority");
+  const found = findEntry(issue);
+  if (!found) throw new Error(`the board doesn't hold issue #${issue}, so nothing was edited`);
+  const { entry, projectId, field } = found;
   const option = field?.options?.find((o) => o.name === priority);
   if (!option) throw new Error(`the board's Priority field has no option ${priority}, so issue #${issue} wasn't edited`);
-  gh("project", "item-edit", "--id", entry.id, "--project-id", project.id, "--field-id", field.id,
+  gh("project", "item-edit", "--id", entry.id, "--project-id", projectId, "--field-id", field.id,
     "--single-select-option-id", option.id, "--format", "json");
-  // One entry's field, not the listing again, which costs a large share of the account's GraphQL points.
+  // One entry's field, not the board's pages again.
   const query = 'query($id: ID!) { node(id: $id) { ... on ProjectV2Item { fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }';
   const read = gh("api", "graphql", "-f", `query=${query}`, "-f", `id=${entry.id}`).data.node?.fieldValueByName?.name;
   if (read !== priority) throw new Error(`issue #${issue} reads ${read ? `priority ${read}` : "no priority"} after the edit, not the one asked for`);
@@ -240,8 +263,108 @@ export function byHandReasons(changed, before, after) {
 }
 
 /**
+ * The lines to print once a restart onto `to` is done, or null while it isn't. It is done when the worker runs `to` and
+ * Prepare restart is cleared. When the Floor by then asks for another commit, main moved on during the wait (#1598), and
+ * the second line names that commit. floor is the Floor's JSON, null when it gave no answer.
+ */
+export function restartDone(floor, to) {
+  const { started, restart: asks } = floor?.cellImage ?? {};
+  if (!started || !to.startsWith(started) || floor.restart || asks === to) return null;
+  const done = [`done: the factory runs ${to.slice(0, 7)}`];
+  if (asks) done.push(`main has moved on to ${asks.slice(0, 7)}, which still needs a restart: run --restart again`);
+  return done;
+}
+
+/** How long cells may hold a Prepare restart the script posted before it withdraws it (#1621). */
+const WITHDRAW_AFTER_MS = 60 * 60_000;
+
+/**
+ * Waits until no cell runs under Prepare restart, and answers how the wait ended: {} once none does, { stop } with a
+ * STOP line's text, or { held, minutes } when it withdrew the Prepare restart an hour after it was posted, naming the
+ * items whose cells still ran (#1621). reason is the one the script posted it with, null when it adopted one already in
+ * force, which it never withdraws since the owner may have posted it. withdraw clears only the one the script posted, so
+ * whatever else the owner has in force, or sets while it runs, stays. It fails with a 409 when that one is gone already.
+ * A withdrawal that got no answer or a 5xx may still have gone through. The wait counts it as done only when the very next
+ * poll shows the script's Prepare restart cleared. After a later poll somebody else may have cleared it, so it ends on a
+ * STOP line. When the time runs out before the Floor answers again, the STOP line says the withdrawal may have gone through.
+ */
+export async function waitForCells({ reason, floor, withdraw, say, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const since = now();
+  let failed = null; // the error of the last withdrawal that failed
+  let lost = false; // whether any withdrawal may have gone through without the script learning it
+  let unsure = null; // a withdrawal that may have gone through, until the Floor answers: { held, minutes, error, poll }
+  for (let i = 0; ; i++) {
+    const f = await floor();
+    // The owner may have a Prepare restart in force too, so the script knows its own by its reason. Once only the owner's
+    // is left, the wait goes on as under one it adopted.
+    const own = reason !== null && !!f?.factory.some((o) => o.kind === "restart" && o.reason === reason);
+    if (f && !own && unsure?.poll === i - 1) return { held: unsure.held, minutes: unsure.minutes };
+    if (f && !f.restart) {
+      const by = unsure
+        ? `by Resume, a worker restart or the script's own withdrawal after ${unsure.minutes} minutes, which got no good answer (${unsure.error}) while ${unsure.held.join(", ")} held it`
+        : "by Resume or a worker restart";
+      return { stop: `Prepare restart was cleared during the drain, ${by}; cells may be claiming again, so nothing was restarted` };
+    }
+    if (f) unsure = null; // a Prepare restart is still on, so cells don't claim again, whichever one it is
+    if (f?.restart.running === 0) return {};
+    if (own && now() - since >= WITHDRAW_AFTER_MS) {
+      const held = f.productionLine.filter((r) => r.state === "InProgress").map((r) => `#${r.external_id}${r.stage ? ` (${r.stage})` : ""}`);
+      const minutes = Math.floor((now() - since) / 60_000);
+      // The Floor reads its count and its rows apart, so a cell that ends in between leaves no row to name.
+      if (held.length) {
+        try { await withdraw(); return { held, minutes }; } catch (e) {
+          // Cleared between the Floor's answer and the withdrawal. Asking again would only be refused again.
+          if (e.status === 409) {
+            const by = lost ? "by Resume, a worker restart or an earlier withdrawal of the script's own that got no good answer" : "by Resume or a worker restart";
+            return { stop: `Prepare restart was already cleared when the script asked to withdraw it after ${minutes} minutes, ${by}, with ${held.join(", ")} still running; cells may be claiming again, so nothing was restarted` };
+          }
+          // A lost answer, an ended session or a 5xx may pass, so a later poll asks again. Any other answer is a refusal.
+          if (e.status && e.status !== 401 && e.status < 500) {
+            return { stop: `the withdrawal failed (${e.message}) after ${minutes} minutes, with ${held.join(", ")} still running; nothing was restarted and Prepare restart is still on` };
+          }
+          if (!failed) say(`the withdrawal of Prepare restart got no good answer (${e.message}); asking again`);
+          failed = e.message;
+          // A 401 is turned away before it changes anything.
+          if (e.status !== 401) { lost = true; unsure = { held, minutes, error: e.message, poll: i }; }
+        }
+      }
+    }
+    if (i >= 240) {
+      const running = `${f?.restart.running ?? "?"} cell(s) still running after 120 minutes`;
+      if (unsure) {
+        return { stop: `${running}; the withdrawal after ${unsure.minutes} minutes got no good answer (${unsure.error}) while ${unsure.held.join(", ")} held the restart, and the Floor hasn't answered since, so Prepare restart may be off and cells may be claiming again; nothing was restarted` };
+      }
+      return { stop: `${running}; ${failed ? `the withdrawal failed (${failed}); ` : ""}Prepare restart is left on` };
+    }
+    await sleep(30_000);
+  }
+}
+
+/**
+ * The Floor's reads and the override posts of one restart, which share a session, jar at first. A 401 on either ends it,
+ * so the next read signs in again. A failed post throws.
+ */
+export function floorSession({ jar, signIn, call }) {
+  return {
+    // Any failure reads as "no answer this poll": the BFF is often down or 5xx while its own service restarts.
+    floor: async () => {
+      try { return await call(jar ??= await signIn(), "/bff/v1/floor"); } catch (e) { if (e.status === 401 || !e.status) jar = null; return null; }
+    },
+    // more holds what a kind needs besides its reason, as withdraw_restart does (src/api/main.ts).
+    override: async (kind, reason, more = {}) => {
+      try {
+        return await call(jar ??= await signIn(), "/bff/v1/overrides", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, reason, ...more }),
+        });
+      } catch (e) { if (e.status === 401) jar = null; throw e; }
+    },
+  };
+}
+
+/**
  * Answers the Floor's "restart needed" prompt: posts Prepare restart, waits until no cell runs, fast-forwards the main
  * checkout to the origin/main it checked, restarts the services through Aspire, and waits until the worker runs it.
+ * When cells still run an hour after it posted Prepare restart, it withdraws it and restarts nothing (waitForCells).
  * Every check runs before anything is posted, on the change from the commit the services run (cellImage.started) to
  * origin/main. Any failure ends on a STOP line naming what it already did.
  */
@@ -255,11 +378,8 @@ async function restart() {
   const say = (m) => console.log(new Date().toISOString().slice(11, 19), m);
   const stop = (m, code) => { say(`STOP: ${m}`); process.exit(code); };
   const lines = (out) => out.split("\n").filter(Boolean);
-  let jar = await signIn();
-  // Any failure reads as "no answer this poll": the BFF is often down or 5xx while its own service restarts.
-  const floor = async () => {
-    try { return await call(jar ??= await signIn(), "/bff/v1/floor"); } catch (e) { if (e.status === 401 || !e.status) jar = null; return null; }
-  };
+  const jar = await signIn();
+  const { floor, override } = floorSession({ jar, signIn, call });
 
   const first = await call(jar, "/bff/v1/floor");
   if (!first.cellImage?.restart) stop("the Floor shows no \"restart needed\" prompt", 2);
@@ -278,21 +398,23 @@ async function restart() {
   const clash = pulled.filter((p) => dirty.has(p));
   if (clash.length) stop(`the main checkout has uncommitted or untracked changes to ${clash.join(", ")}, which main also changes`, 4);
 
+  const reason = first.restart ? null : `Restart for main at ${to.slice(0, 7)}, which the Floor asked for (watch-floor).`;
   if (first.restart) say(`adopting the Prepare restart already in force, ${first.restart.running} running`);
   else {
-    await call(jar, "/bff/v1/overrides", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ kind: "restart", reason: `Restart for main at ${to.slice(0, 7)}, which the Floor asked for (watch-floor).` }),
-    });
+    await override("restart", reason);
     say(`posted Prepare restart for ${to.slice(0, 7)}`);
   }
 
-  for (let i = 0; ; i++) {
-    const f = await floor();
-    if (f && !f.restart) stop("Prepare restart was cleared during the drain, by Resume or a worker restart; cells may be claiming again, so nothing was restarted", 5);
-    if (f?.restart.running === 0) break;
-    if (i >= 240) stop(`${f?.restart.running ?? "?"} cell(s) still running after 120 minutes; Prepare restart is left on`, 5);
-    await new Promise((r) => setTimeout(r, 30_000));
+  const end = await waitForCells({
+    reason, floor, say,
+    // Not resume, which also lifts any Drain, Pause or kill switch the owner sets before it arrives.
+    withdraw: () => override("withdraw_restart", "Running cells held the watch-floor skill's Prepare restart for an hour (watch-floor).", { restart: reason }),
+  });
+  if (end.stop) stop(end.stop, 5);
+  if (end.held) {
+    const held = end.held.join(", ");
+    say(`withdrew Prepare restart after ${end.minutes} minutes, since ${held} held it; nothing was restarted and the factory stays on ${base.slice(0, 7)}. Run --restart again once ${end.held.length > 1 ? "they have left their stages" : "it has left its stage"}`);
+    process.exit(5);
   }
   say("no cell running");
 
@@ -326,9 +448,8 @@ async function restart() {
 
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 15_000));
-    const f = await floor();
-    const started = f?.cellImage?.started;
-    if (f && !f.restart && !f.cellImage.restart && started && to.startsWith(started)) { say(`done: the factory runs ${to.slice(0, 7)}`); return; }
+    const done = restartDone(await floor(), to);
+    if (done) { done.forEach(say); return; }
   }
   stop(`10 minutes after the restart the Floor still shows a restart or a worker not on ${to.slice(0, 7)}; read aspire logs worker`, 6);
 }
@@ -399,8 +520,20 @@ function selftest() {
   check("scripts only with lock file", byHandReasons(["package-lock.json", "package.json"], () => pkg(was), () => pkg({ ...was, scripts: {} })).join("; "),
     "main changes package-lock.json, which needs an npm install or an AppHost restart by hand");
   check("nothing by hand", byHandReasons(["src/worker/main.ts"], () => null, () => null).length, 0);
-  const entry = (id, number, more) => ({ id, content: { type: "Issue", number, repository: "RickSuDev/software-factory", ...more } });
-  const listed = [entry("E70", 70), entry("E17", 17), entry("PR7", 7, { type: "PullRequest" }), entry("O7", 7, { repository: "o/other" }), { id: "D", content: { type: "DraftIssue" } }, entry("E7", 7)];
+  const A = "a".repeat(40), B = "b".repeat(40);
+  const after = (cellImage, prepare = null) => restartDone({ ...empty, restart: prepare, cellImage }, A)?.join(" | ") ?? null;
+  const ran = "done: the factory runs aaaaaaa";
+  check("restart done", after({ started: A, built: null, restart: null }), ran);
+  check("restart done, main moved on", after({ started: A, built: null, restart: B }), `${ran} | main has moved on to bbbbbbb, which still needs a restart: run --restart again`);
+  check("worker on an older commit", after({ started: B, built: null, restart: null }), null);
+  check("worker on an older commit, Floor asks for this one", after({ started: B, built: null, restart: A }), null);
+  check("Floor still asks for the commit it runs", after({ started: A, built: null, restart: A }), null);
+  check("Prepare restart in force", after({ started: A, built: null, restart: B }, { running: 0, reason: "r" }), null);
+  check("no start commit yet", after({ started: null, built: null, restart: null }), null);
+  check("no cell image", after(null), null);
+  check("no answer from the Floor", restartDone(null, A), null);
+  const entry = (id, number, more) => ({ id, content: { __typename: "Issue", number, repository: { nameWithOwner: "RickSuDev/software-factory" }, ...more } });
+  const listed = [entry("E70", 70), entry("E17", 17), entry("PR7", 7, { __typename: "PullRequest" }), entry("O7", 7, { repository: { nameWithOwner: "o/other" } }), { id: "D", content: { __typename: "DraftIssue" } }, null, entry("E7", 7)];
   check("board entry", boardEntry(listed, 7)?.id, "E7");
   check("no board entry", boardEntry(listed.slice(0, -1), 7), undefined);
   console.log("selftest passed");

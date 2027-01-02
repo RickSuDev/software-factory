@@ -4,7 +4,7 @@ import { withTx } from "../store/db.ts";
 import { deadCellMessage, overrideItem, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { stallMessage } from "../scheduler/stall.ts";
-import { floor, tokenBanner } from "./reads.ts";
+import { floor, itemStanding, tokenBanner } from "./reads.ts";
 
 describe("tokenBanner", () => {
   const day = 86_400_000;
@@ -37,6 +37,31 @@ describe("floor's last agent message (PBI 719)", dbTest, () => {
     );
     const shown = (await floor(db.pool)).productionLine.find((r) => r.id === item);
     assert.equal(shown?.message, "Wrote the step definitions");
+  });
+
+  test("marks the Production Line rows, in flight and queued, and the standing of the items that carry the data-collection label alone (#1733)", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-1733') returning id")).rows[0].id;
+    for (const state of ["InProgress", "Queued"]) {
+      for (const carries of [true, false]) {
+        const id = (await db.pool.query<{ id: string }>(
+          "insert into item (source_id, external_id, title, state, data_collection_label) values ($1, $2, 't', $3, $4) returning id",
+          [source, `${state}-${carries}`, state, carries])).rows[0].id;
+        const row = (await floor(db.pool)).productionLine.find((r) => r.id === id);
+        assert.equal(row?.data_collection, carries, `${state}, ${carries}`);
+        assert.equal((await itemStanding(db.pool, id, state, false)).dataCollection, carries, `${state}, ${carries}`);
+      }
+    }
+    await db.pool.query("delete from item where source_id = $1", [source]);
+  });
+
+  test("cuts a passed Specify's message, which is stored whole, to 500 characters (#541)", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-541') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '541', 't', 'InProgress') returning id", [source])).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'red') returning id", [item])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at, message) values
+         ($1, 'specify', 1, 'passed', '2026-11-06T08:00:00Z', '2026-11-06T08:05:00Z', $2)`, [run, "x".repeat(600)]);
+    assert.equal((await floor(db.pool)).productionLine.find((r) => r.id === item)?.message, "x".repeat(500));
   });
 
   test("shows a stall-failed attempt's note without its dead cell's exit code and output, which stay on Run detail", async () => {
@@ -123,5 +148,61 @@ describe("floor's usage pause (#421)", dbTest, () => {
     assert.equal(await at("2026-11-27T15:29:59Z"), "2026-11-27T15:30:00.000Z");
     assert.equal(await at("2026-11-27T15:30:00Z"), null);
     assert.equal(await at("2026-11-28T15:30:00Z"), null);
+  });
+});
+
+describe("floor's Not ready items on hold (#1623)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("lists a held Not ready item in notReadyOnHold alone, oldest first, and every other waiting item in waitingOnYou", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-1623') returning id")).rows[0].id;
+    const add = async (ext: string, state: string, held: boolean, movedAt: string | null = null) => {
+      const id = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state, held) values ($1, $2, $3, $4, $5) returning id", [source, ext, `Item ${ext}`, state, held])).rows[0].id;
+      if (movedAt) await db.pool.query("insert into event (at, actor, actor_id, item_id, kind, payload) values ($1, 'system', 'unit', $2, 'transition', $3)", [movedAt, id, JSON.stringify({ to: state })]);
+      return id;
+    };
+    await add("45", "NotReady", true, "2026-11-06T09:00:00Z");
+    const older = await add("46", "NotReady", true, "2026-11-06T08:00:00Z");
+    await add("47", "NotReady", false, "2026-11-06T10:00:00Z");
+    await add("43", "InReview", true, "2026-11-06T11:00:00Z");
+
+    const held = await floor(db.pool);
+    assert.deepEqual(held.notReadyOnHold.map((r) => r.external_id), ["46", "45"]);
+    assert.deepEqual(held.notReadyOnHold[0], { id: older, external_id: "46", title: "Item 46", repo: null });
+    assert.deepEqual(held.waitingOnYou.map((r) => r.external_id), ["47", "43"]);
+
+    await db.pool.query("update item set held = false where id = $1", [older]);
+    const released = await floor(db.pool);
+    assert.deepEqual(released.notReadyOnHold.map((r) => r.external_id), ["45"]);
+    assert.deepEqual(released.waitingOnYou.map((r) => r.external_id), ["46", "47", "43"]);
+  });
+});
+
+describe("floor's wait that holds every item back (#1620)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("gives when the last wait of an open run ends, and null once it has", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'waits') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [source])).rows[0].id;
+    await db.pool.query(
+      `insert into run (item_id, run_number, resume_at, ended_at) values
+         ($1, 1, '2026-12-05T14:00:00Z', null), ($1, 2, '2026-12-08T09:00:00Z', null), ($1, 3, '2026-12-09T09:00:00Z', '2026-12-05T12:00:00Z'), ($1, 4, null, null)`, [item]);
+    const at = async (now: string) => (await floor(db.pool, { now: new Date(now) })).runWaitsUntil;
+    assert.deepEqual(await at("2026-12-05T13:20:00Z"), new Date("2026-12-08T09:00:00Z"));
+    assert.deepEqual(await at("2026-12-08T08:59:00Z"), new Date("2026-12-08T09:00:00Z"));
+    // The scheduler starts items again at the wait's end itself.
+    assert.equal(await at("2026-12-08T09:00:00Z"), null);
   });
 });

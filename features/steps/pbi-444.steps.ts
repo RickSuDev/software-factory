@@ -42,6 +42,7 @@ import { ctx as ctx264 } from "./pbi-264.steps.ts";
 import { ctx as ruleCtx, factoryRepo, onMain, ruleEntry, rulesPart, side, WAITS } from "./pbi-395.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 const HEADING = "Acceptance criteria";
 const RULES_HEADING = "## Changes the factory's rules";
@@ -215,7 +216,7 @@ When("the readiness judge checks item {string}", async function (title: string) 
   assert.ok(item);
   const dor = await loadPolicy(async (p) => (p === ".factory/dor.md" ? c.dor : null), "dor");
   await gate(item, {
-    readinessSha: "policy-1", dor, dodExists: true, configValid: true, repoKnown: true, judge: c.judgeOverride!, adapter: c.fake.adapter, ...c.gateExtras,
+    readinessSha: "policy-1", dor, dodExists: true, configValid: true, repoKnown: true, saveRecord: keepNoRecord, judge: c.judgeOverride!, adapter: c.fake.adapter, ...c.gateExtras,
   });
 });
 
@@ -320,7 +321,8 @@ Then("that comment raises no flag for child {string}", async function (title: st
 
 const MISMATCH = /isn['’]t on main|not on main|doesn['’]t match|does not match|isn['’]t what|differs/i;
 
-async function namesBefore(world: object, title: string, place: string): Promise<void> {
+/** Checks a split proposal comment says child `title` fails because its Before for `place` isn't on main. #538 reads it too. */
+export async function namesBefore(world: object, title: string, place: string): Promise<void> {
   const all = await proposals(world);
   const says = (l: string) => l.includes(place) && /Before/i.test(l) && /\bmain\b/.test(l) && MISMATCH.test(l);
   assert.ok(all.some((b) => about(b, title).some(says)),

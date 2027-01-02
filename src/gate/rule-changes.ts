@@ -93,7 +93,45 @@ function onlyFiller(words: string): boolean {
  */
 const RULE_WORDS = /\bstages?\b|\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|each|every|which|what|another|one)\s+states?\b|\bstates?\s+(?:transitions?|changes?)\b|\b(?:NotReady|InProgress|SignOff|NeedsInput|InReview|FeatureChangeRequest)\b|\b(?:Eligible|Queued|Accepted|Done|Failed|Abandoned|Split)\s+states?\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy\b|\.factory\b/i;
 
-/** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
+/** #1646: what parts one rule from the next in an entry: "and", a comma or a semicolon. An "and" inside a file's name, such as `policy/a-and-b.md`, parts nothing. */
+const RULE_JOINER = /[,;]|(?<![\w\/-])and(?:\/or)?(?![\w-]|\.\w)/i;
+
+/** #1646: a line number that opens a list of them, as in "lines 2 and 5". */
+const LINE_NUMBER = /(?::|#L|\blines?\s+)\d/i;
+/**
+ * #1646: a part that is only a number or a range, which goes on with a list of line numbers when it follows one. Only
+ * spaces, quotes, brackets, emphasis, "&" and closing punctuation may stand around it. Any other sign, as in "§5", "#12",
+ * "≥ 2" or "5%", makes the number something else than a line's, so its part is read as an entry of its own.
+ */
+const NUMBER_ALONE = /^[\s`'"‘’“”()[\]*_&]*L?\d+(?:\s*(?:[-–:]|to\b)\s*L?\d+)*[\s`'"‘’“”()[\]*_.:!?–—-]*$/i;
+
+/**
+ * #1646: the entries one entry of the judge's `rules` list is read as. One that names a policy file by its full path is
+ * split at each joiner, and each part is read just as if the judge had listed it alone, so a part joined to a path needs
+ * the cover it needs by itself: "the state machine", "the state machine in §7" and "the state machine in pr-review.md"
+ * alike. Any other entry is read whole. It doesn't judge whether a part names a rule, since asking once too often beats
+ * letting a rule through.
+ */
+function entryParts(entry: string): string[] {
+  if (entry.replace(JOINING_SLASH, " ").search(POLICY_IN_TEXT) < 0) return [entry];
+  // A list such as "§§5, 6" is joined by "/" first, so its numbers stay with their "§§". A part that holds only line
+  // numbers, as in "policy/dor.md, lines 2 and 5", is part of naming the file (#857), so it's dropped. That's told after
+  // the split, so a rule that opens with a number, as in "policy/dor.md line 4 and 2 approvals needed", isn't taken for one.
+  let inLines = false;
+  return entry.replace(SECTIONS, (list) => list.replace(/,|and/gi, "/")).split(RULE_JOINER).filter((p) => {
+    const moreLines = inLines && NUMBER_ALONE.test(p);
+    inLines = moreLines || LINE_NUMBER.test(p);
+    return !moreLines && /[\p{L}\p{N}]/u.test(p.replace(PATH_REST, " "));
+  });
+}
+
+/** The judge's `rules` list as the entries to read: its text entries, each split into its parts (#1646). */
+function judgedEntries(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((r) => (typeof r === "string" && r.trim() ? entryParts(r) : []));
+}
+
+/** A place one entry (a part entryParts gives) names, by its key, with what the entry's own `§N` match was. */
 type EntryPlace = { key: string; match?: string };
 
 /**
@@ -103,7 +141,8 @@ type EntryPlace = { key: string; match?: string };
  * words, such as "the state machine" or "section 5", still needs cover. #857: unless what it names is a path no rule
  * change can name, such as `sop/default.yml`, with only filler around it. That gives none. Any other word beside the
  * path, as in "src/store/items.ts (item states)", may name a rule, so its entry still needs cover. So does the spec's
- * own path with no "§N": it names a rule change without saying which section.
+ * own path with no "§N": it names a rule change without saying which section. An
+ * entry that joins other rules to a policy file's full path is split by entryParts before it comes here (#1646).
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];
@@ -123,12 +162,10 @@ function entryPlaces(entry: string): EntryPlace[] {
   return out;
 }
 
-/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, each policy file in it, and the text of one naming a rule only in words (PBI 687). */
+/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, each policy file in it, each part in words beside one (#1646), and the text of one naming a rule only in words (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
   const out: string[] = [];
-  for (const r of raw) {
-    if (typeof r !== "string" || !r.trim()) continue;
+  for (const r of judgedEntries(raw)) {
     for (const p of entryPlaces(r)) if (!out.includes(p.key)) out.push(p.key);
   }
   return out;
@@ -182,8 +219,19 @@ export function namesOtherRule(text: string): boolean {
  * cover it: any place but §7 or §8, and §7 or §8 too when its entry says more than §7 or §8 alone, such as
  * "§7 and the state machine", and names no other place the engine can read (PBI 687). Such an entry may hide another
  * rule in words, so its key is held to the section like any rule, whatever else the judge named.
+ * `worded` is set for a bare file name the judge gave with other text beside it, such as "dor.md and the state machine",
+ * in any entry. That text may name another rule, so an entry for the file's path doesn't cover it (#1581).
  */
-export type JudgedRule = { key: string; name: string; rule: boolean };
+export type JudgedRule = { key: string; name: string; rule: boolean; worded?: true };
+
+/** A bare file name that stands alone, with only spaces, backticks or quotes round it (#1581). */
+const BARE_NAME_ALONE = /^[\s`'"‘’“”]*[A-Za-z0-9_-]+\.md[\s`'"‘’“”]*$/;
+
+/** True when a section entry for `place` covers the judged rule: by its key, or for a policy file by its name without its folder too, unless the rule is `worded` (#1581). */
+export function coversRule(place: RulePlace, r: JudgedRule): boolean {
+  const key = placeKey(place);
+  return key === r.key || (!r.worded && POLICY_PATH.test(key) && key.split("/")[1] === r.key);
+}
 
 const STAGE = /\b([A-Za-z][\w-]*)\s+stage\b/i;
 const NOT_STAGE = new Set(["the", "a", "an", "each", "every", "any", "one"]);
@@ -196,22 +244,22 @@ const EDGE = /^(?:[\s,:;.()\-–—]|\b(?:and|the|in|of|under|spec|section)\b)+|
  * "spec section §5 (NotReady state)". Repeats are dropped.
  */
 export function judgedRuleNames(raw: unknown): JudgedRule[] {
-  if (!Array.isArray(raw)) return [];
   const out: JudgedRule[] = [];
   // A repeat is dropped, but one that needs cover makes the rule it repeats need cover too.
   const add = (j: JudgedRule) => {
     const had = out.find((o) => o.name === j.name);
-    if (had) had.rule ||= j.rule;
-    else out.push(j);
+    if (had) {
+      had.rule ||= j.rule;
+      if (j.worded) had.worded = true;
+    } else out.push(j);
   };
-  for (const r of raw) {
-    if (typeof r !== "string" || !r.trim()) continue;
+  for (const r of judgedEntries(raw)) {
     const places = entryPlaces(r);
     const hidden = places.every((p) => !isFactoryRule(p.key)) && !outsideAlone(r);
     for (const p of places) {
       const rule = isFactoryRule(p.key) || hidden;
       if (!p.key.startsWith("§")) {
-        add({ key: p.key, name: p.key, rule });
+        add({ key: p.key, name: p.key, rule, ...(BARE_NAME_ALONE.test(p.key) && !BARE_NAME_ALONE.test(r) && { worded: true }) });
         continue;
       }
       const place = `spec section ${p.key}`;
@@ -282,7 +330,7 @@ export function ruleChangeAfters(body: string): { heading: string; after: string
     let end = lines.length;
     while (start < end && !lines[start]!.trim()) start++;
     while (end > start && !lines[end - 1]!.trim()) end--;
-    const text = lines.slice(start, end).map((l) => l.replace(/\s+$/, "")).join("\n");
+    const text = lines.slice(start, end).map((l) => l.trimEnd()).join("\n");
     return { heading: e.heading, after: text.trim() ? text : null };
   });
 }
@@ -297,23 +345,25 @@ function ruleEntries(body: string): RawEntry[] {
     if (cur) out.push(cur);
   };
   for (const line of lines) {
-    const h = /^###\s+(.+?)\s*#*\s*$/.exec(line);
+    const h = /^###\s(.+)$/.exec(line);
     if (h) {
       flush();
-      const name = h[1].replace(/`/g, "").trim();
+      // The "#" marks that may close a heading aren't its text, unless it has no other.
+      const text = h[1].trim();
+      const name = (text.replace(/(?<!#)#+$/, "") || text.slice(0, 1)).replace(/`/g, "").trim();
       const spec = /^spec\s+§\s*(\d+)/i.exec(name);
       // A policy heading names its file by its first word, so a description may follow it, as one may follow "Spec §N".
-      const path = name.split(/\s+/)[0].replace(/[,:;.]+$/, "");
+      const path = name.split(/\s+/)[0].replace(/(?<![,:;.])[,:;.]+$/, "");
       cur = { heading: name, place: spec ? { kind: "spec", section: `§${Number(spec[1])}` } : { kind: "policy", path }, before: null, after: null };
       part = null;
       continue;
     }
     if (!cur) continue;
-    const label = /^\s*\*\*(Before|After):?\*\*:?\s*(.*)$/i.exec(line);
+    const label = /^\s*\*\*(Before|After):?\*\*:?(.*)$/i.exec(line);
     if (label) {
       part = label[1].toLowerCase() as "before" | "after";
       cur[part] = [];
-      const inline = /^>\s?(.*)$/.exec(label[2]);
+      const inline = /^>\s?(.*)$/.exec(label[2].trimStart());
       if (inline) cur[part]!.push(inline[1]);
       continue;
     }

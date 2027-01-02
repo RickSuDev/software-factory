@@ -16,6 +16,7 @@ import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts"
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
 import { ruleChangesHash } from "../gate/rule-changes.ts";
 import { RULE_CHANGE_APPROVED } from "../store/rule-changes.ts";
+import { readinessRecords } from "../store/readiness-records.ts";
 import { criteriaHash, pollOnce, readinessFingerprint, REQUEUED_FOR_ADDRESS, REQUEUED_FOR_GREEN } from "./poller.ts";
 
 const REPO = "octo/repo";
@@ -169,6 +170,25 @@ describe("pollOnce", dbTest, () => {
     assert.equal(r.repo, first.repo);
     assert.equal(r.bug_label, first.labels.includes("bug"));
     assert.deepEqual(asked, [[queued.ext, first.repo]]);
+  });
+
+  test("each poll stores whether the issue carries the data-collection label, whether or not the issue is listed as changed (#1733)", async () => {
+    const queued = await held("Queued");
+    const list = fake.adapter.listEligible.bind(fake.adapter);
+    const first = (await fake.adapter.getItem(queued.ext))!;
+    const stored = async () => (await db.pool.query<{ data_collection_label: boolean; bug_label: boolean }>(
+      "select data_collection_label, bug_label from item where external_id = $1", [queued.ext])).rows[0];
+    const read = async (labels: string[], changed: boolean) => {
+      const fi = { ...first, labels: [...first.labels, ...labels] };
+      fake.adapter.listEligible = async (cursor) => ({ ...(await list(cursor)), items: changed ? [fi] : [], board: [fi] });
+      await poll();
+      return stored();
+    };
+    for (const changed of [true, false]) {
+      assert.deepEqual(await read(["Data-Collection"], changed), { data_collection_label: true, bug_label: false });
+      assert.deepEqual(await read(["bug"], changed), { data_collection_label: false, bug_label: true });
+      assert.deepEqual(await read([], changed), { data_collection_label: false, bug_label: false });
+    }
   });
 
   /** The board as the fake holds it, every item read back, so a test can hand the poll a read that leaves some out. */
@@ -933,6 +953,29 @@ describe("pollOnce", dbTest, () => {
     assert.equal(host.prs.find((p) => p.number === pr)?.merged ?? false, false);
     assert.deepEqual((await db.pool.query("select outcome from run where item_id = $1", [id])).rows, [{ outcome: "rules_edited" }]);
     assert.equal((await db.pool.query("select count(*)::int as n from question where item_id = $1 and closed_at is null", [id])).rows[0].n, 0);
+  });
+
+  test("polls that can't post the readiness comment keep one record of a check that asked no judge, and one per check that did (#528)", async () => {
+    const real = fake.adapter.comment;
+    const outcomes = async (ext: string) => {
+      const { id, state } = await row(ext);
+      return [state, (await readinessRecords(db.pool, id)).map((r) => r.otherFailures ?? r.criteria.map((c) => c.reason))];
+    };
+    fake.adapter.comment = async () => { throw new Error("403 Resource not accessible by integration"); };
+    try {
+      host.permissionsMissing.set(REPO, ["issues: write"]);
+      const ext = await seed();
+      for (let i = 0; i < 3; i++) await poll();
+      const lacks = ['The factory\'s App lacks the "issues: write" permission on this repo'];
+      assert.deepEqual(judged, []);
+      assert.deepEqual(await outcomes(ext), ["Eligible", [lacks]]);
+      host.permissionsMissing.clear();
+      verdict = "failed";
+      for (let i = 0; i < 2; i++) await poll();
+      assert.deepEqual(await outcomes(ext), ["Eligible", [lacks, ["because"], ["because"]]]);
+    } finally {
+      fake.adapter.comment = real;
+    }
   });
 
   test("an item that fails the gate is NotReady with a reasons comment", async () => {
@@ -1804,6 +1847,25 @@ describe("pollOnce", dbTest, () => {
       assert.deepEqual(await events("factory_merged"), [{ repo: REPO, prNumber: pr, mergeSha: "m9", approvers: ["octo"] }]);
     });
 
+    test("a squash message the factory sends credits the PR's other commit authors, never the PR's own (#1610)", async () => {
+      await allow("octo");
+      const { pr, p } = await ready();
+      Object.assign(p, {
+        title: "Run the @local scenarios",
+        author: "lee",
+        commits: [
+          { message: "Add the scenarios", author: { name: "Lee", email: "lee@example.com", login: "lee" } },
+          { message: "Tidy the steps", author: { name: "Sam", email: "sam@example.com", login: "sam" } },
+        ],
+      });
+      await poll();
+      assert.deepEqual(host.mergeCalls, [{
+        repo: REPO, prNumber: pr, method: "squash", headSha: "h1", merged: true,
+        commitTitle: `Run the local scenarios (#${pr})`,
+        commitMessage: "* Add the scenarios\n\n* Tidy the steps\n\n---------\n\nCo-authored-by: Sam <sam@example.com>",
+      }]);
+    });
+
     test("an unticked DoD line, no approval, a state other than clean, a hold or an InProgress item leave the PR alone", async () => {
       await allow("octo");
       const a = await ready();
@@ -1897,14 +1959,14 @@ describe("pollOnce", dbTest, () => {
     test("a failed read of the PR's commit messages logs no attempt, so a person's later merge isn't the factory's (#1132)", async () => {
       await allow("octo");
       const { ext, p } = await ready();
-      const prCommitMessages = host.prCommitMessages.bind(host);
-      host.prCommitMessages = async () => {
+      const prCommits = host.prCommits.bind(host);
+      host.prCommits = async () => {
         throw new Error("502 Bad Gateway");
       };
       try {
         await poll();
       } finally {
-        host.prCommitMessages = prCommitMessages;
+        host.prCommits = prCommits;
       }
       assert.deepEqual(host.mergeCalls, []);
       assert.deepEqual(await events("factory_merge_attempt"), []);

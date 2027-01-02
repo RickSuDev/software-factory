@@ -42,6 +42,26 @@ export function baseQuestion(base: string, sha: string, lines: BaseLine[], pushe
 }
 
 /**
+ * Gives `use` a temporary worktree at `origin/<base>`, then removes it, however `use` ends. The item's checkout, its
+ * branch and its files are left as they were. With `heldOnly` (PBI 754), the worktree is at the newest base commit the
+ * item's branch holds, `git merge-base HEAD origin/<base>`.
+ */
+export async function inBaseTree<T>(dir: string, base: string, heldOnly: boolean, use: (tree: string, sha: string) => Promise<T>): Promise<T> {
+  const git = async (...args: string[]) => (await run("git", args, { cwd: dir, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+  const sha = heldOnly ? await git("merge-base", "HEAD", `origin/${base}`) : await git("rev-parse", `origin/${base}^{commit}`);
+  const parent = await mkdtemp(join(tmpdir(), "factory-base-"));
+  const tree = join(parent, "base");
+  try {
+    await git("worktree", "add", "-q", "--detach", tree, sha);
+    return await use(tree, sha);
+  } finally {
+    await git("worktree", "remove", "--force", tree).catch(() => {});
+    await rm(parent, { recursive: true, force: true });
+    await git("worktree", "prune").catch(() => {});
+  }
+}
+
+/**
  * Runs `command` at `origin/<base>` in a temporary worktree, after the repo's setup command when it has one, as a
  * fresh checkout needs, then removes the worktree. The item's checkout, its branch and its files are left as they were.
  * With `heldOnly` (PBI 754), it runs at the newest base commit the item's branch holds, `git merge-base HEAD
@@ -50,21 +70,12 @@ export function baseQuestion(base: string, sha: string, lines: BaseLine[], pushe
  */
 export async function runOnBase(dir: string, base: string, command: string, setup?: string,
   exec: (command: string, cwd: string) => Promise<ShResult> = sh, heldOnly = false): Promise<{ sha: string; code: number; out: string }> {
-  const git = async (...args: string[]) => (await run("git", args, { cwd: dir, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
-  const sha = heldOnly ? await git("merge-base", "HEAD", `origin/${base}`) : await git("rev-parse", `origin/${base}^{commit}`);
-  const parent = await mkdtemp(join(tmpdir(), "factory-base-"));
-  const tree = join(parent, "base");
-  try {
-    await git("worktree", "add", "-q", "--detach", tree, sha);
+  return inBaseTree(dir, base, heldOnly, async (tree, sha) => {
     if (setup) {
       const s = await exec(setup, tree);
       if (s.code !== 0) return { sha, code: s.code, out: `commands.setup exited ${s.code} on the base commit: ${s.all}` };
     }
     const r = await exec(command, tree);
     return { sha, code: r.code, out: r.all };
-  } finally {
-    await git("worktree", "remove", "--force", tree).catch(() => {});
-    await rm(parent, { recursive: true, force: true });
-    await git("worktree", "prune").catch(() => {});
-  }
+  });
 }

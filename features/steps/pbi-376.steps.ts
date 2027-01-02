@@ -14,6 +14,8 @@
 // one scenario per practice scenario named, and features/steps/practice.steps.ts holds its one step. node_modules is a
 // link to the repo's. The step appends "start <i>" and "end <i>" to <scenario>.runs as each run starts and ends, and
 // fails on the runs <scenario>.plan.json lists. So the test sets which runs pass, and reads how many ran and in what order.
+// Given PBI1026_HOLD, each run also writes its process ids to held-<i>.json between the two and waits for release-<i>,
+// so #1026's scenarios can look at the machine while the run goes on.
 //
 // PBI 157's scenarios. The @ac-2 and @ac-3 scenarios run the real takeover and second worker scenarios. The @ac-4
 // scenarios break the takeover on purpose through PBI376_FAULT, which the script passes on to each run. The hooks at the
@@ -24,33 +26,38 @@
 // - "first-keeps-working": the first worker's lock connection hides its own end from the worker, so the worker keeps
 //   ticking without the lock. Each run under it notes for bdd:repeat's report how the first worker heard of its lost
 //   lock, or that it never heard (PBI 571).
+// - "first-notices-late": #392's. The first worker hears of its lost lock only once its board poll has taken in a copy
+//   of the item queued after the loss. Each run under it notes for bdd:repeat's report that this happened.
 // PBI 435's scenarios run PBI 157's workers in their own process, and set the "never" and "late" faults with this file's
 // Givens. So the hooks read the fault from the scenario's own context as well, for @pbi-435 scenarios, where no
 // PBI376_FAULT is set. A PBI 435 scenario can also hand bdd:repeat more environment for its inner runs, through `env`.
 import { After, AfterAll, AfterStep, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { HEARD_BY, LOCK_CHECK_MS, LostLock, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { NOTE } from "../../src/bdd/repeat.ts";
+import { isCountedRun } from "../../src/bdd/counted-run.ts";
 import { inTurn } from "../../src/bdd/ahead.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { long, need } from "./pbi-8.steps.ts";
-import { ctx as p157 } from "./pbi-157.steps.ts";
+import { askHost, ctx as p157 } from "./pbi-157.steps.ts";
+import { board } from "./pbi-156.steps.ts";
+import { copyOnHold } from "../support/copy-hold.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { isPbi721, runRepeat } from "./pbi-721.steps.ts";
-import { runNested } from "../../src/bdd/nested-runs.ts";
+import { type NestedRun, startNestedRun } from "../../src/bdd/nested-runs.ts";
 import { waitFor } from "../../src/testing/wait.ts";
-import { clockTimeout, moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
+import { clockTimeout, moved, onFakeClocks, passUntil, passWithin } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
 /** Long enough for 20 runs of the takeover scenario back to back. */
 export const REPEAT_TIMEOUT_MS = 90 * 60_000;
 const FAULT_ENV = "PBI376_FAULT";
-type Fault = "never" | "late" | "first-keeps-working";
+type Fault = "never" | "late" | "first-keeps-working" | "first-notices-late";
 /** How long after the first worker loses its lock the "late" fault gives the lock back. */
 const LATE_MS = 45_000;
 
@@ -61,6 +68,8 @@ type Ctx = {
   result?: { code: number | null; signal: NodeJS.Signals | null; out: string };
   /** More environment for the script's runs, as PBI 435's late lock-loss notice. */
   env?: Record<string, string>;
+  /** Follows a practice project's script while it runs, as #1026's count of its load processes. */
+  watch?: (run: NestedRun) => Promise<void>;
 };
 
 export function ctx(world: object): Ctx {
@@ -74,19 +83,25 @@ const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 // ---- Practice scenarios ----
 
 const PRACTICE_STEPS = `import { Given } from "@cucumber/cucumber";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = process.env.PBI376_PRACTICE_DIR;
 const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
-Given("the practice scenario {string} counts", async function (name) {
+Given("the practice scenario {string} counts", { timeout: 90 * 60000 }, async function (name) {
   if (!dir) throw new Error("PBI376_PRACTICE_DIR isn't set in the run");
   const runs = join(dir, slug(name) + ".runs");
   const before = existsSync(runs) ? readFileSync(runs, "utf8").split("\\n").filter((l) => l.startsWith("start ")).length : 0;
   const i = before + 1;
   appendFileSync(runs, "start " + i + "\\n");
   await new Promise((r) => setTimeout(r, 150));
+  if (process.env.PBI1026_HOLD) {
+    const held = join(dir, "held-" + i + ".json");
+    writeFileSync(held + ".tmp", JSON.stringify({ cucumber: process.pid, script: process.ppid }));
+    renameSync(held + ".tmp", held);
+    while (!existsSync(join(dir, "release-" + i))) await new Promise((r) => setTimeout(r, 25));
+  }
   appendFileSync(runs, "end " + i + "\\n");
   const plan = JSON.parse(readFileSync(join(dir, slug(name) + ".plan.json"), "utf8"));
   if (plan.includes(i)) throw new Error("practice run " + i + " of " + name + " fails, as the test planned");
@@ -112,7 +127,7 @@ function practice(world: object): Practice {
   return c.practice;
 }
 
-function addPractice(world: object, name: string, fails: number[]): void {
+export function addPractice(world: object, name: string, fails: number[]): void {
   const p = practice(world);
   p.scenarios.set(name, fails);
   writePractice(p);
@@ -135,7 +150,7 @@ function onlyPractice(world: object): string {
 }
 
 /** "2 and 4", "1, 2 and 3" or "1" as numbers. */
-function runList(text: string): number[] {
+export function runList(text: string): number[] {
   return text.split(/,|\band\b/).map((s) => s.trim()).filter(Boolean).map(Number);
 }
 
@@ -145,7 +160,7 @@ type Result = NonNullable<Ctx["result"]>;
 type Run = Promise<Result>;
 
 /** Starts `npm run bdd:repeat -- <args>` from the repo root, with the practice project and the fault in its environment. */
-function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault; env?: Record<string, string>; base?: NodeJS.ProcessEnv }): Run {
+function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault; env?: Record<string, string>; base?: NodeJS.ProcessEnv; watch?: Ctx["watch"] }): Run {
   const env: NodeJS.ProcessEnv = { ...(opts.base ?? process.env) };
   delete env[FAULT_ENV];
   delete env.BDD_REPEAT_CWD;
@@ -158,7 +173,11 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
   if (opts.fault) env[FAULT_ENV] = opts.fault;
   // A nested suite run, so it runs in a child process of its own with the harness's heap cap, and has exited by the
   // time the scenario that started it finishes (#661).
-  const start = (): Run => runNested({ command: "npm", args: ["run", "--silent", "bdd:repeat", "--", ...args], cwd: repo, env });
+  const start = async (): Run => {
+    const run = startNestedRun({ command: "npm", args: ["run", "--silent", "bdd:repeat", "--", ...args], cwd: repo, env });
+    const [ended] = await Promise.all([run.ended, opts.watch?.(run)]);
+    return ended;
+  };
   // A run of the repo's own scenarios loads the whole suite, so it takes one of the suite's few nested-run slots
   // (features/support/nested-runs.ts). A practice project's run is small and doesn't.
   const promise = opts.practiceDir ? start() : inNestedSlot(start);
@@ -178,7 +197,7 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // three scripts run one after another, not at once. Each inner run loads the whole suite, and three of them beside
 // the @ac-2 and @ac-3 runs and the suite's own workers ran a cell's 4 GiB out of memory.
 // "first-keeps-working" holds in CI since #571, so its scenario runs there too and its runs are started ahead with the
-// others.
+// others. "first-notices-late" isn't listed: #392's scenarios run the script themselves, so no run is started ahead for it.
 export const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
 /**
  * Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. It
@@ -226,7 +245,7 @@ AfterAll({ timeout: REPEAT_TIMEOUT_MS }, async function () {
 
 export async function repeat(world: object, args: string[]): Promise<void> {
   const c = ctx(world);
-  const run = c.fault && !c.practice && !c.env ? faultRun(c.fault, args) : startRepeat(args, { practiceDir: c.practice?.dir, fault: c.fault, env: c.env });
+  const run = c.fault && !c.practice && !c.env ? faultRun(c.fault, args) : startRepeat(args, { practiceDir: c.practice?.dir, fault: c.fault, env: c.env, watch: c.watch });
   c.result = await run;
   process.stdout.write(c.result.out);
 }
@@ -361,30 +380,39 @@ Then("the script says the run count must be a whole number above zero", function
   assert.match(r.out, /run count must be a whole number above zero/i);
 });
 
-Then("each run failed because the second worker launched no cell for item {string} within {int} seconds", function (name: string, s: number) {
-  const r = result(this);
+/**
+ * Checks that `out`, the script's output or one run's part of it, says for each of its `n` failed runs that the second
+ * worker launched no cell for item `name` within `s` seconds, and that the run waited for that deadline.
+ */
+export function launchedNoCell(out: string, n: number, name: string, s: number): void {
   // PBI 157's takeover Then times out with the first, once its seconds from the lock loss are up. PBI 435's Then "the
   // second worker has launched a cell for item" fails with the second (PBI 581).
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const because = new RegExp(`timed out waiting until the second worker launches item ${esc}'s cell`
     + `|the second worker launched no cell for item ${esc} within ${s} seconds of the lock loss`, "g");
-  const n = failedRuns(r.out).length;
-  assert.ok(n > 0, `the script names no run as failed:\n${r.out}`);
-  const seen = [...r.out.matchAll(because)].length;
-  assert.ok(seen >= n, `${seen} of the ${n} failed runs failed because the second worker launched no cell for item ${name} in time:\n${r.out}`);
+  const seen = [...out.matchAll(because)].length;
+  assert.ok(seen >= n, `${seen} of the ${n} failed runs failed because the second worker launched no cell for item ${name} in time:\n${out}`);
   // And each run waited for this scenario's deadline: the inner run's hook below says what its Then waited for.
-  const waits = [...r.out.matchAll(DEADLINE_LINE)].filter((m) => m[1] === name).map((m) => ({ deadline: Number(m[2]), gaveUpMs: Number(m[3]) }));
-  assert.ok(waits.length >= n, `${waits.length} of the ${n} failed runs said what deadline they waited for:\n${r.out}`);
+  const waits = [...out.matchAll(DEADLINE_LINE)].filter((m) => m[1] === name).map((m) => ({ deadline: Number(m[2]), gaveUpMs: Number(m[3]) }));
+  assert.ok(waits.length >= n, `${waits.length} of the ${n} failed runs said what deadline they waited for:\n${out}`);
   for (const w of waits) {
     assert.equal(w.deadline, s, `a run waited ${w.deadline} seconds for item ${name}'s cell, not ${s}`);
     assert.ok(w.gaveUpMs >= s * 1_000 && w.gaveUpMs < s * 1_000 + DEADLINE_SLACK_MS, `a run gave up ${w.gaveUpMs} ms after the lock loss, not just after ${s} seconds`);
   }
+}
+
+// The seconds are the second worker's own, on its fake clock (#396), which a step may say or leave out.
+Then("each run failed because the second worker launched no cell for item {string} within {int} seconds( on its clock)", function (name: string, s: number) {
+  const r = result(this);
+  const n = failedRuns(r.out).length;
+  assert.ok(n > 0, `the script names no run as failed:\n${r.out}`);
+  launchedNoCell(r.out, n, name, s);
 });
 
 // ---- PBI 157's faults, read in the inner run ----
 
 /** The environment other features' scenarios hand the script's runs, which a run of the script doesn't inherit unless set. */
-const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI", "PBI571_NEWS_THROUGH", "PBI571_NEWS_RUN", "PBI571_RUN_COUNT"];
+const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI", "PBI571_NEWS_THROUGH", "PBI571_NEWS_RUN", "PBI571_RUN_COUNT", "PBI392_NO_HOLD", "PBI392_NO_HOLD_RUN", "PBI392_RUN_COUNT"];
 
 /** The fault of the run: PBI376_FAULT in a run of the script, or the PBI 435 scenario's own. */
 const fault = (world: object, tags: readonly { name: string }[] = []) =>
@@ -473,13 +501,7 @@ type NewsWay = "error" | "end" | "pg_locks";
 function newsThrough(): NewsWay | undefined {
   const way = process.env.PBI571_NEWS_THROUGH as NewsWay | undefined;
   if (!way) return undefined;
-  const only = process.env.PBI571_NEWS_RUN;
-  if (!only) return way;
-  const counter = process.env.PBI571_RUN_COUNT;
-  assert.ok(counter, "PBI571_NEWS_RUN is set without PBI571_RUN_COUNT");
-  appendFileSync(counter, "run\n");
-  const run = readFileSync(counter, "utf8").split("\n").filter(Boolean).length;
-  return String(run) === only ? way : undefined;
+  return isCountedRun(process.env.PBI571_NEWS_RUN, process.env.PBI571_RUN_COUNT) ? way : undefined;
 }
 
 /** The way the news of the lost lock is let through in the scenario, when it is. */
@@ -520,4 +542,54 @@ After({ tags: "@pbi-157" }, function () {
   // Said before the workers are stopped, which would let the news through after all. #157's After hook, which ends the
   // worker host and with it the fault, runs after this one.
   process.stderr.write(`${heardNote(p157(this).workers.find((w) => w.name === "first")?.exit)}\n`);
+});
+
+// "first-notices-late" (#392): the race #376 ended, made to happen in every run. The worker host keeps the lock loss from
+// the first worker (features/fixtures/pbi-392-first-notices-late.ts) until the first worker has taken in a copy of the
+// item queued after the loss, and then lets it hear.
+const QUEUE_STEP = /^item "(.*)" is queued$/;
+
+/** The item the first worker took in a copy of before it was let hear of its lost lock, by scenario. */
+const copyBefore = new WeakMap<object, string>();
+
+Before({ tags: "@pbi-157" }, function () {
+  // Asked before any step, so each run is counted once, however early it fails.
+  copyOnHold();
+  if (fault(this) !== "first-notices-late") return;
+  const w = this as { pbi157HostFaults?: unknown[] };
+  (w.pbi157HostFaults ??= []).push({ name: "first-notices-late", firstWorker: "first" });
+});
+
+/**
+ * Whether the first worker has taken in a queued copy of item `name` and has nothing of it left to do or read: each
+ * status it sets on the board is there, and its board poll has listed each change up to now. Only then does the copy
+ * stay ahead of the scenario's own item in the queue. A change still to be listed would reach the scenario's item
+ * through the standby's first poll and give it the copy's board rank, and its random id would then decide which of the
+ * two the standby tries first.
+ */
+async function copyTakenIn(world: object, name: string): Promise<boolean> {
+  const b = await board(world);
+  const r = (await need().pool.query<{ cursor: string | null }>(
+    `select s.cursor from item i join backlog_source s on s.id = i.source_id
+     where s.id = $1 and i.external_id = $2 and i.state = 'Queued' and not exists (select from outbox o where o.item_id = i.id)`, [b.id, name])).rows[0];
+  return !!r && (await b.fake.adapter.listEligible(r.cursor)).items.length === 0;
+}
+
+AfterStep({ tags: "@pbi-157", ...long }, async function ({ pickleStep, result }) {
+  const name = QUEUE_STEP.exec(pickleStep.text)?.[1];
+  const c = p157(this);
+  if (fault(this) !== "first-notices-late" || result.status !== "PASSED" || name === undefined || c.stoppedAt === undefined) return;
+  const first = c.workers.find((w) => w.name === "first");
+  await passUntil(this, `the first worker takes in a copy of item "${name}" before it hears of its lost lock`, () => copyTakenIn(this, name));
+  assert.equal(first?.exit, undefined, `the first worker heard of its lost lock before it was let: ${String(first?.exit?.error)}`);
+  copyBefore.set(this, name);
+  await askHost(this, { t: "hear" });
+});
+
+After({ tags: "@pbi-157" }, function () {
+  const name = copyBefore.get(this);
+  const e = p157(this).workers.find((w) => w.name === "first")?.exit?.error;
+  // Said only once it has heard, and before the workers are stopped: #157's After hook runs after this one.
+  if (name === undefined || !(e instanceof LostLock)) return;
+  process.stderr.write(`${NOTE}the first worker took in a copy of item "${name}" before it heard of its lost lock\n`);
 });

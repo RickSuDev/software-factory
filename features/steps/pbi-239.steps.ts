@@ -29,6 +29,7 @@ import { commitWork, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { CELL_SECRET, ctx as p89 } from "./pbi-89.steps.ts";
 import { pageText, serveCells, stageRows } from "./pbi-140.steps.ts";
 import { isPbi1320, setGreenRetries } from "./pbi-1320.steps.ts";
+import { answers } from "../support/structured-answer.ts";
 
 const REPO = "ricksu978/software-factory";
 const SOP_TEXT = readFileSync(join(process.cwd(), "sop/default.yml"), "utf8");
@@ -437,7 +438,7 @@ async function tickAndRun(world: object, name: string, mode: Engine["mode"]): Pr
         repo: "acme/app", base: "main", branch: "factory/pbi-482-r1", configSha: "c0ffee", sopVersion: "0.1.0",
         dodVerdicts: [], dodCheckedSha: null, effort: ctxBody.effort, trustedComments: [], stageAttempts: ctxBody.stageAttempts, resume: ctxBody.resume ?? null,
       },
-      agent: agent as never,
+      agent: answers(agent) as never,
       git: shellGit(c.dir, "factory/pbi-482-r1"),
       dir: c.dir,
       repoHost: {} as never,

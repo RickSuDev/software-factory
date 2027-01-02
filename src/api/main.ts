@@ -18,6 +18,7 @@ import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
 import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
+import { changePriority } from "../control/priority.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
@@ -26,7 +27,7 @@ import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./r
 import { blobReader, githubSources, missing, pacedApps, sop } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
-import { setOverride, type OverrideKind } from "../store/overrides.ts";
+import { setOverride, withdrawRestart, type OverrideKind } from "../store/overrides.ts";
 import { unlockScenarios } from "../control/unlock.ts";
 import { readinessSpend } from "../store/readiness-checks.ts";
 import { approveRuleChange } from "../store/rule-changes.ts";
@@ -54,7 +55,10 @@ export type ApiDeps = {
   repoHost?: RepoHost;
   /** #1137: where a check suite's delivery files the flaky tests of a re-run the worker asked for that passed. Unset, the poller files them. */
   flakyTracker?: FlakyTracker;
-  /** #879: the board of a backlog source, where a closed PR's delivery reads who closed the item's issue. Unset, it isn't read. */
+  /**
+   * The board of a backlog source, where a closed PR's delivery reads who closed the item's issue (#879), and where the
+   * owner sets an item's priority (#755). Unset, neither is done, and Run detail shows no priority picker.
+   */
   backlogFor?: (sourceId: string) => BacklogAdapter;
   /** Reads a stored transcript or report by its blob path, or null when it's missing. */
   readBlob: (path: string) => Promise<string | null>;
@@ -133,7 +137,7 @@ export const MAX_JSON = 1024 * 1024;
 
 /** Thrown for a request the API refuses, answered as JSON with its status. */
 class Refused extends Error {
-  status: 400 | 401 | 403 | 404 | 409 | 413 | 503;
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 502 | 503;
   constructor(status: Refused["status"], message: string) {
     super(message);
     this.status = status;
@@ -254,6 +258,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const id = c.req.param("id");
     const detail = UUID.test(id) ? await itemDetail(d.pool, id, requireRole(c.get("user"), "operator"), now(), d.readBlob, {
       owner: requireRole(c.get("user"), "owner"), productOwner: c.get("user").product_owner, acceptsRewrites: !!d.rewrites,
+      ...(d.backlogFor ? { backlogFor: d.backlogFor } : {}),
     }, d.repoHost) : null;
     if (!detail) throw new Refused(404, "no such item");
     return c.json(detail);
@@ -366,6 +371,25 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     return c.json({ outcome: "accepted" });
   });
 
+  // #755: only the owner sets an item's priority, which goes to the board's Priority field first. When the board doesn't
+  // take it, nothing changes, and the answer says so.
+  app.post("/v1/items/:id/priority", async (c) => {
+    const user = only(c, "owner", "change an item's priority");
+    const id = c.req.param("id");
+    const priority = (await body(c)).priority;
+    if (typeof priority !== "number" || !Number.isInteger(priority) || priority < 1 || priority > 5) throw new Refused(400, "a priority is a whole number from 1 to 5");
+    if (!UUID.test(id)) throw new Refused(404, "no such item");
+    if (!d.backlogFor) throw new Refused(503, "the API can't edit the board, so the priority didn't change");
+    const out = await changePriority(d.pool, d.backlogFor, { itemId: id, priority, userId: user.id });
+    if (out.outcome === "unknown") throw new Refused(404, "no such item");
+    if (out.outcome === "refused") {
+      console.error(`priority: the board didn't take priority ${priority} for item ${id}:`, out.error);
+      throw new Refused(502, `the priority didn't change, because the board didn't take it: ${out.error instanceof Error ? out.error.message : String(out.error)}`);
+    }
+    console.log(`priority: user ${user.id} set item ${id}'s priority from ${out.from} to ${priority}`);
+    return c.json({ ok: true });
+  });
+
   // PBI 365: a product owner approves or turns down a feature change request, with the same effect as the comment.
   // Approve commits the proposed files through the repo host.
   app.post("/v1/items/:id/feature-change", async (c) => {
@@ -389,6 +413,15 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const kind = b.kind as OverrideKind;
     const itemId = typeof b.itemId === "string" && b.itemId ? b.itemId : null;
     const reason = text(b.reason);
+    // #1621: withdraws the one Prepare restart this user posted with the reason `restart`, and lifts nothing else. It has a
+    // kind of its own, not a condition on `resume`, since an older API would ignore the condition and lift everything.
+    if (b.kind === "withdraw_restart" && !itemId) {
+      const posted = text(b.restart);
+      if (!posted || !reason) throw new Refused(400, "a withdrawal needs a reason and the reason its Prepare restart was posted with");
+      if (!(await withdrawRestart(d.pool, { posted, by: user.id, cause: reason }))) throw new Refused(409, "no Prepare restart you posted with that reason is in force");
+      console.log(`override: user ${user.id} withdrew the factory restart ${JSON.stringify(posted)}: ${JSON.stringify(reason)}`);
+      return c.json({ ok: true });
+    }
     const known = itemId ? ITEM_KINDS.includes(kind) : FACTORY_KINDS.includes(kind);
     if (!known || !reason) throw new Refused(400, "an override needs a kind that fits its scope and a reason");
     // PBI 461: an item id that isn't a uuid names no item, so it's answered as an unknown one and never reaches Postgres.

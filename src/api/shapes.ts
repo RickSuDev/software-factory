@@ -6,13 +6,15 @@ import type { RetroView } from "../control/retro-filing.ts";
 import type { RuleChangeRead } from "../gate/rule-changes.ts";
 import type { ClaimKey } from "../store/items.ts";
 import type { StoredReadinessCheck } from "../store/readiness-checks.ts";
+import type { JudgedCheck } from "../store/readiness-records.ts";
 import type { SplitChildView } from "../store/splits.ts";
+import type { ItemWait, WaitTotal } from "../store/waits.ts";
 
 /** The issue an item is: its number, and its GitHub repo as owner/name, or null when the factory can't tell (PBI 131). */
 export type Issue = { external_id: string; repo: string | null };
 
-/** The PR an item's open run holds (PBI 145). A row with no open run, or a run with no PR yet, leaves these null. */
-export type OpenPr = { pr_number?: number | null; pr_url?: string | null };
+/** The PR the item's newest run with one holds (#717), whether that run is open or has ended. Null or absent without one. */
+export type ItemPr = { pr_number?: number | null; pr_url?: string | null };
 
 /** PBI 292: a CI failure on a commit one of the run's stages pushed, as the cell reported it for Green to fix. */
 export type CiFailure = { sha: string; checks: { name: string; url: string; failingTests: string[] }[] };
@@ -51,6 +53,10 @@ export type RunDetail = {
     message?: string | null }[];
   /** Every readiness judge and split call on the item, oldest first, a failed one's included (PBI 132). */
   readiness: (Omit<StoredReadinessCheck, "effort"> & { effort?: string | null })[];
+  /** #528: the newest JUDGED_SHOWN readiness checks of the item itself, oldest first, each with its record of what it judged, or null when none was kept. */
+  judged?: JudgedCheck[];
+  /** #528: how many readiness checks of the item are older than those in `judged`. */
+  judgedOlder?: number;
   question: { kind: string; body: string } | null;
   criteria: { criterion: string; scenarios: Scenario[] }[] | null;
   /** The issue's body as written on GitHub, shown at sign-off, or null when it's blank or no form shows. */
@@ -87,12 +93,18 @@ export type RunDetail = {
   moveEnded?: { control: "Move up" | "Move down"; at: Date } | null;
   /** The item's claim key (PBI 320): its priority and whether it's final-stage, and the items they come from. */
   claim?: ClaimKey | null;
+  /** #1733: whether the item's own issue carries the "data-collection" label. */
+  dataCollection?: boolean;
   /** The viewer's IANA time zone, from their browser's `tz` cookie (PBI 189). Defaults to UTC. */
   zone?: string;
   /** The time now, for how long a running attempt has taken so far (PBI 189). Defaults to the real time. */
   now?: Date;
   /** Where the item's time went (PBI 187). Without it, the Time section is left out. */
   durations?: ItemDurations;
+  /** #603: the newest reasons that held the item while it was ready for the stage `before`, oldest first. `to` is null while one still does. */
+  waits?: ItemWait[];
+  /** #603: for each stage, how many waits are recorded, those `waits` leaves out included, and how long the ended ones lasted. */
+  waitTotals?: WaitTotal[];
   /** The children a Split parent's split filed, in order (PBI 227). Without any, no "Split into" shows. */
   splitInto?: SplitChildView[];
   /** PBI 369: for an item that failed its Definition of Done on main, when it was last re-checked, or null. */
@@ -123,7 +135,7 @@ export type Phase0Row = Issue & { item_id: string; title: string; pr_url: string
 
 /** One event as the activity log reads it: only `from`, `to` and `event` come out of the payload, and a setting change's own fields. */
 export type ActivityRow = { at: Date; external_id: string | null; repo: string | null; title: string | null; kind: string; from: string | null; to: string | null; event: string | null;
-  /** Who made a `setting` change, the setting's name (PBI 175), and why (PBI 176). */
+  /** Who made a `setting` or `priority` (#755) change, the setting's name (PBI 175), and why (PBI 176). */
   actor?: string | null; setting?: string | null; reason?: string | null;
   /** #1404: a `setting` change that cleared the coding model. */
   cleared?: boolean };

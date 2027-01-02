@@ -1,6 +1,15 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { dropSkipMarkers, holdsSkipMarker, squashMessage } from "./skip-ci.ts";
+import { dropSkipMarkers, holdsSkipMarker, squashMessage as squashOf, type PrCommit } from "./skip-ci.ts";
+
+/** The squash message of a PR by octo whose commits, given as their messages, are octo's too. */
+const squashMessage = (title: string, n: number, messages: string[]) =>
+  squashOf(title, n, messages.map((message) => by("octo", message)), "octo");
+const by = (login: string | null, message: string, name = login ?? "Kim", email = `${name}@example.com`): PrCommit => ({ message, author: { name, email, login } });
+/** The trailers git reads from a message. */
+const trailers = (m: { commitTitle: string; commitMessage: string } | null) =>
+  execFileSync("git", ["interpret-trailers", "--parse"], { input: `${m!.commitTitle}\n\n${m!.commitMessage}\n` }).toString().trim().split("\n");
 
 describe("skip-CI markers (#1132)", () => {
   test("each bracketed marker, in any case, is a marker, and the bare words aren't", () => {
@@ -47,5 +56,55 @@ describe("skip-CI markers (#1132)", () => {
       assert.ok(!holdsSkipMarker(out), `still holds a marker: ${out}`);
     }
     assert.equal(dropSkipMarkers("Quote the wiki link [[skip ci]]"), "Quote the wiki link skip ci");
+  });
+
+  test("a bare mention in the title or a commit is sent without its @, and a backticked one or an email address isn't a mention (#1610)", () => {
+    assert.deepEqual(squashMessage("Orders tagged @local stay off CI", 57, ["Add order scenarios", "Cover @smoke\n\nCo-Authored-By: Pat <pat@example.com>"]),
+      { commitTitle: "Orders tagged local stay off CI (#57)", commitMessage: "* Add order scenarios\n\n* Cover smoke\n\nCo-Authored-By: Pat <pat@example.com>\n\n---------\n\nCo-authored-by: Pat <pat@example.com>" });
+    assert.deepEqual(squashMessage("Add orders", 57, ["Orders tagged @local stay off CI\n\nThe body."]),
+      { commitTitle: "Orders tagged local stay off CI (#57)", commitMessage: "The body." });
+    assert.equal(squashMessage("Run `@local` orders apart", 57, ["Mail orders@example.com", "Cover ``@ac-1``"]), null);
+  });
+
+  test("a title or commit with a marker and a mention loses both, even when taking one out would make the other (#1610)", () => {
+    for (const [title, sent] of [
+      ["Say what [skip ci] does for @local orders", "Say what skip ci does for local orders"],
+      ["Quote [@skip ci]", "Quote skip ci"],
+      ["Quote @[skip ci]", "Quote skip ci"],
+    ] as const) {
+      assert.equal(squashMessage(title, 57, ["Add a", "Add b"])?.commitTitle, `${sent} (#57)`);
+      assert.equal(squashMessage("Add orders", 57, [title])?.commitTitle, `${sent} (#57)`);
+    }
+  });
+
+  test("the message ends with GitHub's credits: each commit author but the PR's, then each co-author, once an address (#1610)", () => {
+    const sent = squashOf("Orders tagged @local", 57, [
+      by("octo", "Add orders\n\nCo-authored-by: Pat <pat@example.com>"),
+      by(null, "Cover orders\n\nCo-Authored-By: Patricia <PAT@example.com>\nCo-Authored-By: Octo <octo@example.com>"),
+      by("lee", "Fix a typo"),
+    ], "Octo");
+    assert.ok(sent!.commitMessage.endsWith("* Fix a typo\n\n---------\n\nCo-authored-by: Kim <Kim@example.com>\nCo-authored-by: lee <lee@example.com>\nCo-authored-by: Pat <pat@example.com>"), sent!.commitMessage);
+    assert.deepEqual(trailers(sent), ["Co-authored-by: Kim <Kim@example.com>", "Co-authored-by: lee <lee@example.com>", "Co-authored-by: Pat <pat@example.com>"]);
+  });
+
+  test("a PR's only commit keeps its co-authors, and its author is credited when the PR is someone else's (#1610)", () => {
+    const message = "Cover @local\n\nThe body.\n\nCo-Authored-By: Pat <pat@example.com>";
+    assert.equal(squashOf("t", 57, [by("octo", message)], "octo")!.commitMessage, "The body.\n\nCo-authored-by: Pat <pat@example.com>");
+    assert.equal(squashOf("t", 57, [by("lee", message)], "octo")!.commitMessage,
+      "The body.\n\nCo-authored-by: lee <lee@example.com>\nCo-authored-by: Pat <pat@example.com>");
+    assert.equal(squashOf("t", 57, [by("lee", "Cover @local\n\nThe body.")], "octo")!.commitMessage, "The body.\n\nCo-authored-by: lee <lee@example.com>");
+    assert.equal(squashOf("t", 57, [by("lee", "Cover @local")], "octo")!.commitMessage, "Co-authored-by: lee <lee@example.com>");
+  });
+
+  test("a PR's only commit names each co-author once, at the end, wherever its message names them (#1610)", () => {
+    const only = (body: string) => squashOf("t", 57, [by("octo", `Cover @local\n\n${body}`)], "octo");
+    const pat = "Co-authored-by: Pat <pat@example.com>";
+    const session = "Claude-Session: https://claude.ai/code/session_1";
+    assert.equal(only(`Body.\n\n${pat}\n${session}`)!.commitMessage, `Body.\n\n${session}\n\n${pat}`);
+    assert.equal(only(`Body.\n\n${pat}\n\n${session}\n${pat}`)!.commitMessage, `Body.\n\n${session}\n\n${pat}`);
+    assert.deepEqual(trailers(only(`Body.\n\n${pat}\n${session}`)), [pat]);
+    // The PR author's own address, which GitHub's credits leave out, is kept.
+    const own = "Co-authored-by: Octo <octo@example.com>";
+    assert.equal(only(`Body.\n\n${own}\n${pat}\n${session}`)!.commitMessage, `Body.\n\n${session}\n\n${pat}\n${own}`);
   });
 });

@@ -8,9 +8,10 @@ import { waitingOnCi as itemsOnCi } from "../store/ci-wait.ts";
 import { withTx, withTxOn } from "../store/db.ts";
 import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
-import { expireLeases, transitionItem } from "../store/items.ts";
-import { clearRestartOnStart, clearSubscriptionWaits, setOverride, type OverrideKind } from "../store/overrides.ts";
+import { expireLeases, nextUp, transitionItem } from "../store/items.ts";
+import { clearNoCreditWaits, clearRestartOnStart, clearSubscriptionWaits, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { itemWaits, WAITS_PER_STAGE, waitsWithTotals } from "../store/waits.ts";
 import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { fakeLauncher } from "./launcher.ts";
 import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
@@ -54,8 +55,8 @@ describe("scheduler", dbTest, () => {
     stopped = launcher.stopped;
   });
 
-  const run = (now = NOW, killFlag = false, flakyTracker?: FlakyTracker) =>
-    tick({ pool: db.pool, launcher, now, killFlag, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", flakyTracker });
+  const run = (now = NOW, killFlag = false, flakyTracker?: FlakyTracker, pool = db.pool) =>
+    tick({ pool, launcher, now, killFlag, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", flakyTracker });
   async function item(externalId: string, state: string, set = ""): Promise<string> {
     await backlog.seed({ externalId, repo: REPO, acceptanceCriteria: ["it works", "it's fast"] });
     const id = (await db.pool.query<{ id: string }>(
@@ -81,6 +82,683 @@ describe("scheduler", dbTest, () => {
     return id;
   };
 
+  // #603: the reasons no scenario in features/pbi-603-record-why-an-item-waits.feature covers.
+  describe("why a ready item is left unclaimed (#603)", () => {
+    const reasons = async (id: string) => (await itemWaits(db.pool, id)).map((w) => [w.before, w.reason, w.to === null]);
+    const prItem = async (externalId: string, st: string) => {
+      const id = await item(externalId, st);
+      const { number } = await repoHost.openOrUpdatePr({ repo: REPO, branch: `b${externalId}`, base: "main", title: "t", body: "" });
+      await openRun(id, `next_stage = 'pr-review', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${number}`);
+      return id;
+    };
+
+    test("the kill switch and a pause", async () => {
+      const id = await item("1", "Queued");
+      await run(NOW, true);
+      assert.deepEqual(await reasons(id), [["understand", "kill", true]]);
+      await override("pause");
+      await run(new Date(NOW.getTime() + 15_000));
+      assert.deepEqual(await reasons(id), [["understand", "kill", false], ["understand", "pause", true]]);
+    });
+
+    test("GitHub's rate limit on the whole tick", async () => {
+      const id = await item("1", "Queued");
+      await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: () => ({ until: NOW }), hold: () => ({ until: NOW }) }, installation: "acme" } as never });
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(id), [["understand", "rate_limit", true]]);
+    });
+
+    test("CI on its commit, and its merged PR", async () => {
+      const id = await atAddress("Queued", { open: true, merged: false });
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "abc1234" });
+      repoHost.ciChecks.set(`${REPO}@abc1234`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(300_000),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "abc1234", since: ago(300_000).toISOString(), capMinutes: 90 } }));
+      await run();
+      assert.deepEqual(await reasons(id), [["address", "ci", true]]);
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { open: false, merged: true });
+      await run(new Date(NOW.getTime() + 15_000));
+      assert.deepEqual((await reasons(id)).at(-1), ["address", "pr_gone", true]);
+    });
+
+    test("a red main, for every item but the break's bug item", async () => {
+      const [bug, other, charged] = [await item("1", "Queued"), await item("2", "Queued"), await item("3", "Failed")];
+      await db.pool.query(
+        "insert into main_break (repo_id, branch, merge_sha, item_id, bug_item_id) values ($1, 'main', 'bad', $2, $3)", [repoId, charged, bug]);
+      launcher.start = async () => { throw new Error("no cell"); };
+      await run();
+      assert.deepEqual(await reasons(bug), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "red_main", true]]);
+    });
+
+    test("review capacity, when a slot stays free", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      await prItem("1", "InReview");
+      const a = await item("2", "Queued");
+      const b = await item("3", "Queued");
+      await openRun(b, `next_stage = 'open-pr', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      await run();
+      // The InReview item lends its slot to the first of them; the other slot takes no work at review capacity.
+      assert.equal((await state(a)).state, "InProgress");
+      assert.deepEqual(await reasons(b), [["open-pr", "review_capacity", true]]);
+    });
+
+    test("a cell that fails to start holds its own item and the ones behind it", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2");
+      const [a, b] = [await item("1", "Queued", "issue_created_at = '2026-01-01'"), await item("2", "Queued", "issue_created_at = '2026-01-02'")];
+      launcher.start = async () => { throw new Error("no cell"); };
+      await run();
+      assert.deepEqual(await reasons(a), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(b), [["understand", "failed_start", true]]);
+    });
+
+    const later = (ticks: number) => new Date(NOW.getTime() + ticks * 15_000);
+
+    test("a cell that fails to start on every tick is one wait, and so is the wait of the item behind it", async () => {
+      const [a, b] = [await item("1", "Queued", "issue_created_at = '2026-01-01'"), await item("2", "Queued", "issue_created_at = '2026-01-02'")];
+      await override("pause");
+      await run();
+      await db.pool.query("update override set cleared_at = now()");
+      const start = launcher.start;
+      let tries = 0;
+      launcher.start = async () => { tries++; throw new Error("no cell"); };
+      for (let i = 1; i <= 10; i++) await run(later(i));
+      assert.equal(tries, 10);
+      const waits = [{ before: "understand", reason: "pause", from: NOW, to: later(1) }, { before: "understand", reason: "failed_start", from: later(1), to: null }];
+      assert.deepEqual(await itemWaits(db.pool, a), waits);
+      assert.deepEqual(await itemWaits(db.pool, b), waits);
+      // The cell that starts at last ends the wait.
+      launcher.start = start;
+      await run(later(11));
+      assert.deepEqual(await itemWaits(db.pool, a), [waits[0], { ...waits[1], to: later(11) }]);
+    });
+
+    test("a tick that throws ends a reason that has passed, and records one wait on the failed ticks", async () => {
+      const id = await item("1", "Queued");
+      await db.pool.query("update wip_policy set usage_paused_until = $1", [later(1)]);
+      await run();
+      const getItem = backlog.adapter.getItem;
+      backlog.adapter.getItem = async () => { throw new Error("GitHub 502"); };
+      for (let i = 1; i <= 4; i++) await assert.rejects(run(later(i)), /GitHub 502/);
+      assert.deepEqual(await itemWaits(db.pool, id), [
+        { before: "understand", reason: "usage_pause", from: NOW, to: later(1) }, { before: "understand", reason: "failed_tick", from: later(1), to: null }]);
+      backlog.adapter.getItem = getItem;
+      await run(later(5));
+      assert.equal(started.length, 1);
+      assert.deepEqual((await itemWaits(db.pool, id)).at(-1), { before: "understand", reason: "failed_tick", from: later(1), to: later(5) });
+    });
+
+    test("a tick that throws keeps the reasons it had already found", async () => {
+      const [bug, other, charged] = [await item("1", "Queued"), await item("2", "Queued"), await item("3", "Failed")];
+      await db.pool.query(
+        "insert into main_break (repo_id, branch, merge_sha, item_id, bug_item_id) values ($1, 'main', 'bad', $2, $3)", [repoId, charged, bug]);
+      backlog.adapter.getItem = async () => { throw new Error("GitHub 502"); };
+      await assert.rejects(run(), /GitHub 502/);
+      assert.deepEqual(await reasons(bug), [["understand", "failed_tick", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "red_main", true]]);
+    });
+
+    test("a Start now item whose claim over the limit throws waits on that, and the rest on the WIP limit", async () => {
+      await item("1", "InProgress", `lease_generation = 1, lease_owner = 'scheduler', lease_expires = '${later(1000).toISOString()}'`);
+      const [now, other] = [await item("2", "Queued"), await item("3", "Queued")];
+      await override("start_now", now);
+      backlog.adapter.getItem = async () => { throw new Error("GitHub 502"); };
+      await assert.rejects(run(), /GitHub 502/);
+      assert.deepEqual(await reasons(now), [["understand", "failed_tick", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "wip_limit", true]]);
+    });
+
+    // One running item fills the only slot, `first` and `second` are marked Start now, and `plain` isn't.
+    const fullWithStartNow = async () => {
+      await item("1", "InProgress", `lease_generation = 1, lease_owner = 'scheduler', lease_expires = '${later(1000).toISOString()}'`);
+      const [first, second, plain] = [await item("2", "Queued", "backlog_rank = 1"), await item("3", "Queued", "backlog_rank = 2"), await item("4", "Queued", "backlog_rank = 3")];
+      await override("start_now", first);
+      await override("start_now", second);
+      return { first, second, plain };
+    };
+
+    test("with every slot taken, a failed start holds the other Start now items too, and the WIP limit only the rest", async () => {
+      const { first, second, plain } = await fullWithStartNow();
+      // A Start now item behind a dependency lends its Start now to it, so the limit doesn't hold that one either.
+      const dependency = await item("5", "Queued", "backlog_rank = 4");
+      await override("start_now", await item("6", "Queued", "blocked_by = '{5}'"));
+      const start = launcher.start;
+      launcher.start = async () => { throw new Error("no cell"); };
+      for (let i = 0; i < 4; i++) await run(later(i));
+      for (const id of [first, second, dependency]) assert.deepEqual(await reasons(id), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(plain), [["understand", "wip_limit", true]]);
+      launcher.start = start;
+      await run(later(4));
+      assert.deepEqual(await itemWaits(db.pool, second), [{ before: "understand", reason: "failed_start", from: NOW, to: later(4) }]);
+      assert.deepEqual(await reasons(plain), [["understand", "wip_limit", true]]);
+    });
+
+    test("with every slot taken, a claim that throws holds the other Start now items too", async () => {
+      const { first, second, plain } = await fullWithStartNow();
+      backlog.adapter.getItem = async () => { throw new Error("GitHub 502"); };
+      await assert.rejects(run(), /GitHub 502/);
+      for (const id of [first, second]) assert.deepEqual(await reasons(id), [["understand", "failed_tick", true]]);
+      assert.deepEqual(await reasons(plain), [["understand", "wip_limit", true]]);
+    });
+
+    test("with every slot taken, a rate limit that begins partway through the tick holds the Start now items left", async () => {
+      const { first, second, plain } = await fullWithStartNow();
+      const start = launcher.start;
+      let limited = false;
+      launcher.start = async (...args) => { limited = true; return start(...args); };
+      const hold = () => (limited ? { until: later(10) } : null);
+      await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: hold, hold }, installation: "acme" } } as never);
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [first]);
+      assert.deepEqual(await reasons(second), [["understand", "rate_limit", true]]);
+      assert.deepEqual(await reasons(plain), [["understand", "wip_limit", true]]);
+    });
+
+    test("with every slot taken, the WIP limit holds a Start now item while a break's bug item stands", async () => {
+      const { first } = await fullWithStartNow();
+      await standingBreak(await item("5", "Queued"), false);
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(first), [["understand", "wip_limit", true]]);
+    });
+
+    /** Fails the start of each of `ids`' cells, and of no other. */
+    const failStartsOf = (...ids: string[]) => {
+      const start = launcher.start;
+      launcher.start = async (...args) => {
+        if (ids.includes(args[0].ITEM_ID)) throw new Error("no cell");
+        return start(...args);
+      };
+    };
+
+    for (const wip of [2, 3]) {
+      test(`at review capacity, a PR item's failed start holds that item alone (current WIP ${wip})`, async () => {
+        await db.pool.query("update wip_policy set current_wip = $1, review_capacity = 1", [wip]);
+        const [pr, other] = [await prItem("1", "Queued"), await item("2", "Queued")];
+        failStartsOf(pr);
+        for (let i = 0; i < 2; i++) await run(later(i));
+        assert.deepEqual(started, []);
+        assert.deepEqual(await reasons(pr), [["pr-review", "failed_start", true]]);
+        assert.deepEqual(await itemWaits(db.pool, other), [{ before: "understand", reason: "review_capacity", from: NOW, to: null }]);
+      });
+    }
+
+    test("at review capacity, a PR item whose run can't be pinned holds that item alone", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      const [pr, other] = [await prItem("1", "Queued"), await item("2", "Queued")];
+      await db.pool.query("update run set config_sha = null where item_id = $1", [pr]);
+      await backlog.seed({ externalId: "1", repo: "someone/else", acceptanceCriteria: ["it works"] });
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(pr), [["pr-review", "hold", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "review_capacity", true]]);
+    });
+
+    test("at review capacity, a rate limit that stops a PR item's claim holds that item alone", async () => {
+      await db.pool.query("update wip_policy set current_wip = 3, review_capacity = 2");
+      const [first, second, other] = [await prItem("1", "Queued"), await prItem("2", "Queued"), await item("3", "Queued")];
+      const start = launcher.start;
+      let limited = false;
+      launcher.start = async (...args) => { limited = true; return start(...args); };
+      const hold = () => (limited ? { until: later(10) } : null);
+      await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: hold, hold }, installation: "acme" } } as never);
+      assert.equal(started.length, 1);
+      const left = started[0].ITEM_ID === first ? second : first;
+      assert.deepEqual(await reasons(left), [["pr-review", "rate_limit", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "review_capacity", true]]);
+    });
+
+    test("a standing break's bug item whose cell fails to start holds only the bug items", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      await prItem("1", "InReview");
+      const other = await item("2", "Queued");
+      await openRun(other, `next_stage = 'open-pr', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      const [bug, bug2] = [await item("3", "Queued"), await item("4", "Queued")];
+      await standingBreak(bug, false);
+      await db.pool.query("insert into main_break (repo_id, branch, merge_sha, bug_item_id) values ($1, 'main', 'bad2', $2)", [repoId, bug2]);
+      failStartsOf(bug, bug2);
+      await run();
+      assert.deepEqual(started, []);
+      for (const id of [bug, bug2]) assert.deepEqual(await reasons(id), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(other), [["open-pr", "review_capacity", true]]);
+    });
+
+    test("a Start now claim over the limit that fails to start holds only the Start now items left", async () => {
+      const [first, second, third] = [await item("1", "Queued", "backlog_rank = 1"), await item("2", "Queued", "backlog_rank = 2"), await item("3", "Queued", "backlog_rank = 3")];
+      const plain = await item("4", "Queued", "backlog_rank = 4");
+      for (const id of [first, second, third]) await override("start_now", id);
+      failStartsOf(second, third);
+      await run();
+      // The first took the one free slot, so the tick's other claims were done before the second failed.
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [first]);
+      for (const id of [second, third]) assert.deepEqual(await reasons(id), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(plain), [["understand", "claim_order", true]]);
+    });
+
+    const atOpenPr = async (externalId: string) => {
+      const id = await item(externalId, "Queued");
+      await openRun(id, `next_stage = 'open-pr', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      return id;
+    };
+    /** A PR item whose loan to item 9, held now, was handed back, so the tick claims it ahead of every other. */
+    const returnedLender = async () => {
+      const lender = await prItem("1", "Queued");
+      await item("9", "Queued", `held = true, lent_by = '${lender}', lent_generation = 1, lease_generation = 2, loan_recalled = true`);
+      return lender;
+    };
+    /** Ticks with GitHub's rate limit beginning as the first cell starts. */
+    const runLimitedAfterOne = async () => {
+      const start = launcher.start;
+      let limited = false;
+      launcher.start = async (...args) => { limited = true; return start(...args); };
+      const hold = () => (limited ? { until: later(10) } : null);
+      await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: hold, hold }, installation: "acme" } } as never);
+      assert.equal(started.length, 1);
+    };
+
+    test("at review capacity, a failed start in a lent slot holds only the items that slot could take", async () => {
+      await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 1");
+      await prItem("1", "InReview");
+      const [bad, behind, openPr] = [await item("2", "Queued", "backlog_rank = 1"), await item("3", "Queued", "backlog_rank = 2"), await atOpenPr("4")];
+      failStartsOf(bad, behind);
+      for (let i = 0; i < 2; i++) await run(later(i));
+      assert.deepEqual(started, []);
+      for (const id of [bad, behind]) assert.deepEqual(await reasons(id), [["understand", "failed_start", true]]);
+      assert.deepEqual(await itemWaits(db.pool, openPr), [{ before: "open-pr", reason: "review_capacity", from: NOW, to: null }]);
+    });
+
+    test("at review capacity with a slot over, a failed start in a lent slot still holds the items that slot could take", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      await prItem("1", "InReview");
+      const [bad, behind, openPr] = [await item("2", "Queued", "backlog_rank = 1"), await item("3", "Queued", "backlog_rank = 2"), await atOpenPr("4")];
+      failStartsOf(bad, behind);
+      await run();
+      for (const id of [bad, behind]) assert.deepEqual(await reasons(id), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(openPr), [["open-pr", "review_capacity", true]]);
+    });
+
+    test("a rate limit that begins before a lent slot is filled holds only the items that slot could take", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      await prItem("1", "InReview");
+      const pr = await prItem("2", "Queued");
+      const [plain, openPr] = [await item("3", "Queued"), await atOpenPr("4")];
+      await runLimitedAfterOne();
+      assert.equal(started[0].ITEM_ID, pr);
+      assert.deepEqual(await reasons(plain), [["understand", "rate_limit", true]]);
+      assert.deepEqual(await reasons(openPr), [["open-pr", "review_capacity", true]]);
+    });
+
+    test("at review capacity, a failed start in a returned slot holds its lender alone", async () => {
+      await db.pool.query("update wip_policy set current_wip = 3, review_capacity = 1");
+      const lender = await returnedLender();
+      const other = await item("2", "Queued");
+      failStartsOf(lender);
+      for (let i = 0; i < 2; i++) await run(later(i));
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(lender), [["pr-review", "failed_start", true]]);
+      assert.deepEqual(await itemWaits(db.pool, other), [{ before: "understand", reason: "review_capacity", from: NOW, to: null }]);
+    });
+
+    test("under review capacity, a failed start in a returned slot holds the items the other free slots could take", async () => {
+      await db.pool.query("update wip_policy set current_wip = 3, review_capacity = 2");
+      const lender = await returnedLender();
+      const other = await item("2", "Queued");
+      failStartsOf(lender);
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(other), [["understand", "failed_start", true]]);
+    });
+
+    /** `dep`, which a Start now item depends on. */
+    const startNowDependency = async () => {
+      const dep = await item("7", "Queued");
+      await override("start_now", await item("8", "Queued", "blocked_by = '{7}'"));
+      return dep;
+    };
+
+    test("at review capacity, a failed start of a Start now item's dependency holds the PR item it stopped, and no other work", async () => {
+      await db.pool.query("update wip_policy set current_wip = 3, review_capacity = 1");
+      const [pr, other, dep] = [await prItem("1", "Queued"), await item("2", "Queued"), await startNowDependency()];
+      failStartsOf(dep);
+      for (let i = 0; i < 2; i++) await run(later(i));
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(dep), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(pr), [["pr-review", "failed_start", true]]);
+      assert.deepEqual(await itemWaits(db.pool, other), [{ before: "understand", reason: "review_capacity", from: NOW, to: null }]);
+    });
+
+    test("with every free slot kept for a PR item, a failed start of a Start now item's dependency holds no other work", async () => {
+      const [pr, other, dep] = [await prItem("1", "Queued"), await item("2", "Queued"), await startNowDependency()];
+      await db.pool.query("update wip_policy set review_capacity = 5");
+      failStartsOf(dep);
+      await run();
+      assert.deepEqual(await reasons(pr), [["pr-review", "failed_start", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "claim_order", true]]);
+    });
+
+    test("a failed start of a Start now item's dependency doesn't hold a PR item that kept no slot", async () => {
+      await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 5");
+      const [first, second, dep] = [await prItem("1", "Queued"), await prItem("2", "Queued"), await startNowDependency()];
+      await db.pool.query("update item set backlog_rank = external_id::int where id = any($1::uuid[])", [[first, second]]);
+      failStartsOf(dep);
+      await run();
+      assert.deepEqual(started, []);
+      for (const id of [first, dep]) assert.deepEqual((await reasons(id)).map(([, reason]) => reason), ["failed_start"]);
+      assert.deepEqual(await reasons(second), [["pr-review", "claim_order", true]]);
+    });
+
+    for (const wip of [1, 2]) {
+      test(`at review capacity, a claim into a lent slot that throws holds only the items that slot could take (current WIP ${wip})`, async () => {
+        await db.pool.query("update wip_policy set current_wip = $1, review_capacity = 1", [wip]);
+        await prItem("1", "InReview");
+        const [bad, behind, openPr] = [await item("2", "Queued", "backlog_rank = 1"), await item("3", "Queued", "backlog_rank = 2"), await atOpenPr("4")];
+        backlog.adapter.getItem = async () => { throw new Error("GitHub 502"); };
+        await assert.rejects(run(), /GitHub 502/);
+        for (const id of [bad, behind]) assert.deepEqual(await reasons(id), [["understand", "failed_tick", true]]);
+        assert.deepEqual(await reasons(openPr), [["open-pr", "review_capacity", true]]);
+      });
+    }
+
+    test("at review capacity while a break's bug item stands, a failed start in a lent slot doesn't hold a Start now item", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      await prItem("1", "InReview");
+      await standingBreak(await item("2", "Queued", "held = true"), false);
+      const [now, plain] = [await item("3", "Queued"), await item("4", "Queued")];
+      await override("start_now", now);
+      failStartsOf(plain);
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(plain), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(now), [["understand", "review_capacity", true]]);
+    });
+
+    test("a red main's bug item whose cell fails to start holds the other break's bug item too", async () => {
+      const [bug, bug2, other] = [await item("1", "Queued", "backlog_rank = 1"), await item("2", "Queued", "backlog_rank = 2"), await item("3", "Queued")];
+      await standingBreak(bug);
+      await db.pool.query("insert into main_break (repo_id, branch, merge_sha, bug_item_id) values ($1, 'main', 'bad2', $2)", [repoId, bug2]);
+      failStartsOf(bug);
+      await run();
+      for (const id of [bug, bug2]) assert.deepEqual(await reasons(id), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "red_main", true]]);
+    });
+
+    test("a bug item passed over for its merged PR keeps that reason when another break's bug item fails to start", async () => {
+      const [merged, bug] = [await atAddress("Queued", { open: false, merged: true }), await item("2", "Queued")];
+      await standingBreak(bug, false);
+      await db.pool.query("insert into main_break (repo_id, branch, merge_sha, bug_item_id) values ($1, 'main', 'bad2', $2)", [repoId, merged]);
+      failStartsOf(bug);
+      await run();
+      assert.deepEqual(await reasons(bug), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(merged), [["address", "pr_gone", true]]);
+    });
+
+    test("at review capacity with no break, a failed start in a lent slot holds a Start now item, whose claim comes after it", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      await prItem("1", "InReview");
+      const [now, plain] = [await item("3", "Queued"), await item("4", "Queued")];
+      await override("start_now", now);
+      failStartsOf(plain);
+      await run();
+      assert.deepEqual(started, []);
+      for (const id of [now, plain]) assert.deepEqual(await reasons(id), [["understand", "failed_start", true]]);
+    });
+
+    test("under review capacity, a failed start in a lent slot holds an item at open-pr too", async () => {
+      await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 5");
+      await prItem("1", "InReview");
+      const [bad, openPr] = [await item("2", "Queued", "backlog_rank = 1"), await atOpenPr("3")];
+      await db.pool.query("update item set backlog_rank = 2 where id = $1", [openPr]);
+      failStartsOf(bad);
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(bad), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(openPr), [["open-pr", "failed_start", true]]);
+    });
+
+    test("a tick that throws after a PR item's failed start holds the items left, not that start", async () => {
+      await db.pool.query("update wip_policy set current_wip = 3, review_capacity = 5");
+      const [pr, bad, behind] = [await prItem("1", "Queued"), await item("2", "Queued", "backlog_rank = 1"), await item("3", "Queued", "backlog_rank = 2")];
+      failStartsOf(pr);
+      backlog.adapter.getItem = async () => { throw new Error("GitHub 502"); };
+      await assert.rejects(run(), /GitHub 502/);
+      assert.deepEqual(await reasons(pr), [["pr-review", "failed_start", true]]);
+      for (const id of [bad, behind]) assert.deepEqual(await reasons(id), [["understand", "failed_tick", true]]);
+    });
+
+    test("while a break's bug item stands, a failed start in a lent slot doesn't hold a Start now item that missed the other free slot", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 5");
+      await prItem("1", "InReview");
+      await standingBreak(await item("2", "Queued", "held = true"), false);
+      const [first, second, plain] = [await item("3", "Queued", "backlog_rank = 1"), await item("4", "Queued", "backlog_rank = 2"), await item("5", "Queued", "backlog_rank = 3")];
+      await override("start_now", first);
+      await override("start_now", second);
+      failStartsOf(plain);
+      await run();
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [first]);
+      assert.deepEqual(await reasons(plain), [["understand", "failed_start", true]]);
+      assert.deepEqual(await reasons(second), [["understand", "claim_order", true]]);
+    });
+
+    test("at review capacity, a Start now claim that throws after the lent slot was filled doesn't hold other work", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 1");
+      await prItem("1", "InReview");
+      const [borrower, behind, now] = [await item("2", "Queued", "backlog_rank = 1"), await item("3", "Queued", "backlog_rank = 2"), await item("4", "Queued")];
+      await override("start_now", now);
+      const getItem = backlog.adapter.getItem;
+      backlog.adapter.getItem = async (...args) => {
+        if (started.length > 0) throw new Error("GitHub 502");
+        return getItem(...args);
+      };
+      await assert.rejects(run(), /GitHub 502/);
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [borrower]);
+      assert.deepEqual(await reasons(now), [["understand", "failed_tick", true]]);
+      assert.deepEqual(await reasons(behind), [["understand", "review_capacity", true]]);
+    });
+
+    test("with every slot taken, a lender whose claim into its returned slot a rate limit stops waits on that, and the rest on the WIP limit", async () => {
+      const lender = await returnedLender();
+      await db.pool.query("update item set lent_during_review = true where lent_by = $1", [lender]);
+      const now = await item("2", "InProgress", `lease_generation = 1, lease_owner = 'scheduler', lease_expires = '${later(1000).toISOString()}'`);
+      await override("start_now", now);
+      const other = await item("3", "Queued");
+      // GitHub's rate limit begins as the tick reads the lender's PR, after the tick's own check of it.
+      const prState = repoHost.prState;
+      let limited = false;
+      repoHost.prState = async (...args) => { limited = true; return prState(...args); };
+      const hold = () => (limited ? { until: later(10) } : null);
+      await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: hold, hold }, installation: "acme" } } as never);
+      assert.deepEqual(started, []);
+      assert.deepEqual(await reasons(lender), [["pr-review", "rate_limit", true]]);
+      assert.deepEqual(await reasons(other), [["understand", "wip_limit", true]]);
+    });
+
+    test("a tick that throws holds a PR item that kept no slot", async () => {
+      await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 5");
+      const [first, second] = [await prItem("1", "Queued"), await prItem("2", "Queued")];
+      await startNowDependency();
+      backlog.adapter.getItem = async () => { throw new Error("GitHub 502"); };
+      await assert.rejects(run(), /GitHub 502/);
+      for (const id of [first, second]) assert.deepEqual(await reasons(id), [["pr-review", "failed_tick", true]]);
+    });
+
+    test("at review capacity with the lent slot filled, the next item waits on the claim order, and one at open-pr on the capacity", async () => {
+      await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 1");
+      await prItem("1", "InReview");
+      const [borrower, behind, openPr] = [await item("2", "Queued", "backlog_rank = 1"), await item("3", "Queued", "backlog_rank = 2"), await atOpenPr("4")];
+      await run();
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [borrower]);
+      assert.deepEqual(await reasons(behind), [["understand", "claim_order", true]]);
+      assert.deepEqual(await reasons(openPr), [["open-pr", "review_capacity", true]]);
+    });
+
+    /** An item that holds a slot, its lease good for the whole test. */
+    const running = (externalId: string) => item(externalId, "InProgress", `lease_generation = 1, lease_owner = 'scheduler', lease_expires = '${later(99_999).toISOString()}'`);
+    const done = (id: string) => db.pool.query("update item set state = 'Done' where id = $1", [id]);
+    /** Frees the slot `holder` has, and ticks as another item, first in line, takes it. Then ticks with the slot taken. */
+    const claimPast = async (holder: string, externalId: string, at: number) => {
+      await done(holder);
+      const ahead = await item(externalId, "Queued", "backlog_rank = 1");
+      await run(later(at));
+      assert.equal((await state(ahead)).state, "InProgress");
+      await db.pool.query("update item set lease_expires = $2 where id = $1", [ahead, later(99_999)]);
+      await run(later(at + 1));
+      return ahead;
+    };
+
+    test("a long usage pause stays on Run detail after other items were claimed past it", async () => {
+      const low = await item("99", "Queued", "backlog_rank = 99");
+      await db.pool.query("update wip_policy set usage_paused_until = $1", [later(720)]);
+      await run();
+      let holder = await running("98");
+      await done(holder);
+      for (let i = 0; i < 26; i++) holder = await claimPast(holder, String(i + 1), 720 + i * 40);
+      const { waits, totals } = await waitsWithTotals(db.pool, low);
+      assert.deepEqual(waits, [
+        { before: "understand", reason: "usage_pause", from: NOW, to: later(720) },
+        { before: "understand", reason: "claim_order", from: later(720), to: later(721) },
+        { before: "understand", reason: "wip_limit", from: later(721), to: null },
+      ]);
+      assert.equal(totals[0].count, 3);
+    });
+
+    /** A PR item whose CI still runs. */
+    const onCi = async (externalId: string) => {
+      const id = await prItem(externalId, "Queued");
+      Object.assign(repoHost.prs.find((p) => p.branch === `b${externalId}`)!, { headSha: "abc1234" });
+      repoHost.ciChecks.set(`${REPO}@abc1234`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(60_000),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "pr-review", attempt: 1, sha: "abc1234", since: ago(60_000).toISOString(), capMinutes: 90 } }));
+      return id;
+    };
+    // Each reason that only a tick with a slot to fill finds, with an item it holds.
+    const needsASlot: [string, string, () => Promise<string>][] = [
+      ["claim_order", "understand", () => item("50", "Queued", "backlog_rank = 99")],
+      // The InReview item lends its slot, so at review capacity a claim still fills it.
+      ["review_capacity", "open-pr", async () => {
+        await db.pool.query("update wip_policy set review_capacity = 1");
+        await prItem("51", "InReview");
+        return atOpenPr("50");
+      }],
+      ["ci", "pr-review", () => onCi("50")],
+      ["rate_limit", "understand", async () => {
+        const id = await item("50", "Queued", "backlog_rank = 99");
+        await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(60_000),
+          payload: { event: "rate_limited", from: "InProgress", to: "Queued", stageId: "understand", attempt: 1, until: later(1000).toISOString() } }));
+        return id;
+      }],
+      ["pr_gone", "pr-review", async () => {
+        const id = await prItem("50", "Queued");
+        Object.assign(repoHost.prs.find((p) => p.branch === "b50")!, { open: false, merged: true });
+        return id;
+      }],
+    ];
+    for (const [reason, before, left] of needsASlot) {
+      test(`an item left on ${reason} as a slot fills gets no more waits each time the slot frees and fills again`, async () => {
+        const id = await left();
+        let holder = await running("98");
+        for (let i = 0; i < 4; i++) holder = await claimPast(holder, String(i + 1), i * 10);
+        assert.deepEqual(await itemWaits(db.pool, id), [{ before, reason, from: NOW, to: later(1) }, { before, reason: "wip_limit", from: later(1), to: null }]);
+      });
+    }
+
+    test("a wait on the WIP limit ends when the freed slot stays free, and when something else stops every claim", async () => {
+      const id = await onCi("50");
+      const holder = await running("98");
+      await run();
+      await db.pool.query("update wip_policy set usage_paused_until = $1", [later(2)]);
+      await run(later(1));
+      await run(later(2));
+      await done(holder);
+      await run(later(3));
+      assert.deepEqual((await itemWaits(db.pool, id)).map((w) => [w.reason, w.from]),
+        [["wip_limit", NOW], ["usage_pause", later(1)], ["wip_limit", later(2)], ["ci", later(3)]]);
+    });
+
+    test("with every slot taken, GitHub's rate limit on the whole tick still ends a wait on the WIP limit", async () => {
+      const id = await item("50", "Queued");
+      await running("98");
+      await run();
+      await tick({ pool: db.pool, launcher, now: later(1), killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s", controlUrl: "http://c", sopVersion: "v",
+        rateLimits: { limits: { refresh: async () => {}, backgroundHold: () => ({ until: later(9) }), hold: () => ({ until: later(9) }) }, installation: "acme" } as never });
+      assert.deepEqual(await reasons(id), [["understand", "wip_limit", false], ["understand", "rate_limit", true]]);
+    });
+
+    test("an item marked Start now while it waits on the WIP limit stops waiting on it, and the one behind it doesn't", async () => {
+      const [id, plain] = [await onCi("50"), await onCi("51")];
+      await running("98");
+      await run();
+      await override("start_now", id);
+      for (let i = 1; i <= 2; i++) await run(later(i));
+      assert.deepEqual(await reasons(id), [["pr-review", "wip_limit", false], ["pr-review", "ci", true]]);
+      assert.deepEqual(await reasons(plain), [["pr-review", "wip_limit", true]]);
+    });
+
+    test("only the newest waits before each stage are read, and the totals count them all", async () => {
+      const id = await item("1", "Queued");
+      const n = WAITS_PER_STAGE + 10;
+      // One wait of 15 seconds before each tick, all but the last one ended, after one before an earlier stage.
+      await db.pool.query(
+        `insert into item_wait (item_id, stage_id, reason, from_at, to_at)
+         select $1::uuid, 'understand', 'hold', $2::timestamptz - interval '1 hour', $2::timestamptz
+         union all
+         select $1::uuid, 'red', case when i % 2 = 0 then 'wip_limit' else 'claim_order' end, $2::timestamptz + i * interval '15 seconds',
+           case when i < $3::int - 1 then $2::timestamptz + (i + 1) * interval '15 seconds' end from generate_series(0, $3::int - 1) i`, [id, NOW, n]);
+      const { waits, totals } = await waitsWithTotals(db.pool, id);
+      assert.deepEqual(totals, [{ before: "understand", count: 1, endedMs: 3_600_000 }, { before: "red", count: n, endedMs: (n - 1) * 15_000 }]);
+      assert.equal(waits.length, WAITS_PER_STAGE + 1);
+      assert.deepEqual(waits[0], { before: "understand", reason: "hold", from: new Date(NOW.getTime() - 3_600_000), to: NOW });
+      assert.deepEqual(waits[1].from, later(10));
+      assert.deepEqual([waits.at(-1)!.from, waits.at(-1)!.to], [later(n - 1), null]);
+    });
+
+    test("an item whose row another session holds locked is left for a later tick, and the tick neither waits nor misses the rest", { timeout: 120_000 }, async () => {
+      const [a, b] = [await item("1", "Queued"), await item("2", "Queued")];
+      const at = (s: number) => new Date(NOW.getTime() + s * 1000);
+      const locked = async (now: Date) => {
+        const c = await db.pool.connect();
+        try {
+          await c.query("begin");
+          await c.query("select from item where id = $1 for update", [a]);
+          await run(now);
+        } finally {
+          await c.query("rollback");
+          c.release();
+        }
+      };
+      await override("pause");
+      await locked(at(0));
+      assert.deepEqual(await reasons(a), []);
+      assert.deepEqual(await reasons(b), [["understand", "pause", true]]);
+      await run(at(15));
+      await override("drain");
+      await locked(at(30));
+      // The open wait of the locked item is left as it is, and the next tick records the change.
+      assert.deepEqual(await reasons(a), [["understand", "pause", true]]);
+      await run(at(45));
+      assert.deepEqual((await itemWaits(db.pool, a)).map((w) => [w.reason, w.from, w.to]), [["pause", at(15), at(45)], ["drain", at(45), null]]);
+    });
+
+    test("a claim ends the wait in its own transaction, and a record that can't be written stops no tick", async (t) => {
+      const id = await item("1", "Queued");
+      await override("pause");
+      await run();
+      await db.pool.query("update override set cleared_at = now()");
+      await db.pool.query("alter table item_wait rename column stage_id to gone");
+      t.mock.method(console, "error", () => {});
+      try {
+        await run(new Date(NOW.getTime() + 60_000));
+      } finally {
+        await db.pool.query("alter table item_wait rename column gone to stage_id");
+      }
+      assert.equal(started.length, 1);
+      assert.deepEqual(await itemWaits(db.pool, id), [{ before: "understand", reason: "pause", from: NOW, to: new Date(NOW.getTime() + 60_000) }]);
+    });
+  });
+
   test("an answered NeedsInput item at address whose PR merged starts no cell (#596)", async () => {
     const id = await atAddress("NeedsInput", { open: false, merged: true });
     await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_at) values ($1, 'needs_input', 'Which way?', 'This way', 'answer', now())", [id]);
@@ -93,6 +771,338 @@ describe("scheduler", dbTest, () => {
     const lines = [t.mock.method(console, "log"), t.mock.method(console, "error")];
     await run();
     assert.equal(lines.flatMap((m) => m.mock.calls).filter((c) => /passing over .* merged/.test(String(c.arguments[0]))).length, 1);
+  });
+
+  // #893: an item whose CI wait has ended and that the tick didn't claim.
+  describe("an overdue CI wait (#893)", () => {
+    const min = 60_000;
+    /** An item Queued at address by `ci_pending`, waiting on CI on h1 since `since`, with CI on h1 as `conclusion`. */
+    const onCi = async (since: Date, conclusion: "pending" | "success", set = "") => {
+      const id = await atAddress("Queued", { open: true, merged: false }, set);
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h1" });
+      ci("h1", conclusion);
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: since,
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "h1", since: since.toISOString(), capMinutes: 60 } }));
+      return id;
+    };
+    const ci = (sha: string, conclusion: "pending" | "success", done = ago(5 * min)) => {
+      repoHost.checks.set(`${REPO}@${sha}`, conclusion);
+      repoHost.ciChecks.set(`${REPO}@${sha}`, [{ name: "ci", conclusion, url: "https://ci/ci", ...(conclusion === "success" ? { completedAt: done.toISOString() } : {}) }]);
+    };
+    const events = async () => (await db.pool.query<{ payload: { sha: string; endedAt: string; reasons: string[] } }>(
+      "select payload from event where kind = 'ci_wait_overdue' order by at, id")).rows.map((r) => r.payload);
+    const kept = async () => (await db.pool.query<{ sha: string; reasons: string[] }>("select sha, reasons from ci_wait_overdue")).rows;
+
+    test("a tick that throws still says so, and throws", async () => {
+      await onCi(ago(20 * min), "success");
+      repoHost.defaultBranchSha = async () => { throw new Error("no head"); };
+      await db.pool.query("update run set config_sha = null");
+      await assert.rejects(run(), /no head/);
+      assert.deepEqual(await events(), [{ sha: "h1", endedAt: ago(5 * min).toISOString(), reasons: ["The scheduler's tick failed: no head"] }]);
+    });
+
+    test("a commit pushed by someone else is a wait of its own, and an unfinished one isn't overdue", async () => {
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      await run();
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h2" });
+      ci("h2", "pending");
+      await itemsOnCi(db.pool, repoHost, NOW, repoHost);
+      await run();
+      assert.deepEqual((await events()).map((e) => e.sha), ["h1"]);
+      ci("h2", "success", new Date(NOW.getTime() + 5 * min));
+      await run(new Date(NOW.getTime() + 6 * min));
+      assert.deepEqual((await events()).map((e) => [e.sha, e.endedAt]), [["h1", ago(5 * min).toISOString()], ["h2", new Date(NOW.getTime() + 5 * min).toISOString()]]);
+    });
+
+    test("CI that runs again after the wait ended is a reason, with no second event", async () => {
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      await run();
+      await override("resume");
+      ci("h1", "pending");
+      await run();
+      assert.deepEqual(started, []);
+      assert.equal((await events()).length, 1);
+      assert.deepEqual(await kept(), [{ sha: "h1", reasons: ["CI on its commit runs again, or couldn't be read"] }]);
+    });
+
+    test("an overdue wait is read from CI once, however many paused ticks pass it over", async () => {
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      await run();
+      let reads = 0;
+      const read = repoHost.ciChecksOnSha;
+      const state = repoHost.prState;
+      repoHost.ciChecksOnSha = async (...a) => { reads++; return read.apply(repoHost, a); };
+      repoHost.prState = async (...a) => { reads++; return state.apply(repoHost, a); };
+      await run();
+      assert.equal(reads, 0);
+    });
+
+    test("a wait that begins while the tick runs is left to the next tick", async () => {
+      await db.pool.query("update wip_policy set current_wip = 2");
+      const id = await onCi(ago(20 * min), "success");
+      await db.pool.query("delete from event where item_id = $1", [id]);
+      await db.pool.query("update item set state = 'InProgress', lease_generation = 1, lease_expires = $2 where id = $1", [id, new Date(NOW.getTime() + 5 * min)]);
+      await openRun(await item("60", "Queued"), `next_stage = 'green', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      const start = launcher.start;
+      launcher.start = async (...a) => {
+        await withTx(db.pool, (c) => transitionItem(c, id, "ci_pending", { actor: "agent", actorId: "cell" }, { sha: "h1", since: NOW.toISOString(), capMinutes: 60 }));
+        return start.apply(launcher, a);
+      };
+      await run();
+      assert.equal(started.length, 1);
+      assert.equal((await state(id)).state, "Queued");
+      assert.deepEqual(await events(), []);
+      launcher.start = start;
+      await override("pause");
+      await run(new Date(NOW.getTime() + min));
+      assert.deepEqual((await events()).map((e) => e.reasons), [["The factory is paused"]]);
+    });
+
+    for (const [why, set] of [["on Hold", "held = true"], ["blocked", "blocked_by = array['99']"]] as const) {
+      test(`an item ${why} at address isn't overdue while a required check hasn't reported, until the limit`, async () => {
+        await onCi(ago(20 * min), "success", set);
+        repoHost.branchRules.set(`${REPO}@main`, ["ci", "e2e"]);
+        await run();
+        assert.deepEqual(await events(), []);
+        await run(new Date(NOW.getTime() + 40 * min));
+        assert.deepEqual((await events()).map((e) => e.endedAt), [new Date(NOW.getTime() + 40 * min).toISOString()]);
+      });
+    }
+
+    test("a failed CI read doesn't end a wait, and a later tick gives its real end", async (t) => {
+      t.mock.method(console, "error", () => {});
+      await onCi(ago(10 * min), "pending");
+      await override("pause");
+      repoHost.unreadable.add(`${REPO}@h1`);
+      await run();
+      assert.deepEqual(await events(), []);
+      repoHost.unreadable.clear();
+      ci("h1", "success", new Date(NOW.getTime() + min));
+      await run(new Date(NOW.getTime() + 3 * min));
+      assert.deepEqual((await events()).map((e) => e.endedAt), [new Date(NOW.getTime() + min).toISOString()]);
+    });
+
+    test("a commit status that finishes after the checks ends the wait when it finished", async () => {
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      repoHost.statuses.set(`${REPO}@h1`, [{ context: "deploy", state: "pending" }]);
+      await run();
+      assert.deepEqual(await events(), []);
+      const done = new Date(NOW.getTime() + min).toISOString();
+      repoHost.statuses.set(`${REPO}@h1`, [{ context: "deploy", state: "success", updatedAt: done }]);
+      await run(new Date(NOW.getTime() + 2 * min));
+      assert.deepEqual((await events()).map((e) => e.endedAt), [done]);
+    });
+
+    test("required-check rules that can't be read don't keep a finished wait from being logged", async (t) => {
+      t.mock.method(console, "error", () => {});
+      await onCi(ago(20 * min), "success");
+      await override("pause");
+      repoHost.requiredChecks = async () => { throw Object.assign(new Error("Resource not accessible"), { status: 403 }); };
+      await run();
+      assert.deepEqual((await events()).map((e) => e.endedAt), [ago(5 * min).toISOString()]);
+    });
+
+    test("a free slot kept for a PR item that can't be claimed is the reason, naming that item", async () => {
+      await atAddress("SignOff", { open: true, merged: false });
+      const id = await item("70", "Queued");
+      await openRun(id, `next_stage = 'green', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      ci("h7", "success");
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(20 * min),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "green", attempt: 1, sha: "h7", since: ago(20 * min).toISOString(), capMinutes: 60 } }));
+      await run();
+      assert.deepEqual(started, []);
+      assert.deepEqual((await events()).map((e) => e.reasons), [["The free WIP slot is kept for #57, which can't be claimed now"]]);
+    });
+
+    /** An item Queued at green by `ci_pending`, with no PR, whose CI on its commit has passed. */
+    const atGreen = async (ext: string, set = "") => {
+      const id = await item(ext, "Queued", set);
+      await openRun(id, `next_stage = 'green', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      ci(`h${ext}`, "success");
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: ago(20 * min),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "green", attempt: 1, sha: `h${ext}`, since: ago(20 * min).toISOString(), capMinutes: 60 } }));
+      return id;
+    };
+    /** Fills the one WIP slot with an item running with its PR open, which puts the open PRs at a review capacity of 1 too. */
+    const fullFactory = async () => {
+      await db.pool.query("update wip_policy set review_capacity = 1");
+      const id = await atAddress("InProgress", { open: true, merged: false }, "lease_generation = 1");
+      await db.pool.query("update item set lease_expires = $2 where id = $1", [id, new Date(NOW.getTime() + 60 * min)]);
+      await db.pool.query("update run set execution_name = 'cell-57' where item_id = $1", [id]);
+      return id;
+    };
+    const mainBreak = (bug: string, draining: string | null) => db.pool.query(
+      "insert into main_break (repo_id, branch, merge_sha, failed_checks, bug_item_id, at, item_id) values ($1, 'main', 'm1', '[]', $2, $3, $4)", [repoId, bug, NOW, draining]);
+    const reasonsOf = async (id: string) => (await db.pool.query<{ reasons: string[] }>("select reasons from ci_wait_overdue where item_id = $1", [id])).rows[0]?.reasons;
+    const SLOT = "Every WIP slot is taken, by #57";
+    const CAPACITY = "The open factory PRs are at review capacity, 1 of 1";
+
+    const inOrder = async () => (await nextUp(db.pool, 5)).map((r) => r.external_id);
+    for (const [why, set, stage, prSet] of [
+      ["with the bug label", "bug_label = true", "address", ""],
+      ["with the data-collection label", "data_collection_label = true", "address", ""],
+      ["of a higher priority", "board_priority = 1", "pr-review", "board_priority = 4"],
+    ] as const) {
+      test(`an item ${why} isn't told that a PR item behind it, claimed into its kept slot, is ahead of it`, async () => {
+        await atAddress("Queued", { open: true, merged: false }, prSet, stage);
+        const id = await atGreen("70", set);
+        assert.deepEqual(await inOrder(), ["70", "57"]);
+        await run();
+        assert.deepEqual(await reasonsOf(id), [SLOT, "The free WIP slot was kept for #57, which has an open factory PR"]);
+      });
+    }
+
+    test("an item that loses its slot to an item ahead of it is told so", async () => {
+      await atAddress("Queued", { open: true, merged: false });
+      const id = await atGreen("70");
+      assert.deepEqual(await inOrder(), ["57", "70"]);
+      await run();
+      assert.deepEqual(await reasonsOf(id), [SLOT, "#57 is ahead of it in the claim order"]);
+    });
+
+    test("a lender claimed into the slot handed back to it isn't called ahead of the items it passed", async () => {
+      const lender = await atAddress("Queued", { open: true, merged: false }, "board_priority = 4");
+      await item("60", "Queued", `board_priority = 5, lent_by = '${lender}', lent_generation = 1, lease_generation = 2, loan_recalled = true`);
+      const plain = await atGreen("70", "bug_label = true");
+      const pr = await atGreen("71", "board_priority = 1");
+      const { number } = await repoHost.openOrUpdatePr({ repo: REPO, branch: "b71", base: "main", title: "t", body: "" });
+      Object.assign(repoHost.prs.find((p) => p.number === number)!, { open: true, merged: false, headSha: "h71" });
+      await db.pool.query("update run set pr_number = $2 where item_id = $1", [pr, number]);
+      await run();
+      assert.equal((await state(lender)).state, "InProgress");
+      const back = "#57 took back the WIP slot it had lent";
+      assert.deepEqual(await reasonsOf(plain), [SLOT, back]);
+      assert.deepEqual(await reasonsOf(pr), [back]);
+    });
+
+    test("a wait that can't be read costs the tick its report, not the kill switch", async (t) => {
+      const errors = t.mock.method(console, "error", () => {});
+      await fullFactory();
+      const id = await atGreen("70");
+      await db.pool.query(`update event set payload = payload || '{"since":"-000001-01-01T00:00:00.000Z"}' where item_id = $1`, [id]);
+      await run(NOW, true);
+      assert.deepEqual(stopped, ["cell-57"]);
+      assert.deepEqual(await events(), []);
+      assert.ok(errors.mock.calls.some((c) => /reading the CI waits that stand failed/.test(String(c.arguments[0]))));
+    });
+
+    test("a Start now item isn't given the full slots or review capacity as reasons, as it's claimed past both", async () => {
+      await fullFactory();
+      const first = await atGreen("70");
+      const plain = await atGreen("71");
+      await override("start_now", first);
+      await override("pause");
+      await run();
+      assert.deepEqual(await reasonsOf(first), ["The factory is paused"]);
+      assert.deepEqual(await reasonsOf(plain), ["The factory is paused", SLOT, CAPACITY]);
+      await override("resume");
+      await run();
+      assert.deepEqual([(await state(first)).state, (await state(plain)).state], ["InProgress", "Queued"]);
+    });
+
+    test("while main is red, its break's bug item is given neither the red main nor the limits as reasons, as it's claimed past them", async () => {
+      const running = await fullFactory();
+      const bug = await atGreen("70");
+      const urgent = await atGreen("71");
+      await override("start_now", urgent);
+      await mainBreak(bug, running);
+      await override("pause");
+      await run();
+      assert.deepEqual(await reasonsOf(bug), ["The factory is paused"]);
+      assert.deepEqual(await reasonsOf(urgent), ["The factory is paused", "Main is red, so only the break's bug item is claimed: #70", SLOT, CAPACITY],
+        "Start now goes past no limit while a break with a bug item stands");
+      await override("resume");
+      await run();
+      assert.deepEqual([(await state(bug)).state, (await state(urgent)).state], ["InProgress", "Queued"]);
+    });
+
+    test("the bug item of a break that doesn't drain the factory waits for a slot, but not for review capacity", async () => {
+      await fullFactory();
+      const bug = await atGreen("70");
+      await mainBreak(bug, null);
+      await run();
+      assert.deepEqual(await reasonsOf(bug), [SLOT]);
+      await db.pool.query("update wip_policy set current_wip = 2");
+      await run();
+      assert.equal((await state(bug)).state, "InProgress");
+    });
+
+    test("another item's failed start, which ends the tick's claims, is the reason when a slot is free", async (t) => {
+      t.mock.method(console, "error", () => {});
+      await db.pool.query("update wip_policy set current_wip = 2");
+      await openRun(await item("60", "Queued", "board_priority = 1"), `next_stage = 'green', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      const id = await atGreen("70");
+      launcher.start = async () => { throw new Error("no docker"); };
+      await run();
+      assert.equal((await state(id)).state, "Queued");
+      assert.deepEqual(await reasonsOf(id), ["Another item's cell failed to start, which ended the tick's claims"]);
+    });
+
+    for (const [how, merged, why] of [
+      ["closed without a merge", false, "The item's PR was closed without a merge"],
+      ["merged", true, "The item's PR has merged, and the factory hasn't moved the item on yet"],
+    ] as const) {
+      test(`a PR that ${how} is the reason`, async () => {
+        const id = await onCi(ago(20 * min), "success");
+        Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { open: false, merged });
+        await run();
+        assert.deepEqual(started, []);
+        assert.deepEqual(await reasonsOf(id), [why]);
+      });
+    }
+
+    test("the answered questions of every wait are read in one query, and each answer ends its own item's wait", async (t) => {
+      const first = await onCi(ago(20 * min), "success");
+      const second = await item("58", "Queued");
+      const { number } = await repoHost.openOrUpdatePr({ repo: REPO, branch: "b58", base: "main", title: "t", body: "" });
+      Object.assign(repoHost.prs.find((p) => p.number === number)!, { open: true, merged: false, headSha: "h58" });
+      await openRun(second, `next_stage = 'address', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${number}`);
+      ci("h58", "success");
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: second, kind: "transition", at: ago(20 * min),
+        payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "h58", since: ago(20 * min).toISOString(), capMinutes: 60 } }));
+      await override("pause");
+      for (const sha of ["h1", "h58"]) repoHost.statuses.set(`${REPO}@${sha}`, [{ context: `deploy-${sha}`, state: "pending" }]);
+      await run();
+      assert.deepEqual(await events(), [], "a status nobody answered for still holds both");
+      for (const [id, sha] of [[first, "h1"], [second, "h58"]]) {
+        await db.pool.query(`insert into question (item_id, kind, body, answer, decision, answered_at, answered_by, pending_ci)
+          values ($1, 'needs_input', $2, 'Go on', 'answer', $3, $4, $5)`,
+          [id, `CI on ${sha} stayed pending for 60 minutes, so the cell stopped waiting. These checks are still pending: "deploy-${sha}".`, ago(30 * min), operator, JSON.stringify({ stageId: "address", sha })]);
+      }
+      const query = t.mock.method(db.pool, "query");
+      await run();
+      const asked = query.mock.calls.filter((c) => /as answered from unnest/.test(String(c.arguments[0]))).length;
+      query.mock.restore();
+      assert.equal(asked, 1);
+      assert.deepEqual([await reasonsOf(first), await reasonsOf(second)], [["The factory is paused"], ["The factory is paused"]]);
+    });
+
+    test("a re-run of a cancelled run is overdue at the repo's cap, not at the cancelled run's hour", async () => {
+      await onCi(ago(30 * min), "pending");
+      await db.pool.query(`update event set payload = payload || $1::jsonb where payload->>'event' = 'ci_pending'`,
+        [JSON.stringify({ capMinutes: 30, cancelledAt: ago(35 * min).toISOString() })]);
+      await override("pause");
+      await run(ago(min));
+      assert.deepEqual(await events(), []);
+      await run();
+      assert.deepEqual((await events()).map((e) => e.endedAt), [NOW.toISOString()]);
+    });
+
+    test("while GitHub's reads are held back, a wait within its limit isn't called ended, and one past it is", async () => {
+      await onCi(ago(20 * min), "success");
+      const limits = new GitHubRateLimits({ now: () => NOW, log: () => {} });
+      limits.record("unit", { status: 200, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(NOW.getTime() / 1000 + 600), "x-ratelimit-resource": "core" } });
+      const heldTick = (now: Date) => tick({ pool: db.pool, launcher, now, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret",
+        controlUrl: "http://control:7400", sopVersion: "default@1", rateLimits: { limits, installation: "unit" } });
+      await heldTick(NOW);
+      assert.deepEqual(await events(), []);
+      await heldTick(new Date(NOW.getTime() + 40 * min));
+      assert.deepEqual((await events()).map((e) => e.endedAt), [new Date(NOW.getTime() + 40 * min).toISOString()]);
+    });
   });
 
   for (const stage of ["green", "open-pr"]) {
@@ -2079,6 +3089,54 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await state(stuck), { state: "Queued", held: false });
   });
 
+  test("a Failed item's overrides set after a re-queue that is still to apply stay, and the ones before it end (#1602)", async () => {
+    const stuck = await item("1", "Failed", "held = true");
+    await openRun(stuck, `pr_number = 9, repo_id = '${repoId}', config_sha = 'x'`);
+    const other = await item("2", "Failed");
+    const kinds = async (id: string) =>
+      (await db.pool.query("select kind from override where target_id = $1 and cleared_at is null order by created_at, id", [id])).rows.map((r) => r.kind);
+    await override("hold", stuck);
+    await override("requeue", stuck); // prState throws: the fake holds no PR 9
+    await override("hold", stuck);
+    await override("hold", other);
+    await run();
+    assert.deepEqual(await kinds(stuck), ["requeue", "hold"]);
+    assert.deepEqual(await kinds(other), [], "with no re-queue to apply, a Failed item's overrides end");
+  });
+
+  for (const ended of ["Done", "Failed", "Abandoned", "Split"]) {
+    test(`a tick ends only the overrides it has read on a ${ended} item, whatever their kind, and the next tick ends the rest (#1642)`, async () => {
+      const id = await item("1", ended);
+      const kinds = async () =>
+        (await db.pool.query("select kind from override where target_id = $1 and cleared_at is null order by created_at, id", [id])).rows.map((r) => r.kind);
+      await override("start_now", id);
+      // The operator sets these once the tick has its answer about the overrides, and before it sees it.
+      let read = false;
+      const pool = new Proxy(db.pool, {
+        get(target, key) {
+          const value: unknown = Reflect.get(target, key, target);
+          if (typeof value !== "function") return value;
+          if (key !== "query") return value.bind(target);
+          return async (...args: unknown[]) => {
+            const answer: unknown = await value.apply(target, args);
+            if (!read && /^\s*select\b[^]*\bfrom override\b/.test(String(args[0]))) {
+              read = true;
+              await override("move_up", id);
+              await override("hold", id);
+            }
+            return answer;
+          };
+        },
+      });
+      await run(NOW, false, undefined, pool);
+      assert.deepEqual(await kinds(), ["move_up", "hold"]);
+      assert.deepEqual(await state(id), { state: ended, held: false });
+      await run();
+      assert.deepEqual(await kinds(), []);
+      assert.deepEqual(await state(id), { state: ended, held: true });
+    });
+  }
+
   test("an expired item whose cell exited gets the exit code and output on its started attempt, and one still running doesn't (PBI 719)", async () => {
     await db.pool.query("update wip_policy set current_wip = 0");
     const attempts: Record<string, string> = {};
@@ -2096,7 +3154,7 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(asked.sort(), ["cell-alive", "cell-dead"]);
     const message = async (runId: string) => (await db.pool.query("select message from stage_run where run_id = $1", [runId])).rows[0].message;
     assert.match(await message(attempts["cell-dead"]!), /exited with code 1\..*\nboom$/s);
-    assert.equal(await message(attempts["cell-alive"]!), "The cell's lease ran out before it reported this attempt.");
+    assert.equal(await message(attempts["cell-alive"]!), "The cell's lease ran out before it reported this attempt. No usage was reported before it was stopped.");
   });
 
   test("a launcher that can't read a dead cell still lets its lease expire, with the lease message (PBI 719)", async () => {
@@ -2109,7 +3167,7 @@ describe("scheduler", dbTest, () => {
     };
     assert.deepEqual((await run()).expired, [id]);
     assert.equal((await db.pool.query("select message from stage_run where run_id = $1", [runId])).rows[0].message,
-      "The cell's lease ran out before it reported this attempt.");
+      "The cell's lease ran out before it reported this attempt. No usage was reported before it was stopped.");
   });
 
   test("the tick tidies away exited cells, keeping those of InProgress items (PBI 719)", async () => {
@@ -2216,19 +3274,35 @@ describe("scheduler", dbTest, () => {
     assert.equal(restarts.at(-1).cleared_by, operator);
   });
 
-  test("clearSubscriptionWaits ends the usage pause and an open run's wait, and leaves an ended run's record", async () => {
+  /** An open run that waits for the usage limit, one that waits on an empty API key, and an ended run of each kind. */
+  async function waitingRuns(url: string) {
     const later = new Date(Date.now() + 86_400_000);
-    await db.pool.query("update wip_policy set usage_paused_until = $1", [later]);
-    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'subscription-waits') returning id")).rows[0].id;
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', $1) returning id", [url])).rows[0].id;
     const item = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, 'W', 'w', 'Done') returning id", [source])).rows[0].id;
-    const run = async (n: number, ended: Date | null) =>
-      (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, resume_at, ended_at) values ($1, $2, $3, $4) returning id", [item, n, later, ended])).rows[0].id;
-    const open = await run(1, null), ended = await run(2, new Date());
+    const run = async (n: number, noCredit: boolean, ended: Date | null) =>
+      (await db.pool.query<{ id: string }>("insert into run (item_id, run_number, resume_at, resume_no_credit, ended_at) values ($1, $2, $3, $4, $5) returning id", [item, n, later, noCredit, ended])).rows[0].id;
+    const ids = { limit: await run(1, false, null), credit: await run(2, true, null), endedLimit: await run(3, false, new Date()), endedCredit: await run(4, true, new Date()) };
+    const at = async (id: string) => (await db.pool.query<{ resume_at: Date | null }>("select resume_at from run where id = $1", [id])).rows[0].resume_at;
+    return { later, async waits() {
+      return Object.fromEntries(await Promise.all(Object.entries(ids).map(async ([k, id]) => [k, (await at(id))?.getTime() === later.getTime()])));
+    } };
+  }
+
+  test("clearSubscriptionWaits ends the usage pause and an open run's wait for the limit, and leaves an empty key's wait and an ended run's record", async () => {
+    const runs = await waitingRuns("subscription-waits");
+    await db.pool.query("update wip_policy set usage_paused_until = $1", [runs.later]);
     await clearSubscriptionWaits(db.pool);
     assert.equal((await db.pool.query("select usage_paused_until from wip_policy")).rows[0].usage_paused_until, null);
-    const at = async (id: string) => (await db.pool.query("select resume_at from run where id = $1", [id])).rows[0].resume_at;
-    assert.equal(await at(open), null);
-    assert.deepEqual(await at(ended), later);
+    assert.deepEqual(await runs.waits(), { limit: false, credit: true, endedLimit: true, endedCredit: true });
+  });
+
+  test("clearNoCreditWaits ends only an open run's wait on an empty API key, and leaves the usage pause (#1620)", async () => {
+    const runs = await waitingRuns("no-credit-waits");
+    await db.pool.query("update wip_policy set usage_paused_until = $1", [runs.later]);
+    await clearNoCreditWaits(db.pool);
+    assert.deepEqual((await db.pool.query("select usage_paused_until from wip_policy")).rows[0].usage_paused_until, runs.later);
+    assert.deepEqual(await runs.waits(), { limit: true, credit: false, endedLimit: true, endedCredit: true });
+    await db.pool.query("update wip_policy set usage_paused_until = null");
   });
 
   test("an override with a blank reason is refused", async () => {

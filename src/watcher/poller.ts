@@ -33,6 +33,7 @@ import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } f
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { labelClock, takeInLabels } from "../store/control-labels.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
+import { saveReadinessRecord } from "../store/readiness-records.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
 import { approvedRulesHash, ruleChangesChecked } from "../store/rule-changes.ts";
 import { acceptanceUnfinished, keepRewrite, rewriteAsked, withdrawRewrites } from "../store/rewrites.ts";
@@ -145,6 +146,12 @@ export function boardPriority(fields: Record<string, string>): number {
   return /^[1-5]$/.test(raw) ? Number(raw) : 3;
 }
 
+/**
+ * The priority a poll stores, as SQL over the item's row: the one it read, or the row's own when the owner set it on the
+ * item's page since the poll began (#755), which the board read may be older than. The next poll reads the board's again.
+ */
+const priorityRead = (read: string, began: string) => `case when priority_set_at >= ${began}::timestamptz then board_priority else ${read}::int end`;
+
 /** The board label that marks an item a bug (PBI 378). */
 export const BUG_LABEL = "bug";
 
@@ -153,8 +160,18 @@ export const BUG_LABEL = "bug";
  * label names without regard to case, so this does too.
  */
 export function carriesBug(labels: string[]): boolean {
-  return labels.some((l) => l.toLowerCase() === BUG_LABEL);
+  return carries(labels, BUG_LABEL);
 }
+
+/** The board label that marks an item as one that collects data (#1733). */
+export const DATA_COLLECTION_LABEL = "data-collection";
+
+/** Whether an item carries the board's "data-collection" label (#1733), in any letter case, read on every poll as "bug" is. */
+export function carriesDataCollection(labels: string[]): boolean {
+  return carries(labels, DATA_COLLECTION_LABEL);
+}
+
+const carries = (labels: string[], label: string) => labels.some((l) => l.toLowerCase() === label);
 
 const repoFromUrl = (url: string | null) => (url ? url.replace(/^https:\/\/github\.com\//, "") : null);
 
@@ -412,9 +429,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       fetched.set(ext, fi);
       if (fi) {
         await pool.query(
-          `update item set repo = $3, board_priority = $4, bug_label = $5 where source_id = $1 and external_id = $2
-             and (repo is distinct from $3 or board_priority is distinct from $4 or bug_label is distinct from $5)`,
-          [sourceId, ext, fi.repo, boardPriority(fi.fields), carriesBug(fi.labels)],
+          `update item set repo = $3, board_priority = ${priorityRead("$4", "$6")}, bug_label = $5, data_collection_label = $7 where source_id = $1 and external_id = $2
+             and (repo is distinct from $3 or board_priority is distinct from ${priorityRead("$4", "$6")} or bug_label is distinct from $5
+               or data_collection_label is distinct from $7)`,
+          [sourceId, ext, fi.repo, boardPriority(fi.fields), carriesBug(fi.labels), began, carriesDataCollection(fi.labels)],
         );
       }
     }
@@ -485,8 +503,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     fetched.set(fi.externalId, fi);
     const id = await upsertItem(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
     await pool.query(
-      "update item set board_priority = $2, bug_label = $3 where id = $1 and (board_priority is distinct from $2 or bug_label is distinct from $3)",
-      [id, boardPriority(fi.fields), carriesBug(fi.labels)],
+      `update item set board_priority = ${priorityRead("$2", "$4")}, bug_label = $3, data_collection_label = $5
+       where id = $1 and (board_priority is distinct from ${priorityRead("$2", "$4")} or bug_label is distinct from $3
+         or data_collection_label is distinct from $5)`,
+      [id, boardPriority(fi.fields), carriesBug(fi.labels), began, carriesDataCollection(fi.labels)],
     );
     if (!unread.has(id)) await returnWithdrawn(pool, id);
   });
@@ -696,6 +716,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
       recordCheck: (_fi, check) => recordReadinessCheck(pool, row.id, check),
+      // What each check judged and why (#528). One that can't be saved throws, so the item stays Eligible and never queues on it.
+      // A check that asked no judge and says the same as the item's newest record adds none: it costs nothing and can repeat every poll.
+      saveRecord: (_fi, record, judged) => saveReadinessRecord(pool, row.id, record, { skipRepeat: !judged }),
       // The split being filed, kept in the database so a restart finishes the filing it started (PBI 144).
       splits: { get: (i) => keptSplit(pool, row.id, itemTextHash(i)), keep: (i, children) => keepSplit(pool, row.id, itemTextHash(i), children) },
       // The rewrite proposed for the item's text, one per version of it, asked for when the check first judges it (PBI 439).
@@ -1058,11 +1081,12 @@ async function mergeIfReady(
   if (!checked.merge) return;
   if (blocker !== null) return;
   // #1132: a skip-CI marker in the PR's title or a commit's message would stop CI on main's squash commit, so the
-  // factory then sends that commit's subject and body itself, with no marker. The commits are read only once a merge is
+  // factory then sends that commit's subject and body itself, with no marker. #1610: a mention there would notify
+  // whoever has that login, so one makes the factory send its own too, without the @. The commits are read only once a merge is
   // about to go ahead, so a poll of a PR that isn't ready costs no extra request. They're read before the attempt is
   // logged and outside the row lock, so a failed read leaves no open attempt and holds no lock, and the next poll
   // tries again.
-  const message = squashMessage(view.title ?? "", prNumber, await host.prCommitMessages(repo, prNumber));
+  const message = squashMessage(view.title ?? "", prNumber, await host.prCommits(repo, prNumber), view.author ?? null);
   const mayMerge = async (c: pg.PoolClient) => {
     const cur = (await c.query<{ state: ItemState; held: boolean }>("select state, held from item where id = $1 for update", [row.id])).rows[0];
     return !!cur && cur.state === row.state && !cur.held;
@@ -1084,7 +1108,7 @@ async function mergeIfReady(
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: "the item was held or moved before the merge" } });
       return false;
     }
-    if (message) console.log(`poller: merging PR #${prNumber} with a squash commit message of its own, since its title or a commit's message holds a skip-CI marker`);
+    if (message) console.log(`poller: merging PR #${prNumber} with a squash commit message of its own, since its title or a commit's message holds a skip-CI marker or a mention`);
     const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha, ...(message ?? {}) });
     if (!res.merged) {
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: res.reason } });

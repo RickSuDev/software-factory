@@ -7,8 +7,10 @@
 // and a locked file the snapshot lacks shows as missing at the scenarios sha, as today's page shows it. Since PBI 453 it
 // answers the item's Retro and the PBIs it filed or commented on.
 import type pg from "pg";
+import type { BacklogAdapter } from "../adapters/types.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { revivable } from "../control/decisions.ts";
+import { priorityPicker } from "../control/priority.ts";
 import { retroView } from "../control/retro-filing.ts";
 import { placeKey, placeName, ruleChangesHash, wordDiff } from "../gate/rule-changes.ts";
 import {
@@ -18,8 +20,10 @@ import { bodyDiff } from "../gate/propose.ts";
 import { featureChangeRequest } from "../store/feature-change.ts";
 import { issueRepos } from "../store/issues.ts";
 import { readinessChecks } from "../store/readiness-checks.ts";
+import { judgedChecks } from "../store/readiness-records.ts";
 import { itemPolicies } from "../store/policy-results.ts";
 import { proposedRewrites } from "../store/rewrites.ts";
+import { waitsWithTotals } from "../store/waits.ts";
 
 type File = { path: string; sha: string; text: string };
 
@@ -65,12 +69,12 @@ async function handedBack(pool: pg.Pool, id: string): Promise<{ message: string;
 
 /**
  * The item's latest run, its stages, policy results, readiness checks, open question and time, or null for no item.
- * `viewer` says whether the caller is the owner, who approves rule changes, and a product owner, who decides on a
- * feature change request.
+ * `viewer` says whether the caller is the owner, who approves rule changes and sets the priority on the board that
+ * `backlogFor` reaches (#755), and a product owner, who decides on a feature change request.
  */
 export async function itemDetail(
   pool: pg.Pool, id: string, canOperate: boolean, now: Date, readBlob?: (path: string) => Promise<string | null>,
-  viewer: { owner: boolean; productOwner: boolean; acceptsRewrites?: boolean } = { owner: false, productOwner: false },
+  viewer: { owner: boolean; productOwner: boolean; acceptsRewrites?: boolean; backlogFor?: (sourceId: string) => BacklogAdapter } = { owner: false, productOwner: false },
   repoHost?: Parameters<typeof itemStanding>[5],
 ) {
   const item = (await pool.query("select id, external_id, title, state, held from item where id = $1", [id])).rows[0];
@@ -99,11 +103,18 @@ export async function itemDetail(
     ? [...new Set<string>([...stored.map((f) => f.path), ...(run.locked_files ?? [])])].sort()
       .map((path) => stored.find((f) => f.path === path) ?? { path, text: MISSING })
     : stored;
+  const readiness = await readinessChecks(pool, id);
+  const { waits, totals: waitTotals } = await waitsWithTotals(pool, id);
   return {
     item: { ...item, repo: (await issueRepos(pool, [id])).get(id) ?? null },
     run, stages, files, policies, question,
-    readiness: await readinessChecks(pool, id),
+    readiness,
+    // #528: what each of the newest readiness checks of the item judged and why, or null for one from before that was
+    // kept, and how many older checks were left out.
+    ...(await judgedChecks(pool, id, readiness)),
     durations: await itemTime(pool, id, item.state, now),
+    // #603: the newest reasons that held the item before each stage, oldest first, and what all of them add up to.
+    waits, waitTotals,
     canOperate,
     criteria: signing && run?.acceptance_criteria ? criteriaWithScenarios(run.acceptance_criteria, pending) : null,
     scope: signing && run.issue_body?.trim() ? run.issue_body : null,
@@ -126,6 +137,8 @@ export async function itemDetail(
     // PBI 439: the rewrite proposed for a NotReady item's body, the current body beside it, each word that changes
     // marked, or null. Only the owner accepts it, and only where the API can edit the issue.
     rewrite: item.state === "NotReady" ? await rewriteDiff(pool, id, viewer.owner && !!viewer.acceptsRewrites) : null,
+    // #755: the priority picker, for the owner alone, and only where the API can reach the board.
+    priority: viewer.owner && viewer.backlogFor ? await priorityPicker(pool, viewer.backlogFor, id) : null,
     // PBI 453: the item's Retro, pending until it has run, with the PBI each improvement was filed as or commented on.
     retro: await retroView(pool, id),
     ...(await itemStanding(pool, id, item.state, canOperate, now, repoHost)),

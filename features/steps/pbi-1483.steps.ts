@@ -219,13 +219,19 @@ function install(world: object) {
   };
 }
 
-BeforeStep({ tags: "@pbi-1483" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-1483 or @pbi-907" }, function ({ pickleStep }) {
   if (!(this as { pbi701?: unknown }).pbi701) return;
   if (pickleStep.text === "the cell runs") install(this);
   if (pickleStep.text.startsWith("the next claim's cell runs from")) mine(this).claim = 2;
 });
 
 // ---- Givens: the failed checks ----
+
+// #907's failure has never been re-run, so GitHub takes a re-run asked for, which is still running at every later read.
+Given(/^CI has already reported the check "([^"]+)" failed on "([^"]+)" at "([^"]+)", failing the tests (".+")$/, function (check: string, label: string, url: string, tests: string) {
+  shaOf(this, label);
+  failedOn(this, check, url, [...tests.matchAll(/"([^"]+)"/g)].map((m) => m[1]!));
+});
 
 function failedOn(world: object, check: string, url: string, tests: string[]) {
   mine(world).checks.set(check, { name: check, conclusion: "failure", url, failingTests: tests, completedAt: BEFORE_CLAIM });

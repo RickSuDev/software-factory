@@ -51,6 +51,27 @@ test("App shows the page its address names, before its one read comes back", () 
   assert.match(renderToString(pageFor({ kind: "app" }, call, "/settings")), /No such page/);
 });
 
+test("the header's menu links to Floor, Activity, Phase 0 Report and Configuration, in that order, on every page (#722)", () => {
+  for (const path of ["/", "/runs/482", "/runs/482/transcripts/green/1", "/activity", "/phase0", "/configuration", "/settings"]) {
+    const nav = /<nav\b[^>]*>([\s\S]*?)<\/nav>/.exec(renderToString(pageFor({ kind: "app" }, call, path)))?.[1] ?? "";
+    const links = [...nav.matchAll(/<a\b[^>]*\bhref="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map(([, href, name]) => [name, href]);
+    assert.deepEqual(links, [["Floor", "/"], ["Activity", "/activity"], ["Phase 0 Report", "/phase0"], ["Configuration", "/configuration"]], path);
+  }
+});
+
+test("Floor's waiting line ends after its counts, with no link (#722)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2026-11-20T12:00:00Z");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, waitingCount: 3, openPrs: 2, capacity: 5, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false,
+    claudeToken: null, workerHeartbeat: at.toISOString(), outboxSetAside: 0, at: at.toISOString(),
+  };
+  const html = renderToString(createElement(Floor, { data, zone: "UTC", now: at })).replace(/<!-- -->/g, "");
+  assert.match(html, /<p>3 waiting\. 2 of 5 open factory PRs\.<\/p>/);
+});
+
 test("Floor ages the worker's heartbeat against the API's time, not the viewer's clock", async () => {
   const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
   const { createElement } = await import("react");
@@ -66,6 +87,20 @@ test("Floor ages the worker's heartbeat against the API's time, not the viewer's
   assert.match(fast, /last ticked under a minute ago/);
   const slow = { ...data, workerHeartbeat: new Date(at.getTime() - 61_000).toISOString() };
   assert.match(render(new Date(at.getTime() - 90_000), slow), /Scheduler not ticking/, "nor does one running 90 s slow hide it");
+});
+
+test("Floor says until when no item starts while a run waits, in the viewer's zone, and nothing when none does (#1620)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const at = new Date("2026-12-05T13:20:00Z");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, waitingCount: 0, capacity: 1, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null, at: at.toISOString(),
+  };
+  const render = (d: object) => renderToString(createElement(Floor, { data: d, zone: "Australia/Sydney", now: at })).replace(/<!-- -->/g, "");
+  assert.match(render({ ...data, runWaitsUntil: "2026-12-05T14:00:00Z" }), /No item starts until 2026-12-06 01:00, when the run&#x27;s wait ends/);
+  assert.doesNotMatch(render({ ...data, runWaitsUntil: null }), /No item starts/);
+  assert.doesNotMatch(render(data), /No item starts/, "an API older than #1620 gives no time");
 });
 
 test("Floor links an item in FeatureChangeRequest to its request on Run detail, and no other item (PBI 366)", async () => {
@@ -141,14 +176,31 @@ test("the Configuration page offers an operator a form for each setting they can
   assert.match(render(data(false, null), { message: "Review capacity must be a whole number of at least 1." }), /role="alert"[\s\S]*Review capacity must be a whole number of at least 1./);
 });
 
-test("Floor links to the Configuration page (PBI 175)", async () => {
+test("Floor names an item's PR between its number and its title in each list, once in the row, and leaves out a PR it can't link (#717)", async () => {
   const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
   const { createElement } = await import("react");
+  const url = (n: number) => issueUrl("acme/widgets", String(n))!.replace("issues", "pull");
+  const row = (n: number, pr: object) => ({ id: `i${n}`, external_id: String(n), repo: "acme/widgets", title: `Item ${n}`, since: null, partOf: null, ...pr });
+  const line = { state: "InProgress", stage: "green", cost: "0", message: null, ci_failure: null, badges: [], waitsOn: [] };
   const data = {
-    waitingOnYou: [], productionLine: [], productionMore: 0, failed: [], waitingCount: 0, capacity: 1, factory: [], keys: {},
+    waitingOnYou: [
+      { ...row(1, { pr_number: 11, pr_url: url(11) }), state: "InReview", why: "review" },
+      { ...row(2, { pr_number: 12, pr_url: null }), state: "InReview", why: "review" },
+    ],
+    productionLine: [{ ...row(3, { pr_number: 13, pr_url: url(13) }), ...line }, { ...row(4, { pr_number: null, pr_url: null }), ...line }],
+    failed: [{ ...row(5, { pr_number: 15, pr_url: url(15) }), failed_at: null, event: null }, { ...row(6, {}), failed_at: null, event: null }],
+    productionMore: 0, waitingCount: 2, capacity: 3, factory: [], keys: {},
     baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null,
   };
-  assert.match(renderToString(createElement(Floor, { data, zone: "UTC", now: new Date() })), /<a [^>]*href="\/configuration"[^>]*>Configuration<\/a>/);
+  const html = renderToString(createElement(Floor, { data, zone: "UTC", now: new Date() })).replace(/<!-- -->/g, "");
+  const shown = html.replace(/<[^>]+>/g, "");
+  for (const n of [1, 3, 5]) {
+    assert.ok(shown.includes(`#${n} / PR #1${n} Item ${n}`), `item ${n}'s row doesn't name its PR: ${shown}`);
+    assert.equal(html.match(new RegExp(`<a [^>]*href="${url(10 + n)}"[^>]*>PR #1${n}</a>`, "g"))?.length, 1);
+  }
+  for (const n of [2, 4, 6]) assert.ok(shown.includes(`#${n} Item ${n}`), `item ${n}'s row names a PR: ${shown}`);
+  assert.doesNotMatch(shown, /PR #12/);
+  assert.equal(shown.match(/Waits on your review of its PR\./g)?.length, 2);
 });
 
 test("Floor says above Production Line when a usage pause ends, with a link to clear it, and nothing with no pause (#421)", async () => {
@@ -244,4 +296,103 @@ test("Run detail's Retro section: pending until the Retro runs, then both parts 
       new RegExp(`</span>. Not filed: a check found it ${said}. Lint passed</li>`));
   }
   assert.match(render({ retro: { state: "recorded", filing: "done", wentWell: [], canBeImproved: [] } }), /What can be improved<\/h3><p[^>]*>Nothing to improve.<\/p>/);
+});
+
+test("the priority picker shows an own priority the board has no option for, and says when the board gave none (#755)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const render = (priority: object | null) => renderToString(createElement(RunDetail, { zone: "UTC", now: new Date("2026-11-20T12:00:00Z"), data: {
+    item: { id: "i-1", external_id: "46", repo: null, title: "Add search", state: "Queued" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null, priority,
+  } }));
+  assert.match(render({ own: 3, options: [1, 2] }), /<option value="3" disabled="" selected="">3<\/option><option value="1">1<\/option><option value="2">2<\/option>/);
+  const none = render({ own: 3, options: [] });
+  assert.doesNotMatch(none, /<select/);
+  assert.match(none, /no Priority options on the board/);
+  assert.doesNotMatch(render(null), /<select|Priority options/);
+});
+
+test("Floor counts the Not ready items on hold in one line that links to each, and shows no line without one (#1623)", async () => {
+  const { Floor } = await vite.ssrLoadModule("/src/pages/Floor.tsx");
+  const { createElement } = await import("react");
+  const data = {
+    waitingOnYou: [], productionLine: [], productionMore: 0, failed: [], waitingCount: 0, capacity: 1, factory: [], keys: {},
+    baseFails: [], mainBreaks: [], restart: null, cellImage: null, canOperate: false, claudeToken: null,
+  };
+  const item = (n: string) => ({ id: `i-${n}`, external_id: n, title: `Item ${n}`, repo: null });
+  const render = (d: object) => renderToString(createElement(Floor, { data: { ...data, ...d }, zone: "UTC", now: new Date() })).replace(/<!-- -->/g, "");
+  const line = (html: string) => /<p[^>]*>(\d+ Not ready items? (?:is|are) on hold.*?)<\/p>/.exec(html)?.[1];
+  const words = (html: string) => line(html)?.replace(/<[^>]+>/g, "");
+  const one = render({ notReadyOnHold: [item("45")] });
+  assert.equal(words(one), "1 Not ready item is on hold: #45 Item 45.");
+  assert.match(one, /Nothing waits on you\./);
+  const two = render({ notReadyOnHold: [item("45"), item("46")] });
+  assert.equal(words(two), "2 Not ready items are on hold: #45 Item 45, #46 Item 46.");
+  assert.deepEqual([...line(two)!.matchAll(/href="(\/runs\/[^"]+)"/g)].map((m) => m[1]), ["/runs/i-45", "/runs/i-46"]);
+  assert.doesNotMatch(render({ notReadyOnHold: [] }), /on hold/);
+  assert.doesNotMatch(render({}), /on hold/, "an API older than the line sends no such field");
+});
+
+test("Run detail says why a check failed besides its dor.md lines, and that a failed judge call judged nothing (#528)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const at = "2026-11-20T12:00:00Z";
+  const base = {
+    item: { id: "i", external_id: "1", repo: null, title: "t", state: "NotReady" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  };
+  const check = (c: object) => {
+    const html = renderToString(createElement(RunDetail, { data: { ...base, judged: [{ at, ...c }] }, zone: "UTC", now: new Date(at) }));
+    return /<article[^>]*>([\s\S]*?)<\/article>/.exec(html.replace(/<!-- -->/g, ""))?.[1] ?? "";
+  };
+  const record = {
+    verdict: "failed", criteria: [{ line: "Has a Size", result: "passed", reason: "Size is 3" }], acceptanceCriteria: [], openQuestions: [],
+  };
+  const flagged = check({ record: { ...record, otherFailures: ["Flag: needs a real credential", "The item is closed"] } });
+  assert.match(flagged, /Verdict: Failed/);
+  assert.match(flagged, /<p>Failed besides the lines below:<\/p><ul[^>]*><li>Flag: needs a real credential<\/li><li>The item is closed<\/li><\/ul>/);
+  assert.doesNotMatch(check({ record }), /Failed besides/, "a record with no other failure has no such list");
+  const errored = check({ record: null, verdict: { outcome: "error" } });
+  assert.match(errored, /Verdict: The call failed with no verdict/);
+  assert.match(errored, /The judge gave no answer, so nothing was judged\./);
+  assert.doesNotMatch(errored, /wasn&#x27;t recorded/);
+  assert.match(check({ record: null }), /What this check judged wasn&#x27;t recorded\./);
+});
+
+test("Run detail says how many older readiness checks it leaves out, and nothing when it shows them all (#528)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const at = "2026-11-20T12:00:00Z";
+  const page = (judgedOlder?: number) => renderToString(createElement(RunDetail, {
+    data: {
+      item: { id: "i", external_id: "1", repo: null, title: "t", state: "NotReady" }, run: null, policies: [], stages: [], readiness: [],
+      question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+      judged: [{ at, record: null }, { at, record: null }], judgedOlder,
+    }, zone: "UTC", now: new Date(at),
+  }));
+  assert.match(page(238), /What the newest 2 checks judged shows below\. 238 older checks aren&#x27;t shown\./);
+  assert.match(page(1), /1 older check isn&#x27;t shown\./);
+  for (const none of [0, undefined]) assert.doesNotMatch(page(none), /older check/);
+});
+
+test("Run detail sums the waits before each stage, and lists each reason with its time (#603)", async () => {
+  const { RunDetail } = await vite.ssrLoadModule("/src/pages/RunDetail.tsx");
+  const { createElement } = await import("react");
+  const base = {
+    item: { id: "i", external_id: "1", repo: null, title: "t", state: "Queued" }, run: null, policies: [], stages: [], readiness: [],
+    question: null, criteria: null, scope: null, pending: [], features: [], verdicts: [], linkBlobs: true, controls: null,
+  };
+  const render = (d: object) => renderToString(createElement(RunDetail, { data: { ...base, ...d }, zone: "UTC", now: new Date("2026-12-07T12:00:00Z") }));
+  const at = (t: string) => `2026-12-07T${t}:00.000Z`;
+  const html = render({ waits: [
+    { before: "green", reason: "wip_limit", from: at("08:00"), to: at("08:30") },
+    { before: "open-pr", reason: "ci", from: at("09:00"), to: at("10:00") },
+    { before: "green", reason: "hold", from: at("11:00"), to: null },
+  ], waitTotals: [{ before: "green", count: 2, endedMs: 1_800_000 }, { before: "open-pr", count: 1, endedMs: 3_600_000 }] });
+  assert.match(html, />Before green<\/h3><p>Waited 1h 30m so far<\/p>[\s\S]*the WIP limit[\s\S]*>0h 30m<[\s\S]*a hold[\s\S]*still held[\s\S]*>1h 0m so far<[\s\S]*>Before open-pr<\/h3><p>Waited 1h 0m<\/p>[\s\S]*CI on its commit/);
+  assert.doesNotMatch(html, /are listed/);
+  const cut = render({ waits: [{ before: "green", reason: "hold", from: at("11:00"), to: null }], waitTotals: [{ before: "green", count: 60, endedMs: 7_200_000 }] });
+  assert.match(cut, /<p>Waited 3h 0m so far<\/p><p>Only the newest 1 of 60 waits are listed\. The time above counts them all\.<\/p>/);
+  assert.match(render({ waits: [], waitTotals: [] }), /No wait between stages is recorded/);
+  assert.doesNotMatch(render({}), /Waits between stages/, "an answer without waits shows no section");
 });

@@ -43,7 +43,7 @@ import type { ItemState } from "../../src/core/states.ts";
 import type { FloorData } from "../../web/src/api.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
-import { ctx as p265, fetchPage, inState, itemOf, newItem, openRun, orderBoard, press, seedBoard } from "./pbi-265.steps.ts";
+import { ctx as p265, fetchPage, inState, itemOf, newItem, openRun, orderBoard, press, repoFor, seedBoard } from "./pbi-265.steps.ts";
 import { viaBff } from "./pbi-19.steps.ts";
 import { all, banners, floorModule, parse, section, text, type El } from "./pbi-279.steps.ts";
 import { finalStage, setPriority } from "./pbi-320.steps.ts";
@@ -205,7 +205,7 @@ export async function asking(world: object, n: string, kind: "sign_off" | "needs
 async function inReview(world: object, n: string, pr: number, since: Date): Promise<string> {
   const id = await newItem(world, n, "InReview");
   await openRun(id, "pr-review");
-  await pool().query("update run set pr_number = $2, pr_url = $3 where item_id = $1", [id, pr, `https://github.com/${REPO}/pull/${pr}`]);
+  await pool().query("update run set pr_number = $2, pr_url = $3 where item_id = $1", [id, pr, `https://github.com/${repoFor(world)}/pull/${pr}`]);
   await moved(id, "InProgress", "InReview", "pr_opened", since);
   return id;
 }

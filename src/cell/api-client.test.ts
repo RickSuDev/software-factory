@@ -82,10 +82,12 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
   { method: "moveSop", route: "POST /sop-move", send: (api) => api.moveSop({ from: "0.1.0", to: "0.2.0" }) },
   { method: "upload", route: "POST /upload-url", send: (api) => api.upload({ kind: "report", stageId: "red", attempt: 1, body: "{}" }) },
   { method: "reportRateLimit", route: "POST /rate-limit", send: (api) => api.reportRateLimit({ status: 429, headers: { "retry-after": "300" } }) },
+  { method: "itemNote", route: "POST /item-note", send: (api) => api.itemNote({ stageId: "green", attempt: 1, text: "The export drops the last row." }) },
+  { method: "usage", route: "POST /usage", send: (api) => api.usage({ stageId: "green", attempt: 1, tokensIn: 100, tokensOut: 5, costUsd: 0.01 }) },
 ];
 
 // The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.
-const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky", "rateLimitHold", "prText"]);
+const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky", "rateLimitHold", "prText", "readIssue", "searchIssues"]);
 test("every report method of the client has a 4xx test through the shared rejected-report handler (#806)", () => {
   const methods = Object.keys(httpCellApi(cfg)).filter((m) => !NOT_REPORTS.has(m)).sort();
   assert.deepEqual(methods, REPORTS.map((r) => r.method).sort(), "a report method of the client has no entry in REPORTS");
@@ -115,6 +117,13 @@ for (const r of REPORTS) {
     assert.deepEqual(logged, []);
   });
 }
+
+test("a usage report that fails is tried once, since the next one gives everything used so far (#1525)", async () => {
+  let tries = 0;
+  const fetch = (async () => { tries++; return json(503, { error: "busy" }); }) as unknown as typeof globalThis.fetch;
+  await assert.rejects(httpCellApi(cfg, { fetch, sleep: async () => {} }).usage({ stageId: "green", attempt: 1, tokensIn: 1, tokensOut: 1, costUsd: 0 }));
+  assert.equal(tries, 1);
+});
 
 test("fileFlaky posts the commit and its re-runs to /flaky and answers what became of each test (#1065)", async () => {
   const sent: { url: string; body: unknown }[] = [];
@@ -182,6 +191,32 @@ test("prText is tried again after a 5xx, and a 4xx turns it down at once (PBI 83
 test("prText turns down an answer that holds no title and body (PBI 838)", async () => {
   const s = scripted([200]);
   await assert.rejects(s.api.prText(57), /no title and body/);
+});
+
+test("readIssue and searchIssues give the cell API's answer, one request at a time (#1556)", async () => {
+  const urls: string[] = [];
+  let open = 0;
+  let most = 0;
+  const fetch = (async (url: string) => {
+    urls.push(url.split("/r1")[1]!);
+    most = Math.max(most, ++open);
+    await new Promise((r) => setImmediate(r));
+    open--;
+    return json(200, { answer: `answer ${urls.length}` });
+  }) as typeof globalThis.fetch;
+  const api = httpCellApi(cfg, { fetch, sleep: async () => {}, log: () => {} });
+  assert.deepEqual(await Promise.all([api.readIssue!({ number: 12, repo: "acme/app", offset: 20_000 }), api.searchIssues!({ text: "a&b", state: "open", label: "bug" })]), ["answer 1", "answer 2"]);
+  assert.deepEqual(urls, ["/issue?number=12&repo=acme%2Fapp&offset=20000", "/issues?text=a%26b&state=open&label=bug"]);
+  assert.equal(most, 1);
+});
+
+test("the issue tool says at once, and never throws, when the cell API fails or turns its request down (#1556)", async () => {
+  const s = scripted([503, 400, 409]);
+  assert.match(await s.api.readIssue!({ number: 12 }), /^Issue 12 couldn't be read now/);
+  assert.match(await s.api.searchIssues!({ text: "VAT" }), /can't take this request/);
+  assert.match(await s.api.searchIssues!({ text: "VAT" }), /^The issues couldn't be read now/);
+  assert.equal(s.tries.length, 3);
+  assert.equal(s.slept.length, 0);
 });
 
 test("#1167: the cell API's 503 for GitHub's rate limit on every try ends with RateLimitedCall naming the reset", async () => {

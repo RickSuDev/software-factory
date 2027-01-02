@@ -13,7 +13,7 @@
 import { AfterAll } from "@cucumber/cucumber";
 import { join } from "node:path";
 import type pg from "pg";
-import { createElement, type ComponentType } from "react";
+import { createElement, type ComponentType, type ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
 import type { VerifyBearer } from "../../src/api/auth.ts";
@@ -105,13 +105,14 @@ AfterAll({ timeout: 60_000 }, async function () {
   vite = undefined;
 });
 
-export type Page = "floor" | "item" | "phase0" | "activity" | "configuration";
+export type Page = "floor" | "item" | "phase0" | "activity" | "configuration" | "transcript";
 const COMPONENTS: Record<Page, [string, string]> = {
   floor: ["/src/pages/Floor.tsx", "Floor"],
   item: ["/src/pages/RunDetail.tsx", "RunDetail"],
   phase0: ["/src/pages/Phase0.tsx", "Phase0"],
   activity: ["/src/pages/Activity.tsx", "Activity"],
   configuration: ["/src/pages/Configuration.tsx", "Configuration"],
+  transcript: ["/src/pages/Transcript.tsx", "Transcript"],
 };
 
 /** The SPA's no-access page, which its shell shows when the API answers a read with 403, saying `text`. */
@@ -129,4 +130,21 @@ export async function renderPage(page: Page, data: unknown, o: { zone?: string; 
   const [path, name] = COMPONENTS[page];
   const mod = await load<Record<string, ComponentType<Record<string, unknown>>>>(path);
   return renderToString(createElement(mod[name], { data, zone: o.zone ?? "UTC", now: o.now ?? new Date(), message: o.message ?? null, notice: o.notice ?? null }));
+}
+
+/**
+ * The whole app as the SPA first draws it at `path` for someone signed in: the header every page has, over the page the
+ * address names before its read comes back. renderPage draws what the page shows once it has.
+ */
+export async function renderApp(path: string): Promise<string> {
+  const mod = await load<{ pageFor(shown: { kind: "app" }, call: () => Promise<Response>, path: string): ReactElement }>("/src/page.tsx");
+  // Rendering to a string runs no effect, so the app asks for nothing here.
+  return renderToString(mod.pageFor({ kind: "app" }, () => Promise.reject(new Error("rendering the app asked for something")), path));
+}
+
+/** The header the app draws over the page at `path`, with its menu. */
+export async function renderHeader(path: string): Promise<string> {
+  const header = /<header\b[\s\S]*?<\/header>/i.exec(await renderApp(path));
+  if (!header) throw new Error(`the app has no <header> at ${path}`);
+  return header[0];
 }

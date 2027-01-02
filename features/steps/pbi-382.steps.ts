@@ -53,7 +53,7 @@ type Ctx = {
   second: Answer[];
   /** The answer for an ask about one line alone, by line. */
   alone: Map<number, Answer>;
-  /** The answers for an ask about lines 3 and 4. */
+  /** The answers for an ask about lines 3 and 4, and for a check's first ask about one of them. */
   both: Answer[] | null;
   asks: Ask[];
   /** True once the check is at the item's PR's commit, as at "c0ffee1", rather than at Green before any PR. */
@@ -95,8 +95,12 @@ function judgedLines(a: { prompt: string; agent?: string; mode?: string }): numb
   return lines.length ? lines : null;
 }
 
-function reply(m: Ctx, lines: number[], k: number): Answer[] {
+function reply(m: Ctx, lines: number[], k: number, prompt: string): Answer[] {
   const sorted = [...lines].sort((a, b) => a - b);
+  // #1577: once line 4 has passed, a later check's first ask about line 3 names it alone, so "lines 3 and 4" scripts the
+  // first answer about each of them. An ask about a line alone is the second one when it quotes an earlier answer.
+  const firstAnswer = m.both?.filter((a) => sorted.includes(a.index));
+  if (sorted.length === 1 && firstAnswer?.length && !/asked about this line before/.test(prompt)) return firstAnswer;
   if (sorted.length === 1 && m.alone.has(sorted[0]!)) return [m.alone.get(sorted[0]!)!];
   if (m.both && sorted.join(",") === "3,4") return m.both;
   if (k === 0 && m.first.length) return m.first;
@@ -144,7 +148,7 @@ function install(world: object): void {
     const k = m.asks.length;
     m.asks.push({ prompt: String(a.prompt), lines, stored: policyCalls(c).length });
     c.agentCalls.push({ stage: c.stage, prompt: a.prompt, agent: a.agent, mode: a.mode, webTools: a.webTools });
-    const text = reply(m, lines, k).map((x) => JSON.stringify(x)).join("\n");
+    const text = reply(m, lines, k, String(a.prompt)).map((x) => JSON.stringify(x)).join("\n");
     return { ok: true, text, costUsd: 0.1, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };
   };
 }

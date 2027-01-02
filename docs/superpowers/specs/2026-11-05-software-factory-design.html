@@ -6612,6 +6612,10 @@ Feature: Export invoices to CSV
 
     before the PR opens.
 
+    When the diff is too long for its prompt,
+
+    the prompt gives the git command that prints it instead.
+
     A line it can't decide before merge,
 
     such as "deployed to staging",
@@ -6652,7 +6656,35 @@ Feature: Export invoices to CSV
 
     so the cell checks <code>dod.md</code> again before the PR opens or returns to review whenever the branch head has moved,
 
-    and the checklist names the commit it was checked at.</li>
+    and the checklist names the commit it was checked at.
+
+    When the newest verdict in the run on a judged line,
+
+    other than one about the PR body,
+
+    is a pass,
+
+    the judge gets only what the item's branch changed since the commit that verdict was given at,
+
+    leaving out changes that came only from the base.
+
+    When the item changed nothing since,
+
+    the line passes on that verdict with no judge call,
+
+    and its reason names the commit.
+
+    When the line fails on those changes,
+
+    its second ask gets the whole branch diff.
+
+    The judge reads the whole branch diff from the start when the line has no earlier verdict in the run,
+
+    its newest verdict isn't a pass,
+
+    its text has changed,
+
+    or the commit it passed at is no longer in the branch's history.</li>
 
     <li><b>Commands.</b>
 

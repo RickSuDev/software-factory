@@ -55,6 +55,7 @@ import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts
 import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 import { approvedTextBlock, missingApprovedText, missingTextBlock, wordForWordNote } from "./approved-text.ts";
+import { changedSince, mergedTree, type NewestVerdict, passedAt, type Since, sinceNote, unchangedReason, wholeBranch, wholeNote } from "./dod-since.ts";
 import { isRulesFile } from "../gate/rule-changes.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
@@ -76,7 +77,7 @@ export type CellContext = {
    * gave it: its number, its text as it was judged, and `checkedSha`, the commit it was given at. `dodVerdicts` holds the
    * last check's alone. Absent or empty when no check in the run has given a verdict.
    */
-  newestDodVerdicts?: (Verdict & { checkedSha: string })[];
+  newestDodVerdicts?: NewestVerdict[];
   /**
    * PBI 319: the effort setting as the control plane read it when the cell asked for its context, as it starts. The
    * cell passes it on every agent call it makes, for every stage, until it ends.
@@ -783,14 +784,6 @@ async function showAt(dir: string, rev: string, path: string): Promise<string> {
   const { stdout } = await run("git", ["ls-tree", "-z", "--name-only", rev, "--", path], { cwd: dir, maxBuffer: MAX_OUTPUT });
   if (!stdout.split("\0").includes(path)) return "";
   return (await run("git", ["show", `${rev}:${path}`], { cwd: dir, maxBuffer: MAX_OUTPUT })).stdout;
-}
-
-/** The tree git alone makes of merging `theirs` into `ours`, conflict markers and all, without touching the checkout. */
-async function mergedTree(dir: string, ours: string, theirs: string): Promise<string> {
-  const { stdout } = await run("git", ["merge-tree", "--write-tree", "--no-messages", ours, theirs], { cwd: dir, maxBuffer: MAX_OUTPUT })
-    // Exit code 1 is a conflict, whose tree is printed all the same.
-    .catch((e: { code?: unknown; stdout?: string }) => { if (e.code === 1 && e.stdout) return { stdout: e.stdout }; throw e; });
-  return stdout.split("\n")[0]!.trim();
 }
 
 /** Every tracked or new .feature file in the checkout, by repo-relative path. */
@@ -2809,6 +2802,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // them, so `max_rounds` covers the passes on both sides of each rewrite and a fix that keeps making the body stale
   // still ends in Needs input, as Green's spent tries ended the cycle when the run went back through Green.
   let reviewRoundsSpent = 0;
+  // #1577: each line's newest verdict in the run, this claim's checks included.
+  const newestDod = new Map<number, NewestVerdict>((ctx.newestDodVerdicts ?? []).map((v) => [v.index, v]));
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
@@ -2834,36 +2829,67 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci || ciReadAt !== null) && api.ciChecks
       ? async (sha: string) => { const checks = await api.ciChecks!(sha); if (checks) dodChecks = { sha, checks }; return checks; } : null;
     const prBody = stageId === "green" ? undefined : prSummary ?? opened?.summary ?? undefined;
+    const head = await git.head();
+    // One ask to the judge, about `judged`. With `since`, its prompt holds only what changed since the lines passed.
+    // Without, it holds the whole branch diff, unless every line is about the PR body, which is judged on the body.
+    const askJudge = async (judged: Criterion[], since: Since | null, earlier?: Answer[]): Promise<Judged[]> => {
+      const rule = stageId === "open-pr" ? await itemStartLine() : null;
+      const toJudge = since?.changes ? sinceNote({ ...since, changes: since.changes })
+        : judged.every(aboutBody) ? ""
+        : await wholeBranch(dir, ctx.base, head).then(wholeNote, (e: unknown) => {
+          console.error(`reading the whole branch diff failed, so the Definition of Done's judge reads it itself:`, e);
+          return `Judge everything the item's branch changed since it left the base. Read it with \`git diff origin/${ctx.base}...${head}\`.`;
+        });
+      const r = await ask(stageId, brief(
+        "# Definition of Done",
+        "Judge whether this branch meets each line of the team's Definition of Done, which follows whole.",
+        fenced(dod.text, "markdown"),
+        // PBI 960: a line about the PR body is judged on the body the cell will open the PR with.
+        prBody !== undefined && judged.some((c) => prBodySection(c.text) !== null)
+          ? `The summary part of the PR body, as the cell will open the PR with it:\n\n${fenced(prBody, "markdown")}` : "",
+        // #1139: the judge sees what the factory will wait for after merge.
+        prBody !== undefined && judged.some((c) => isLiveEvidence(prBodySection(c.text) ?? "")) ? liveEvidenceNote(prBody) : "",
+        toJudge,
+        "The lines to judge, one JSON line each:",
+        judged.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n"),
+        // PBI 382: the second ask about a failed line names what the judge answered the first time.
+        earlier ? [
+          "You were asked about this line before and answered as follows, one JSON line per answer. Judge it again, afresh, and give one answer only.",
+          fenced(earlier.map((a) => JSON.stringify({ index: judged[0]!.index, status: a.status, reason: a.reason })).join("\n") || "(no answer)", "json"),
+        ].join("\n\n") : "",
+        // #1322: at Open PR, the judge says whether a new body on this commit could meet the "Live evidence" line.
+        stageId === "open-pr" ? judged.filter((c) => isLiveEvidence(prBodySection(c.text) ?? "")).map((c) => needsNote(c.index, rule)).join("\n") : "",
+        'Answer one JSON line per criterion, {"index":<n>,"status":"passed"|"failed"|"person","reason":"<why>"}. Use "person" for a line only a person can check, or one that can only hold after merge, such as a deploy. Write nothing else, and change no file.',
+      ));
+      const said = jsonLines(r.text);
+      for (const c of judged) {
+        const mine = said.filter((x) => x.index === c.index);
+        judgeSaid.set(c.index, { needs: needsOf(mine), answer: mine.flatMap((x) => (typeof x.reason === "string" ? [x.reason] : [])).join("\n") });
+      }
+      return parseAnswers(r.text, { ...dod, criteria: judged });
+    };
     const { verdicts: own, missing, checkedSha } = await checkDefinitionOfDone({
-      dir, item: ctx.externalId, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes, ...(prBody !== undefined ? { prBody } : {}),
+      dir, item: ctx.externalId, head, dod, ciChecks, gate: gateRun, shell, limitMinutes, ...(prBody !== undefined ? { prBody } : {}),
       judge: async (judged, earlier) => {
-        const rule = stageId === "open-pr" ? await itemStartLine() : null;
-        const r = await ask(stageId, brief(
-          "# Definition of Done",
-          "Judge whether this branch meets each line of the team's Definition of Done, which follows whole.",
-          fenced(dod.text, "markdown"),
-          // PBI 960: a line about the PR body is judged on the body the cell will open the PR with.
-          prBody !== undefined && judged.some((c) => prBodySection(c.text) !== null)
-            ? `The summary part of the PR body, as the cell will open the PR with it:\n\n${fenced(prBody, "markdown")}` : "",
-          // #1139: the judge sees what the factory will wait for after merge.
-          prBody !== undefined && judged.some((c) => isLiveEvidence(prBodySection(c.text) ?? "")) ? liveEvidenceNote(prBody) : "",
-          "The lines to judge, one JSON line each:",
-          judged.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n"),
-          // PBI 382: the second ask about a failed line names what the judge answered the first time.
-          earlier ? [
-            "You were asked about this line before and answered as follows, one JSON line per answer. Judge it again, afresh, and give one answer only.",
-            fenced(earlier.map((a) => JSON.stringify({ index: judged[0]!.index, status: a.status, reason: a.reason })).join("\n") || "(no answer)", "json"),
-          ].join("\n\n") : "",
-          // #1322: at Open PR, the judge says whether a new body on this commit could meet the "Live evidence" line.
-          stageId === "open-pr" ? judged.filter((c) => isLiveEvidence(prBodySection(c.text) ?? "")).map((c) => needsNote(c.index, rule)).join("\n") : "",
-          'Answer one JSON line per criterion, {"index":<n>,"status":"passed"|"failed"|"person","reason":"<why>"}. Use "person" for a line only a person can check, or one that can only hold after merge, such as a deploy. Write nothing else, and change no file.',
-        ));
-        const said = jsonLines(r.text);
+        // #1577: the second ask about a line that failed gets the whole branch diff, whatever the first one got.
+        if (earlier) return askJudge(judged, null, earlier);
+        // Lines are asked about together when they rest on a pass at the same commit, or on none. A line with a CI check
+        // or about the PR body never rests on an earlier verdict.
+        const groups = new Map<string | null, Criterion[]>();
+        const sinces = new Map<string, Since | null>();
         for (const c of judged) {
-          const mine = said.filter((x) => x.index === c.index);
-          judgeSaid.set(c.index, { needs: needsOf(mine), answer: mine.flatMap((x) => (typeof x.reason === "string" ? [x.reason] : [])).join("\n") });
+          let sha = c.ci || aboutBody(c) ? null : passedAt(c, newestDod);
+          if (sha !== null && !sinces.has(sha)) sinces.set(sha, await changedSince(dir, ctx.base, sha, head));
+          if (sha !== null && !sinces.get(sha)) sha = null;
+          groups.set(sha, [...(groups.get(sha) ?? []), c]);
         }
-        return parseAnswers(r.text, { ...dod, criteria: judged });
+        const out: (Verdict | Judged)[] = [];
+        for (const [sha, lines] of groups) {
+          const since = sha === null ? null : sinces.get(sha)!;
+          if (since && !since.changes) out.push(...lines.map((c) => ({ index: c.index, criterion: c.text, status: "passed" as const, reason: unchangedReason(since.sha) })));
+          else out.push(...await askJudge(lines, since));
+        }
+        return out;
       },
       // PBI 564: a standing break's bug item runs nothing on the base. The base fails because main is red, and making
       // its tests pass is the item's job, so the failure is charged and the stage retries.
@@ -2879,6 +2905,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       },
       store: (checkedSha, verdicts) => sendPolicyResults({ file: "dod", source: dod.source, stageId, attempt, checkedSha, verdicts: merged(verdicts) }),
     });
+    for (const v of own) newestDod.set(v.index, { ...v, checkedSha });
     const verdicts = merged(own);
     dodVerdicts = verdicts;
     dodSha = checkedSha;
@@ -5595,7 +5622,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (after === was) continue;
       // What git alone makes of the merge tells the base's own change from the agent's edit. The agent may also have
       // settled a conflict in the file by taking the base's version whole, which is the base's change too.
-      auto ??= await mergedTree(dir, before, baseAt);
+      auto ??= (await mergedTree(dir, before, baseAt)).tree;
       const byGit = await showAt(dir, auto, path);
       const basesOwn = after === byGit || (byGit !== was && after === await showAt(dir, baseAt, path));
       asked.push({ path, merge: true, before: await showAt(dir, ctx.lockSha, path), after,

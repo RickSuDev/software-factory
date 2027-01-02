@@ -713,6 +713,7 @@ describe("cell API", dbTest, () => {
       lockSha: "5c3a1f0", lockedFiles: ["features/a.feature"], prNumber: null, repo, base: "main", branch: "factory/pbi-7-r1",
       configSha: "cfg1", sopVersion: "default@1",
       dodVerdicts: [{ index: 1, criterion: "Deployed to staging", status: "person", reason: "after merge" }], dodCheckedSha: "abc1234",
+      newestDodVerdicts: [{ index: 1, criterion: "Deployed to staging", status: "person", reason: "after merge", checkedSha: "abc1234" }],
       scenarioNotes: [],
       trustedComments: [],
       threadCommentCounts: {},
@@ -726,6 +727,24 @@ describe("cell API", dbTest, () => {
       retry: null,
       fixesBreak: false,
     });
+  });
+
+  test("context holds each Definition of Done line's newest verdict in the run, whichever check gave it (#1577)", async () => {
+    const cell = await claimed("green");
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.newestDodVerdicts, undefined, "no check has run");
+    const check = async (attempt: number, checkedSha: string, verdicts: object[]) =>
+      assert.equal((await send(cell.runId, cell.token, "POST", "/policy-results", { file: "dod", source: "repo", stageId: "green", attempt, checkedSha, verdicts })).status, 200);
+    const docs = (status: string, reason: string) => ({ index: 3, criterion: "The docs say so", status, reason });
+    await check(1, "aaaaaaa", [docs("passed", "they do"), { index: 4, criterion: "No credential", status: "passed", reason: "none" }]);
+    await check(2, "bbbbbbb", [docs("failed", "they don't")]);
+    await check(3, "ccccccc", [{ index: 2, criterion: "CI passes", status: "passed", reason: "ci" }]);
+    const { body } = await send(cell.runId, cell.token, "GET", "/context");
+    assert.deepEqual(body.newestDodVerdicts, [
+      { index: 2, criterion: "CI passes", status: "passed", reason: "ci", checkedSha: "ccccccc" },
+      { ...docs("failed", "they don't"), checkedSha: "bbbbbbb" },
+      { index: 4, criterion: "No credential", status: "passed", reason: "none", checkedSha: "aaaaaaa" },
+    ]);
+    assert.equal(body.dodCheckedSha, "ccccccc");
   });
 
   test("context says when the run's PR was opened after its last address attempt (#1638)", async () => {

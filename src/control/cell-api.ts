@@ -1106,6 +1106,13 @@ const routes: Record<string, Route> = {
        order by criterion_index`,
       [run.run_id],
     );
+    // #1577: each line's newest verdict in the run, whichever check gave it, which the next check's judge rests on.
+    const newestDod = await c.query<{ criterion_index: number; criterion: string; status: string; reason: string | null; checked_sha: string }>(
+      `select distinct on (criterion_index) criterion_index, criterion, status, reason, checked_sha from policy_result
+       where run_id = $1 and file = 'dod' and checked_sha is not null
+       order by criterion_index, at desc`,
+      [run.run_id],
+    );
     const attempts = await c.query<{ stage_id: string; attempt: number }>(
       "select stage_id, max(attempt) as attempt from stage_run where run_id = $1 group by stage_id",
       [run.run_id],
@@ -1441,6 +1448,8 @@ const routes: Record<string, Route> = {
       configSha: run.config_sha, sopVersion: run.sop_version,
       dodVerdicts: dod.rows.map((v) => ({ index: v.criterion_index, criterion: v.criterion, status: v.status, reason: v.reason ?? "" })),
       dodCheckedSha: dod.rows[0]?.checked_sha ?? null,
+      ...(newestDod.rows.length ? { newestDodVerdicts: newestDod.rows.map((v) => ({
+        index: v.criterion_index, criterion: v.criterion, status: v.status, reason: v.reason ?? "", checkedSha: v.checked_sha })) } : {}),
       scenarioNotes: run.scenario_notes ?? [],
       ...(understandNotes !== null ? { understandNotes } : {}),
       ...(passedReview ? { passedReview } : {}),

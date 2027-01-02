@@ -1,0 +1,84 @@
+// #1577's git cases that its scenarios don't already pin.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, test } from "node:test";
+import { changedSince, MAX_PROMPT_DIFF, passedAt, sinceNote, wholeBranch, wholeNote, type NewestVerdict } from "./dod-since.ts";
+
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+/** A repo on the item's branch, which left `origin/main` with `shared.txt` on it. */
+function repo() {
+  const dir = mkdtempSync(join(tmpdir(), "dod-since-"));
+  dirs.push(dir);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commit = (path: string, text: string | null) => {
+    if (text === null) git("rm", "-q", "--", path);
+    else writeFileSync(join(dir, path), text);
+    git("add", "-A");
+    git("commit", "-q", "-m", `change ${path}`);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "item");
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "t");
+  git("update-ref", "refs/remotes/origin/main", commit("shared.txt", "shared\n"));
+  const onBase = (path: string, text: string) => {
+    git("checkout", "-q", "--detach", "origin/main");
+    git("update-ref", "refs/remotes/origin/main", commit(path, text));
+    git("checkout", "-q", "item");
+  };
+  return { dir, git, commit, onBase };
+}
+
+describe("changedSince", () => {
+  test("a delete conflict settled as git left it gives null, so the line is judged whole", async () => {
+    const { dir, git, commit, onBase } = repo();
+    const passed = commit("shared.txt", null);
+    onBase("shared.txt", "the base's edit\n");
+    assert.throws(() => git("merge", "-q", "origin/main"));
+    git("add", "-A");
+    git("commit", "-q", "-m", "keep the base's file");
+    assert.equal(await changedSince(dir, "main", passed, git("rev-parse", "HEAD")), null);
+  });
+
+  test("a base commit the branch doesn't hold yet changes nothing", async () => {
+    const { dir, commit, onBase } = repo();
+    const passed = commit("a.txt", "first\n");
+    onBase("other.txt", "another item's\n");
+    assert.deepEqual(await changedSince(dir, "main", passed, passed), { sha: passed, changes: null, conflicted: false });
+  });
+
+  test("an item's edit that undoes what the base brought in is the item's change", async () => {
+    const { dir, git, commit, onBase } = repo();
+    const passed = commit("a.txt", "first\n");
+    onBase("other.txt", "another item's\n");
+    git("merge", "-q", "--no-edit", "origin/main");
+    const since = await changedSince(dir, "main", passed, commit("other.txt", null));
+    assert.match(since!.changes!.diff!, /^-another item's$/m);
+  });
+});
+
+test("a diff too long for a prompt is named by the command that gives it", async () => {
+  const { dir, git, commit } = repo();
+  const passed = commit("a.txt", "first\n");
+  const head = commit("big.txt", "x".repeat(MAX_PROMPT_DIFF));
+  const since = await changedSince(dir, "main", passed, head);
+  for (const [note, changes] of [[sinceNote({ ...since!, changes: since!.changes! }), since!.changes!], [wholeNote(await wholeBranch(dir, "main", head)), await wholeBranch(dir, "main", head)]] as const) {
+    assert.equal(changes.diff, null);
+    assert.ok(note.length < 2000 && note.includes(changes.command), note.slice(0, 2000));
+    assert.match(git(...changes.command.split(" ").slice(1)), /big\.txt/);
+  }
+});
+
+test("passedAt rests only on a pass on the same text", () => {
+  const c = { index: 3, text: "The docs say so", run: null };
+  const at = (v: Partial<NewestVerdict>) => passedAt(c, new Map([[3, { index: 3, criterion: c.text, status: "passed", reason: "", checkedSha: "abc", ...v }]]));
+  assert.equal(at({}), "abc");
+  assert.equal(at({ status: "person" }), null);
+  assert.equal(at({ criterion: "Other text" }), null);
+  assert.equal(passedAt(c, new Map()), null);
+});

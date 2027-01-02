@@ -823,6 +823,61 @@ describe("cell API", dbTest, () => {
       });
     }
 
+    const post = async (cell: { runId: string; token: string }, stageId: string, status: string, n: number) =>
+      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId, attempt: n, status })).status, 200);
+    const noted = { stageId: "address", tried: 0, findings: ["the owner's note"] };
+
+    for (const status of ["failed", "stopped"]) for (const old of [false, true]) {
+      test(`every read until address starts gives the findings a ${status} PR review attempt carried${old ? ", and nothing of an old address attempt" : ""}`, async () => {
+        const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+        if (old) await attempt(cell.runId, "address", 1, "failed", { tried: 2, findings: ["old"] });
+        await attempt(cell.runId, "pr-review", 1, status, { tried: 1, findings: ["the owner's note"] });
+        const first = await context(cell);
+        assert.deepEqual(first.retry, noted);
+        assert.deepEqual(await context(cell), first, "a retry of a lost answer");
+        // The base merge runs before address does, and the claim may end there.
+        await post(cell, "merge", "started", 1);
+        await post(cell, "merge", "passed", 1);
+        assert.deepEqual((await context(cell)).retry, noted, "after the base merge");
+        await withTx(db.pool, (c) => expireLeases(c, new Date(at.getTime() + 3_600_000)));
+        const claim = await withTx(db.pool, (c) => claimNext(c, "cell-a", new Date(at.getTime() + 3_600_000)));
+        assert.ok(claim);
+        const next = { runId: claim.runId, token: runToken(secret, claim.runId, claim.generation) };
+        host.reviewComments.set(`${repo}#9`, []);
+        assert.deepEqual((await context(next)).retry, noted, "in the next claim, its thread resolved meanwhile");
+      });
+    }
+
+    test("once address starts, its own attempts carry its findings", async () => {
+      const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+      await attempt(cell.runId, "pr-review", 1, "stopped", { tried: 0, findings: ["the owner's note"] });
+      await context(cell);
+      await post(cell, "address", "started", 1);
+      await db.pool.query("update stage_run set status = 'failed', retry_carry = $2 where run_id = $1 and stage_id = 'address'",
+        [cell.runId, JSON.stringify({ tried: 1, findings: ["a later one"] })]);
+      assert.deepEqual((await context(cell)).retry, { stageId: "address", tried: 1, findings: ["a later one"] });
+    });
+
+    test("a pass back to Green before address doesn't bring an old address attempt's findings back", async () => {
+      const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+      await attempt(cell.runId, "address", 1, "failed", { tried: 2, findings: ["old"] });
+      await attempt(cell.runId, "pr-review", 1, "passed");
+      await context(cell);
+      await post(cell, "green", "started", 1);
+      await db.pool.query("update stage_run set status = 'passed' where run_id = $1 and stage_id = 'green'", [cell.runId]);
+      assert.equal((await context(cell)).retry, null);
+    });
+
+    for (const stage of ["address", "open-pr", "pr-review"]) {
+      test(`a PR review that fails after ${stage} started keeps its own findings, though the run is at address`, async () => {
+        const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
+        await context(cell);
+        await post(cell, stage, "started", 1);
+        await attempt(cell.runId, "pr-review", 2, "failed", { tried: 0, findings: ["the owner's note"] });
+        assert.deepEqual((await context(cell)).retry, { ...noted, stageId: "pr-review" });
+      });
+    }
+
     test("Green's carried findings stay Green's", async () => {
       const cell = await atPrReview(thread("pt", "ricksu978", "Round it."));
       await attempt(cell.runId, "pr-review", 1, "failed", { tried: 0, findings: ["read by Green"] });

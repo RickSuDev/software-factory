@@ -638,7 +638,7 @@ A task that touches one of them follows this section and does not restate it.
      green's goes to the pass back to green,
      and pr-review's to pr-review,
      which runs while the run is still at open-pr or address (PBI 365).
-     In a claim at pr-review that goes to address first, pr-review's goes to address instead (#1703).
+     In a run sent from pr-review to address first, pr-review's goes to address instead, until address starts (#1703).
      Since #850, at green, `retry` is also `{ stageId: "green", tried: 0, findings }`
      when the last green attempt was stopped with `briefed_findings` and reported no passed gate run,
      so the findings it may not have acted on, such as a failed merge check's, reach the next attempt that runs the agent.
@@ -1224,8 +1224,13 @@ A task that touches one of them follows this section and does not restate it.
     A review's summary is no thread, so it doesn't count.
     The answer leaves out pr-review's `ciWait`, since address reads CI on the head it leaves,
     keeps `resume` for pr-review as in any claim at address,
-    and hands the findings pr-review's last attempt carried to address as its `retry`, with no try spent.
+    and hands the findings pr-review's last attempt carried to address as its `retry`, with no try spent,
+    and nothing of an older address attempt.
     Green's carried findings stay Green's.
+    It sets `run.address_first` too, and each read answers this way while that is true,
+    so a retry of a lost answer gets the same findings,
+    and so does the next claim when this one ends before address starts, as in its base merge.
+    `POST /stage` sets it back to false when an attempt at address, open-pr or pr-review starts.
     No item state or transition changes.
     When `heldBodyFindings` holds any, the claim goes from address to Open PR, which writes the body again, and then to pr-review.
 
@@ -3928,6 +3933,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   - `run.pr_recorded_at timestamptz`,
     added by `db/migrations/044_run_pr_recorded_at.sql`,
     when `/pr` or `pr_opened` first recorded the run's present PR (#1638).
+  - `run.address_first boolean not null default false`,
+    added by `db/migrations/047_run_address_first.sql` (#1703),
+    true from when `GET /context` sends a claim at pr-review to address first
+    until an attempt at address, open-pr or pr-review starts (Run contract 10).
   - `run.resume_at timestamptz`,
     for usage-limit stalls.
   - `run.resume_no_credit boolean not null default false`,

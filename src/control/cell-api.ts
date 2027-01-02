@@ -495,7 +495,7 @@ type Run = {
   run_id: string; item_id: string; generation: number; state: string; source_id: string; external_id: string; title: string;
   run_number: number; started_at: Date; next_stage: string | null; branch: string | null; pr_number: number | null; locked_files: string[] | null;
   features_lock_sha: string | null; config_sha: string | null; sop_version: string | null; repo_url: string | null; trusted_bot: string | null;
-  scenario_notes: string[];
+  scenario_notes: string[]; address_first: boolean;
 };
 type Call = { c: pg.PoolClient; run: Run; body: Record<string, unknown>; query: URLSearchParams; now: Date };
 type Route = (deps: CellApiDeps, call: Call) => Promise<unknown>;
@@ -558,7 +558,7 @@ class Fenced extends Error {}
 async function lockRun(c: pg.PoolClient, runId: string): Promise<Run | null> {
   const r = await c.query<Run>(
     `select r.id as run_id, i.id as item_id, i.lease_generation as generation, i.state, i.source_id, i.external_id, i.title,
-       r.run_number, r.started_at, r.next_stage, r.branch, r.pr_number, r.locked_files, r.features_lock_sha, r.config_sha, r.sop_version, r.scenario_notes,
+       r.run_number, r.started_at, r.next_stage, r.branch, r.pr_number, r.locked_files, r.features_lock_sha, r.config_sha, r.sop_version, r.scenario_notes, r.address_first,
        repo.url as repo_url, repo.trusted_bot
      from run r join item i on i.id = r.item_id left join repo on repo.id = r.repo_id
      where r.id = $1 for update of i`,
@@ -1092,11 +1092,15 @@ const routes: Record<string, Route> = {
     // and one CI run can cover both. The run moves to address here, before the cell runs any stage, and everything below
     // reads it as a run at address. The reviews are marked seen as a claim at address marks them, since its addresser is
     // briefed on them all. `now` is from before the read above, so a comment left since still counts for the poller.
-    const addressFirst = run.next_stage === "pr-review" && personThreadWaits(openComments, trustedLogins, run.trusted_bot);
-    if (addressFirst) {
+    // `address_first` stays on the run until an attempt of that pass starts, so a later read answers as this one does:
+    // a retry of a lost answer, or the next claim when this one ends before address begins, as in its base merge. The
+    // attempts alone can't tell such a run from one at address whose own PR review failed, since both end on pr-review.
+    if (run.next_stage === "pr-review" && personThreadWaits(openComments, trustedLogins, run.trusted_bot)) {
       run.next_stage = "address";
-      await c.query("update run set next_stage = 'address', reviews_seen_at = $2 where id = $1", [run.run_id, now]);
+      run.address_first = true;
+      await c.query("update run set next_stage = 'address', address_first = true, reviews_seen_at = $2 where id = $1", [run.run_id, now]);
     }
+    const addressFirst = run.next_stage === "address" && run.address_first;
     const decided = await c.query<Decided>(
       // Only this run's questions: a run that criteria_changed started never sees the last run's decision (Run contract 7).
       // PBI 754: an answer to a base-fails question merges the base on the first claim after it only. Once a stage of
@@ -1832,6 +1836,12 @@ const routes: Record<string, Route> = {
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb, $28, $29, $30::jsonb, $31::jsonb, $32, $33)`,
         values,
       );
+    }
+    // #1703: the address pass a claim at PR review was sent to has begun, so address's own attempts carry its findings
+    // from here on. Open PR or PR review starting means the run went past it, as after an unlock. Green's start leaves
+    // the mark, since a pass back to Green can come before address.
+    if (status === "started" && (stageId === "address" || stageId === "open-pr" || stageId === "pr-review")) {
+      await c.query("update run set address_first = false where id = $1 and address_first", [run.run_id]);
     }
     // PBI 549: an attempt that ends passed or failed shows the cell lived to report it, so its deaths in a row start again.
     if (status === "passed" || status === "failed") {

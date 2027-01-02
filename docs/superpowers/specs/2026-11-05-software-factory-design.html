@@ -3922,6 +3922,8 @@ stateDiagram-v2
 
       A claim that goes to address first takes along the findings this stage's last attempt carried for its next one,
 
+      as does the next claim when that one ends before address starts,
+
       and when Open PR still has to write the PR body again, it does so after address and before this stage (#1703).
 
       Here and at address, the addresser's brief says a finding's counterexample stands for a class of inputs: name the class, fix all of it in one commit with a test for each kind of input in it, and say in the thread reply which class it fixed.

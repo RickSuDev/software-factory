@@ -4108,7 +4108,8 @@ stateDiagram-v2
 
       with the item still In progress,
 
-      sends it back to address on the first poll after it reaches In review (PBI 191).
+      sends it back to address on the first poll after it reaches In review (PBI 191),
+      unless a later claim at this stage has taken it to address first (#1703).
 
       An address run whose PR a person has already merged ends without blocking or asking,
 

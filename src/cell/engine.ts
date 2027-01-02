@@ -5811,8 +5811,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await atBoundary();
     }
     // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
-    // The PR is open already. One that address worked on before was handed to people then, so a clean review only hands
-    // it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
+    // The PR is open already. One that address worked on after people were asked to look is with them, so a clean review
+    // only hands it back to them, asking those who asked for changes, as after address (#1638). Otherwise it's handed over as after open-pr, which asks people to look.
     // #1075: an earlier claim's PR review went back to Open PR on a stale PR body, and that claim ended before Open PR
     // wrote a body that passed: Open PR's retry was spent and the item went to Needs input, or a usage limit or a restart
     // cut the rewrite short. The run's next stage is still pr-review, since only a passed attempt moves it. A clean review

@@ -246,6 +246,13 @@ test("a result's tokens and cost replace those the stream events gave, and no st
   assert.equal(heard.map((l) => l + "\n").join(""), r.transcript);
 });
 
+test("onStreamEvent hears each stream event as it arrives, and no other message (#1792)", async () => {
+  const msgs = [...streamed("m1", 10_000), result("success", false, {})];
+  const heard: unknown[] = [];
+  await runAgent({ ...base, mode: "cell", onStreamEvent: (e) => heard.push(e) }, () => stream(...msgs) as never);
+  assert.deepEqual(heard, msgs.filter((m) => (m as { type: string }).type === "stream_event"));
+});
+
 /** #1217: what was charged, with the cost's last digits rounded off. */
 const charged = (r: { tokensIn: number; tokensOut: number; costUsd: number }) => [r.tokensIn, r.tokensOut, Number(r.costUsd.toFixed(6))];
 

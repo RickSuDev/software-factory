@@ -6929,6 +6929,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A call still going at 5 minutes is aborted on a signal of its own,
     so the run's abort stays for stops and lost leases.
     `foldMessages` counts a result-less call's tokens from its responses' usage, once per message id,
+    with `usageTally` in `src/agent/usage-tally.ts`, which the stage's meter uses for the usage so far too (#1792),
     and since #1217 its cost too: `spentOn` in `src/agent/usage-tally.ts` prices each response's tokens
     at its own model's input, output, cache read and cache write rates from `src/agent/rates.ts`,
     or at the call's model's when its own has none there, and gives 0 when neither has.
@@ -6940,8 +6941,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so `agentOptions` sets `includePartialMessages` and `foldMessages` takes each response's output
     from the `message_delta` of its `stream_event` messages,
     which it leaves out of the transcript and `onMessage`.
+    It hands each one to `AgentArgs.onStreamEvent` as it arrives, so the meter can count it while the call runs (#1792).
     Claude Code sends no such event for a subagent's responses, and none ends a response cut off midway,
-    so the output of both is left out, and so is a subagent response that calls no tool, which sends no message at all.
+    so the output of both counts only as their messages gave it,
+    and nothing is counted for a subagent response that calls no tool, which sends no message at all.
     Once the call is over and every run it started has ended,
     `ask` makes a next call, resuming the session,
     whose prompt is `backgroundRunResult`'s:
@@ -9628,6 +9631,10 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   a result message's `modelUsage` takes the place of everything before it,
   unless it's zeroed, as after a crash, when what was counted before it stands,
   and each reply since counts once by its id, costed with `apiRates` from `src/agent/rates.ts`.
+  The meter also gives it each stream event, through `AgentArgs.onStreamEvent`,
+  so a finished reply counts the output its `message_delta` gives, not the placeholder its messages carry (#1792).
+  `foldMessages` works out a call's final figures with the same `usageTally`, so the two can't differ.
+  The worker prints the line in `src/worker/start-lines/1792.ts` as it starts, as #1792's live evidence.
   A reply is charged at the rates of the model that wrote it, which for a subagent may not be the call's.
   A reply from a model with no rates there is charged at the rates of the call's own model.
   When the call's model has no rates there either,

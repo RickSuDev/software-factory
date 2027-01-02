@@ -1132,9 +1132,9 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * once none is in flight, so the complete transcript the caller uploads after it lands last.
  *
  * #1525: when `uploads` has `usage`, the same interval reports the attempt's usage so far: each finished call's tokens and
- * cost, and for a call in progress, or one cut off before its result message, the tokens its messages gave, costed at
- * `rates`. It goes when that sum has changed since the last report that worked, whether or not the upload did. A failed
- * report is logged and skipped, and settled() waits for one in flight, so it lands before the attempt's closing report.
+ * cost, and for a call in progress, or one cut off before its result message, the tokens its messages and stream events gave,
+ * costed at `rates`, so a finished response counts its real output (#1792). It goes when that sum has changed since the
+ * last report that worked, whether or not the upload did. A failed report is logged and skipped, and settled() waits for one in flight, so it lands before the attempt's closing report.
  * A call that resumes a session counts only what it used itself, though its result gives the session's whole total. A
  * reply from a model with no known rates is costed at the call's own model's, and when that has none either, the report
  * says its cost is partial.
@@ -1197,8 +1197,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   // the attempt reports at most once a minute while a call waits.
   let sentAtCell: number | null = null;
   let openedAtCell = 0;
-  // #1217: the totals behind what each session's calls were charged, by session id. They are kept apart from `sessions`,
-  // whose counts leave out most of the output of a reply no result covers.
+  // #1217: the totals behind what each session's calls were charged, by session id. They come from what each
+  // call handed back, and `sessions` from the messages heard as it ran, so they are kept apart.
   const totals = new Map<string, SessionSpent>();
   /** What a call adds to its attempt: all it reported, less what its session's earlier calls were already charged for. */
   const charge = (resumed: string | undefined, r: AgentResult): Spent => {
@@ -1315,6 +1315,9 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
           report(stage);
         }
         a.onMessage?.(l);
+      }, onStreamEvent: (e) => {
+        tally.take(e);
+        a.onStreamEvent?.(e);
       }, onWaiting: () => {
         if (open === stage) waited(stage);
         a.onWaiting?.();

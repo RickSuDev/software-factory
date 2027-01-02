@@ -14166,6 +14166,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   at the API rates of the model that wrote each message.
 
+  Each finished response of the call's own agent counts the real output it ended with,
+
+  not the placeholder count it began with,
+
+  as it does when the cell ends the attempt itself (#1792).
+
+  A response still being written counts what it began with,
+
+  and a subagent's response counts what its own messages give.
+
   A message from a model the factory knows no rates for,
 
   as a subagent's may be,

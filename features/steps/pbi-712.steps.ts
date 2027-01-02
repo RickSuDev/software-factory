@@ -324,7 +324,9 @@ When("the operator turns off the kill switch", long, async function () {
 When("{string} clears the usage pause, giving the reason {string}", long, async function (login: string, reason: string) {
   const by = (await pool().query<{ id: string }>(`select id from "user" where github_login = $1`, [login])).rows[0]?.id;
   assert.ok(by, `no user "${login}"`);
-  const checked = await changeSetting(pool(), by, "usage_pause", "", reason);
+  const checked = await changeSetting(pool(), by, "usage_pause", "", reason,
+    // The time the pause counts as active by, which a feature that sets the API's clock (#421) hands over as `apiNow`.
+    (this as { apiNow?: () => Date }).apiNow?.());
   assert.ok(checked.ok, `clearing the usage pause was turned down: ${JSON.stringify(checked)}`);
 });
 

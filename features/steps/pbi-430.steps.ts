@@ -516,6 +516,8 @@ export async function readAnswer(world: object): Promise<FloorData & Record<stri
     pool: pool(), issuer: ISSUER, audience: "pbi-430", webhookSecret: "unused", readBlob: async () => null,
     env: (world as { controlEnv?: Record<string, string | undefined> }).controlEnv ?? {},
     verify: async (h) => (h ? { issuer: ISSUER, subject } : null),
+    // The API's clock, which a feature that sets the time (#421) hands over as `apiNow`, as PBI 89's control plane takes it.
+    now: (world as { apiNow?: () => Date }).apiNow,
   });
   try {
     const r = await app.request("/v1/floor", { headers: { authorization: "Bearer pbi-430" } });

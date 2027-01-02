@@ -394,6 +394,31 @@ describe("the API", dbTest, () => {
     }
   });
 
+  test("withdraw_restart clears only the Prepare restart its user posted with that reason (#1621)", async () => {
+    const post = (sub: string, b: unknown) => as(sub, "/v1/overrides", { method: "POST", body: JSON.stringify(b) });
+    const inForce = async () => (await db.pool.query("select kind, reason from override where cleared_at is null and scope = 'factory' and kind <> 'wip' order by kind, reason")).rows
+      .map((o) => `${o.kind}: ${o.reason}`);
+    const withdraw = { kind: "withdraw_restart", reason: "held for an hour", restart: "ours" };
+    await db.pool.query("delete from override where scope = 'factory'");
+    try {
+      for (const kind of ["restart", "drain", "pause", "kill"]) assert.equal((await post("otto", { kind, reason: kind === "restart" ? "ours" : "owner's" })).status, 201);
+      assert.equal((await post("olga", { kind: "restart", reason: "owner's" })).status, 201);
+      const all = ["drain: owner's", "kill: owner's", "pause: owner's", "restart: ours", "restart: owner's"];
+      assert.equal((await post("vera", withdraw)).status, 403);
+      assert.equal((await post("olga", withdraw)).status, 409, "another user's Prepare restart isn't withdrawn");
+      assert.equal((await post("otto", { ...withdraw, restart: "owner's" })).status, 409);
+      for (const bad of [{ restart: " " }, { restart: undefined }, { reason: " " }, { itemId }]) assert.equal((await post("otto", { ...withdraw, ...bad })).status, 400);
+      assert.deepEqual(await inForce(), all);
+      assert.equal((await post("otto", withdraw)).status, 200);
+      assert.deepEqual(await inForce(), all.filter((o) => o !== "restart: ours"));
+      const row = (await db.pool.query("select cleared_cause, cleared_by = created_by as own from override where reason = 'ours'")).rows[0];
+      assert.deepEqual(row, { cleared_cause: "held for an hour", own: true });
+      assert.equal((await post("otto", withdraw)).status, 409, "one withdrawn already");
+    } finally {
+      await db.pool.query("delete from override where scope = 'factory'");
+    }
+  });
+
   test("a second WIP pin replaces the first", async () => {
     for (const value of [2, 4]) {
       assert.equal((await as("otto", "/v1/overrides", { method: "POST", body: JSON.stringify({ kind: "wip", value, reason: "pin" }) })).status, 201);

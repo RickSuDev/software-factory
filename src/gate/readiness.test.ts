@@ -4,6 +4,7 @@ import { fakeBacklog } from "../adapters/fake.ts";
 import type { FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import type { ReadinessCheck } from "../store/readiness-checks.ts";
+import type { ReadinessRecord } from "../store/readiness-records.ts";
 import { loadPolicy, type Policy } from "../policy/policy.ts";
 import { childBody, type SplitBoard } from "./file-split.ts";
 import { gate, type GateContext } from "./readiness.ts";
@@ -18,7 +19,7 @@ async function setup(dorText: string, item: Partial<FactoryItem> = {}) {
   const judged: string[] = [];
   // A proposed child, judged before it's filed (PBI 264), carries a split marker and passes every line.
   const ctx = (judgeReply: string, extra: Partial<GateContext> = {}): GateContext => ({
-    readinessSha: "sha", dor, dodExists: true, configValid: true, repoKnown: true, adapter: fake.adapter,
+    readinessSha: "sha", dor, dodExists: true, configValid: true, repoKnown: true, adapter: fake.adapter, saveRecord: async () => {},
     judge: async (i: FactoryItem, d: Policy) => {
       judged.push(i.externalId);
       return i.body.includes("factory-split-") ? passAll(d.criteria.length) : judgeReply;
@@ -63,11 +64,52 @@ describe("gate", () => {
     assert.deepEqual(out.results.map((r) => r.reason), Array(3).fill("readiness check output unreadable"));
   });
 
+  const NO_LINE = 'dor.md has no "- [ ]" line to judge the item against';
+
   test("an unreadable reply fails even a dor.md with no criteria, so the flag check can't be skipped", async () => {
     const s = await setup("Items must be small.\n* [ ] Has a title\n");
     const out = await gate(s.item, s.ctx("I refuse"));
     assert.equal(out.ready, false);
-    assert.deepEqual(out.results.map((r) => r.reason), ["readiness check output unreadable"]);
+    assert.deepEqual(out.results.map((r) => r.reason), ["readiness check output unreadable", NO_LINE]);
+  });
+
+  test("a dor.md with no criteria fails the item once the judge has passed it, a red main's bug item too (#528)", async () => {
+    for (const filedForRedMain of [false, true]) {
+      const s = await setup("Items must be small.\n* [ ] Has a title\n");
+      const saved: ReadinessRecord[] = [];
+      const out = await gate(s.item, s.ctx(passAll(0), { filedForRedMain, saveRecord: async (_i, r) => { saved.push(r); } }));
+      assert.equal(out.ready, false);
+      assert.deepEqual(out.results.map((r) => r.reason), [NO_LINE]);
+      assert.equal(s.judged.length, filedForRedMain ? 0 : 1);
+      assert.deepEqual(saved.map((r) => [r.verdict, r.criteria, r.otherFailures]), [["failed", [], [NO_LINE]]]);
+    }
+  });
+
+  test("each check saves its record at the time its judge ran, and a save that fails fails the gate (#528)", async () => {
+    const s = await setup("- [ ] Has a title\n");
+    const at = new Date("2026-12-20T09:00:00Z");
+    const ranAt: Date[] = [];
+    const saved: ReadinessRecord[] = [];
+    const ctx = s.ctx(passAll(1), {
+      now: () => at, recordCheck: async (_i, c) => { ranAt.push(c.ranAt); }, saveRecord: async (_i, r) => { saved.push(r); },
+      judge: async (_i, _d, spent) => {
+        spent?.({ model: "m", effort: "medium", tokensIn: 1, tokensOut: 1, costUsd: 0 });
+        return passAll(1);
+      },
+    });
+    assert.equal((await gate(s.item, ctx)).ready, true);
+    assert.deepEqual(saved.map((r) => [r.checkedAt, r.verdict, r.criteria.length]), [[at, "passed", 1]]);
+    assert.deepEqual(ranAt, [at]);
+    await assert.rejects(gate(s.item, { ...ctx, saveRecord: async () => { throw new Error("database unavailable"); } }), /database unavailable/);
+  });
+
+  test("a gate given no way to save the record never passes the item, whether the judge was asked or not (#528)", async () => {
+    for (const filedForRedMain of [false, true]) {
+      const s = await setup("- [ ] Has a title\n");
+      const { saveRecord: _left, ...without } = s.ctx(passAll(1), { filedForRedMain });
+      // @ts-expect-error saveRecord is required, so a caller that leaves it out doesn't compile
+      await assert.rejects(gate(s.item, without), /saveRecord/);
+    }
   });
 
   test("every flags line counts, so an early empty one can't cancel a later flag", async () => {
@@ -162,7 +204,7 @@ describe("gate: an oversized item (PBI 143)", () => {
   test("an invalid split posts nothing and the readiness comment says why", async () => {
     const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: ["one", "two"] });
     const out = await gate(s.item, s.ctx(judged(true, "failed"), { split: split(true, "no") }));
-    assert.deepEqual(out.split, { proposed: false, reason: "the coding model's reply couldn't be read" });
+    assert.deepEqual(out.split, { proposed: false, reason: "the coding model's reply couldn't be read", noSplit: true });
     const all = await s.fake.comments(s.id);
     assert.equal(all.length, 1);
     assert.match(all[0], /a split couldn't be proposed because the coding model's reply couldn't be read/);
@@ -351,7 +393,8 @@ describe("gate's readiness checks (PBI 132)", () => {
       await gate(s.item, ctx);
       assert.deepEqual(checks, [
         { ...spend, kind: "judge", ranAt: at, verdict: { outcome: "passed" } },
-        { model: "claude-opus-5-5", effort: "high", tokensIn: 4000, tokensOut: 600, costUsd: 0.21, kind: "split", ranAt: at },
+        { model: "claude-opus-5-5", effort: "high", tokensIn: 4000, tokensOut: 600, costUsd: 0.21, kind: "split", ranAt: at,
+          split: ok ? { outcome: "proposed", children: ["A", "B"] } : { outcome: "no answer" } },
       ], String(ok));
       checks.length = 0;
       await gate(s.item, ctx);
@@ -365,7 +408,7 @@ describe("gate's readiness checks (PBI 132)", () => {
     const checks: ReadinessCheck[] = [];
     await gate(s.item, s.ctx(oversized, { split: splitDeps(async () => { throw new Error("never started"); }), now: () => at,
       recordCheck: async (_i, c) => { checks.push(c); } }));
-    assert.deepEqual(checks, [{ model: "claude-opus-5-5", effort: "high", tokensIn: 0, tokensOut: 0, costUsd: 0, kind: "split", ranAt: at }]);
+    assert.deepEqual(checks, [{ model: "claude-opus-5-5", effort: "high", tokensIn: 0, tokensOut: 0, costUsd: 0, kind: "split", ranAt: at, split: { outcome: "no answer" } }]);
   });
 
   test("a check that can't be recorded is logged, and the judge's reply or error still comes out", async () => {
@@ -783,6 +826,8 @@ describe("gate's check verdicts (PBI 348)", () => {
     assert.deepEqual(checks.map((c) => [c.kind, c.child, c.verdict?.outcome]), [
       ["judge", undefined, "passed"], ["split", undefined, undefined], ["judge", "A", "passed"], ["judge", "B", "passed"],
     ]);
+    // #597: only the split check's own row says what came of it.
+    assert.deepEqual(checks.map((c) => c.split), [undefined, { outcome: "proposed", children: ["A", "B"] }, undefined, undefined]);
   });
 });
 

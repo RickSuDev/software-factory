@@ -55,6 +55,7 @@ import { onTimeSet } from "./pbi-132.steps.ts";
 import { pbi964 } from "./pbi-964.steps.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { pbi1065 } from "./pbi-1065.steps.ts";
+import { keepNoRecord } from "../support/gate-records.ts";
 
 const REPO = "acme/widgets";
 const REPO_URL = `https://github.com/${REPO}`;
@@ -696,7 +697,7 @@ export const pbi960 = {
     const judge = async (_i: unknown, d: { criteria: { index: number }[] }) =>
       [...d.criteria.map((cr) => JSON.stringify({ index: cr.index, status: "passed", reason: "ok" })), JSON.stringify({ flags: [] })].join("\n");
     c.readiness = await gate(found, {
-      readinessSha: "pbi-960", dor, dodExists: true, configValid, ...(configError ? { configError } : {}), repoKnown: true, judge, adapter: backlog.adapter,
+      readinessSha: "pbi-960", dor, dodExists: true, configValid, ...(configError ? { configError } : {}), repoKnown: true, saveRecord: keepNoRecord, judge, adapter: backlog.adapter,
     });
   },
   readiness(world: object): ConfigWorld["readiness"] {

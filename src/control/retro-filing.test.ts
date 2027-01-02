@@ -324,6 +324,8 @@ describe("filing a Retro", dbTest, () => {
         return t.blocked.filter(([n]) => n === number).map(([, b]) => ({ repo, number: b }));
       },
       async addBlockedBy(_repo, number, blocker) {
+        // As GitHub does for a blocker that is already there.
+        if (t.blocked.some(([n, b]) => n === number && b === blocker)) throw new Error("422");
         t.blocked.push([number, blocker]);
       },
       async readFile(repo, path) {
@@ -612,12 +614,12 @@ describe("filing a Retro", dbTest, () => {
     assert.deepEqual(await retroView(db.pool, id), { state: "none" });
   });
 
-  /** A board that maps a repo, recording each issue put on it, and refusing the first `refuse` adds. */
-  function boardOf(optInLabel: string, refuse = 0): RetroBoard & { added: string[] } {
+  /** A board that maps a repo, recording each issue put on it, and refusing `refuse` adds once it has taken `first`. */
+  function boardOf(optInLabel: string, refuse = 0, first = 0): RetroBoard & { added: string[] } {
     const b = {
       optInLabel, added: [] as string[],
       async add(repo: string, number: number) {
-        if (refuse > 0 && refuse--) throw new Error("502");
+        if (b.added.length >= first && refuse > 0 && refuse--) throw new Error("502");
         b.added.push(`${repo}#${number}`);
       },
     };
@@ -668,6 +670,77 @@ describe("filing a Retro", dbTest, () => {
     assert.deepEqual(t.blocked, [[1001, 1000]]);
     assert.deepEqual(shop.added, ["acme/shop#1000", "acme/shop#1001"]);
   });
+
+  for (const [what, existing, blocker] of [
+    ["its own data collection PBI", [], 1000],
+    ["a data collection issue that was there before", [300], 300],
+  ] as const) {
+    test(`an original PBI blocked by ${what} but refused by the board is put on it on the next try, and its blocker isn't added again (#1735)`, async () => {
+      const id = await recorded([imp]);
+      const t = fake();
+      for (const number of existing) t.issues.push({ ...issue(number), labels: [DATA_COLLECTION_LABEL], comments: [] });
+      // The board takes the data collection PBI, when one is filed, and refuses the original once.
+      const shop = boardOf("go", 1, existing.length ? 0 : 1);
+      const sweep = (now: Date) => fileDueRetros({
+        ...deps(t, [], now, { "acme/shop": shop }), writer: writing(fact), coveringFact: async (_f, c) => c.map((i) => i.number),
+      });
+      await sweep(at);
+      assert.deepEqual(t.blocked, [[1001, blocker]]);
+      assert.ok(!shop.added.includes("acme/shop#1001"));
+      await sweep(new Date(at.getTime() + RETRY_BASE_MS));
+      assert.deepEqual(t.issues.map((i) => i.number), [blocker, 1001], "no issue is filed twice");
+      assert.deepEqual(t.blocked, [[1001, blocker]]);
+      assert.deepEqual(shop.added, [...(existing.length ? [] : ["acme/shop#1000"]), "acme/shop#1001"]);
+      const { rows } = await db.pool.query<{ filed_at: Date | null }>("select filed_at from retro where item_id = $1", [id]);
+      assert.ok(rows[0].filed_at);
+    });
+  }
+
+  for (const [what, there, added] of [
+    ["the same blocker under the repo's name in another case", { repo: "Acme/Shop", number: 1000 }, []],
+    ["another repo's issue with the blocker's number", { repo: "acme/other", number: 1000 }, [[1001, 1000]]],
+  ] as const) {
+    test(`a retry that finds ${what} adds ${added.length ? "the blocker" : "none"} (#1735)`, async () => {
+      await recorded([imp]);
+      const t = fake();
+      const shop = boardOf("go");
+      const add = t.addBlockedBy.bind(t);
+      t.addBlockedBy = async () => { throw new Error("502"); };
+      await fileDueRetros({ ...deps(t, [], at, { "acme/shop": shop }), writer: writing(fact) });
+      assert.deepEqual(shop.added, ["acme/shop#1000"]);
+      t.addBlockedBy = add;
+      t.blockedBy = async () => [there];
+      await fileDueRetros({ ...deps(t, [], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }), writer: writing(fact) });
+      assert.deepEqual(t.blocked, added);
+      assert.deepEqual(shop.added, ["acme/shop#1000", "acme/shop#1001"]);
+    });
+  }
+
+  for (const boarded of [true, false]) {
+    test(`a data collection PBI that closed before the next try, ${boarded ? "on the board" : "refused by it"}, is linked, blocks nothing and isn't put on the board then (#1735)`, async () => {
+      await recorded([imp]);
+      const t = fake();
+      const shop = boardOf("go", boarded ? 0 : 1);
+      const file = t.fileIssue.bind(t);
+      t.fileIssue = async (repo, p) => {
+        if (!p.labels.includes(DATA_COLLECTION_LABEL)) throw new Error("502");
+        return file(repo, p);
+      };
+      await fileDueRetros({ ...deps(t, [], at, { "acme/shop": shop }), writer: writing(fact) });
+      const before = boarded ? ["acme/shop#1000"] : [];
+      assert.deepEqual(t.issues.map((i) => i.number), [1000]);
+      assert.deepEqual(shop.added, before);
+      t.fileIssue = file;
+      t.issues[0].open = false;
+      await fileDueRetros({ ...deps(t, [], new Date(at.getTime() + RETRY_BASE_MS), { "acme/shop": shop }), writer: writing(fact) });
+      assert.deepEqual(t.issues.map((i) => i.number), [1000, 1001]);
+      const { body } = t.issues[1];
+      assert.ok(body.includes("https://github.com/acme/shop/issues/1000 (closed)"), body);
+      assert.ok(!body.includes("blocks this until it closes") && blockerIn(body) === null, body);
+      assert.deepEqual(t.blocked, []);
+      assert.deepEqual(shop.added, [...before, "acme/shop#1001"]);
+    });
+  }
 
   for (const [what, covering] of [
     ["an open issue", {}],
